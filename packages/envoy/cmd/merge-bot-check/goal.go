@@ -413,13 +413,20 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		NodeID         string     `json:"node_id"`
 		CreatedAt      time.Time  `json:"created_at"`
 		MergedAt       *time.Time `json:"merged_at"`
+		ClosedAt       *time.Time `json:"closed_at"`
 		MergeCommitSHA string     `json:"merge_commit_sha"`
 		Head           struct {
-			SHA string `json:"sha"`
-			Ref string `json:"ref"`
+			SHA  string `json:"sha"`
+			Ref  string `json:"ref"`
+			Repo *struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
 		} `json:"head"`
 		Base struct {
-			Ref string `json:"ref"`
+			Ref  string `json:"ref"`
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
 		} `json:"base"`
 		MergedBy struct {
 			Login string `json:"login"`
@@ -427,8 +434,9 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		} `json:"merged_by"`
 	}
 	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, HeadRef: raw.Head.Ref, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login, MergedByType: raw.MergedBy.Type,
-		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
+	cross := raw.Head.Repo == nil || !strings.EqualFold(raw.Head.Repo.FullName, raw.Base.Repo.FullName)
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, HeadRef: raw.Head.Ref, CrossRepository: cross, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login, MergedByType: raw.MergedBy.Type,
+		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, ClosedAt: raw.ClosedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
 }
 
 func (c *apiClient) pullStack(ctx context.Context, repo string, number int) (*goalStack, error) {
