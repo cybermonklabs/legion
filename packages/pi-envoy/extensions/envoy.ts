@@ -9819,8 +9819,9 @@ function installSessionWays(
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
       recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
-        ? { replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID) }
+        ? {}
         : {
             replaces: {
               session: takesPlaceOf,
@@ -12083,6 +12084,7 @@ function installSessionLifecycle(
     askNudgeEnvironmentError,
     active,
     lacksRelay,
+    brokerServers,
     leaveWay,
     closeWays,
     recordOwner,
@@ -12395,7 +12397,7 @@ function installSessionLifecycle(
     const { sessionManager } = context;
     const from = sessionManager.getSessionId();
     replacing =
-      event.reason === "new" && vars.way?.sessionID === from
+      event.reason === "new" && brokerServers !== undefined && from !== ""
         ? [from, ...replacedSessionsIn(sessionManager.getEntries(), from)]
         : [];
     const saved = lastFollowsSaved(later.pendingFollowSubjects());

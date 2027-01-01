@@ -2016,6 +2016,7 @@ test(
 );
 
 describe("a new conversation whose earlier one could not be read to the end", () => {
+  const BETWEEN_SESSION = "ses_between";
   const left = async (label: string, saved: "on disk" | "nowhere") => {
     const { host, envoy } = await start(label, new StandInEnvoy(), {
       sessionDirectory: configDirectory,
@@ -2028,10 +2029,22 @@ describe("a new conversation whose earlier one could not be read to the end", ()
     return { host, envoy, next: new ConfirmedJournal([], NEXT_SESSION) };
   };
   type Left = Awaited<ReturnType<typeof left>>;
+  const whileTimePasses = (work: () => Promise<void>, answersAt = 0, answer = () => undefined) =>
+    onPassClock(async (clock) => {
+      let isOver = false;
+      const done = work().finally(() => {
+        isOver = true;
+      });
+      for (let ms = 0; ms <= answersAt || !isOver; ms += 50) {
+        if (ms === answersAt) answer();
+        await clock.advance(50);
+      }
+      await done;
+    });
   const getsItsMail = async ({ host, envoy }: Left, connectedAt: unknown): Promise<void> => {
     await until(
       "the next session to open its mail",
-      rowProbe(() => envoy.libraries.length === 2)
+      rowProbe(() => (envoy.library.options.start.replaced ?? []).length > 0)
     );
     const named = nativeNewsIn(host.journal().rows).flatMap(({ replaces = [] }) => replaces);
     expect(named).toMatchObject([{ session: RECORDED_SESSION, connectedAt }]);
@@ -2065,16 +2078,54 @@ describe("a new conversation whose earlier one could not be read to the end", ()
       inRow(async () => {
         const row = await left(`left-silent-${saved.replace(" ", "-")}`, saved);
         row.host.journal().failReads(() => true);
-        await onPassClock(async (clock) => {
-          let isOver = false;
-          const switched = row.host.switchTo(row.next, "new").finally(() => {
-            isOver = true;
-          });
-          while (!isOver) await clock.advance(50);
-          await switched;
-        });
+        await whileTimePasses(() => row.host.switchTo(row.next, "new"));
         await getsItsMail(row, connectedAt);
       })()
+  );
+
+  test.each([0, 12_000, 31_000])(
+    "a heartbeat comes between the two events of the switch, and no journal answers for %d ms",
+    (silentMs) =>
+      inRow(async () => {
+        const row = await left(`left-at-a-beat-${silentMs}`, "on disk");
+        let isSilent = silentMs > 0;
+        row.host.journal().failReads(() => isSilent);
+        const changes = async (): Promise<void> => {
+          const leaving = row.host.announceSwitch("new");
+          await row.host.beat();
+          await leaving;
+          const arriving = row.host.finishSwitch(row.next, "new");
+          row.next.failReads(() => isSilent);
+          await arriving;
+        };
+        await whileTimePasses(changes, silentMs, () => {
+          isSilent = false;
+        });
+        await getsItsMail(row, expect.any(Number));
+      })()
+  );
+
+  test(
+    "a second switch comes before the first new conversation's journal answers",
+    inRow(async () => {
+      const { envoy, host, next } = await left("left-twice", "on disk");
+      const between = new ConfirmedJournal([], BETWEEN_SESSION);
+      await whileTimePasses(async () => {
+        await host.announceSwitch("new");
+        const arriving = host.finishSwitch(between, "new");
+        between.failReads(() => true);
+        await arriving;
+      });
+      await whileTimePasses(() => host.switchTo(next, "new"));
+      await until(
+        "the last session to open its mail",
+        rowProbe(() => (envoy.library.options.start.replaced ?? []).length > 0)
+      );
+      expect(envoy.library.options.start.replaced).toEqual([
+        { session: BETWEEN_SESSION },
+        { session: RECORDED_SESSION },
+      ]);
+    })
   );
 });
 

@@ -347,23 +347,23 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     }
     return [{ session, path: "relay", connectedAt: "not-known" }];
   };
-  const nameReplacedBefore = async (): Promise<void> => {
-    const before = (await setup.replacedBefore?.()) ?? [];
-    if (before.length > 0) {
-      const { native } = await setup.view();
-      const known = new Set(native.replaced.map(({ session }) => session));
-      const chain: ReplacedSession[] = [];
-      for (const session of before) {
-        if (known.has(session)) continue;
-        for (const replacedSession of await chainLeftBy(session)) {
-          if (known.has(replacedSession.session)) continue;
-          known.add(replacedSession.session);
-          chain.push(replacedSession);
-        }
+  const nameReplacedBefore = async (
+    replacedBefore: () => Promise<readonly string[]>
+  ): Promise<void> => {
+    const before = await replacedBefore();
+    if (before.length === 0) return;
+    const { native } = await setup.view();
+    const known = new Set(native.replaced.map(({ session }) => session));
+    const chain: ReplacedSession[] = [];
+    for (const session of before) {
+      if (known.has(session)) continue;
+      for (const replacedSession of await chainLeftBy(session)) {
+        if (known.has(replacedSession.session)) continue;
+        known.add(replacedSession.session);
+        chain.push(replacedSession);
       }
-      if (chain.length > 0) await setup.save({ replaces: chain });
     }
-    named.resolve();
+    if (chain.length > 0) await setup.save({ replaces: chain });
   };
   const refuseAfterLeaving = (): void => {
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
@@ -466,10 +466,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     takenOver: takenOver.promise,
     ended: hasEnded.promise,
     async start() {
-      if (replaces === undefined) {
-        takenOver.resolve();
-        await nameReplacedBefore();
-      } else await takeOver(replaces);
+      if (replaces === undefined) takenOver.resolve();
+      else await takeOver(replaces);
+      if (setup.replacedBefore !== undefined) await nameReplacedBefore(setup.replacedBefore);
+      named.resolve();
       const { native } = await setup.view();
       const told = await toldBefore(native.noticeIds);
       if (isClosed) return;
