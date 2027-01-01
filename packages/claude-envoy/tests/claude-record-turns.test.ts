@@ -2293,15 +2293,32 @@ function reporter(answer: () => Promise<void>) {
   return { held, reports }
 }
 
+interface HeldSendsOptions {
+  readonly answer?: () => Promise<void>
+  readonly answeredReads?: number
+  readonly bridgeQueue?: boolean
+  readonly refusing?: "read" | "prepareCard"
+}
+
 async function heldSends(
   sends: number,
-  answer: () => Promise<void> = async () => undefined,
-  answeredReads = 0,
+  {
+    answer = async () => undefined,
+    answeredReads = 0,
+    bridgeQueue = false,
+    refusing = "read",
+  }: HeldSendsOptions = {},
 ) {
   const f = await fixture("held words")
   let isRefusing = true
   let reads = 0
+  let refusals = 0
   const outage = Promise.withResolvers<void>()
+  const refuse = async () => {
+    refusals += 1
+    await outage.promise
+    return { kind: "unavailable", reason: "the store is down" } as const
+  }
   const { held, reports } = reporter(answer)
   const clock = clockBesideRecords(f.records)
   const runtime = createClaudeRecordRuntime({
@@ -2310,10 +2327,14 @@ async function heldSends(
       ...clock.records,
       read: async (address) => {
         reads += 1
-        if (!isRefusing || reads <= answeredReads) return await clock.records.read(address)
-        await outage.promise
-        return { kind: "unavailable", reason: "the store is down" } as const
+        return isRefusing && refusing === "read" && reads > answeredReads
+          ? await refuse()
+          : await clock.records.read(address)
       },
+      prepareCard: async (identity, content) =>
+        isRefusing && refusing === "prepareCard"
+          ? await refuse()
+          : await clock.records.prepareCard(identity, content),
     },
     now: () => 100,
     storeRetryMs: 1,
@@ -2340,6 +2361,7 @@ async function heldSends(
       told.push(result)
     },
     stderr: () => undefined,
+    bridgeQueue,
   })
   jest.useFakeTimers()
   try {
@@ -2356,7 +2378,7 @@ async function heldSends(
         saved += 1
       })
     }
-    await turnsUntil("the reads before the outage", () => reads > answeredReads, {
+    await turnsUntil("the first refused call", () => refusals > 0, {
       each: () => clock.advance(1),
     })
     outage.resolve()
@@ -2391,8 +2413,20 @@ test("a person's Send whose records do not answer is reported to Dispatch as hel
   expect(delivered.shown).toHaveLength(1)
 })
 
+test.each([
+  ["the metadata of its card", { refusing: "prepareCard" }],
+  ["the read before its card is shown", { answeredReads: 2 }],
+  ["the read before its input is saved", { answeredReads: 3, bridgeQueue: true }],
+] as const)("a person's Send is reported as held while it waits for %s", async (_name, options) => {
+  const { answeredAt, reports, delivered } = await heldSends(1, options)
+  expect(reports.map(({ count }) => count)).toEqual([0, 1, 0])
+  expect(reports[1]?.after).toBeLessThan(answeredAt)
+  expect(reports[2]?.after).toBeGreaterThanOrEqual(answeredAt)
+  expect(delivered.shown).toHaveLength(1)
+})
+
 test("a person's Send that waits in the admitting lane behind a message whose records do not answer counts with it", async () => {
-  const { answeredAt, reports, delivered } = await heldSends(2, undefined, 2)
+  const { answeredAt, reports, delivered } = await heldSends(2, { answeredReads: 2 })
   expect(reports.slice(1, 2)).toMatchObject([{ count: 2, reason: "record_unsaved" }])
   expect(reports[1]?.after).toBeLessThan(answeredAt)
   expect(reports.at(-1)?.count).toBe(0)
@@ -2427,9 +2461,11 @@ test.each(["refuses", "does not answer"] as const)(
   async (how) => {
     const hung = Promise.withResolvers<void>()
     const answering = await heldSends(3)
-    const control = await heldSends(3, async () => {
-      if (how === "refuses") throw new DispatchServiceError("UNAVAILABLE", 503, "starting")
-      await hung.promise
+    const control = await heldSends(3, {
+      answer: async () => {
+        if (how === "refuses") throw new DispatchServiceError("UNAVAILABLE", 503, "starting")
+        await hung.promise
+      },
     })
     hung.resolve()
     expect(control.delivered).toEqual(answering.delivered)

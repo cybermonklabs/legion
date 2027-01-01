@@ -471,7 +471,8 @@ export function createClaudeRecordRuntime(
     words: string | undefined,
   ): Promise<void> => {
     const key = wordsKey(identity)
-    const recorded = key === undefined ? undefined : (await read()).personAttributions.get(key)
+    const recorded =
+      key === undefined ? undefined : (await read(identity)).personAttributions.get(key)
     if (recorded === undefined || awaitsRow(recorded)) {
       await savePerson(identity, () => store.recordPersonAttribution?.(identity, uuid, words))
     } else if (recorded.uuid !== uuid) {
@@ -609,13 +610,14 @@ export function createClaudeRecordRuntime(
         append([record("completion", { identity, confirmation: "confirmed", outcome })]),
       )
     },
-    async card(identity, content) {
-      for (;;) {
-        const prepared = await ask(() => records.prepareCard(identity, content))
-        if (prepared.kind === "found") return prepared.value
-        await outageWait("the record file has no metadata")
-      }
-    },
+    card: (identity, content) =>
+      heldFor([identity], async () => {
+        for (;;) {
+          const prepared = await ask(() => records.prepareCard(identity, content))
+          if (prepared.kind === "found") return prepared.value
+          await outageWait("the record file has no metadata")
+        }
+      }),
     async attempt(identity, words) {
       const runId = randomUUID()
       await savePerson(identity, () => store.recordPersonAttempt?.(identity, words, runId))
@@ -1092,7 +1094,7 @@ export function createClaudeRecordDelivery(
         reason: "a Stop withdrew the message before Claude Code got it",
       }
       const placed = async (): Promise<boolean> =>
-        decideDelivery(await runtime.read(), identity, undefined, runtime.now()).kind ===
+        decideDelivery(await runtime.read(identity), identity, undefined, runtime.now()).kind ===
           "handled" || (await runtime.findRepeat(identity)) !== undefined
       let notKnown: Promise<DispatchAnswer | { readonly refused: string }> | undefined
       const entry: PersonEntry | undefined =
@@ -1171,7 +1173,7 @@ export function createClaudeRecordDelivery(
         return first?.queueOutcome === "refused" ? undefined : first?.uuid
       }
       const firstCopy = async (): Promise<string | undefined> =>
-        words === undefined ? undefined : firstCopyIn(await runtime.read())
+        words === undefined ? undefined : firstCopyIn(await runtime.read(identity))
       let givenBefore: string | undefined
 
       const cardInput = async (): Promise<string | undefined> => {
@@ -1519,7 +1521,7 @@ export function createClaudeRecordDelivery(
         settledWork(
           (async (): Promise<ConfirmedOutcome> => {
             if (target === undefined) throw new Error("a recorded command names no Dispatch item")
-            const view = await runtime.read()
+            const view = await runtime.read(identity)
             const owed = owedAnswer(view, identity)
             if (owed !== undefined) return await sendAgain(target, owed)
             const stopped = await input.router()?.stopOutcome?.(identity, view)
@@ -1589,7 +1591,7 @@ export function createClaudeRecordDelivery(
           return "done"
         }
         const isUnhandled = async (): Promise<boolean> => {
-          const view = await runtime.read()
+          const view = await runtime.read(identity)
           const { kind } = decideDelivery(view, identity, undefined, runtime.now())
           return kind !== "handled" && owedAnswer(view, identity) === undefined
         }
