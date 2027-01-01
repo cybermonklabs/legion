@@ -2262,6 +2262,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    It carries that too where the relay's own restart clamped the consumer's start after the stream lost messages, since a registration that came before the loss was known said nothing of it.
    That gap has the key of the stream's front, and the session's record keeps it until it is told.
    Where the session confirmed that front or a later one before, the client would show nothing for that key, so the gap has the key of the new consumer instead (`session.StartKey`).
+   It has that key too where a notice that waits for its confirmation was told with that front, since that confirmation would count the front's key as told.
    Where such a start and an older gap both wait for that frame, the frame has the key of the start.
    A gap that a start or a create of the relay read waits for that frame too, and each is judged by itself, at the position and first sequence where it was found (`startNotice`).
    It ends with the relay where the relay ends before that frame: `gap` counts the notices sent, and a session that sends a resume point is told by its registration.
@@ -2296,6 +2297,7 @@ A registration judges this within 1 s of what is left of its 4.5 s (`knownRecord
 It tells the losses that are due, and it asks the server nothing about the session's consumer.
 A full registration decides when its record lands whether it has anything to judge: a front gap on its answer, a gap it confirms, or mail its record holds as owed (`expiryOwed`); it judges after the reconcile of the record's topics (`answerRegistration`).
 Its answer leaves out the front gap that a start of this listener's relay after the registration recorded, whether that write lands before the registration's record or after it: the start's first frame alone tells that gap.
+Where the answer's own notice tells all that left the stream through that gap, a later frame leaves the gap out.
 What the record owed before that start, which the start's front notice can take in, the answer still tells, as a notice of its own (`setAsideFronts`).
 While the server still makes the session's consumer, a registration judges nothing and sends no request for it (`sessionDelivery.inFlight`).
 The server answers a read of that consumer only once the create has ended, so the read would hold back the answer for its whole second.
@@ -2310,7 +2312,7 @@ A gap of the stream's front has the front's own key, `front:` and the stream's i
 Every other notice has `report` and the revision of the record that it was written over.
 One write lands over a revision, so no two notices share such a key, which matters since a client shows nothing for a key it has confirmed.
 A front's key can come to a session a second time, where the record missed its confirmation.
-So a front gap with a loss that came after it goes out under `report`, and on a record that was replaced unread so does each front gap that a registration tells, until the session confirms a front there.
+So a front gap with a loss that came after it goes out under `report`, and on a record that was replaced unread so does each front gap that a registration tells, until the session confirms a front gap there, or a notice that was told with the stream's first number.
 A frame's front gap on such a record stands for no loss and no other notice, and those are told after it.
 A gap of the front that lies behind a later one, which the session was told of and has not confirmed, gets no notice: the later one covers it (`KnownExpiry.Notice`).
 A client compares keys for equality and never for order.
@@ -2326,13 +2328,15 @@ A `stream_seq` below `consumer_start` is a message that this consumer never sent
   That is no untold loss: the notice names no message, and the client showed it after that message had gone.
   The key of a confirmed front gap also counts as the session's position, from the registration that confirms it on, in the comparison with the stream's front alone: it settles no recorded loss, not even one before it.
   The key of such a start is only a sign that the session was told, and moves no position.
-  A loss that is told by its message's number counts in that comparison too, for that number alone, so one lost message is not told once by its number and again by the front.
-  It counts while its notice waits for the confirmation and the session may read it (`KnownExpiry.ToldPosition`), and after the confirmation (`KnownExpiry.EffectivePosition`).
-  A position right before such a message moves to it, and on over each told message that follows without a break.
-  It stops before the first number that no notice named, and the front then tells its gap whole.
-  The record keeps the last unbroken run of confirmed losses (`KnownExpiry.ConfirmedLosses`), which settles nothing.
-  In a rolling deploy, a listener of an earlier build does not know that field and drops it when it writes the record, so one loss can be told a second time then.
-  A front gap has a notice of its own beside one that is silent.
+  Any other notice counts in that comparison too, for all that had left the stream when the notice was first told, so a session is not told of one lost message by its number and again by the front.
+  The record keeps that number with the notice (`ExpiryReport.Front`), and for a front gap that a frame carries it is the number in the gap's key.
+  A notice that is given again keeps the number of its first telling, since the client shows one key once: what leaves the stream after that has a notice of its own.
+  While the notice waits for its confirmation, the front adds nothing through that number (`KnownExpiry.ToldBeside`).
+  This holds for a client that confirms, and for a session that comes back after a stop.
+  A notice that names a loss which the session may not read counts for nothing until it is told without that loss.
+  The confirmation keeps the number as a confirmed front (`KnownExpiry.EffectivePosition`), which settles no loss: one that the notice left out is still told once the session may read it.
+  A notice without that number counts for its own front gap alone.
+  A listener of an earlier build writes no such number and drops it when it writes the record, so during a rolling deploy one loss can be told a second time.
 
 - Any other client is told once: the notice ends when the frame is published, or when the answer has left the listener with the client still connected (`writeToldAnswer`).
   The answer carries its length, so the client has all of it before the listener records the telling, however long that takes.

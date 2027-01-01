@@ -27,16 +27,30 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 	if m != nil && m.cfg.known != nil {
 		record, held = m.cfg.known.Get(sessionID)
 	}
-	position = record.Expiry.ToldPosition(streamID, position, confirming, m.permitsExpiry(sessionID))
+	position = record.Expiry.EffectivePosition(streamID, position, confirming)
 	if first == 0 || position >= first-1 {
 		return false
 	}
 	if !held {
 		return true
 	}
+	gap := session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: first - 1}
+	if position = max(position, m.toldBeside(sessionID, record.Expiry, gap)); position >= gap.Sequence {
+		return false
+	}
 	walk, placed := m.expiryWalkOf(streamID)
 	registered := record.Expiry == nil || record.Expiry.StreamID != streamID || position >= record.Expiry.RegisteredAfter
 	return !placed || walk.EarlyDrop || !registered || position+1 < walk.KnownFrom || first > walk.Through+1
+}
+
+// toldBeside is session.KnownExpiry.ToldBeside for a session whose client confirms. To any other client a notice ends
+// once it has gone out, so one that stands has not. A session with no entry comes back from a stop, and its
+// registration gives each notice that stands again.
+func (m *sessionRelays) toldBeside(sessionID string, expiry *session.KnownExpiry, gap session.ExpiryKey) uint64 {
+	if entry, err := m.sessions.Get(sessionID); err == nil && !entry.ConfirmsGap {
+		return 0
+	}
+	return expiry.ToldBeside(gap, m.permitsExpiry(sessionID))
 }
 
 func (m *sessionRelays) gapConfirmed(sessionID string, key session.ExpiryKey) bool {
@@ -49,7 +63,11 @@ func (m *sessionRelays) gapConfirmed(sessionID string, key session.ExpiryKey) bo
 
 func (m *sessionRelays) clampedKey(sessionID, streamID string, first uint64, made time.Time) *session.ExpiryKey {
 	front := session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: max(first, 2) - 1}
-	if !m.gapConfirmed(sessionID, front) {
+	if m.cfg.known == nil {
+		return &front
+	}
+	record, _ := m.cfg.known.Get(sessionID)
+	if !record.Expiry.HasConfirmed(front) && m.toldBeside(sessionID, record.Expiry, front) < front.Sequence {
 		return &front
 	}
 	return session.StartKey(streamID, made)
@@ -129,8 +147,9 @@ func setAsideFronts(expiry *session.KnownExpiry, relayFronts []session.ExpiryKey
 // by the time at which it was made, since a session that comes back has no relay yet. It brings the mark it was heard
 // at, and leaves to their first frames the front reports of relay starts after it. Where its own answer says a gap of
 // the front, it leaves none: the answer has that report's key then, so that a host shows the gap once. A relay's start
-// brings the position of its restart, and sends its front gap itself. The stream's first sequence and the consumer's
-// start are for the log line alone.
+// brings the position of its restart, and sends its front gap itself. first is the stream's first sequence that a new
+// notice is told with (session.ExpiryReport.Front). Where the judgement reads the stream, it is the one that it reads.
+// The consumer's start is for the log line alone.
 type expiryAsk struct {
 	confirmed, gone *session.ExpiryKey
 	made            time.Time
@@ -175,7 +194,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 				if err != nil {
 					return err
 				}
-				read = &taken
+				read, ask.first = &taken, taken.First
 			}
 			expiry.Reconcile(m.writtenExpiry(ctx, sessionID, *read))
 		}
@@ -207,6 +226,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		}
 		notice = &expiryNotice{key: report.Key, confirms: entry.ConfirmsGap}
 		if fresh {
+			expiry.ToldWith(report.Key, streamID, ask.first)
 			told = report
 		}
 		return nil
@@ -228,9 +248,6 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		}
 	}
 	if told != nil {
-		if read != nil {
-			ask.first = read.First
-		}
 		m.noteExpiryTold(sessionID, streamID, *told, ask)
 	}
 	return notice, nil

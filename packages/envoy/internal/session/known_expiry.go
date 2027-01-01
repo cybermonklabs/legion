@@ -158,9 +158,10 @@ const (
 func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
 
 // StartKey is the key of the gap that a start after a loss tells where the session confirmed the stream's front, or a
-// later one, before: a client shows nothing for a key that it confirmed. made is when the start's consumer was made, and
-// the key's sequence is that time in microseconds, which a client reads exactly as a JavaScript number. The key names no
-// front, so its confirmation moves no position. A made that is not known has no key.
+// later one, before: a client shows nothing for a key that it confirmed. It is that key too where another notice that
+// waits for its confirmation was told with that front, since the front's own key would then count as told. made is when
+// the start's consumer was made, and the key's sequence is that time in microseconds, which a client reads exactly as a
+// JavaScript number. The key names no front, so its confirmation moves no position. A made that is not known has no key.
 func StartKey(streamID string, made time.Time) *ExpiryKey {
 	at := made.UnixMicro()
 	if at <= 0 {
@@ -184,23 +185,19 @@ type ExpiryOpenSet struct {
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
 }
 
-// ExpiryReport is a notice the session has not confirmed, and exactly what its confirmation clears.
+// ExpiryReport is a notice the session has not confirmed, and exactly what its confirmation clears. Front is the last
+// sequence that had left the stream when the notice was first told, under the key stream of the stream's front. The
+// notice names no message, so the session has heard of each loss through Front. A repeat never moves it: a client shows a
+// key once, so the session hears nothing of what leaves the stream after the first telling. Front is empty where that
+// number is not known, as in a report that a listener of an earlier build wrote.
 type ExpiryReport struct {
 	Key     ExpiryKey   `json:"key"`
+	Front   ExpiryKey   `json:"front,omitzero"`
 	Losses  []ExpiryKey `json:"losses,omitempty"`
 	Notices []ExpiryKey `json:"notices,omitempty"`
 }
 
-// ExpiryRun is the messages of one stream from First through Last, with none left out.
-type ExpiryRun struct {
-	StreamID string `json:"stream_id"`
-	First    uint64 `json:"first"`
-	Last     uint64 `json:"last"`
-}
-
-func (r ExpiryRun) holds(key ExpiryKey) bool {
-	return r.StreamID == key.StreamID && r.First <= key.Sequence && key.Sequence <= r.Last
-}
+func (r ExpiryReport) told() []ExpiryKey { return append(slices.Clip(r.Notices), r.Front) }
 
 // FirstMessage is the lowest number of a lost message that the report names, and 0 where it knows of a loss only from
 // the front that moved.
@@ -222,17 +219,15 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 // KnownExpiry is what a session's record holds of its mail near its end. Owed and Lost hold one message for each set of
 // access facts, and Open the sets of which more can wait. Owed also holds each message that has a mark (Shown), of any
 // age. Settled are saved positions, which settle the messages they span. Confirmed is, for each key stream, the last
-// confirmed notice that no message stood behind. One of the stream's front counts as the session's position against the
-// stream's first sequence, and settles nothing. ConfirmedLosses is the last run of messages of which the session has
-// confirmed that each was lost. In that same comparison it carries a position right before it, or in it, to its end, and
-// it settles nothing either. An earlier run is not kept: between the two lies a message that no confirmed notice named,
-// so the front's gap over both is told whatever the earlier one says. Notices are those still to be confirmed. ToldUnder
-// is the consumer that the session had when it was last told of a new notice, by the time at which that consumer was
-// made. A notice that leaves out mail which the session may not read does not set it. Told says that the session was told
-// of a loss and has answered no message since, and Stopped that it has stopped since its last notice and its last answer.
-// Judged is the last sequence that had left the stream when a loss was last recorded: each loss through it is on the
-// record, so a message of it that a server hands out all the same is not lost again. Confirming and Returning are only
-// for a registration's request: the notice that it confirms, and that the session is back after a stop.
+// confirmed notice that no message stood behind, and under the stream's front also the last sequence that any confirmed
+// notice was told with (ExpiryReport.Front). One of the stream's front counts as the session's position against the
+// stream's first sequence, and settles nothing. Notices are those still to be confirmed. ToldUnder is the consumer that
+// the session had when it was last told of a new notice, by the time at which that consumer was made. A notice that
+// leaves out mail which the session may not read does not set it. Told says that the session was told of a loss and has
+// answered no message since, and Stopped that it has stopped since its last notice and its last answer. Judged is the
+// last sequence that had left the stream when a loss was last recorded: each loss through it is on the record, so a
+// message of it that a server hands out all the same is not lost again. Confirming and Returning are only for a
+// registration's request: the notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -242,7 +237,6 @@ type KnownExpiry struct {
 	Open            []ExpiryOpenSet   `json:"open,omitempty"`
 	Settled         []ExpirySettled   `json:"settled,omitempty"`
 	Confirmed       []ExpiryKey       `json:"confirmed,omitempty"`
-	ConfirmedLosses ExpiryRun         `json:"confirmed_losses,omitzero"`
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
 	Reports         []ExpiryReport    `json:"reports,omitempty"`
 	Told            bool              `json:"told,omitempty"`

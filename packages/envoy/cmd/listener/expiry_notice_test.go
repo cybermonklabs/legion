@@ -153,63 +153,59 @@ func TestAConfirmedFrontGapLeavesAForbiddenLossToBeTold(t *testing.T) {
 	}
 }
 
-func TestALossAndAFrontGapAtOneSequenceAreTwoNotices(t *testing.T) {
-	t.Parallel()
+func loseBehindAnothersMail(t *testing.T) (*expiryRig, uint64, expiryReturn) {
+	t.Helper()
 	rig := newExpiryRig(t)
-	rig.loseUnseen(t)
+	beside := rig.storeBeside(t)
 	lost := rig.store(t, rig.inbox())
+	if beside != rig.resume+1 || lost != beside+1 {
+		t.Fatalf("UNKNOWN: another session's message is at %d and the lost one at %d, want both in a row behind the session's position %d", beside, lost, rig.resume)
+	}
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
-	loss := rig.requireLoss(t, "with no resume point", expiryReturn{}, lost)
-	back := expiryReturn{resume: &rig.resume}
-	rig.requireLoss(t, "with a resume point before known-from, unconfirmed", back, lost)
-	rig.requireNoLoss(t, "at the loss's confirmation", back.confirming(loss))
-	rig.takes(t)
-	front := rig.requireFront(t, "after the session's next answer", back, lost)
-	rig.requireNoLoss(t, "at the front gap's confirmation", back.confirming(front))
+	rig.writePlace(t, func(walk *session.ExpiryWalk) { walk.KnownFrom = lost + 1 })
+	return rig, lost, expiryReturn{resume: &rig.resume}
 }
 
 func TestALossToldByItsNumberIsNotToldAgainByTheFront(t *testing.T) {
 	t.Parallel()
-	lose := func(t *testing.T) (*expiryRig, uint64, expiryReturn) {
+	type step func(t *testing.T, rig *expiryRig, back *expiryReturn)
+	takes := func(t *testing.T, rig *expiryRig, _ *expiryReturn) {
 		t.Helper()
-		rig := newExpiryRig(t)
-		lost := rig.store(t, rig.inbox())
-		if lost != rig.resume+1 {
-			t.Fatalf("UNKNOWN: the lost message is at %d, want it right after the session's position %d", lost, rig.resume)
-		}
-		rig.pass(t, walkedAge)
-		rig.ageOut(t, lost)
-		rig.writePlace(t, func(walk *session.ExpiryWalk) { walk.KnownFrom = lost + 1 })
-		return rig, lost, expiryReturn{resume: &rig.resume}
+		rig.takes(t)
 	}
-	takes := func(t *testing.T, rig *expiryRig, _ *expiryReturn) { rig.takes(t) }
+	stops := func(t *testing.T, rig *expiryRig, back *expiryReturn) {
+		t.Helper()
+		rig.leave(t)
+		back.epoch = "epoch-2"
+	}
 	for _, row := range []struct {
-		name     string
-		repeated bool
-		then     func(t *testing.T, rig *expiryRig, back *expiryReturn)
+		name            string
+		again           bool
+		unconfirmed, at step
 	}{
-		{"after the session's next answer", false, takes},
-		{"after the session's next answer, where a registration had repeated the notice", true, takes},
-		{"at the return after a stop", false, func(t *testing.T, rig *expiryRig, back *expiryReturn) {
-			rig.leave(t)
-			back.epoch = "epoch-2"
-		}},
+		{"after the session's next answer", false, nil, takes},
+		{"after the session's next answer, where a registration had repeated the notice", true, nil, takes},
+		{"after the session's next answer, where it had stopped before the confirmation", true, stops, takes},
+		{"at the return after a stop", false, nil, stops},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, lost, back := lose(t)
+			rig, lost, back := loseBehindAnothersMail(t)
 			told := rig.requireLoss(t, "with no resume point", expiryReturn{}, lost)
 			if named, want := rig.reported(t, rig.sessionID, *told), []session.ExpiryKey{{StreamID: rig.streamID(t), Sequence: lost}}; !slices.Equal(named, want) {
 				t.Fatalf("UNKNOWN: the notice %+v names %+v, want the lost message alone, %+v", *told, named, want)
 			}
-			if row.repeated {
-				if again := rig.requireLoss(t, "with a resume point right before the loss, unconfirmed", back, lost); *again != *told {
+			if row.unconfirmed != nil {
+				row.unconfirmed(t, rig, &back)
+			}
+			if row.again {
+				if again := rig.requireLoss(t, "with a resume point before the loss, unconfirmed", back, lost); *again != *told {
 					t.Fatalf("the unconfirmed loss is told under %+v, want %+v", *again, *told)
 				}
 			}
 			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
-			row.then(t, rig, &back)
+			row.at(t, rig, &back)
 			rig.requireNoLoss(t, row.name, back)
 			gone := rig.loseUnseen(t)
 			front := rig.requireFront(t, "after more mail left unseen", back, gone)
@@ -220,12 +216,80 @@ func TestALossToldByItsNumberIsNotToldAgainByTheFront(t *testing.T) {
 	}
 	t.Run("to a host that confirms nothing", func(t *testing.T) {
 		t.Parallel()
-		rig, _, back := lose(t)
+		rig, _, back := loseBehindAnothersMail(t)
 		rig.requireGaps(t, "with no resume point", expiryReturn{}, true)
-		rig.requireGaps(t, "with a resume point right before the loss", back, false, false)
+		rig.requireGaps(t, "with a resume point before the loss", back, false, false)
 		rig.loseUnseen(t)
 		rig.requireGaps(t, "after more mail left unseen", back, true, false)
 	})
+}
+
+func TestANoticeGivenAgainCountsForNothingThatLeftSinceItsFirstTelling(t *testing.T) {
+	t.Parallel()
+	rig, lost, back := loseBehindAnothersMail(t)
+	told := rig.requireLoss(t, "with no resume point", expiryReturn{}, lost)
+	gone := rig.loseUnseen(t)
+	if again := rig.requireLoss(t, "after more mail left unseen, with the notice unconfirmed", back, lost); *again != *told {
+		t.Fatalf("the unconfirmed loss is told under %+v, want %+v, for which its client shows nothing more", *again, *told)
+	}
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+	rig.takes(t)
+	front := rig.requireFront(t, "after the session's next answer, for the mail that left since the first telling", back, gone)
+	rig.requireNoLoss(t, "at the front gap's confirmation", back.confirming(front))
+}
+
+func TestAStartWhoseJudgementReadsALaterFrontCountsForWhatItsFrameTold(t *testing.T) {
+	t.Parallel()
+	reads := &knownLeaderReads{}
+	t.Cleanup(reads.disarm)
+	rig := unwalkedExpiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(reads.wrap))
+	reads.open(t, rig.url)
+	rig.pass(t, 0)
+	rig.join(t, expirySession)
+	rig.requireNoLoss(t, "before any mail left", expiryReturn{})
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", lost)
+	gone, later := rig.storeBeside(t), rig.storeBeside(t)
+	rig.deleteThrough(t, gone)
+	moves := sync.OnceFunc(func() {
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, later); err != nil {
+			t.Errorf("remove the message at %d between the relay's start and its judgement: %v", later, err)
+		}
+	})
+	reads.arm(rig.sessionID, func(context.Context, int) error {
+		if readBy("judgeExpiryNotice") {
+			moves()
+		}
+		return nil
+	}, nil)
+	standIn := rig.attach(t, answerDone)
+	next := rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	told := rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
+	rig.awaitStartJudged(t)
+	if judged := rig.readExpiry(t, rig.sessionID).Judged.Sequence; judged != later {
+		t.Fatalf("UNKNOWN: the judgement at the relay's start read that the stream lost everything through %d, want through %d, past the frame's %d", judged, later, gone)
+	}
+	awaitAcked(t, rig.consumers, rig.sessionID, next)
+	standIn.close()
+	rig.relays.clearOwned(nil)
+	rig.takes(t)
+	back := expiryReturn{resume: &rig.resume}
+	front := rig.requireFront(t, "at the confirmation of the frame's notice, for the mail that left after it", back.confirming(&told), later)
+	rig.requireNoLoss(t, "at the later gap's confirmation", back.confirming(front))
+}
+
+func TestAStartAfterALossHasAKeyThatNoWaitingNoticeCountsFor(t *testing.T) {
+	t.Parallel()
+	rig, lost, _ := loseBehindAnothersMail(t)
+	rig.requireLoss(t, "after the loss", expiryReturn{}, lost)
+	streamID, made := rig.streamID(t), time.Now()
+	for first, want := range map[uint64]session.ExpiryKey{lost + 1: *session.StartKey(streamID, made), lost + 2: rig.frontKey(t, lost+1)} {
+		if key := rig.relays.clampedKey(rig.sessionID, streamID, first, made); key == nil || *key != want {
+			t.Errorf("beside a notice told with the stream's first message at %d, a start at %d has the key %+v, want %+v", lost+1, first, key, want)
+		}
+	}
 }
 
 func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
@@ -692,8 +756,9 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 
 // The notice of a start's gap is chosen once, with the report that names it. Where the walk covers
 // that gap before the first frame, the frame tells none: not an earlier start's gap in its place,
-// which no report names and which waits for the next start. Control: a frame that chooses anew tells
-// that one.
+// which no report names and which waits for the next start. The host confirms nothing, since to one
+// that does, the start's standing report tells the earlier gap too. Control: a frame that chooses
+// anew tells that one.
 func TestAFrameTellsNoOtherGapWhereTheWalkCoversItsStarts(t *testing.T) {
 	t.Parallel()
 	rig := expiryRigOn(t, expiryRelay(t))
@@ -702,7 +767,7 @@ func TestAFrameTellsNoOtherGapWhereTheWalkCoversItsStarts(t *testing.T) {
 		last = rig.storeBeside(t)
 	}
 	rig.join(t, expirySession)
-	rig.comeBack(t, expiryReturn{confirms: true})
+	rig.comeBack(t, expiryReturn{})
 	gone := rig.storeBeside(t)
 	for seq := uint64(1); seq <= gone; seq++ {
 		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, seq); err != nil {
@@ -1445,16 +1510,17 @@ func TestAReturningSessionIsToldWhatItWasOwedBeforeItsRelayStartedAndNotThatRela
 	t.Parallel()
 	earlier := lossKey{StreamID: "an-earlier-report", Sequence: 1}
 	for _, row := range []struct {
-		name  string
-		owe   func(expiry *session.KnownExpiry, lost session.ExpiryCandidate)
-		under *lossKey
+		name   string
+		owe    func(expiry *session.KnownExpiry, lost session.ExpiryCandidate)
+		under  *lossKey
+		framed bool
 	}{
-		{"an expired message", func(expiry *session.KnownExpiry, lost session.ExpiryCandidate) { expiry.Lose(lost) }, nil},
-		{"an earlier report of an expired message", func(expiry *session.KnownExpiry, lost session.ExpiryCandidate) {
+		{"an expired message", func(expiry *session.KnownExpiry, lost session.ExpiryCandidate) { expiry.Lose(lost) }, nil, false},
+		{"an earlier report of an expired message, without the front that it was told with", func(expiry *session.KnownExpiry, lost session.ExpiryCandidate) {
 			expiry.Lose(lost)
 			expiry.Reports = append(expiry.Reports, session.ExpiryReport{Key: session.ExpiryKey(earlier), Losses: []session.ExpiryKey{lost.Key()}})
 			expiry.Told = true
-		}, &earlier},
+		}, &earlier, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1494,9 +1560,9 @@ func TestAReturningSessionIsToldWhatItWasOwedBeforeItsRelayStartedAndNotThatRela
 			answer := expiryAnswerOf(t, testwait.Receive(t, "the registration's answer", answers))
 			rig.deps.consumers.beforeAnswer = nil
 			rig.store(t, rig.inbox())
-			requireFrameGap(t, frontGapReceive(t, "the relay's first frame after the answer", rig.standIn.frames), true)
+			requireFrameGap(t, frontGapReceive(t, "the relay's first frame after the answer", rig.standIn.frames), row.framed)
 			if !answer.gap || answer.key == nil || answer.key.StreamID == front {
-				t.Fatalf("the answer to %s's return is %s, want a gap under a key other than its relay's front gap, which its first frame tells", rig.sessionID, answer.raw)
+				t.Fatalf("the answer to %s's return is %s, want a gap under a key other than its relay's front gap", rig.sessionID, answer.raw)
 			}
 			if row.under != nil && *answer.key != *row.under {
 				t.Fatalf("the answer to %s's return tells %+v, want the earlier report %+v", rig.sessionID, *answer.key, *row.under)
