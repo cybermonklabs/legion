@@ -4,6 +4,7 @@ package issuelists_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -136,9 +137,9 @@ func TestAPageCutAfterItsNextLinkNamesNoNextPage(t *testing.T) {
 			t.Fatalf("POST %s answered %d %s, want 201", created.path, answer.Code, answer.Body.String())
 		}
 	}
-	apitest.SeedExec(t, database, "give each issue a text whose display tree the page reads after its link", `
-		insert into issue_components (issue_key, mode, reason) select key, 'none', 'no component of ' || key from issues where project_key = 'RDN'
-		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason`)
+	apitest.SeedExec(t, database, "give each issue a text that no earlier read of this process holds, whose display tree the page reads after its link", `
+		insert into issue_components (issue_key, mode, reason) select key, 'none', 'no component of ' || key || ' ' || $1::text from issues where project_key = 'RDN'
+		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason`, rand.Text())
 	page := func(slow map[string]time.Duration) *httptest.ResponseRecorder {
 		request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues?project=RDN&changed_after=0&limit=1", nil, "alice")
 		request.Header.Set(texttrees.Header, "1")
