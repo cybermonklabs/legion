@@ -8,7 +8,7 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { issueStatuses, statusLabel, statusText } from "../../features/project/board-model";
+import { openIssueStatuses, statusLabel, statusText } from "../../features/project/board-model";
 import { dsPageGhostTrigger } from "../design-controls";
 import { StatusMark } from "./status";
 
@@ -56,7 +56,7 @@ export function StatusSelect({
           {isClosed ? null : <Icon name="chevron-down" />}
         </SelectTrigger>
         <SelectPopup align="start" aria-label={label}>
-          {issueStatuses.map((choice) => (
+          {openIssueStatuses.map((choice) => (
             <SelectItem key={choice} value={choice}>
               {statusLabel(choice)}
             </SelectItem>
