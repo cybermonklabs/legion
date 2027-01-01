@@ -39,7 +39,7 @@ func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRo
 }
 
 // AskedRoster returns the listener's answer with every session, whoever asks. A roster that is not
-// Answered lists none and says why.
+// Answered lists none, and its Reason or Err says why, except where no listener is configured.
 func (s *Server) AskedRoster(ctx context.Context) (RouteRoster, error) {
 	if s.Deps.Envoy == nil {
 		return RouteRoster{}, nil

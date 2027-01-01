@@ -43,7 +43,8 @@ var agentsV2Description = fmt.Sprintf("The agent sessions that the caller may re
 	"session that one of them names, once; they take %[1]d values in all. A session that the caller may not read, one that "+
 	"Dispatch does not know and a role that nobody holds have no item and change nothing else in the answer, so an answer "+
 	"with no item is 200 and not 404. "+core.AgentRosterScope+" Each item has the session as the listener describes it, with open_asks, the "+
-	"open asks it asked on open issues and on documents, and last_activity, the time of its newest event, null for none. "+
+	"open asks it asked on open issues and on documents that the caller can open, and last_activity, the time of its "+
+	"newest event, null for none. "+
 	"state is live or unresponsive for a session that runs, as the listener judges its last registration; gone for one "+
 	"that has ended, which the copy no longer holds; and unknown where the listener has not answered, so Dispatch cannot "+
 	"tell. A session that is gone or unknown has its last title, last_seen 0, and no dir, machine, host, role or "+
