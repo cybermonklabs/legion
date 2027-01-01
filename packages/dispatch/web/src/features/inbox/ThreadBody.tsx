@@ -109,6 +109,7 @@ import {
   type RepliesOwner,
   useMarkThreadRead,
 } from "../threads/useMarkThreadRead";
+import { ReadHoldContext, ReadLandingContext } from "../writes/read-hold";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
@@ -116,6 +117,7 @@ import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
+import { ListedReadContext } from "./listed-read";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
@@ -457,6 +459,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
     <ReadNote>
       {read.failed ? (
         <QueryError
+          error={read.error}
           message={`Could not load this ${noun}.`}
           onRetry={read.retry}
           retrying={read.retrying}
@@ -469,6 +472,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
 }
 
 interface StaleRead {
+  readonly error: unknown;
   readonly retry: () => unknown;
   readonly retrying: boolean;
 }
@@ -587,6 +591,7 @@ function ThreadTurns({
         <div ref={readNoteLeft}>
           <ReadNote>
             <QueryError
+              error={stale.error}
               message="Could not refresh this thread. Showing what was last loaded."
               onRetry={stale.retry}
               retryName="Retry loading this thread"
@@ -771,7 +776,7 @@ function CommentThreadBody({
   const gone = failed?.gone === true;
   const refetch = () => comments.refetch();
   const opening = gone
-    ? { failed: true, retry: refetch, retrying: comments.isFetching }
+    ? { error: failed.error, failed: true, retry: refetch, retrying: comments.isFetching }
     : owner === undefined
       ? firstRead(comments, document)
       : firstRead(comments);
@@ -794,7 +799,7 @@ function CommentThreadBody({
       stale={
         failed === undefined || opening !== undefined
           ? undefined
-          : { retry: refetch, retrying: comments.isFetching }
+          : { error: failed.error, retry: refetch, retrying: comments.isFetching }
       }
       thread={thread}
       turnActions={turnActions}
@@ -1003,8 +1008,14 @@ function AskThreadBody({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const listed = useContext(ListedReadContext) ?? {
+    data: read.data,
+    hold: undefined,
+    landing: 0,
+  };
+  const drawn = listed.data;
   const newestWrite =
-    read.data === undefined ? undefined : newestAskWrite(read.data.ask, read.data.replies ?? []);
+    drawn === undefined ? undefined : newestAskWrite(drawn.ask, drawn.replies ?? []);
   const newestDrawnAt = newestWrite?.at;
   const markQuestion = useThreadRead(
     thread,
@@ -1019,7 +1030,7 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  const opening = firstRead(read);
+  const opening = drawn === undefined ? firstRead(read) : undefined;
   if (opening?.failed) {
     return (
       <ThreadTurns
@@ -1033,7 +1044,7 @@ function AskThreadBody({
       />
     );
   }
-  if (read.data === undefined) {
+  if (drawn === undefined) {
     return (
       <div className="relative">
         <SubjectHeading />
@@ -1041,33 +1052,50 @@ function AskThreadBody({
       </div>
     );
   }
+  const provisional = listed.hold !== undefined;
   return (
     <div
       className={pane === null ? "mt-2" : PANE_FILL}
       data-inbox-thread={thread.thread_id}
       ref={markQuestion}
     >
-      <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
-        {}
-        <AskCard
-          approvalState={
-            head === undefined ? undefined : (
-              <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-            )
-          }
-          ask={document === undefined ? read.data.ask : { ...read.data.ask, document }}
-          frame={frame}
-          headFrame={AskCardHeadFrame}
-          head={head ?? issueHead}
-          initialThread={read.data}
-          key={read.data.ask.id}
-          markRead={drawsUnread(thread, newestDrawnAt)}
-          owner={document}
-          thread="inline"
-          threadOn={threadOwner(thread)}
-          unread={unreadWrites(thread, read.data.replies ?? [])}
-          variant="full"
+      {provisional && read.isError ? (
+        <FirstReadNote
+          noun="thread"
+          read={{
+            error: read.error,
+            failed: true,
+            retry: read.refetch,
+            retrying: read.isFetching,
+          }}
         />
+      ) : null}
+      <HeadedQuestion question={drawn.ask.question} threadId={thread.thread_id}>
+        {}
+        <ReadLandingContext value={listed.landing}>
+          <ReadHoldContext value={listed.hold}>
+            <AskCard
+              approvalState={
+                head === undefined ? undefined : (
+                  <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+                )
+              }
+              ask={document === undefined ? drawn.ask : { ...drawn.ask, document }}
+              frame={frame}
+              headFrame={AskCardHeadFrame}
+              head={head ?? issueHead}
+              initialThread={read.data}
+              key={drawn.ask.id}
+              listedThread={provisional ? drawn : undefined}
+              markRead={!provisional && drawsUnread(thread, newestDrawnAt)}
+              owner={document}
+              thread="inline"
+              threadOn={threadOwner(thread)}
+              unread={unreadWrites(thread, drawn.replies ?? [])}
+              variant="full"
+            />
+          </ReadHoldContext>
+        </ReadLandingContext>
       </HeadedQuestion>
     </div>
   );

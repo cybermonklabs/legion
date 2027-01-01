@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -35,27 +36,40 @@ type secondAddress struct {
 }
 
 func (address secondAddress) Name() string {
-	return address.route.Method + " " + address.route.Pattern + ", " + address.server.String()
+	_, _, caseName := address.public.address()
+	return callerMountName(address.route.Method, address.route.Pattern, caseName) + ", " + address.server.String()
 }
 
-func secondAddresses(t *testing.T, mounts []callerMount) []secondAddress {
+func (address secondAddress) internal(t *testing.T, send callerSend) callerSend {
+	t.Helper()
+	send = send.atItsCase(t)
+	method, pattern, _ := address.public.address()
+	send.method, send.target = address.route.Method, callerMount{method: method, pattern: pattern}.targetAt(address.route.Pattern, send.target)
+	return send
+}
+
+func secondAddresses(t *testing.T, table []core.ApiRouteForTest, mounts []callerMount) []secondAddress {
 	t.Helper()
 	var walk []secondAddress
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range table {
 		if !route.AtSecondAddress() {
 			continue
 		}
 		method, pattern := route.KeyedAddress()
-		at := slices.IndexFunc(mounts, func(mount callerMount) bool {
-			return mount.at == nil && mount.method == method && mount.pattern == pattern
-		})
-		if at < 0 {
-			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
-		}
-		for _, server := range callerServers {
-			if server.sends(mounts[at]) {
-				walk = append(walk, secondAddress{route: route, public: mounts[at], server: server})
+		mounted := false
+		for _, mount := range mounts {
+			if atMethod, atPattern, _ := mount.address(); atMethod != method || atPattern != pattern {
+				continue
 			}
+			mounted = true
+			for _, server := range callerServers {
+				if server.sends(mount) {
+					walk = append(walk, secondAddress{route: route, public: mount, server: server})
+				}
+			}
+		}
+		if !mounted {
+			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
 		}
 	}
 	return walk
@@ -71,7 +85,7 @@ func secondAddressesOfPart(walk []secondAddress, part int) []secondAddress {
 
 func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 	t.Parallel()
-	walk := secondAddresses(t, callerMounts(t))
+	walk := secondAddresses(t, apptest.ReadOnlyTable(), callerMounts(t))
 	if len(walk) == 0 {
 		t.Fatal("no row has an internal address beside its public one")
 	}
@@ -86,13 +100,44 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 	answered := map[string]bool{}
 	for row, answer := range readCallerAnswers(t).byRow(t) {
 		if answer.Status < http.StatusBadRequest {
-			answered[row.method+" "+row.pattern] = true
+			answered[callerMountName(row.method, row.pattern, row.caseName)] = true
 		}
 	}
 	for _, address := range walk {
-		if public := address.public.method + " " + address.public.pattern; !answered[public] {
+		if public := address.public.Name(); !answered[public] {
 			t.Errorf("the recorded answers hold none below 400 for %s, so no body of %s is compared", public, address.Name())
 		}
+	}
+}
+
+// A route with cases that has an internal address too is compared there once for each case, with the
+// words that choose the case and the values at the places where the internal address has them.
+func TestEachCaseOfASecondAddressIsCompared(t *testing.T) {
+	t.Parallel()
+	row := listedHoldRow(&core.Server{})
+	row.Pattern = "/made-up-holds/{issue}"
+	row.Internal = core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/made-up-held/{issue}/holds"}
+	var table []core.ApiRouteForTest
+	var mounts []callerMount
+	for _, route := range requestkit.MountRowForTest(row) {
+		if table = append(table, route); !route.AtSecondAddress() {
+			mounts = append(mounts, callerMountsOf(route)...)
+		}
+	}
+	targets := map[string]string{}
+	for _, address := range secondAddresses(t, table, mounts) {
+		send := callerSend{method: http.MethodDelete, target: strings.NewReplacer("{key}", "TEST-1", "{session_id}", "s1").Replace(address.public.pattern), at: address.public.at}
+		sent := address.internal(t, send)
+		targets[address.Name()] = sent.method + " " + sent.target
+	}
+	const claim, subscription = "DELETE /api/internal/made-up-held/{issue}/holds (claim), ", "DELETE /api/internal/made-up-held/{issue}/holds (subscription), "
+	want := map[string]string{}
+	for _, server := range []callerServer{{}, {public: true}} {
+		want[claim+server.String()] = "DELETE /api/internal/made-up-held/TEST-1/holds?hold=claim"
+		want[subscription+server.String()] = "DELETE /api/internal/made-up-held/TEST-1/holds?hold=subscription&session_id=s1"
+	}
+	if !maps.Equal(targets, want) {
+		t.Errorf("the second address of a route with two cases is asked %v, want %v", targets, want)
 	}
 }
 
@@ -142,17 +187,14 @@ func compareSecondAddresses(t *testing.T) {
 	}
 	mounts, requests, want := sharedCallerParts(t)
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	for _, address := range secondAddressesOfPart(secondAddresses(t, mounts), part) {
+	for _, address := range secondAddressesOfPart(secondAddresses(t, apptest.ReadOnlyTable(), mounts), part) {
 		t.Run(address.Name(), func(t *testing.T) {
 			t.Parallel()
 			newWorld := newCallerWrites
 			if address.public.method == http.MethodGet {
 				newWorld = newCallerReads
 			}
-			internal := func(send callerSend) callerSend {
-				send.method, send.target = address.route.Method, address.public.targetAt(address.route.Pattern, send.target)
-				return send
-			}
+			internal := func(send callerSend) callerSend { return address.internal(t, send) }
 			var world *callerWorld
 			answered, beside := map[string]map[string]string{}, map[string]map[string]string{}
 			for where, moved := range map[string]func(callerSend) callerSend{"the public address": nil, "the internal address": internal} {

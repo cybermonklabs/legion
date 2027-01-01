@@ -4,7 +4,7 @@
  *  `author` and `person`), the viewer's unread replies, its single reads of a comment and a
  *  message, and the comment a reply writes. */
 
-import type { Locator, Page, Route, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
@@ -903,6 +903,15 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const traffic = await watchLoad(page);
+    const markEchoed = page
+      .waitForRequest(
+        (request) =>
+          request.method() === "PUT" &&
+          /^\/api\/v1\/me\/issues\/[^/]+\/state$/u.test(new URL(request.url()).pathname)
+      )
+      .then(() =>
+        page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/me/state")
+      );
     const sizes: Promise<number>[] = [];
     page.on("response", (response) => {
       if (!(response.headers()["content-type"] ?? "").includes("application/json")) return;
@@ -968,6 +977,8 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
       .toEqual([]);
     expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
     expect.soft(bytes, "bytes of JSON").toBeLessThanOrEqual(2_000_000);
+    await markEchoed;
+    await expectQueriesSettled(page, traffic, async () => undefined);
     const loaded = traffic.total();
     await page.clock.runFor(AFTER_LOAD_MS);
     await expectQueriesSettled(page, traffic, async () => undefined);
@@ -2129,6 +2140,7 @@ test("as in the Inbox, at column width Escape from the open thread gives the foc
 
 interface ViewSeed {
   readonly agents: string;
+  readonly agentsComment: string;
   readonly asks: readonly string[];
   readonly blocking: string;
   readonly bobs: string;
@@ -2223,6 +2235,7 @@ async function seedViews(): Promise<ViewSeed> {
   await resolveAsk(low.id, { kind: "retracted", reason: "Superseded." }, asSession());
   return {
     agents: agents.id,
+    agentsComment: agentsComment.id,
     asks: [blocking.id, low.id],
     blocking: blocking.id,
     bobs: bobs.id,
@@ -2327,7 +2340,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await sections.getByRole("button", { name: /^Waiting on me/ }).click();
     await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on me");
     await sections.getByRole("button", { exact: true, name: "Agents" }).click();
-    await expectRows(page, seeded, [seeded.agents], "Agents");
+    await expectRows(page, seeded, [seeded.agents, seeded.agentsComment], "Agents");
     await expect.poll(() => viewParam(page, "section")).toBe("agents");
     await sections.getByRole("button", { exact: true, name: "All" }).click();
     await expectRows(page, seeded, every, "All again");
@@ -2906,6 +2919,150 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
   } finally {
     await alice.close();
   }
+});
+
+async function seedAgentThreads(count: number): Promise<{
+  readonly key: string;
+  readonly messages: readonly string[];
+  readonly named: string;
+  readonly newest: readonly string[];
+  readonly person: string;
+}> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const person = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  await sql("insert into people (email) values ('dana@example.test')");
+  const named = await createComment(
+    issue.key,
+    { body: "[@Dana](dispatch://person/dana@example.test), the replay reads the last checkpoint." },
+    asSession()
+  );
+  const created: string[] = [];
+  const messages: string[] = [];
+  for (let index = 1; index <= count; index += 1) {
+    if (index % 2 === 0) {
+      const comment = await createComment(
+        issue.key,
+        { body: `Mirror ${index} caught up after the restart.` },
+        asSession()
+      );
+      created.push(comment.id);
+    } else {
+      const message = await createMessage(
+        issue.key,
+        {
+          body: `Which window does replay ${index} read?`,
+          delivery: "aside",
+          target: `session:${THREAD_SESSION.session_id}`,
+        },
+        asSession(OTHER_SESSION)
+      );
+      created.push(message.id);
+      messages.push(message.id);
+    }
+  }
+  const daemon = {
+    actor: { id: "legion-daemon:CORE", kind: "session" as const },
+    as: "agent" as const,
+  };
+  for (let index = 1; index <= 21; index += 1) {
+    await createComment(issue.key, { body: `The nightly sweep's notice ${index}.` }, daemon);
+  }
+  return {
+    key: issue.key,
+    messages: [...messages].reverse(),
+    named: named.id,
+    newest: [...created].reverse(),
+    person: person.id,
+  };
+}
+
+async function expectAgentsListBothKinds(
+  browser: Browser,
+  size: { readonly height: number; readonly width: number }
+): Promise<void> {
+  const seeded = await seedAgentThreads(43);
+  const keys = seeded.newest.map(replyRowId);
+  const at = `at ${size.width} px`;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(size);
+    await page.goto(`${threadsAt(seeded.key)}&section=agents`);
+    await expect
+      .poll(() => rowKeys(page), `the first 20 rows under Agents ${at}`)
+      .toEqual(keys.slice(0, 20));
+    const [newestMessage, newestComment] = seeded.newest;
+    for (const id of [newestMessage, newestComment]) {
+      if (id === undefined) throw new Error("the seed holds fewer than two threads");
+      await expect(
+        row(page, id).getByRole("img", { exact: true, name: "Unread" }),
+        `the unread mark of ${id} ${at}`
+      ).toBeVisible();
+    }
+    await list(page)
+      .getByRole("button", { name: /^Show more/u })
+      .click();
+    await expect
+      .poll(() => rowKeys(page), `the next 20 rows under Agents ${at}`)
+      .toEqual(keys.slice(0, 40));
+    await list(page)
+      .getByRole("button", { name: /^Show more/u })
+      .click();
+    await expect.poll(() => rowKeys(page), `every row under Agents ${at}`).toEqual(keys);
+    await expect(list(page).locator("[data-issue-threads-more]")).toHaveCount(0);
+
+    const agentComments = (url: URL) =>
+      url.pathname === `/api/v1/issues/${seeded.key}/comments` &&
+      url.searchParams.get("person") === "none";
+    await page.route(agentComments, (route) =>
+      route.fulfill({ json: { code: "FORBIDDEN", error: "forbidden" }, status: 403 })
+    );
+    await page.reload();
+    const panel = page.locator("#issue-threads-panel");
+    await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
+    const drawnMessages = seeded.messages.slice(0, 20).map(replyRowId);
+    await expect
+      .poll(() => rowKeys(page), `the agents' messages stay when their comments are refused ${at}`)
+      .toEqual(drawnMessages);
+    await page.unroute(agentComments);
+    await panel.getByRole("button", { exact: true, name: "Retry" }).click();
+    const oldestDrawn = keys.indexOf(drawnMessages[drawnMessages.length - 1] ?? "");
+    await expect
+      .poll(
+        () => rowKeys(page),
+        `the comments come back among the messages drawn before Retry ${at}`
+      )
+      .toEqual(keys.slice(0, oldestDrawn + 1));
+    await expect(panel.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
+
+    await page.goto(threadsAt(seeded.key));
+    await expect
+      .poll(
+        () => rowKeys(page),
+        `All holds the person's comment and the agent's comment that names a person, and no other agent's thread ${at}`
+      )
+      .toEqual([replyRowId(seeded.named), replyRowId(seeded.person)]);
+  } finally {
+    await alice.close();
+  }
+}
+
+// SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
+test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a refused read, and All holds none of them, at 1440 px", async ({
+  browser,
+}) => {
+  await expectAgentsListBothKinds(browser, { height: 900, width: 1440 });
+});
+
+// SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
+test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a refused read, and All holds none of them, at 390 px", async ({
+  browser,
+}) => {
+  await expectAgentsListBothKinds(browser, { height: 844, width: 390 });
 });
 
 // SLOW(>=2s): it waits out the retries of a refused read, and the dwell that marks a thread read.

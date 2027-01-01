@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -111,6 +112,96 @@ func TestACaseOfAWriteIsSentTheWriteOfItsEntry(t *testing.T) {
 	}
 }
 
+func writesOfADaemon(table []core.ApiRouteForTest) []callerMount {
+	var writes []callerMount
+	for _, route := range table {
+		if !testserver.Toured(route) {
+			continue
+		}
+		for _, mount := range callerMountsOf(route) {
+			found := mount.at != nil && slices.Contains(route.By.Finds, mount.at.entry.Path["key"])
+			if testserver.JudgesItsWriterByBody(mount.route.Caller.Kind) && core.PatternNames(mount.pattern, "key") && !found {
+				writes = append(writes, mount)
+			}
+		}
+	}
+	return writes
+}
+
+type writeOnNoIssue struct {
+	step    string
+	tour    *testserver.RouteTour
+	route   core.ApiRouteForTest
+	request testserver.TourRequest
+}
+
+func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep, mount callerMount) []writeOnNoIssue {
+	t.Helper()
+	var writes []writeOnNoIssue
+	for _, step := range steps {
+		route, field, keys := mount.route, "key", []string(nil)
+		if mount.at != nil && step.Route() == mount.at.route.Method+" "+mount.at.route.Pattern {
+			route, field, keys = mount.at.route, mount.at.entry.Path["key"], []string{"NOPE-404"}
+		} else if step.Route() == mount.method+" "+mount.pattern {
+			for _, missing := range step.Missing {
+				if missing.Param == "key" {
+					keys = append(keys, missing.Value)
+				}
+			}
+		}
+		for _, key := range keys {
+			tour, request := step.SetupMethod(t, tour)
+			if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.at != nil && !request.Chooses(t, tour, route, mount.at.entry) {
+				continue
+			}
+			writes = append(writes, writeOnNoIssue{step.NameMethod(), tour, route, request.With(t, route, field, key)})
+		}
+	}
+	return writes
+}
+
+// A daemon's write that is a case of a route is sent a key of no issue by the steps whose words
+// choose that case. Where no step does, nothing is sent, and the walk names the case. A choice that
+// finds the key itself reads none of the request, so there the walk asks for nothing.
+func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
+	t.Parallel()
+	entry := func(pattern string, rule core.CallerKindForTest) core.Case {
+		return core.Case{Path: map[string]string{"key": "issue"}, Entry: core.RouteRowForTest{
+			Method: http.MethodPost, Pattern: pattern, Versions: core.OnlyV2ForAPI, Caller: core.CallerRuleForTest{Kind: rule}}}
+	}
+	table := requestkit.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ClaimAnswer{}},
+		By: core.CaseChoice{Value: "kind"}, RefusalForm: core.RefusalProblem,
+		Cases: core.Cases{
+			"note":   entry("/issues/{key}/made-up-comments", core.CallerSignedInForTest),
+			"notice": entry("/issues/{key}/made-up-notices", core.CallerLegionDaemonForTest),
+		},
+	})
+	step := func(kind, token string) testserver.TourStep {
+		return testserver.TourStep{Method: http.MethodPost, Pattern: "/made-up-comments", Name: kind + " by " + token, Setup: func(*testing.T, *testserver.RouteTour) testserver.TourRequest {
+			return testserver.TourRequest{As: testserver.TourBearer(token), Body: map[string]any{"kind": kind, "issue": "TEST-1", "body": "x"}}
+		}}
+	}
+	writes := writesOfADaemon(table)
+	if len(writes) != 1 || writes[0].Name() != "POST /api/v2/made-up-comments (notice)" {
+		t.Fatalf("the writes of a daemon are %v, want the case notice alone", writes)
+	}
+	tour := &testserver.RouteTour{}
+	steps := []testserver.TourStep{step("note", "agent-token"), step("notice", "agent-token"), step("notice", "daemon-token")}
+	sent := writesOnNoIssue(t, tour, steps, writes[0])
+	want := map[string]any{"kind": "notice", "issue": "NOPE-404", "body": "x"}
+	if len(sent) != 1 || sent[0].step != steps[1].NameMethod() || sent[0].route.Pattern != table[0].Pattern || !reflect.DeepEqual(sent[0].request.Body, want) {
+		t.Errorf("the case is sent %+v, want the one step of it by another writer with the body %v", sent, want)
+	}
+	if sent := writesOnNoIssue(t, tour, steps[:1], writes[0]); len(sent) != 0 {
+		t.Errorf("a case that no step sends is sent %+v", sent)
+	}
+	table[0].By.Finds = []string{"issue"}
+	if writes := writesOfADaemon(table); len(writes) != 0 {
+		t.Errorf("the writes of a daemon are %v where the choice finds the key, want none", writes)
+	}
+}
+
 func (s callerSend) atEntry() callerSend {
 	s.at = nil
 	return s
@@ -132,15 +223,18 @@ func (s callerSend) atItsCase(t *testing.T) callerSend {
 		}
 	}
 	body := map[string]any{}
-	if len(encoded) > 0 && json.Unmarshal(encoded, &body) != nil {
+	readable := len(encoded) == 0 || json.Unmarshal(encoded, &body) == nil
+	maps.Copy(body, members)
+	asked.Body = body
+	asked = testserver.NamingCase(t, s.at.route, s.at.entry, asked)
+	moved.target = asked.Target
+	if !readable {
 		return moved
 	}
-	maps.Copy(body, members)
-	if len(members) > 0 {
-		moved.raw, moved.body = nil, body
-	}
-	asked.Body = body
 	testserver.RequireCase(t, s.at.route, s.at.entry, asked)
+	if named := asked.Body.(map[string]any); len(members) > 0 || len(named) > len(body) {
+		moved.raw, moved.body = nil, named
+	}
 	return moved
 }
 

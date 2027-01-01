@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -28,7 +28,8 @@ type LimitedToken struct {
 func (c *BrokerCaller) presentingProbe(t *testing.T, table []core.ApiRouteForTest, route core.ApiRouteForTest, token string) *http.Request {
 	t.Helper()
 	request := ReadOnlyWalkToken{Token: token}.Probe(t, c, table, route)
-	row := sha256.Sum256([]byte(route.Method + " " + route.Pattern))
+	method, pattern := route.CalledAddress()
+	row := sha256.Sum256([]byte(method + " " + pattern + " " + route.Method + " " + route.Pattern))
 	request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey+"-"+hex.EncodeToString(row[:8]))
 	return request
 }
@@ -43,7 +44,8 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 	const presented = "a-limited-token-walking-every-chain"
 	rig.Broker.Says(presented, token.Answer(caller.Jkt))
 
-	walked, listed, refusedV2, listedV2, moreCases := 0, 0, 0, 0, 0
+	walked, refusedV2, listedV2, moreCases := 0, 0, 0, 0
+	listed, refused := map[string]bool{}, 0
 	for _, route := range table {
 		moreCases += max(0, len(route.Entries)-1)
 	}
@@ -61,7 +63,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, caller.presentingProbe(t, table, route, presented))
 		if token.Listed(route) {
-			listed++
+			listed[name] = true
 			if _, known := token.ListAnswers[name]; !known {
 				t.Errorf("%s is on the list of %s and the walk names no answer for it", name, token.Kind)
 			}
@@ -76,6 +78,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 			if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
 				t.Errorf("%s %s for %s, want 403 %s", name, why, token.Kind, token.Refusal)
 			}
+			refused++
 			if route.Version == core.ApiV2ForTest {
 				refusedV2++
 			}
@@ -110,11 +113,11 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 	if v2 := api.ServerMountedRoutesForTest(rig.Served) + moreCases - len(api.ServerRouteIndexForTest(rig.Served)); refusedV2 != v2-listedV2 {
 		t.Fatalf("%d rows of version 2 refused %s, want %d mounted rows less the %d it may call (its list and the caller-introspection rows)", refusedV2, token.Kind, v2, listedV2)
 	}
-	if listed != len(token.ListAnswers) {
-		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", listed, token.Kind, len(token.ListAnswers), token.ListAnswers)
+	if len(listed) != len(token.ListAnswers) {
+		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", len(listed), token.Kind, len(token.ListAnswers), token.ListAnswers)
 	}
 	t.Logf("walked %d rows of the table (test hooks in) and GET %s with %s: %d listed, %d refused (%d of them /api/v2), every refusal %s",
-		walked, core.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal)
+		walked, core.LiveSocketPatternForTest, token.Kind, len(listed), refused+1, refusedV2, token.Refusal)
 }
 
 func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
