@@ -171,7 +171,6 @@ go_library(
         "issue_first_read.go",
         "issue_fold.go",
         "issue_list_route_status.go",
-        "issue_list_v2.go",
         "issue_list_v2_as_of.go",
         "issue_parent.go",
         "issue_patch.go",

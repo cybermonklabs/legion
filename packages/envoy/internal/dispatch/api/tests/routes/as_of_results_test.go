@@ -319,6 +319,12 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 		}
 	}
 
+	excluded, _ := past.read(t, "?exclude=results")
+	if left := apitest.AbsentPointers(excluded.Header.Get(contracts.DispatchAsOfAbsentHeader)); !slices.Contains(left, "/checks/*/pass_stands") ||
+		slices.ContainsFunc(left, func(pointer string) bool { return strings.HasPrefix(pointer, "/checks/*/results/") }) {
+		t.Errorf("the read at the cut without results names %v absent, want members of the checks and of no result", left)
+	}
+
 	old, _ := past.read(t, "")
 	whole := apitest.DecodeAnswer[struct{ Checks []any }](t, old.Body).Checks
 	pageAt := func(limit, offset int) apitest.AsOfAnswer {

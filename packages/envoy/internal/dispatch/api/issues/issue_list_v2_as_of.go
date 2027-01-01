@@ -98,7 +98,7 @@ func issueListV2AtCutQuery(order v2Order) string {
 	), subjects as (
 		select key from built
 	), ` + refs.IssueChainTermByKey(chain, "built i", issueSeenV2("$19")) + `, ` +
-		core.IssueKeyedSummaryTermsReading(chain, issuekit.IssueAdvancesLiveAtCut, issuekit.IssueComponentsTermsAtCutOn(chain)) + `
+		issueKeyedSummaryTermsReading(chain, issuekit.IssueAdvancesLiveAtCut, issuekit.IssueComponentsTermsAtCutOn(chain)) + `
 	select (select count(*) from matched) as total, i.in_page,
 	       ` + issueSummaryColumnsV2Of(values) + `, null::bigint
 	from built i

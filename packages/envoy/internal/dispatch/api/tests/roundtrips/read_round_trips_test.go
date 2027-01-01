@@ -262,12 +262,10 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 	}
 }
 
-var v2RoutesWithAPast = []string{v2AskRoute, apitest.V2IssueAsksRoute, v2ArtifactAsksRoute, apitest.V2AsksRoute, apitest.V2CommentRoute}
-
 // refusesACut reports a read of an /api/v2 route that declares no as_of: it refuses a cut as it
 // refuses any query key it does not declare, before it reads a row.
 func (r roundTripRoute) refusesACut() bool {
-	return strings.HasPrefix(r.pattern, "/api/v2/") && !slices.Contains(v2RoutesWithAPast, r.pattern)
+	return strings.HasPrefix(r.pattern, "/api/v2/") && testserver.Declared(r.method+" "+r.pattern).Read.AsOf != core.AsOfAnswersForTest
 }
 
 func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadStage) {

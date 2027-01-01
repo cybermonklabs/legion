@@ -247,6 +247,9 @@ func (s *Server) DiscoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
+			if view.ExcludeResults {
+				check.Results = []displaymodel.CheckResult{}
+			}
 			if place := placeAtACut(index); place != "" {
 				checkAtTheCut(ctx, check, place, ci)
 			}

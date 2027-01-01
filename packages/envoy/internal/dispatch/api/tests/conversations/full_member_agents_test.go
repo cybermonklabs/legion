@@ -336,8 +336,14 @@ func TestTheAnswersOfAnAgentWithoutARecordShowOnlyWhileEveryProjectIsPublic(t *t
 	const agent, hidden = apitest.AnswersSession, "ses_a_hidden_agent"
 	f := testserver.NewAnswersFixture(t)
 	cursor := f.List(t, agent, "").Cursor
-	message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "bob")
-	f.Direct(t, hidden, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "bob")
+	ofEverybody := "/api/v1/issues/" + apitest.CreateInteractionIssue(t, f.Handler, "OPEN", "An issue of a public project", "Its spec.").Key + "/messages"
+	send := func(agent string) []string {
+		onIssue := f.Write(t, http.MethodPost, ofEverybody, map[string]any{"body": "Please check the server.", "target": "session:" + agent, "delivery": "btw"}, "bob")
+		testserver.AwaitIntentsSettled(t, f.Database, onIssue)
+		return []string{f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "bob"), onIssue}
+	}
+	messages := send(agent)
+	send(hidden)
 	f.PublishOutbox(t)
 	testserver.SafeHorizon(t, f.Served)
 	cut := apitest.DatabaseCut(t, f.Database)
@@ -352,14 +358,19 @@ func TestTheAnswersOfAnAgentWithoutARecordShowOnlyWhileEveryProjectIsPublic(t *t
 		t.Helper()
 		for _, path := range []string{"/api/v1/agents/" + agent + "/answers", "/api/v1/agents/" + agent + "/answers?after=" + url.QueryEscape(cursor), "/api/v2/agents/" + agent + "/answers", past["v1"](agent), past["v2"](agent)} {
 			response := apitest.WantStatus(t, "the sender's read of "+path, apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
-			if strings.Contains(response.Body.String(), message) != shown {
-				t.Errorf("%s the sender's read of %s answers %s, want their message %s: %t", when, path, response.Body, message, shown)
+			for _, message := range messages {
+				if strings.Contains(response.Body.String(), message) != shown {
+					t.Errorf("%s the sender's read of %s answers %s, want their message %s: %t", when, path, response.Body, message, shown)
+				}
 			}
 		}
 	}
 	check("while every project is public", true)
 	makeAnswersPrivate(t, f)
 	check("while a project is private", false)
+	if response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, ofEverybody, nil, "bob"); !strings.Contains(response.Body.String(), messages[1]) {
+		t.Errorf("the sender's read of %s answers %s, want their message %s", ofEverybody, response.Body, messages[1])
+	}
 
 	apitest.SeedExec(t, f.Database, "record where "+hidden+" wrote", `insert into session_projects (session_id, project_key) values ($1, 'ANS')`, hidden)
 	for version, path := range past {

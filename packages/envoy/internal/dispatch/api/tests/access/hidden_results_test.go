@@ -190,8 +190,8 @@ func TestTheChecksOfAHiddenIssueAtAPastTimeAreReadByItsReadersAlone(t *testing.T
 	for _, query := range []string{past, "results=standing&" + past} {
 		path := "/api/v2/issues/" + results.parent + "/checks?" + query
 		every, _ := results.checks(t, path, apitest.SightControl)
-		if both := resultIDs(every["both"]); !slices.Contains(both, hidden.ID) {
-			t.Fatalf("GET %s answers a member of HIDDEN the results %v, want %s among them", path, both, hidden.ID)
+		if both, only := resultIDs(every["both"]), resultIDs(every["hidden"]); !slices.Contains(both, hidden.ID) || query == past && !slices.Contains(both, shown.ID) || !slices.Equal(only, []string{alone.ID}) {
+			t.Fatalf("GET %s answers a member of HIDDEN the results %v and %v of the child's own check, want %s, %s where every result is asked for, and %s", path, both, only, hidden.ID, shown.ID, alone.ID)
 		}
 		for _, reader := range []string{apitest.SightOutsider, agentNamingSeen} {
 			seen, body := results.checks(t, path, reader)
