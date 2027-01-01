@@ -38,7 +38,11 @@ var checks = []check{
 		return []any{c.table, c.delete, f.body, f.cascades, f.calls, f.operators, f.reads}
 	}},
 	{ruleCheck, func(c change, _ fenceText) []any { return []any{c.table, c.delete} }},
+	{rowSecurityCheck, ofTable},
 }
+
+// ofTable gives a check the table a change changes, its one parameter.
+func ofTable(c change, _ fenceText) []any { return []any{c.table} }
 
 // tableCheck says why table $1 is not one whose rows a DELETE or an UPDATE changes alone: the
 // database holds no plain table of that name that no table inherits from.
@@ -127,6 +131,18 @@ const ruleCheck = `select coalesce(
 		from pg_rewrite ru
 		where ru.ev_class = to_regclass($1::text) and ru.ev_type = (case when $2::bool then '4' else '2' end)::"char"
 		order by ru.rulename limit 1),
+	'')`
+
+// rowSecurityCheck says why a DELETE or an UPDATE of table $1 can run code the runner cannot
+// read: the table applies a row security policy that holds an expression that can (userCode),
+// which PostgreSQL runs on each row the change reads or writes, for each role that row security
+// applies to.
+var rowSecurityCheck = `select coalesce(
+	(select format('the row security policy %s of %s holds an expression, and the runner cannot tell what it writes', pol.polname, $1::text)
+		from pg_class c join pg_policy pol on pol.polrelid = c.oid
+		where c.oid = to_regclass($1::text) and c.relrowsecurity
+			and (` + userCode("pol.polqual") + ` or ` + userCode("pol.polwithcheck") + `)
+		order by pol.polname limit 1),
 	'')`
 
 // onThePath holds for a schema n (pg_namespace) of the search path other than pg_catalog: one whose
