@@ -170,7 +170,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   let appends = 0
   const prompts: WaitingPrompt[] = []
   const sleeping: (() => void)[] = []
-  const limits = new Set<() => void>()
+  const limits = new Set<() => Promise<void>>()
   const engine: WriterHost = {
     async append({ message }) {
       appends += 1
@@ -300,9 +300,11 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
             ? writer.writeMessage(engine, input)
             : writer.writeOnce(engine, name, input)
         const late = Promise.withResolvers<never>()
-        const reach = (): void =>
+        const reach = async (): Promise<void> => {
+          if ((await requestOptions?.isStillAtWork?.()) === true) return
           late.reject(new ModRequestLateError("the mod did not answer in time"))
-        const timer = setTimeout(reach, requestOptions?.timeoutMs)
+        }
+        const timer = setTimeout(() => void reach(), requestOptions?.timeoutMs)
         limits.add(reach)
         return (await Promise.race([answer, late.promise]).finally(() => {
           clearTimeout(timer)
@@ -405,7 +407,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       for (const wake of sleeping.splice(0)) wake()
     },
     reachLimit() {
-      for (const reach of limits) reach()
+      for (const reach of limits) void reach()
     },
     told,
     delivery,
@@ -893,27 +895,26 @@ test("an append that never answers is settled by its row", async () => {
   expect(await running.outcomes()).toEqual(["conversation"])
 })
 
-test("a message whose append never answers and leaves no row holds back no later card, and comes again once, as what may be a repeat", async () => {
+test("a message whose append answers only after the limit holds back no later card, and shows once", async () => {
   const at = await conversation()
-  let isLost = true
+  const late = Promise.withResolvers<void>()
   const running = busyProcess(at, {
     async append(store) {
-      if (!isLost) return await store()
-      isLost = false
-      return await never()
+      if (running.appends() === 1) await late.promise
+      return await store()
     },
   })
   const sent = running.send(FIRST)
   await until("Claude Code to get the message", () => running.appends() === 1)
   running.reachLimit()
-  await sent.settled
-  expect(sent.state.failed).toBe(true)
   await waitSettled("the later card to end", running.card(CARD_WORDS))
   expect(await at.showing(CARD_WORDS)).toHaveLength(1)
   expect(await at.showing(WORDS)).toEqual([])
 
-  await running.send(FIRST).settled
-  expect((await at.showing(WORDS)).map(saysRepeat)).toEqual([true])
+  late.resolve()
+  await sent.settled
+  expect(sent.state.failed).toBe(false)
+  expect((await at.showing(WORDS)).map(saysRepeat)).toEqual([false])
   expect(await running.outcomes()).toEqual(["conversation", "conversation"])
 })
 

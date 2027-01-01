@@ -2328,24 +2328,40 @@ test("a card behind another card's append is taken back before Claude Code has i
   expect(appends).toEqual(["in the append"])
 })
 
-test("a repeat is asked for while another write is under way, and only the message in that write is let go", async () => {
+test("a question about an open write lets the writes behind it go on, and its late answer still counts", async () => {
   const { appends, holdAppends, recordedCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
-  const askBack = (eventId: string) =>
+  const asks = (eventId: string) =>
     writer.takeBack({ eventId, recordName: `mark-of-${eventId}`, forRepeat: true })
   writer.turnStarted("turn")
-  holdAppends()
-  const first = recordedCard("evt-1", "never answered")
+  const answerFirstWrite = holdAppends()
+  const first = recordedCard("evt-1", "answered late")
   const second = recordedCard("evt-2", "behind it")
   await settled()
   const answerLaterWrites = holdAppends()
   answerLaterWrites()
 
-  expect(askBack("evt-2")).toBe("seen")
-  expect(askBack("evt-1")).toBe("not-known")
-  await expect(first).rejects.toThrow("no answer")
+  expect(asks("evt-2")).toBe("seen")
+  await settled()
+  expect(appends).toEqual([])
+  expect(asks("evt-1")).toBe("seen")
   expect(await second).toMatchObject({ as: "row", uuid: "row-1" })
-  expect(askBack("evt-2")).toBe("seen")
-  expect(appends).toEqual(["behind it"])
+  answerFirstWrite()
+  expect(await first).toMatchObject({ as: "row", uuid: "row-2" })
+  expect(appends).toEqual(["behind it", "answered late"])
+})
+
+test("a prompt that is still open at a question about it, and comes after a /clear, is known as one of the session before", async () => {
+  const { recordedCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  void recordedCard("evt-1", "words of the session before")
+  await settled()
+  const end = writer.takeBack({
+    eventId: "evt-1",
+    recordName: "mark-of-evt-1",
+    forRepeat: true,
+  })
+  expect(end).toBe("seen")
+  writer.sessionEnded()
+  expect(writer.claimForeignRow([{ type: "text", text: "words of the session before" }])).toBe(true)
 })
 
 test("a recorded card whose prompt leaves no line may have been seen, and a second such prompt of it counts as carried", async () => {

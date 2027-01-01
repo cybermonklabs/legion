@@ -148,8 +148,14 @@ interface TurnPrompt {
 interface UnwrittenMessage {
   readonly name?: WriteName
   readonly personMessageId?: string
+  readonly passed: PromiseWithResolvers<void>
   readonly withdrawn: PromiseWithResolvers<MessageResult>
   isWithdrawn: boolean
+}
+
+interface AttributedFrom {
+  readonly goesAnew?: () => boolean
+  readonly waiting?: UnwrittenMessage | undefined
 }
 
 export interface RowStamp {
@@ -300,6 +306,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const writing = new Map<string, Promise<MessageResult>>()
   const writtenEvents = new Set<string>()
   const written = new Map<string, { readonly write: RecordedWrite; readonly isLetGo: boolean }>()
+  const openWrites = new Set<UnwrittenMessage>()
   const unwritten = new Set<UnwrittenMessage>()
   let appending: Promise<unknown> = Promise.resolve()
   let attributing: Promise<unknown> = Promise.resolve()
@@ -307,7 +314,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const storedPrompts = new Map<string, StoredPrompt>()
   const enteredPrompts = new Map<string, EnteredPrompt>()
   const appendedRows = new Set<{ readonly text: string; readonly id: string | undefined }>()
-  const underWay = new Map<string, (error: Error) => void>()
   const unseenPrompts = new Set<string>()
 
   const arrived = (): Arrival => ({ at: Date.now(), order: ++arrivals })
@@ -382,17 +388,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     } catch {}
   }
 
-  const unlessLeft = <Answer>(
-    name: WriteName | undefined,
-    answer: Promise<Answer>,
-  ): Promise<Answer> => {
-    if (name === undefined) return answer
-    const { promise, resolve, reject } = Promise.withResolvers<Answer>()
-    underWay.set(name.key, reject)
-    void answer.then(resolve, reject).then(() => {
-      if (underWay.get(name.key) === reject) underWay.delete(name.key)
-    })
-    return promise
+  const overOrPassed = async (
+    run: Promise<unknown>,
+    write: UnwrittenMessage | undefined,
+  ): Promise<void> => {
+    try {
+      await (write === undefined ? run : Promise.race([run, write.passed.promise]))
+    } catch {}
   }
 
   const goesBackUnseen = (name: WriteName | undefined): boolean => {
@@ -639,10 +641,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     let answer: PromptSubmitResult
     try {
-      answer = await unlessLeft(
-        claim.name,
-        engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) }),
-      )
+      answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
     } catch (error) {
       startsNoTurn()
       throw error
@@ -708,24 +707,21 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const run = appending.then(async () => {
       if (isOver?.() === true) return undefined
       const answered = Promise.withResolvers<void>()
+      const over = overOrPassed(answered.promise, waiting)
       if (waiting !== undefined) unwritten.delete(waiting)
-      if (waiting?.personMessageId !== undefined) personAppending = answered.promise
+      if (waiting?.personMessageId !== undefined) personAppending = over
       const row = { text: contentText(content), id }
       appendedRows.add(row)
       const during = turn
       try {
-        const answer = await unlessLeft(
-          waiting?.name,
-          engine.append({ message: { type: "user", content } }),
-        )
-        return stored(answer, during)
+        return stored(await engine.append({ message: { type: "user", content } }), during)
       } finally {
         appendedRows.delete(row)
         answered.resolve()
-        if (personAppending === answered.promise) personAppending = undefined
+        if (personAppending === over) personAppending = undefined
       }
     })
-    appending = run.catch(() => undefined)
+    appending = overOrPassed(run, waiting)
     return run
   }
 
@@ -733,7 +729,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     name: WriteName | undefined,
     isWithdrawn: () => boolean,
     write: (named?: (uuid: string) => Promise<unknown>) => Promise<Answer>,
-    goesAnew?: () => boolean,
+    { goesAnew, waiting }: AttributedFrom = {},
   ): Promise<Answer | MessageResult> => {
     if (name?.token === undefined) return write()
     const run = attributing.then(async (): Promise<Answer | MessageResult> => {
@@ -754,7 +750,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))
       }
     })
-    attributing = run.catch(() => undefined)
+    attributing = overOrPassed(run, waiting)
     return run
   }
 
@@ -867,7 +863,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       return { as: "row", uuid: stored.uuid, waits: true }
     }
-    return writeAttributed(name, isWithdrawn, write, dropped && (() => goesAnew(engine, dropped)))
+    return writeAttributed(name, isWithdrawn, write, {
+      waiting,
+      ...(dropped === undefined ? {} : { goesAnew: () => goesAnew(engine, dropped) }),
+    })
   }
 
   const holdRow = (
@@ -955,7 +954,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       entering = key
       const { message } = row
       const goes = (): boolean => message.kind !== "status" && goesAnew(engine, { ...row, message })
-      const result = await writeAttributed(row.name, isOver, write, goes).catch(() => undefined)
+      const result = await writeAttributed(row.name, isOver, write, { goesAnew: goes }).catch(
+        () => undefined,
+      )
       entering = undefined
       if (session !== sessionsEnded) return
       if (result === ENDED) watched.delete(key)
@@ -1152,9 +1153,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const waiting: UnwrittenMessage = {
       ...(name === undefined ? {} : { name }),
       ...(message.kind === "person" ? { personMessageId: message.messageId } : {}),
+      passed: Promise.withResolvers(),
       withdrawn: Promise.withResolvers(),
       isWithdrawn: false,
     }
+    openWrites.add(waiting)
     unwritten.add(waiting)
     try {
       return await Promise.race([
@@ -1162,6 +1165,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         waiting.withdrawn.promise,
       ])
     } finally {
+      openWrites.delete(waiting)
       unwritten.delete(waiting)
     }
   }
@@ -1637,15 +1641,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const last = written.get(key)
       const hasRow = last?.write.as === "row" && !last.isLetGo
       if (forRepeat === true) {
-        const followed = [
-          ...unwritten,
-          ...turnPrompts,
-          ...watched.values(),
-          ...storedPrompts.values(),
-        ]
-        if (hasRow || enteredPrompts.has(key) || followed.some(isNamed)) return "seen"
-        underWay.get(key)?.(new Error("Claude Code gave this message's write no answer"))
-        return "not-known"
+        const write = [...openWrites].find(isNamed)
+        if (write !== undefined && !unwritten.has(write)) write.passed.resolve()
+        const followed = [...turnPrompts, ...watched.values(), ...storedPrompts.values()]
+        const isFollowed = hasRow || enteredPrompts.has(key) || followed.some(isNamed)
+        return write !== undefined || isFollowed ? "seen" : "not-known"
       }
       const waiting = [...unwritten].find(isNamed)
       if (waiting !== undefined) {

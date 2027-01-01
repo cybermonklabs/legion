@@ -250,6 +250,12 @@ export function createRecordedUserTurns<Effort>(
         () => !late.aborted,
       )
     }
+    const endsWithLine = async (end: Promise<MessageEnd>): Promise<MessageEnd> => {
+      const over = new AbortController()
+      const line = runtime.row(identity, checked, over.signal).then(() => "taken" as const)
+      line.catch(() => undefined)
+      return await Promise.race([end, line]).finally(() => over.abort())
+    }
     const endsUnsure = (error: ModRequestUnansweredError): MessageEnd => {
       if (isEnded()) return "let go"
       if (error instanceof ModRequestGoneError) noteUnsure()
@@ -269,7 +275,7 @@ export function createRecordedUserTurns<Effort>(
     }
     const give = async (): Promise<GivenWord> => {
       try {
-        const { end } = await mod.deliver({
+        const { end, isStepOpen } = await mod.deliver({
           text: body,
           messageId: delivery.id,
           attempt: delivery.attempt,
@@ -308,7 +314,7 @@ export function createRecordedUserTurns<Effort>(
           runtime.carried(identity)
           return { as: "taken" }
         }
-        const saved = savesRefusal(end)
+        const saved = savesRefusal(isStepOpen === true ? endsWithLine(end) : end)
         saved.catch(() => undefined)
         return { as: "taken", end: saved }
       } catch (error) {
