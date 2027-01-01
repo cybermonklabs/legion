@@ -51,6 +51,8 @@ const (
 	ExtendedHashLiteral
 	// InputNumber is a bigint the caller supplies whole, as a storetest run's 64 random bits are.
 	InputNumber
+	// HashInputSlot is the last 8 bits of the hashtext of an input: one of 256 keys.
+	HashInputSlot
 )
 
 type InputTransform uint8
@@ -62,13 +64,10 @@ type Key struct {
 	First, Second KeyPart
 }
 
-func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
-}
-
 func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
+func hashInputSlot() KeyPart               { return KeyPart{Form: HashInputSlot} }
 func extendedHash(prefix string) KeyPart   { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
 func extendedHashName(name string) KeyPart { return KeyPart{Form: ExtendedHashLiteral, Text: name} }
 func single(part KeyPart) Key              { return Key{First: part} }
@@ -116,14 +115,7 @@ type StatementCapture struct {
 // meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both. A
-// row's Tried statement is its exclusive try; a row that is also tried shared, in a statement over
-// its keys (TryKeys), says so in a field of its own, as the owner rows do for store's turn queue. So
-// does a row whose own statement takes several keys in the order of their text rather than their
-// numbers, which a wait over its keys (WaitKeys) would not keep; a row of which a wait over its keys
-// takes at most one key exclusive, as its transactions take at most one of its keys exclusive; a
-// row of which a wait takes one key at most, and one of which a wait over two or more keys takes
-// them all shared, as the transactions that take its keys could meet any other wait over two of
-// them in 40P01, which the row's Guards explain.
+// row's Tried statement is its exclusive try.
 type Row struct {
 	Name              string
 	Key               Key
@@ -139,11 +131,6 @@ type Row struct {
 	StatementCaptures []StatementCapture
 	SQLModes          []SQLMode
 	unlockSQL         string
-	triesShared       bool
-	takesKeysByText   bool
-	oneExclusiveKey   bool
-	waitsForOneKey    bool
-	severalOnlyShared bool
 }
 
 const (
@@ -274,10 +261,7 @@ const (
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
 	pullRequestLinkReadKey   = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 	pullRequestLinkReadSQL   = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
-	pullRequestLinkReadsSQL  = `
-	select pg_advisory_xact_lock(key)
-	from (select distinct ` + pullRequestLinkReadKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+
 	pullRequestLinkReadPairsSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
@@ -340,6 +324,7 @@ const (
 const (
 	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
+	chance8  = "Distinct entity values share one of 256 keys, so two of them meet once in 256; a transaction takes its keys in ascending order, so a meeting is a wait and never a deadlock."
 )
 
 func ownerRow(kind, guards string) Row {
@@ -347,8 +332,7 @@ func ownerRow(kind, guards string) Row {
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
 		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: guards, ChanceMeeting: chance32,
-		Statements:  []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
-		triesShared: true,
+		Statements: []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
 	}
 }
 
@@ -360,8 +344,7 @@ var (
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
-		Statements:      []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
-		takesKeysByText: true,
+		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerShared}},
 	}
 	SessionTie = Row{
 		Name: "session-tie", Key: pair(hashName(SessionTieName), hashInput("")),
@@ -480,11 +463,10 @@ var (
 	}
 	DeployProgramSet = Row{
 		Name: "deploy-program-set", Key: single(extendedHash("deploy-program-set:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:         "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in the order of their names, so one close over several repositories holds several set keys exclusive. A wait over two set keys, which takes them in the order of their numbers, in any modes, could hold the one such a close asks for next while it asks for one the close holds, and meet it in 40P01, so a wait over this row's keys takes one key at most.",
-		ChanceMeeting:  chance64,
-		KeyCapturedAt:  "993265ea",
-		Statements:     []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
-		waitsForOneKey: true,
+		Guards:        "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in the order of their names, so one close over several repositories holds several set keys exclusive. A wait over two set keys, which takes them in the order of their numbers, in any modes, could hold the one such a close asks for next while it asks for one the close holds, and meet it in 40P01, so a wait over this row's keys takes one key at most.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -493,7 +475,6 @@ var (
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "993265ea"}},
-		severalOnlyShared: true,
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -638,18 +619,17 @@ var (
 	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:          "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, as a task's pull request binding holds it over its pull requests' repositories before their head rows' lock, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it. The statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.",
-		ChanceMeeting:   chance64,
-		KeyCapturedAt:   "993265ea",
-		Statements:      []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
-		oneExclusiveKey: true,
+		Guards:        "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, as a task's pull request binding holds it over its pull requests' repositories before their head rows' lock, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it. The statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -718,6 +698,20 @@ var (
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
 		SQLModes:      []SQLMode{{Mode: Shared, Function: "priority_members_lock_shared", KeyCapturedAt: "dd5508d2"}},
+	}
+	PersonNodesSession = Row{
+		Name: "person-nodes-session", Key: pair(hashName("person-nodes-session"), hashInputSlot()), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "What reached one session, and the people it is tied to, as a commit reads them for person_nodes: a delivery to the session and a change of its ties to a person each read what the other committed, so neither leaves an entry out of that person's list.",
+		ChanceMeeting: chance8,
+		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit of a write that ties a node or a person to a session, for every session of the write at once.",
+		KeyCapturedAt: "c67bbc91ab6a",
+	}
+	PersonNodesPerson = Row{
+		Name: "person-nodes-person", Key: pair(hashName("person-nodes-person"), hashInputSlot()), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One person's rows of person_nodes and person_node_hours: each writer takes it before it reads the graph, so the last to commit leaves what the graph says.",
+		ChanceMeeting: chance8,
+		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit through person_nodes_bring, for every person whose list the write changed at once; each batch of the fill (store.FillPersonNodes) takes it for one person through the same function.",
+		KeyCapturedAt: "c67bbc91ab6a",
 	}
 	MeaningVectorIndexBuild = Row{
 		Name: "meaning-vector-index-build", Key: single(literal(MeaningVectorsIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
@@ -858,6 +852,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&PersonNodesSession, &PersonNodesPerson,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
@@ -877,6 +872,7 @@ var SQLFunctions = map[string][]*Row{
 	"meaning_vectors_set_repeats":           {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"person_nodes_lock":                     {&PersonNodesSession, &PersonNodesPerson},
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
 	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},

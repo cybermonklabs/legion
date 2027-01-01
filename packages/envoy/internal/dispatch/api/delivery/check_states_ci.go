@@ -122,7 +122,7 @@ func checkStatesReadOf(head checkkit.CheckStateHead) checkStatesRead {
 func (r checkStatesRead) unread(detail string) map[string]checkkit.CheckStateCI {
 	answers := make(map[string]checkkit.CheckStateCI, len(r.proved))
 	for _, p := range r.proved {
-		ci, _ := checkkit.CiAnswerOfSelection(p.check, p.name, r.at, cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}, nil, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+		ci, _ := checkkit.CiAnswerOfSelection(p.check, p.name, r.at, cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}, nil, checkkit.CiCaseReadFailed)
 		answers[p.check.BlockID] = checkkit.CheckStateCI{Ci: ci}
 	}
 	return answers
@@ -147,9 +147,9 @@ func (r checkStatesRead) answers(ctx context.Context, head checkkit.CheckStateHe
 		selection := selected[p.name]
 		if r.failureOnly {
 			if failure := checkkit.CountedCIFailure(selection); failure.Id != 0 && !cichecks.IsWholeSuiteJob(p.name) {
-				ci, result := checkkit.CiAnswerOfSelection(check, p.name, r.at, selection, byID, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+				ci, result := checkkit.CiAnswerOfSelection(check, p.name, r.at, selection, byID, checkkit.CiCaseReadFailed)
 				answer := checkkit.CheckStateCI{Ci: ci, Result: result, Failure: failure, RecordRepos: checkkit.CiAbsenceRepos(head.Repo, record)}
-				answers[check.BlockID] = checkStatesBridgeAnswer(answer, false, check, p.name, r.at, checkkit.LineWords{})
+				answers[check.BlockID] = checkStatesBridgeAnswer(answer, false, check, p.name, r.at)
 			}
 			continue
 		}
@@ -160,17 +160,17 @@ func (r checkStatesRead) answers(ctx context.Context, head checkkit.CheckStateHe
 			if bucket != nil {
 				recordHead := r.at
 				recordHead.Repo = record
-				answer, err = checkkit.BridgeCIAnswer(ctx, head.ResultStore, *bucket, check, p.name, r.at, recordHead, head.CiMap, head.KeepExpired, true, nil, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+				answer, err = checkkit.BridgeCIAnswer(ctx, head.ResultStore, *bucket, check, p.name, r.at, recordHead, head.CiMap, head.KeepExpired, true, nil, checkkit.CiCaseReadFailed)
 			} else {
-				answer, err = checkkit.EventBridgeCIAnswer(ctx, head.ResultStore, verified, selection, byID, check, p.name, r.at, record, true, nil, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+				answer, err = checkkit.EventBridgeCIAnswer(ctx, head.ResultStore, verified, selection, byID, check, p.name, r.at, record, true, nil, checkkit.CiCaseReadFailed)
 			}
 			if err != nil {
 				failed = append(failed, fmt.Errorf("read the authority of job %s at %s %s: %w", p.name, r.subject, head.Sha, err))
 				continue
 			}
-			answer = checkStatesBridgeAnswer(answer, hasFallback, check, p.name, r.at, checkkit.LineWords{})
+			answer = checkStatesBridgeAnswer(answer, hasFallback, check, p.name, r.at)
 		} else {
-			ci, result := checkkit.CiAnswerOfSelection(check, p.name, r.at, selection, byID, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+			ci, result := checkkit.CiAnswerOfSelection(check, p.name, r.at, selection, byID, checkkit.CiCaseReadFailed)
 			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 				ci.Case = ciCaseFailure
 			}
@@ -228,7 +228,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		scope := checkkit.CiRepoScopeOf(p.check.CIRepo)
 		choices := checkkit.SelectCIRecords(read.at, scope, eligible, nil, current, checkkit.ListenerCIFacts(ctx, head.ResultStore, eligible))
 		if len(choices) == 0 {
-			ci := checkkit.CiUnconcluded(p.check, p.name, &read.at, model.CIStateUnread, checkkit.CiCaseReadFailed, checkkit.CiScopedRecordMissing, checkkit.LineWords{})
+			ci := checkkit.CiUnconcluded(p.check, p.name, &read.at, model.CIStateUnread, checkkit.CiCaseReadFailed, checkkit.CiScopedRecordMissing)
 			answers[p.check.BlockID] = checkkit.CheckStateCI{Ci: ci}
 			continue
 		}
@@ -295,8 +295,8 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 			}
 			for _, p := range at.proved {
 				if failure, found := failures[p.name]; found {
-					answer := failure.Answer(p.check, p.name, at.at, checkkit.LineWords{})
-					answer = checkStatesBridgeAnswer(answer, false, p.check, p.name, at.at, checkkit.LineWords{})
+					answer := failure.Answer(p.check, p.name, at.at)
+					answer = checkStatesBridgeAnswer(answer, false, p.check, p.name, at.at)
 					answersAtRecord[p.check.BlockID] = checkkit.CombineCIAnswer(answersAtRecord[p.check.BlockID], answer)
 				}
 			}
@@ -724,7 +724,7 @@ func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (listing
 	return counted, func() (int64, int64) { return count.Listings(), count.Gets() }
 }
 
-func checkStatesBridgeAnswer(answer checkkit.CheckStateCI, hasFallback bool, check displaymodel.CheckBlock, name string, at delivery.NewestHead, words checkkit.LineWords) checkkit.CheckStateCI {
+func checkStatesBridgeAnswer(answer checkkit.CheckStateCI, hasFallback bool, check displaymodel.CheckBlock, name string, at delivery.NewestHead) checkkit.CheckStateCI {
 	if answer.Ci != nil {
 		if answer.Ci.State == model.CIStateFail && !cicase.Ended(answer.Ci.Case) {
 			answer.Ci.Case = ciCaseFailure
@@ -734,7 +734,7 @@ func checkStatesBridgeAnswer(answer checkkit.CheckStateCI, hasFallback bool, che
 	if hasFallback {
 		answer.Fallback = true
 	} else {
-		answer.Ci = checkkit.CiUnconcluded(check, name, &at, model.CIStateNoResult, checkkit.CiCaseAbsent, checkkit.WholeCIJobAbsentText, words)
+		answer.Ci = checkkit.CiUnconcluded(check, name, &at, model.CIStateNoResult, checkkit.CiCaseAbsent, checkkit.WholeCIJobAbsentText)
 	}
 	return answer
 }

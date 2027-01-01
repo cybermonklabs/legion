@@ -71,7 +71,7 @@ func TestALegacyAnswersCursorAnswers409WithWholeListRecovery(t *testing.T) {
 		t.Run("legacy cursor "+cursor, func(t *testing.T) {
 			apitest.RequireRefused(t, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
 		})
-		if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
+		if body := apitest.DecodeBody[apitest.RefusalAnswer](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
 			t.Errorf("the legacy cursor refusal %q gives no whole-list recovery instruction", body.Error)
 		}
 	}

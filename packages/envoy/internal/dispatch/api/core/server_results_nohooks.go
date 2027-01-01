@@ -25,3 +25,7 @@ func (*resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, _, _ string)
 func (*resultsTestHooks) beforeResultsLearningWait(context.Context, string) {}
 
 func (*resultsTestHooks) AfterNamedBasisHeadsRead(err error) error { return err }
+
+type resultsReadTestHooks struct{}
+
+func (*resultsReadTestHooks) beforeTake(context.Context, chan struct{}) {}

@@ -88,6 +88,12 @@ With `spec-terms` first, a version write under a spec root would take its root's
 One writer takes them the other way: a PATCH that reopens an issue under the parent-status rule.
 It first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
 
+`person-nodes-session` and then `person-nodes-person` come after `priority-members` and `command-bar-item`, which other deferred triggers take, because the deferred trigger that takes them, `person_nodes_settle`, runs behind every other deferred trigger of a commit.
+The triggers that tell it what a write changed are themselves deferred, and they only insert a note.
+No trigger asks for another lock after them, and PostgreSQL's own lock for the notifications of a commit comes last of all, held by a transaction that waits for nothing more.
+So a save that holds a row or another key while it waits for a person never waits in a circle.
+`person_nodes_lock` takes the keys of one name in ascending order, for all the sessions or people of the commit at once.
+
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
 <!-- advisory lock order -->
@@ -159,6 +165,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vectors-owner`
 - `priority-members`
 - `command-bar-item`
+- `person-nodes-session`
+- `person-nodes-person`
 - `clickhouse-migration`
 - `deferred-index-build`
 - `migration-run`
@@ -180,7 +188,7 @@ The registry times no take that goes through `store`, but for the locks of the d
 
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
-- A statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row, or of the three owner rows together, in one statement, and learns which key was busy.
+- A statement over keys of several takes, which only a `testhooks` build has: it tries, or waits for, the keys of several takes of one row, or of the three owner rows together, and its caller learns which key was busy.
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
   The registry builds the statement (`TryKeys`, `WaitKeys`) from the row's key form, over an array of the keys' inputs, so each row has one text for its wait and one for each mode it tries in, whatever the number of keys.
   The three owner rows share those texts: each row's key hashes the owner's kind and key (`issue:ACME-1`) under one namespace, so one statement binds and hashes that whole key, and takes an issue's, an artifact's and a project's keys together, as `owner_lock` does.
@@ -233,7 +241,7 @@ Its wait runs from its start to its grant, and its hold starts at its grant, als
 A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
 A batched owner try that took no key answers no clock, and observes no wait.
 
-A statement over keys (`Batch.QueueKeys`) gets no lift and no save or restore of its own, and its own rows carry the server's clock.
+A statement over keys (`Batch.QueueKeys`, which only a `testhooks` build has) gets no lift and no save or restore of its own, and its own rows carry the server's clock.
 `Batch.Send` places one probe of the registry's own right before it: the part's `select clock_timestamp()` in a part with takes, and `select 1` elsewhere.
 The probe goes out in the same pipeline as the statement over keys, so it costs no round trip of its own, save where pgx first prepares the probe on its own.
 It takes no lock and waits for none, and it runs under the statement_timeout in force, like the statement behind it.
