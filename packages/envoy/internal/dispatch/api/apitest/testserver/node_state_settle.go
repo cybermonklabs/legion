@@ -54,17 +54,6 @@ func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	return rig
 }
 
-func (r SettleRig) Agent(t *testing.T, session, person, token string) apitest.Sender {
-	t.Helper()
-	caller := NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Session, answer.Person = session, person
-	r.Broker.Says(token, answer)
-	return func(method, path string, body any) *httptest.ResponseRecorder {
-		return r.Serve(caller.Presenting(t, method, path, token, body))
-	}
-}
-
 func (r SettleRig) Posted(t *testing.T, name, path string, as apitest.Sender, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	response := as(http.MethodPost, "/api/v1/issues/"+r.Issue.Key+path, body)

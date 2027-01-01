@@ -734,9 +734,10 @@ func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 			r.eventAppendStep(),
 			{
 				Name: "the requester's node", Order: apitest.NodeStep, Caused: true,
-				Hold: apitest.HoldNewNode, At: apitest.FollowStatement,
-				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}, {Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
+				Hold: apitest.HoldNewNode, At: apitest.ArmsStatement,
+				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
+			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			session := r.usedSession(t, ctx, "lock-steps-requester")
