@@ -81,6 +81,7 @@ export interface WaitingRemoval {
 }
 
 export interface TopicTurns {
+  moveTo(sessionID: string, isContinued: boolean): void;
   follow(topics: readonly string[], at?: number): void;
   wait(named: readonly string[], at: number): WaitingFollow;
   waitToRemove(topics: readonly string[]): WaitingRemoval;
@@ -90,7 +91,7 @@ export interface TopicTurns {
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAgain(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
-  expectLateCall(topics: readonly string[]): void;
+  expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
   isAwaitedByName(topic: string): boolean;
@@ -175,27 +176,45 @@ interface AskedRemoval {
   readonly turn: number;
 }
 
+interface SessionTurns {
+  readonly wishes: Map<string, TopicWish>;
+  readonly waiting: Set<AskedFollow>;
+  readonly removing: Set<AskedRemoval>;
+  readonly lateCallsUntil: Map<string, number>;
+}
+
 export function createTopicTurns(now: () => number = Date.now): TopicTurns {
-  const wishes = new Map<string, TopicWish>();
-  const waiting = new Set<AskedFollow>();
-  const removing = new Set<AskedRemoval>();
-  const lateCallsUntil = new Map<string, number>();
+  const sessions = new Map<string, SessionTurns>();
+  const turnsOf = (sessionID: string): SessionTurns => {
+    const known = sessions.get(sessionID);
+    if (known !== undefined) return known;
+    const turns: SessionTurns = {
+      wishes: new Map(),
+      waiting: new Set(),
+      removing: new Set(),
+      lateCallsUntil: new Map(),
+    };
+    sessions.set(sessionID, turns);
+    return turns;
+  };
+  let open = turnsOf("");
   let turn = 0;
   const interestOf = (topic: string): string => {
     const name = normalizeSubscriptionTopic(topic);
     return legacyTwin(name) ?? name;
   };
-  const wishFor = (topic: string): TopicWish =>
+  const wishFor = (topic: string, { wishes } = open): TopicWish =>
     wishes.get(interestOf(topic)) ?? { followed: 0, removed: 0 };
   const waitingFor = (topic: string): readonly AskedFollow[] =>
-    [...waiting].filter(({ interests }) => interests.includes(interestOf(topic)));
+    [...open.waiting].filter(({ interests }) => interests.includes(interestOf(topic)));
   const standing = (topic: string): readonly AskedFollow[] =>
     waitingFor(topic).filter((follow) => follow.turn > wishFor(topic).removed);
   const isFollowedSince = (topic: string, asked: number): boolean =>
     Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked;
-  const removeAt = (topics: readonly string[], asked: number): void => {
+  const removeAt = (topics: readonly string[], asked: number, session = open): void => {
+    const { wishes, lateCallsUntil } = session;
     for (const topic of topics) {
-      const { followed, removed } = wishFor(topic);
+      const { followed, removed } = wishFor(topic, session);
       if (removed > asked) continue;
       const interest = interestOf(topic);
       wishes.set(interest, { followed, removed: asked });
@@ -209,11 +228,17 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
   };
   const isAwaited = (topic: string): boolean => standing(topic).length > 0;
   return {
+    moveTo(sessionID, isContinued) {
+      const { wishes } = open;
+      open = turnsOf(sessionID);
+      if (!isContinued) return;
+      for (const [interest, wish] of wishes) open.wishes.set(interest, wish);
+    },
     follow(topics, at = now()) {
       turn += 1;
       for (const topic of topics) {
         const { removed, followedAt = at } = wishFor(topic);
-        wishes.set(interestOf(topic), {
+        open.wishes.set(interestOf(topic), {
           followed: turn,
           removed,
           followedAt: Math.max(followedAt, at),
@@ -230,31 +255,34 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         turn,
         at,
       };
-      waiting.add(asked);
+      const session = open;
+      session.waiting.add(asked);
       return {
         isOvertaken: (topic) =>
-          wishFor(topic).removed > asked.turn ||
-          [...removing].some(
+          wishFor(topic, session).removed > asked.turn ||
+          [...session.removing].some(
             (removal) => removal.turn > asked.turn && removal.interests.has(interestOf(topic))
           ),
-        end: () => waiting.delete(asked),
+        end: () => session.waiting.delete(asked),
       };
     },
     waitToRemove(topics) {
       turn += 1;
       const asked: AskedRemoval = { interests: new Set(topics.map(interestOf)), turn };
-      removing.add(asked);
+      const session = open;
+      session.removing.add(asked);
       return {
         turn: asked.turn,
         end(removed) {
-          removing.delete(asked);
-          removeAt(removed, asked.turn);
+          session.removing.delete(asked);
+          removeAt(removed, asked.turn, session);
         },
       };
     },
     remove,
     removeUnawaited: (topics) => remove(topics.filter((topic) => !isAwaited(topic))),
     forgetFollowTimes() {
+      const { wishes } = open;
       for (const [interest, { followedAt: _, ...wish }] of wishes) wishes.set(interest, wish);
     },
     isFollowedSince,
@@ -267,14 +295,16 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       );
       return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
-    expectLateCall(topics) {
+    expectLateCall(sessionID, topics) {
+      const { lateCallsUntil } = turnsOf(sessionID);
       for (const topic of topics) lateCallsUntil.set(interestOf(topic), now() + CALL_MAX_MS);
     },
-    awaited: () => [...waiting].flatMap(({ topics }) => topics).filter(isAwaited),
+    awaited: () => [...open.waiting].flatMap(({ topics }) => topics).filter(isAwaited),
     isAwaited,
     isAwaitedByName: (topic) =>
       standing(topic).some(({ names }) => names.includes(interestOf(topic))),
     returned(row) {
+      const { lateCallsUntil } = open;
       const left = new Set<string>();
       for (const [interest, until] of lateCallsUntil) {
         if (now() < until) continue;

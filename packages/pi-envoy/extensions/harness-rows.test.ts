@@ -2622,3 +2622,93 @@ describe("a follow after a move to another session and back", () => {
     }
   );
 });
+
+describe("a late call of a session that the process left", () => {
+  const topic = "notifications.team.rows-late-call";
+  const another = "notifications.team.rows-late-call-other";
+  const names = ({ op, topics }: Arrival): boolean => op === "subscribe" && topics.includes(topic);
+  const follow = (host: PiHost, named: string) => host.tool("envoy_subscribe", { topics: [named] });
+
+  test("takes no follow of another process off the row of the session that the process is in now", async () => {
+    const [left, now] = ["ses_rows_late_left", "ses_rows_late_now"];
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 92 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID: left,
+      entries: [],
+    });
+    const lost = listener.holdNext(names, "before-apply");
+    const { pending } = await act(scheduler, host, "follow", () => follow(host, topic));
+    await lost.reached;
+    lost.drop();
+    await onItsClock(scheduler, host, "follow", pending);
+    await acted(scheduler, host, "unfollow", () =>
+      host.tool("envoy_unsubscribe", { topics: [topic] })
+    );
+    await acted(scheduler, host, "leave", () => host.visit(now, "new"));
+    const other = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+      sessionID: now,
+      entries: [],
+    });
+    try {
+      await acted(scheduler, other, "follow", () => follow(other, topic));
+      const before = registered(listener, now, topic);
+      await scheduler.advance(21_000);
+      await acted(scheduler, host, "another-follow", () => follow(host, another));
+      await scheduler.settle();
+      expect({
+        before,
+        after: registered(listener, now, topic),
+        another: registered(listener, now, another),
+      }).toEqual({ before: true, after: true, another: true });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+      await scheduler.settled("p2's shutdown", other.shutdown());
+    }
+  });
+
+  test.each([
+    ["never followed it", false],
+    ["followed it", true],
+  ] as const)(
+    "goes off the row again once the process is back, where it %s in the session between",
+    async (_case, inOther) => {
+      const left = `ses_rows_late_back_${inOther}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 93 });
+      const { scheduler } = processes;
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID: left,
+        entries: [],
+      });
+      const move = async (what: string, id: string, reason: "new" | "resume") => {
+        const { pending } = await act(scheduler, host, what, () => host.visit(id, reason));
+        await onItsClock(scheduler, host, what, pending);
+      };
+      try {
+        const late = listener.holdNext(names, "before-apply");
+        const { pending } = await act(scheduler, host, "follow", () => follow(host, topic));
+        await late.reached;
+        late.drop();
+        await onItsClock(scheduler, host, "follow", pending);
+        await acted(scheduler, host, "unfollow", () =>
+          host.tool("envoy_unsubscribe", { topics: [topic] })
+        );
+        await move("leave", `${left}_between`, "new");
+        if (inOther) await acted(scheduler, host, "follow-there", () => follow(host, topic));
+        await move("return", left, "resume");
+        const row = [registered(listener, left, topic)];
+        listener.seedRow(left, [...(listener.row(left)?.topics ?? []), topic]);
+        row.push(registered(listener, left, topic));
+        await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+        await takeDueTimers(scheduler, "p1");
+        await scheduler.settle();
+        row.push(registered(listener, left, topic));
+        expect(row).toEqual([false, true, false]);
+      } finally {
+        await scheduler.settled("p1's shutdown", host.shutdown());
+      }
+    }
+  );
+});

@@ -1127,7 +1127,7 @@ test.each([
     turns.follow([TEAM]);
     for (const at of [-20_000, -1_000, 0, 1_000]) {
       clock.now = ASKED + at;
-      if (at === lostAt) turns.expectLateCall([TEAM]);
+      if (at === lostAt) turns.expectLateCall("", [TEAM]);
       if (at === 0) turns.remove([TEAM]);
     }
     clock.now = ASKED + MINUTE_MS;
@@ -1139,7 +1139,7 @@ test("a removed topic that the row holds again is named once, when no call from 
   const clock = { now: ASKED };
   const turns = createTopicTurns(() => clock.now);
   const row = [ISSUE, TEAM, "notifications.team.never-removed", "notifications.role.reviewer"];
-  turns.expectLateCall(row);
+  turns.expectLateCall("", row);
   turns.remove([OTHER_ISSUE, TEAM, "notifications.role.reviewer"]);
   const early = turns.returned(row).topics;
   turns.follow([TEAM], ASKED);
@@ -1422,6 +1422,68 @@ describe("a follow that waits for its answer", () => {
   });
 });
 
+describe("what a process keeps for each session that it opens", () => {
+  const inSession = () => {
+    const clock = { now: ASKED };
+    const turns = createTopicTurns(() => clock.now);
+    turns.moveTo("ses_a", true);
+    return { clock, turns };
+  };
+
+  test("a late call of a session takes a topic off no other session's row, also where the call ends after the move", () => {
+    const { clock, turns } = inSession();
+    turns.expectLateCall("ses_a", [TEAM]);
+    turns.remove([TEAM, TOPIC]);
+    turns.moveTo("ses_b", false);
+    turns.expectLateCall("ses_a", [TOPIC]);
+    clock.now += MINUTE_MS;
+    const inOther = turns.returned([TEAM, TOPIC]).topics;
+    turns.moveTo("ses_a", false);
+    expect({ inOther, back: turns.returned([TEAM, TOPIC]).topics }).toEqual({
+      inOther: [],
+      back: [TEAM, TOPIC],
+    });
+  });
+
+  test("a follow in the session between does not hide a topic that came back in the session that left it", () => {
+    const { clock, turns } = inSession();
+    turns.expectLateCall("ses_a", [TEAM]);
+    turns.remove([TEAM]);
+    turns.moveTo("ses_b", false);
+    turns.follow([TEAM]);
+    turns.moveTo("ses_a", false);
+    clock.now += MINUTE_MS;
+    expect(turns.returned([TEAM]).topics).toEqual([TEAM]);
+  });
+
+  test("a follow that still waits in the session that was left is awaited there alone, and a removal that was asked there overtakes it", () => {
+    const { turns } = inSession();
+    const waiting = turns.wait([TEAM, TOPIC], ASKED);
+    const removal = turns.waitToRemove([TOPIC]);
+    turns.moveTo("ses_b", false);
+    const inOther = [turns.isAwaited(TEAM), turns.awaited()];
+    turns.follow([TOPIC], ASKED);
+    removal.end([TOPIC]);
+    expect({
+      inOther,
+      overtaken: [TEAM, TOPIC].map(waiting.isOvertaken),
+      followedThere: turns.isFollowedAfter(TOPIC, ASKED - MINUTE_MS),
+    }).toEqual({ inOther: [false, []], overtaken: [false, true], followedThere: true });
+    waiting.end();
+    turns.moveTo("ses_a", false);
+    expect(turns.awaited()).toEqual([]);
+  });
+
+  test("a session that continues another one keeps the times of its follows", () => {
+    const { turns } = inSession();
+    turns.follow([TEAM], ASKED);
+    turns.moveTo("ses_fork", true);
+    expect(turns.isFollowedAfter(TEAM, ASKED - MINUTE_MS)).toBe(true);
+    turns.moveTo("ses_b", false);
+    expect(turns.isFollowedAfter(TEAM, ASKED - MINUTE_MS)).toBe(false);
+  });
+});
+
 describe("the time of a follow", () => {
   const TOPIC = "notifications.team.tester-allowance";
   const FOLLOWED_AT = 1_000_000;
@@ -1453,7 +1515,7 @@ describe("the time of a follow", () => {
     let now = FOLLOWED_AT;
     const turns = createTopicTurns(() => now);
     const [left, again] = ["notifications.team.left", "notifications.team.again"];
-    turns.expectLateCall([left, again]);
+    turns.expectLateCall("", [left, again]);
     const before = turns.remove([left, again]);
     turns.follow([TOPIC, again]);
     now += 60_000;

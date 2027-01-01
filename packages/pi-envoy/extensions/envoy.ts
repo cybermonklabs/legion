@@ -1227,7 +1227,7 @@ interface EnvoyExtensionLater {
     readonly undone: readonly string[];
     readonly owed: readonly string[];
   };
-  leaveOwnFollows: () => void;
+  moveOwnFollows: (isContinued: boolean) => void;
   PASS_AFTER_DIAL_MS: number;
   unanswered: Set<SessionInbound>;
   disconnected: WeakSet<SessionInbound>;
@@ -1881,8 +1881,8 @@ function installSessionRestore(
     later.clearSubagentTopics(...args);
   const undoPendingFollows: EnvoyExtensionLater["undoPendingFollows"] = (...args) =>
     later.undoPendingFollows(...args);
-  const leaveOwnFollows: EnvoyExtensionLater["leaveOwnFollows"] = (...args) =>
-    later.leaveOwnFollows(...args);
+  const moveOwnFollows: EnvoyExtensionLater["moveOwnFollows"] = (...args) =>
+    later.moveOwnFollows(...args);
   const refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"] = (...args) =>
     later.refreshAgentStreamBranch(...args);
   const bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"] = (...args) =>
@@ -1901,9 +1901,9 @@ function installSessionRestore(
     vars.sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== vars.sessionID) {
       undoPendingFollows();
-      if (previousSessionID !== "" && continues.get(vars.sessionID) !== previousSessionID) {
-        leaveOwnFollows();
-      }
+      moveOwnFollows(
+        previousSessionID === "" || continues.get(vars.sessionID) === previousSessionID
+      );
       clearSubagentTopics();
       vars.hasRelayedSubagentTopics = false;
       later.parentFollowSince.clear();
@@ -5359,8 +5359,10 @@ function installDelivery(
     if (isNew) vars.relay?.delivery.adoptFollows([subject], at);
     return isNew;
   };
-  const leaveOwnFollows = (): void => {
-    topicTurns.forgetFollowTimes();
+  const moveOwnFollows = (isContinued: boolean): void => {
+    if (!isContinued) topicTurns.forgetFollowTimes();
+    topicTurns.moveTo(vars.sessionID, isContinued);
+    if (isContinued) return;
     const notices = new Set(later.registrationState.pluginRoleSubjects());
     for (const subject of [...followed]) {
       followed.unask(subject);
@@ -5369,7 +5371,7 @@ function installDelivery(
       else dropFollow(subject);
     }
   };
-  later.leaveOwnFollows = leaveOwnFollows;
+  later.moveOwnFollows = moveOwnFollows;
   const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
     let ended = false;
     for (const pending of pendingFollows) {
@@ -8163,7 +8165,7 @@ function installRegistration(
           delivery,
           ...(place === undefined ? {} : { place }),
           fenced: sent.fenced,
-          onUnanswered: () => topicTurns.expectLateCall(topics),
+          onUnanswered: () => topicTurns.expectLateCall(registeringFor, topics),
         });
       },
       answered: (result) => {
@@ -8597,7 +8599,7 @@ function installReconcile(
         handle.check();
         await new FollowSaves().settle(ledger?.released(left, pendingShortKeys));
       };
-      topicTurns.expectLateCall(topics);
+      topicTurns.expectLateCall(id, topics);
       const turn = topicTurns.removeUnawaited(topics);
       await inTopicTurns(
         [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],

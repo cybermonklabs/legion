@@ -171,6 +171,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
   An answer of the listener ends a saved unfollow, and a request ends a follow, only where the topic was not followed again since that removal, and the check and the change are one step.
   A change takes its number when it is asked for, not when its turn comes.
+  Oh My Pi can move to another session in the same process, so the numbers, the follows that wait and the late calls that can still come are kept apart for each session (`moveTo`).
+  A session that continues another one, such as a fork, starts with the numbers of that one.
   A removal keeps that number through each retry.
   While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
   Once the save stands, only the topics that it ended count as removed, so a topic that it left keeps the time of its follow.
@@ -194,13 +196,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Claude Code saves it with the time of that ask, and only where the records no longer hold its topic (`followAgain`).
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
   It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
-  A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
+
+- A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
   A running host takes such a topic out too, at a heartbeat.
   Claude Code takes out each topic that its own process does not follow, so also one that only another process of the session follows.
   Oh My Pi takes out only a topic that it removed itself, and only where a late call can have put it back (`expectLateCall`).
   That is so where a try of a registration that named the topic got no answer, a 5xx or a 408, and where a start took the topic off the row, since a killed process can have left a call on its way.
   It looks once, at its first registration at least 20 seconds after that try or start, when no such call can still arrive.
+  It looks only in the row of the session that the call was for, so where the process has moved on, it looks once it is back.
   A registration that was answered cannot arrive after the unfollow, since the calls of one process go out one after another.
   Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.
   One loss is left: where a late call was possible, and another process follows the topic before that look, its follow goes off the row.
