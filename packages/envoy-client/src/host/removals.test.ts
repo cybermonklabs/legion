@@ -1407,6 +1407,36 @@ describe("a follow that waits for its answer", () => {
     expect(turns.isAwaitedByName(OTHER_ISSUE)).toBe(false);
   });
 
+  test("gives a topic back that an unfollow left to it, unless it was carried out or the topic was unfollowed since", () => {
+    const turns = createTopicTurns();
+    const endAfter = (change: () => void) => {
+      const waiting = turns.wait([ISSUE], 1);
+      turns.leaveToWaiting([ISSUE]);
+      expect(turns.leftToWaiting()).toEqual([ISSUE]);
+      change();
+      const left = turns.leftToWaiting();
+      expect(waiting.end()).toEqual(left);
+      return left;
+    };
+    expect(endAfter(() => undefined)).toEqual([ISSUE]);
+    expect(endAfter(() => turns.follow([OTHER_ISSUE]))).toEqual([]);
+    expect(endAfter(() => turns.remove([ISSUE]))).toEqual([]);
+  });
+
+  test("hands a topic that was left to it on to another one of its session that names the topic, also a later one", () => {
+    const turns = createTopicTurns();
+    turns.moveTo("ses_a", true);
+    const first = turns.wait([ISSUE], 1);
+    const wide = turns.wait([TOPIC], 1);
+    turns.leaveToWaiting([ISSUE]);
+    const later = turns.wait([OTHER_ISSUE], 2);
+    expect([wide.end(), first.end()]).toEqual([[], []]);
+    turns.moveTo("ses_b", false);
+    const elsewhere = turns.wait([ISSUE], 3);
+    expect(turns.leftToWaiting()).toEqual([]);
+    expect([later.end(), elsewhere.end()]).toEqual([[ISSUE], []]);
+  });
+
   test("stands over a removal of the wide form only where it names the topic itself, in either spelling", () => {
     const turns = createTopicTurns();
     const wide = turns.wait([TOPIC], 1);
