@@ -4,9 +4,16 @@ def _one_gib_server(_os, _inputs_size):
 def _two_gib_server(_os, _inputs_size):
     return {"cpu": 1, "memory": 2500}
 
+def _two_one_gib_servers(_os, _inputs_size):
+    return {"cpu": 2, "memory": 3000}
+
 _SERVER_RESOURCES = {
     "858993459": _one_gib_server,
     "1717986918": _two_gib_server,
+}
+
+_CHECKED_SERVER_RESOURCES = {
+    "858993459": _two_one_gib_servers,
 }
 
 _SCHEMA = "packages/envoy/internal/dispatch/telemetry/schema"
@@ -19,6 +26,10 @@ def _clickhouse_state_impl(ctx):
         fail("%s: before is a migration version, all digits, not %r" % (ctx.label, ctx.attr.before))
     if ctx.attr.before and ctx.attr.base:
         fail("%s: give before or base, not both" % ctx.label)
+    if ctx.attr.check_fresh and (ctx.attr.before or ctx.attr.base or ctx.attr.fill):
+        fail("%s: check_fresh compares a store of every migration, without a fill, with a fresh migration" % ctx.label)
+    if ctx.attr.check_fresh and ctx.attr.memory not in _CHECKED_SERVER_RESOURCES:
+        fail("%s: check_fresh runs two servers of %s bytes; _CHECKED_SERVER_RESOURCES names no resources for them" % (ctx.label, ctx.attr.memory))
     base = [
         file
         for file in ctx.attr.base[DefaultInfo].default_runfiles.files.to_list()
@@ -40,6 +51,8 @@ def _clickhouse_state_impl(ctx):
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
     args.add("-memory", ctx.attr.memory)
+    if ctx.attr.check_fresh:
+        args.add("-check-fresh")
     args.add("-out", out.path)
     ctx.actions.run(
         executable = ctx.executable._tool,
@@ -55,7 +68,7 @@ def _clickhouse_state_impl(ctx):
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
-        resource_set = _SERVER_RESOURCES[ctx.attr.memory],
+        resource_set = (_CHECKED_SERVER_RESOURCES if ctx.attr.check_fresh else _SERVER_RESOURCES)[ctx.attr.memory],
         mnemonic = "ClickHouseState",
         progress_message = "Backing up the migrated event store for %{label}",
     )
@@ -66,6 +79,7 @@ clickhouse_state = rule(
     attrs = {
         "base": attr.label(allow_single_file = True, doc = "A change_base: the state holds the migrations whose versions the base has, or all but the two newest where the change adds none or the run has no base (telemetrytest.MigrateBase)."),
         "before": attr.string(),
+        "check_fresh": attr.bool(doc = "Also migrate a second server as Dispatch does, and fail unless the restored store has its shape; the shape goes into the state (storeshape.FreshFile)."),
         "fill": attr.label(allow_single_file = True),
         "memory": attr.string(mandatory = True, values = sorted(_SERVER_RESOURCES)),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),

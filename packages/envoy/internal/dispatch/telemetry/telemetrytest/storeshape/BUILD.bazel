@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "storeshape",
+    srcs = ["storeshape.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/storeshape",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/telemetry"],
+)
+
+go_test(
+    name = "storeshape_test",
+    srcs = ["storeshape_test.go"],
+    embed = [":storeshape"],
+)

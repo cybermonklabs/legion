@@ -121,18 +121,18 @@ func TestBuildPortLeaseExcludesAnotherFixtureButAllowsClickHouse(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ClickHouse fixture build runs on Linux")
 	}
-	ports, held, err := reservePorts()
+	ports, held, err := reservePorts(12)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { closePorts(held[:]) })
-	other, otherHeld, err := reservePorts()
+	t.Cleanup(func() { closePorts(held) })
+	other, otherHeld, err := reservePorts(12)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { closePorts(otherHeld[:]) })
-	seen := make(map[string]bool, 14)
-	for _, set := range [2][7]string{ports, other} {
+	t.Cleanup(func() { closePorts(otherHeld) })
+	seen := make(map[string]bool, 24)
+	for _, set := range [][]string{ports, other} {
 		for _, port := range set {
 			if seen[port] {
 				t.Fatalf("two fixture endpoints acquired port %s", port)

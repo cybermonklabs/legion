@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/storeshape"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,6 +69,10 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	migrations, err := telemetry.EmbeddedSchema()
 	require.NoError(t, err)
 	require.NotEmpty(t, migrations)
+	recorded, err := os.ReadFile(filepath.Join(fixture, storeshape.FreshFile))
+	require.NoError(t, err, "//bazel/clickhouse:state_migrated records the shape of a fresh migration")
+	var fresh map[string]string
+	require.NoError(t, json.Unmarshal(recorded, &fresh))
 
 	bucket := newBucket(t)
 	endpoint := bucket.URL + "/" + backupBucket + "/" + backupPrefix
@@ -76,6 +81,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	const backupPassword = "backup0"
 	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups>"
 
+	starting := time.Now()
 	source := startServer(t, binary, serverFiles{
 		name: "source", replica: "source-0", config: eventstore.ConfigXML(),
 		backup: eventstore.BackupEndpointXML(endpoint, signing), passwords: passwords,
@@ -107,21 +113,25 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		return r
 	}
 	writer := startReplica(1, fixtureBackups)
+	t.Logf("starting the source, three Keepers and the destination took %s", time.Since(starting))
 	// The source and destination use independent servers and Keeper logs.
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
 			restoreFixture(t, source, fixture)
 			require.Empty(t, migrateBackupStore(t, source, passwords.Schema), "the source holds every migration of this build")
+			requireFreshShape(t, source, fresh)
 		})
 		t.Run("Destination", func(t *testing.T) {
 			t.Parallel()
 			restoreFixture(t, writer, fixture)
 			require.Empty(t, migrateBackupStore(t, writer, passwords.Schema), "the destination holds every migration of this build")
+			requireFreshShape(t, writer, fresh)
 		})
 	}) {
 		t.FailNow()
 	}
+	reading := time.Now()
 	sourceTables, writerTables := tableUUIDs(t, source), tableUUIDs(t, writer)
 	require.Equal(t, slices.Sorted(maps.Keys(sourceTables)), slices.Sorted(maps.Keys(writerTables)), "the source and the destination hold the same tables")
 	for name, id := range sourceTables {
@@ -134,6 +144,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	maps.Copy(want, source.snapshotRows(t, snapshots))
 	require.Positive(t, want["events.bus"], "the store holds the bus's rows")
 	require.Positive(t, want["events.github_rate"], "the store holds a typed table's rows")
+	t.Logf("comparing the stores' tables and storing and reading the source's rows took %s", time.Since(reading))
 
 	script := filepath.Join(t.TempDir(), eventstore.BackupScriptFile)
 	require.NoError(t, os.WriteFile(script, []byte(eventstore.BackupScript()), 0o644))
@@ -272,6 +283,16 @@ func tableUUIDs(t *testing.T, s *server) map[string]string {
 		ids[name] = id
 	}
 	return ids
+}
+
+func requireFreshShape(t *testing.T, s *server, fresh map[string]string) {
+	t.Helper()
+	started := time.Now()
+	shape, err := storeshape.Read(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: "default"}))
+	require.NoError(t, err, s.name)
+	differences := storeshape.Differences(shape, fresh)
+	require.Empty(t, differences, "%s, restored from //bazel/clickhouse:state_migrated, has the shape of a fresh migration:\n%s", s.name, strings.Join(differences, "\n"))
+	t.Logf("%s has the shape of a fresh migration, %d items, read in %s", s.name, len(shape), time.Since(started))
 }
 
 func insertRows(t *testing.T, s *server, password string) {
