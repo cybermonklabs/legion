@@ -5,16 +5,20 @@ accounts {
   MAILBOXES {
     jetstream: enabled
     exports: [
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail"}
-      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
       {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0"}
@@ -317,6 +321,12 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }
