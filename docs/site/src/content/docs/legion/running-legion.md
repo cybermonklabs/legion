@@ -1281,8 +1281,8 @@ What each part is for:
   whose name ends in `readmitted_approval_step_key`: without it, the daemon can lose an approval.
   The daemon asks one question at its start: a missing row ends the start with an error that names
   that setting, and no answer keeps the daemon waiting and not ready.
-  [Sending role messages through the role service](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/sending-role-messages-through-the-role-service.md#sending-role-messages-through-the-role-service)
-  has the steps and the alerts.
+  Before you set it or take it out again, stop and ask the Legion owner: the auth service, the role
+  service, the listeners and the daemon change in an order.
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
   With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
@@ -1366,6 +1366,9 @@ What each part is for:
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
   budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
+  For the roles in `acp_roles`, `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
+  call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
+  of an agent may take before the launcher cancels the turn.
   `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
@@ -2084,7 +2087,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   consumer legion-go-WIDGETS-private-wake: 0 waiting
   consumer legion-go-WIDGETS-wake-project: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
-  intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
+  intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
 
   The `admission` line counts every issue that holds a slot, a root or a child, beside the cap.

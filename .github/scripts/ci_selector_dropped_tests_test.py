@@ -76,7 +76,7 @@ class DroppedRequiredTest(RequiredFixture):
             ('D', merged, readers),
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
-            ('M', f'{store}/testdata/older_migrations.txt', []),
+            ('M', f'{store}/testdata/lock_form_migrations.txt', []),
         )
         for package in rules:
             self.write(package + '/BUILD.bazel')
@@ -99,6 +99,43 @@ class DroppedRequiredTest(RequiredFixture):
                 labels = self.select(head).stdout.splitlines()
                 self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
+
+    def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
+        envoy = 'packages/envoy'
+        readers = {
+            envoy + '/internal/dispatch/pgchannels': 'pgchannels_test',
+            envoy + '/internal/lastseqfault/window/faultcases': 'faultcases_test',
+            envoy + '/internal/orbitimports': 'orbitimports_test',
+            envoy + '/internal/textcheck': 'textcheck_test',
+            envoy + '/natslayout/verify': 'verify_test',
+        }
+        checks = [f'//{package}:{name}' for package, name in readers.items()]
+        processes, store = envoy + '/internal/dispatch/processes', envoy + '/internal/dispatch/store'
+        rules = {**{package: [['go_test', 'own_test', []], ['go_test', name, []]] for package, name in readers.items()},
+                 **{package: [['go_test', 'own_test', []]] for package in (processes, store, envoy + '/cmd/listener')}}
+        cases = {
+            f'{processes}/deregistration_testhooks.go': checks,
+            f'{processes}/deregistration_test.go': checks,
+            f'{envoy}/cmd/listener/main.go': checks,
+            f'{store}/migrations/0002_second.up.sql': checks[:1],
+            f'{store}/testdata/older_migrations.txt': [],
+        }
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = {}
+        for path in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        self.comparison('')
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                labels = self.select(heads[path]).stdout.splitlines()
+                packages = tuple(f'//{package}:' for package in readers)
+                self.assertEqual(expected, [label for label in labels if label.startswith(packages)])
 
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
         server = 'packages/envoy/cmd/dispatch'

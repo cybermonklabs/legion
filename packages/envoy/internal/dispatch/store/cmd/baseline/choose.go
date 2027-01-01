@@ -273,12 +273,20 @@ func gitLines(ctx context.Context, repo string, args ...string) ([]string, error
 }
 
 func gitText(ctx context.Context, repo string, args ...string) (string, error) {
+	out, err := gitOutput(ctx, repo, args...)
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return out, nil
+}
+
+func gitOutput(ctx context.Context, repo string, args ...string) (string, error) {
 	var stderr strings.Builder
 	command := exec.CommandContext(ctx, "git", append([]string{"-C", repo, "-c", "core.quotePath=false"}, args...)...)
 	command.Stderr = &stderr
 	out, err := command.Output()
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
 }

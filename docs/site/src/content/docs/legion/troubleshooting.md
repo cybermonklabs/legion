@@ -1179,8 +1179,8 @@ turn as a person's stop does: the launcher starts no new try, and the agent stay
 conversation.
 `ORDER_OUTCOME_NOT_KNOWN` means that the launcher's answer did not come, so the agent can have
 followed the order.
-The compaction of such an agent changes the conversation alone, and `dispatch start-task` asks the
-daemon which task the agent may work.
+The compaction of such an agent changes the conversation alone, and `dispatch task start` asks
+Dispatch which task the agent may work.
 For a claim the daemon records as working it reads that claim's process at the runtime, at the
 moment of the request, rather than the daemon's memory of an older report, which a daemon restart
 forgets, and that read records what it finds as the sweep's report of the process would: where
@@ -2519,10 +2519,10 @@ the issue worker (below) writes one warning, which carries the failure's `error`
 `subject` and `stream_seq`. Search for `retry_in` and `delivered` together to find every one of
 them, because the warning's message is the step that failed.
 
-An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
-`intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
-`error`. It carries no `retry_in`, and it comes at most once a minute for each issue. The event
-comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
+When issue reconciliation fails and intake returns the notification to JetStream, intake logs `intake: the issue worker could not settle the notification and is returning it for retry`.
+The warning includes `issue`, `revision`, `event`, `delivered` and `error`.
+It carries no `retry_in` and warns at most once a minute for each issue.
+JetStream redelivers after 1 second, then 2, then 4 and so on, up to 30 seconds.
 
 A Dispatch event that the issue worker does not take, such as one of a project, takes these four
 steps before every other step, for its read-back
@@ -2621,14 +2621,14 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    ```text
    intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
-   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
+   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
    ```
 
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
    The issue's architect reads the record ids in its `message-refused` notice, and the controller
    reads the counts in `read_state`'s summary, as `intake give-ups <consumer> open <n> newest seq <seq>`.
-2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
+2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<PROJECT>.<KEY>.…`.
    A wake report uses `notifications.legion.wake`, which every project shares, or a subject of its
    own project: `notifications.legion.<token>.wake`, where `<token>` is the project's letters and
    digits in lower case, or the private `private.<PROJECT>.notifications.legion.wake`.

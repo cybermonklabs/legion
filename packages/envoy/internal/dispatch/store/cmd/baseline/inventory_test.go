@@ -157,11 +157,12 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		}, nil, ""},
 		{"a covered version missing, whose file the set lacks", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
+			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}, nil, withoutCovered},
+		}, []string{"the next run applies", "the next run records", "the next run runs"}, withoutCovered},
 		{"a covered version missing before the baseline is recorded, whose file the set lacks", lines[0], exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
-			"inventory crafted: the next run fails: baseline 0004_baseline.up.sql covers a version that has no row and no file in this set\n",
+			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
 		}, []string{"the next run records", "the next run applies"}, withoutCovered},
 		{"a covered version missing before the baseline is recorded", lines[0], exitFinding, []string{

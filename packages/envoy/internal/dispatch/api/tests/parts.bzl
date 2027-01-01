@@ -193,13 +193,9 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
+        "cut_few_items",
         "cut_nearest_items",
-        "cut_one_project",
-        "cut_rankings",
         "cut_task_comments",
-        "cut_vector_index",
-        "cut_word_time",
-        "cut_words_out_of_time",
         "hidden_direct_messages",
         "hidden_keyword_answers",
         "hidden_keyword_stopped",
@@ -218,6 +214,7 @@ _PARTS = {
         "one_list_indexes",
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
+        "one_list_live_mean",
         "one_list_long_texts",
         "one_list_lookup",
         "one_list_main_asks",
@@ -252,6 +249,7 @@ _PARTS = {
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        parallel = 4,
         tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
@@ -300,6 +298,11 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "cut_copies_test": _part(
+        ["cut_copies"],
+        check = _SKIPS_CHECK,
+        parallel = 2,
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -400,6 +403,14 @@ _PARTS = {
     ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
         check = _SKIPS_CHECK,
     ),
     "kept_items_test": _part(

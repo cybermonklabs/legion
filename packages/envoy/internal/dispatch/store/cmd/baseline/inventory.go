@@ -122,7 +122,7 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 			baselines = append(baselines, m)
 		}
 	}
-	eligible, failsAt := len(check.Refusals) == 0, ""
+	eligible := len(check.Refusals) == 0
 	line("%d rows", len(recorded))
 	for _, baseline := range baselines {
 		line("baseline %s names %d files", baseline.Name, len(baseline.Baseline.Covers))
@@ -133,22 +133,21 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 			if !versions[c.Version] {
 				line("MISSING version %d (%s), which baseline %s names", c.Version, c.Identity.Name, baseline.Name)
 				eligible = false
-				if !versions[baseline.Version] && !holdsVersion(set, c.Version) {
-					failsAt = baseline.Name
-				}
 			}
 		}
 	}
 	for _, refusal := range check.Refusals {
 		line("REFUSED %v", refusal)
 	}
+	for _, version := range check.NoFile {
+		line("version %d has no file in this set; the next run leaves its row as it is", version)
+	}
 	newest, _ := pgmigrate.NewestBaseline(set)
 	asNamed := 0
-	for _, version := range check.NoFile {
+	for _, version := range pgmigrate.CoveredWithoutFile(set) {
 		row, pinned := rows[version], pinnedIn(newest, version)
 		switch {
-		case pinned == nil:
-			line("version %d has no file in this set; the next run leaves its row as it is", version)
+		case !versions[version]:
 		case row.Unnamed || row.Identity == pinned.Identity && (row.Applied == "" || row.Applied == pinned.Applied):
 			asNamed++
 		default:
@@ -159,12 +158,9 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	if asNamed > 0 {
 		line("%d rows have no file in this set, and baseline %s names each as it is recorded", asNamed, newest.Name)
 	}
-	switch {
-	case len(check.Refusals) > 0:
+	if len(check.Refusals) > 0 || len(check.Missing) > 0 {
 		line("the next run refuses this table, so it applies and records nothing")
-	case failsAt != "":
-		line("the next run fails: baseline %s covers a version that has no row and no file in this set", failsAt)
-	default:
+	} else {
 		writeNextRun(line, set, versions, baselines)
 	}
 	if eligible {
