@@ -35,7 +35,6 @@ type dispatchLogin struct {
 	Made         time.Time `json:"made"`
 }
 
-// inPane says that the launcher runs in a tmux pane, whose login it has, and not in a pod.
 func (m *manager) inPane() bool { return m.cfg.PaneDispatch != nil }
 
 // dispatchLogin gives the login of the role's last run. In a pod that has had no run each saved request is of an
