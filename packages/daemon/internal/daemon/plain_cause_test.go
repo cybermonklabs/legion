@@ -36,15 +36,16 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 		name string
 		role claim.Role
 		want []toldNotice
+		// asks reports whether the failure asks the root's assignee a question in place of any notice.
+		asks bool
 	}{
 		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, want: []toldNotice{
 			{outbox: "notice", kind: "worker-died"},
 		}},
-		// The controller gets no copy of a notice about the work inside an issue: the architect's
-		// own notice carries the failure record the copy carried.
-		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
-			{outbox: "notice", kind: "worker-died"},
-		}},
+		// The tree's own architect is its root's architect, and a root has no architect above it: its end with a
+		// failure budget spent asks the root's assignee one question, and no worker-died notice goes beside it
+		// (workflow's askRootRanOut). The question's cause says what killed it.
+		{name: "the tree's own architect", role: claim.RoleArchitect, asks: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -89,6 +90,18 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			}
 			if failed := machine.Claim(); failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied {
 				t.Fatalf("after its deaths ran out the %s is %s with cause %q, want failed for its deaths", tc.role, failed.State, failed.FailureCause)
+			}
+			if tc.asks {
+				var asked []string
+				testwait.Eventually(t, "the failure's question to be written", func() bool {
+					asked = plainCauseQuestions(t, pool)
+					return len(asked) > 0
+				})
+				if told := plainCauseNotices(t, pool); len(asked) != 1 || !strings.Contains(asked[0], death) || len(told) != 0 {
+					t.Fatalf("the failure wrote the questions %q and the notices %+v, want one question whose cause says %q and no notice",
+						asked, told, death)
+				}
+				return
 			}
 
 			var told []toldNotice
@@ -155,4 +168,33 @@ func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 		t.Fatalf("read the notice rows: %v", err)
 	}
 	return told
+}
+
+// plainCauseQuestions answers the bodies of the questions to an issue's assignee the outbox holds.
+func plainCauseQuestions(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), "select id, kind, issue, payload from outbox where kind = $1 order by id",
+		string(record.OutboxKindDispatchMessage))
+	if err != nil {
+		t.Fatalf("read the message rows: %v", err)
+	}
+	defer rows.Close()
+	var asked []string
+	for rows.Next() {
+		var row record.OutboxRow
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+			t.Fatalf("scan a message row: %v", err)
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode message row %d: %v", row.ID, err)
+		}
+		if post, ok := payload.(record.MessagePost); ok && post.AssigneeDelivery != nil {
+			asked = append(asked, post.Body)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the message rows: %v", err)
+	}
+	return asked
 }

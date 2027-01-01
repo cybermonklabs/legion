@@ -562,6 +562,14 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		t.Fatalf("the relaunched planner is %+v with %d prompts, want ready on its session in a new launch, handed nothing", relaunched, len(conn.Prompts()))
 	}
 
+	// Ready keeps the launch failure the first death charged, so a second death within the hour would end the claim at
+	// the limit of 2 before any relaunch. The relaunched run stays up for an hour first: a run that stayed up starts its
+	// launch failures over (supervise's forgiveLaunchFailures), so the second death's relaunch is tried and the
+	// runtime's refusal ends the claim, which is what this test reads.
+	if relaunched.Budgets.LaunchFailures != 1 {
+		t.Fatalf("the relaunched planner holds %d launch failures, want the 1 its death charged, kept through ready", relaunched.Budgets.LaunchFailures)
+	}
+	sup.deps.Clock.(*hourClock).pass(61 * time.Minute)
 	rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")}, fake.SpawnResult{Err: errors.New("the pod did not start")})
 	if err := die(); err == nil {
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
