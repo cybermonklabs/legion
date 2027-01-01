@@ -51,7 +51,7 @@ type ciTrimRun struct {
 
 const (
 	ciTrimHeadBound = 96 << 10
-	ciTrimHeadPad   = 210
+	ciTrimHeadPad   = 1
 	ciTrimLongPad   = 5900
 )
 
