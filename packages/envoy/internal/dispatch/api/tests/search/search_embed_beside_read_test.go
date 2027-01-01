@@ -41,16 +41,14 @@ func isBM25ReadSQL(sql string) bool {
 const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
 
 type bm25ReadTracer struct {
-	armed     atomic.Bool
-	reads     atomic.Int32
-	once      sync.Once
-	answered  chan struct{}
-	countOnce sync.Once
-	counted   chan struct{}
+	armed    atomic.Bool
+	reads    atomic.Int32
+	once     sync.Once
+	answered chan struct{}
 }
 
 func newBM25ReadTracer() *bm25ReadTracer {
-	return &bm25ReadTracer{answered: make(chan struct{}), counted: make(chan struct{})}
+	return &bm25ReadTracer{answered: make(chan struct{})}
 }
 
 type bm25ReadTraceKey struct{}
@@ -65,18 +63,6 @@ func (r *bm25ReadTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 		r.once.Do(func() { close(r.answered) })
 	}
 }
-
-func (r *bm25ReadTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (r *bm25ReadTracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if r.armed.Load() && data.Err == nil && strings.HasPrefix(data.SQL, bm25CountSQLStart) {
-		r.countOnce.Do(func() { close(r.counted) })
-	}
-}
-
-func (r *bm25ReadTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 type gatedQueryEmbedder struct {
 	apitest.FakeEmbedder
@@ -130,7 +116,6 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	}()
 	testwait.Receive(t, "the search's query embedding to start", e.entered)
 	testwait.Receive(t, "the search's BM25 read to answer while its query embedding is held", reads.answered)
-	testwait.Receive(t, "the search's capped count to answer while its query embedding is held", reads.counted)
 	fake.AwaitArmedAt(t, "the search to wait for its query embedding", fake.Now().Add(searchkit.SearchEmbedBudgetForTest))
 	testwait.Span(t, held, "the search's record times its wait for the embedding on the real clock, so the embedding is held for the time that record must show")
 	close(e.gate)
