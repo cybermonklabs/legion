@@ -58,10 +58,16 @@ type searchRouteRecord struct {
 	request *http.Request
 }
 
-func (s *Server) startSearchRecord(w http.ResponseWriter, r *http.Request) *searchRouteRecord {
+func (s *Server) startSearchRecord(w http.ResponseWriter, r *http.Request) (*searchRouteRecord, bool) {
+	record, admitted := s.Detached.Reserve()
+	if !admitted {
+		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+		return nil, false
+	}
 	trace := core.NewSearchTrace()
+	trace.Record = record
 	return &searchRouteRecord{server: s.Server, trace: trace, writer: searchStatusWriter{ResponseWriter: w},
-		request: r.WithContext(core.WithSearchTrace(r.Context(), trace))}
+		request: r.WithContext(core.WithSearchTrace(r.Context(), trace))}, true
 }
 
 func (rec *searchRouteRecord) finish() {

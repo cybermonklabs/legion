@@ -35,9 +35,18 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	} else {
 		attrs = append(attrs, "post_kind", end.Post.Kind, "post_id", end.Post.ID, "attempts", end.Attempts)
 	}
+	// untold logs the end once it is stored, since the transaction of one that is not can run again.
 	untold := func(why string) (model.CommitComment, error) {
-		slog.Error("dispatch: a delivery to a role ended, and no comment tells of it", append(attrs, "why", why)...)
-		return nil, nil
+		return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
+			if err := last(ctx, tx); err != nil {
+				return err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return err
+			}
+			slog.Error("dispatch: a delivery to a role ended, and no comment tells of it", append(attrs, "why", why)...)
+			return nil
+		}, nil
 	}
 	sent, owed, err := readUndelivered(ctx, tx, end)
 	switch {

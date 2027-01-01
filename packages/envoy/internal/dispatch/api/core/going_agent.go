@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"net"
 	"os"
-
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -24,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -44,7 +43,7 @@ type AgentListener struct {
 	SecretForAPI []byte             `json:"-" dispatch:"private"`
 	Ctx          context.Context    `json:"-" dispatch:"private"`
 	Cancel       context.CancelFunc `json:"-" dispatch:"private"`
-	wg           sync.WaitGroup
+	calls        duty.Work
 	Closed       chan struct{} `json:"-" dispatch:"private"`
 	mu           sync.Mutex
 	closeIn      func()
@@ -99,7 +98,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 func (a *AgentListener) Accept() {
 	defer close(a.Closed)
 	defer os.Remove(a.Dir)
-	defer a.wg.Wait()
+	defer a.calls.Wait()
 	for {
 		conn, err := a.Listener.Accept()
 		if err != nil {
@@ -108,9 +107,9 @@ func (a *AgentListener) Accept() {
 			}
 			return
 		}
-		a.wg.Go(func() {
+		a.calls.Go(func() {
 			defer conn.Close()
-			closeOnStop := context.AfterFunc(a.Ctx, func() { _ = conn.Close() })
+			closeOnStop := OnContextEnd(a.Ctx, func() { _ = conn.Close() })
 			defer closeOnStop()
 			a.serve(conn)
 		})
@@ -152,11 +151,16 @@ func (a *AgentListener) serve(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(a.Ctx)
 	defer cancel()
-	go func() {
+	var probeWork duty.Work
+	defer func() {
+		_ = conn.Close()
+		probeWork.Wait()
+	}()
+	probeWork.Go(func() {
 		var probe [1]byte
 		_, _ = conn.Read(probe[:])
 		cancel()
-	}()
+	})
 	body, refusal := a.dispatch(ctx, request)
 	a.answer(conn, request.Call, body, refusal)
 }

@@ -50,10 +50,7 @@ func (r *cipherMailRig) registerAgent(t *testing.T, sessionID, token string, top
 	})), http.StatusOK, sessionID+"'s registration")
 }
 
-const (
-	refusalSettled    = 2 * time.Minute
-	projectAnswerWait = 500 * time.Millisecond
-)
+const refusalSettled = 2 * time.Minute
 
 func (r *cipherMailRig) loseProject(t *testing.T) {
 	t.Helper()
@@ -68,7 +65,7 @@ func (r *cipherMailRig) checkedNow(t *testing.T, sessionID string, judged func()
 		judged()
 		took, entry := time.Since(began), leaderEntry(t, r.privateRig, sessionID)
 		checked := entry.ProjectsCheckedAt == r.clock.Now().UnixMilli()
-		if !checked && took < projectAnswerWait {
+		if !checked && took < projectaccess.MailAnswerWait {
 			t.Fatalf("%s's entry holds a project check of %d after a call of %s, which Dispatch answered in time, want its answer of %d",
 				sessionID, entry.ProjectsCheckedAt, took, r.clock.Now().UnixMilli())
 		}

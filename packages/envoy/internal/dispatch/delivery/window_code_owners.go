@@ -469,7 +469,7 @@ func storeWindowFileRecovery(ctx context.Context, tx pgx.Tx, repo string, batch 
 		)
 		select (select count(*) from recovered),
 			(select count(*) from pending) - (select count(*) from recovered),
-			case when exists (select from recovered) then pg_notify($5, $1) end,
+			case when exists (select from recovered) then pg_notify($5, '') end,
 			exists (select from policy)`,
 		repo, batch.branch, batch.base, lists, mergewindow.MergeWindowChannel).Scan(&recovered, &remaining, nil, &current)
 	return
@@ -627,7 +627,7 @@ func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, h
 	if recorded {
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if _, err := r.pool.Exec(writeCtx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full); err != nil {
+		if _, err := r.pool.Exec(writeCtx, `select pg_notify($1, '')`, mergewindow.MergeWindowChannel); err != nil {
 			r.logger.Warn("dispatch: merge window: wake the evaluator after the file reads", "repo", repo.full, "error", err)
 			stop = errors.Join(stop, err)
 		}

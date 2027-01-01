@@ -45,11 +45,6 @@ type ProductionCheck struct {
 	OwedCloses       []OwedClose
 }
 
-func (c *ProductionCheck) CanRecheckHold(look int, now time.Time) bool {
-	return c != nil && c.Open() && !c.Last && !c.LookOpen && c.Looks == look &&
-		c.WakeAt == nil && now.Before(c.BoundAt)
-}
-
 type OwedClose struct {
 	ClosedAt   time.Time    `json:"closedAt"`
 	Outcome    CheckOutcome `json:"outcome"`
@@ -142,102 +137,33 @@ const (
 	CheckNotRun   CheckOutcome = "not_run"
 )
 
-func LookHolds(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) bool {
-	return lookFails(issue, check, role, look, lookID) == lookHoldsNoFailure
+// LookHolds reports whether a look of a production check holds. None does: the daemon starts and
+// runs no production look. Only a release before SAMI-1 opened a check, queued a look's start or
+// gave a claim a look's task, and each such check closes as not run at the boot, whatever bound it
+// stored.
+func LookHolds(*Issue, *ProductionCheck, claim.Role, supervise.CheckLook, string) bool {
+	return false
 }
 
 func (c *ProductionCheck) IsReportRole(role claim.Role) bool {
 	return c != nil && c.Role == role
 }
 
-func LookNeedsNewTask(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) bool {
-	failure := lookFails(issue, check, role, look, lookID)
-	return failure == lookWrongRole || failure == lookNoID || failure == lookOtherID
-}
-
-type lookFailure uint8
-
-const (
-	lookHoldsNoFailure lookFailure = iota
-	lookNoIssue
-	lookNoCheck
-	lookIssueRunsAgain
-	lookCheckClosed
-	lookCheckReplaced
-	lookNoLook
-	lookNotCurrent
-	lookEnded
-	lookWrongRole
-	lookNoID
-	lookOtherID
-)
-
-func lookFails(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) lookFailure {
+// WhyLookDoesNotHold says why a look does not hold (LookHolds).
+func WhyLookDoesNotHold(issue *Issue, check *ProductionCheck, _ claim.Role, _ supervise.CheckLook, _ string) string {
 	switch {
 	case issue == nil:
-		return lookNoIssue
-	case check == nil:
-		return lookNoCheck
-	case !check.CanRunIn(*issue):
-		return lookIssueRunsAgain
-	case !check.Open():
-		return lookCheckClosed
-	case !check.NamedBy(look.OpenedAt):
-		return lookCheckReplaced
-	case look.Look <= 0:
-		return lookNoLook
-	case check.Looks != look.Look:
-		return lookNotCurrent
-	case !check.LookOpen:
-		return lookEnded
-	case !check.IsReportRole(role):
-		return lookWrongRole
-	case lookID == "":
-		return lookNoID
-	case lookID != check.CurrentLookID():
-		return lookOtherID
-	default:
-		return lookHoldsNoFailure
-	}
-}
-
-func WhyLookDoesNotHold(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) string {
-	switch lookFails(issue, check, role, look, lookID) {
-	case lookNoIssue:
 		return "the issue is not recorded"
-	case lookNoCheck:
+	case check == nil:
 		return "the issue has no production check"
-	case lookIssueRunsAgain:
-		return fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
-	case lookCheckClosed:
+	case !check.Open():
 		return fmt.Sprintf("the check closed as %s", check.Outcome)
-	case lookCheckReplaced:
-		return fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
-	case lookNoLook:
-		return "the task names no look"
-	case lookNotCurrent:
-		return fmt.Sprintf("the check is at look %d", check.Looks)
-	case lookEnded:
-		return "the look has ended"
-	case lookWrongRole:
-		return "the claim's role cannot report this check"
-	case lookNoID:
-		return "the row gives no look id: an older daemon queued it"
-	case lookOtherID:
-		return "the row's look id is not the id the check holds for the look"
 	default:
-		return ""
+		return "the daemon runs no production look; a release before SAMI-1 opened the check"
 	}
 }
 
-func ReadLookHolds(ctx context.Context, store Store, tx pgx.Tx, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
-	issue, err := store.Issue(ctx, tx, key)
-	if err != nil {
-		return false, err
-	}
-	check, err := store.ProductionCheckAt(ctx, tx, key, look.OpenedAt)
-	if err != nil {
-		return false, err
-	}
-	return LookHolds(issue, check, role, look, lookID), nil
+// ReadLookHolds answers LookHolds for a stored look: no look holds.
+func ReadLookHolds(context.Context, Store, pgx.Tx, string, claim.Role, supervise.CheckLook, string) (bool, error) {
+	return false, nil
 }

@@ -181,8 +181,7 @@
 ["TestPodUpdateRoundsKeys"]	300
 ["TestPrepushRepositoriesDefaultToNone"]	300
 ["TestPrivateNameRulesFileIsReadFromTheFileOrTheEnvironment"]	300
-["TestProductionCheckHoursRefuses"]	300
-["TestProductionCheckHoursTakesAPositiveDecimalAndDefaultsToFourteenDays"]	300
+["TestProductionCheckHoursIsReadForNothingWithOneWarning"]	300
 ["TestProjectExperimentsAskOhMyPiOnlyOfTheRolesTheyReach"]	300
 ["TestProjectExperimentsCarryTheFileOrderAndTheVariants"]	300
 ["TestProjectExperimentsDeclaredMapsTheMemoryBlockInFirst"]	300

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -359,6 +360,19 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 	}
 }
 
+const waitsForThePost = "select 1 from comments where id = $1 for no key update"
+
+func awaitWaitingStatements(t *testing.T, database *store.Store, statement string, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d sessions to wait for a lock in %q", want, statement), func() (int, bool) {
+		waiting, err := storetest.CountLockWaits(context.Background(), database, statement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting >= want
+	})
+}
+
 // A replayed frame can reach the session twice at once; both reads pass, both accept, and only
 // one may inject. The two race on the post's row lock and exactly one wins.
 func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
@@ -378,7 +392,7 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	for range 2 {
 		go func() { responses <- apitest.AcceptDelivery(t, handler, root.ID, 1, "s1") }()
 	}
-	apitest.WaitForDatabaseLocks(t, holder, 2)
+	awaitWaitingStatements(t, database, waitsForThePost, 2)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the post's row: %v", err)
 	}
@@ -396,8 +410,14 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	}
 }
 
+// The accept, a claim of the post's next attempt and the session's reply to the same attempt each lock the
+// post's row before any other row of it. So while the reply holds that row and waits for the attempt's, the
+// other two wait for the post's row in the order in which they came: all three land and none deadlocks. The
+// outbox's record of a sent post waits for the attempt row too, so the test waits for each call's own
+// statement and not for a number of sessions.
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	t.Parallel()
+	const replyWaitsForTheAttempt = "select comment_id::text%from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update"
 	for _, test := range []struct {
 		first, second string
 		want          map[string]string
@@ -405,7 +425,7 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 		{first: "accept", second: "claim", want: map[string]string{"accept": "200 ", "claim": "201 ", "reply": "201 "}},
 		{first: "claim", second: "accept", want: map[string]string{"accept": "409 ACCEPT_SUPERSEDED", "claim": "201 ", "reply": "201 "}},
 	} {
-		t.Run("the "+test.first+" holds the post's row", func(t *testing.T) {
+		t.Run("the "+test.first+" comes before the "+test.second, func(t *testing.T) {
 			handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
 			ctx := context.Background()
 			apitest.AwaitPublished(t, database, root.ID)
@@ -419,6 +439,9 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 				t.Fatalf("begin holder: %v", err)
 			}
 			defer holder.Rollback(ctx)
+			if err := storetest.LetSitIdle(ctx, holder); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := holder.Exec(ctx, `
 				select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update
 			`, root.ID); err != nil {
@@ -434,9 +457,16 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 				"accept": func() *httptest.ResponseRecorder { return apitest.AcceptDelivery(t, handler, root.ID, 1, "s1") },
 				"claim":  func() *httptest.ResponseRecorder { return apitest.RetryDelivery(t, handler, root.ID, "steer", "alice") },
 			}
-			for queued, call := range []string{"reply", test.first, test.second} {
-				go func() { outcomes <- outcome{call: call, response: calls[call]()} }()
-				apitest.WaitForDatabaseLocks(t, holder, queued+1)
+			for _, step := range []struct {
+				call, waitsIn string
+				waiting       int
+			}{
+				{"reply", replyWaitsForTheAttempt, 1},
+				{test.first, waitsForThePost, 1},
+				{test.second, waitsForThePost, 2},
+			} {
+				go func() { outcomes <- outcome{call: step.call, response: calls[step.call]()} }()
+				awaitWaitingStatements(t, database, step.waitsIn, step.waiting)
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the attempt row: %v", err)

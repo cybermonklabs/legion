@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const compactedIndex = "search_items_bm25_ask"
+const compactedIndex = "search_items_bm25_comment"
 
 func compactionLevels(t *testing.T, s *Store) SearchIndexLevels {
 	t.Helper()
@@ -37,10 +37,10 @@ func oweAJoin(t *testing.T, s *Store, from int) SearchIndexLevels {
 	const segments = 9
 	seedSearchItemsExec(t, s, "no join by the writes below", `alter index `+compactedIndex+` set (compaction = 'manual')`)
 	for n := from; n < from+segments; n++ {
-		seedSearchItemsExec(t, s, "an ask", `
+		seedSearchItemsExec(t, s, "a comment", `
 			insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-			values ('ask', $1, now(), 'ask', $1, $2, to_tsvector('english', $2))`,
-			fmt.Sprintf("joined-%d", n), fmt.Sprintf("ask %d alpha beta gamma", n))
+			values ('comment', $1, now(), 'comment', $1, $2, to_tsvector('english', $2))`,
+			fmt.Sprintf("joined-%d", n), fmt.Sprintf("comment %d alpha beta gamma", n))
 		seedSearchItemsExec(t, s, "its segment", `select bm25_spill_index('`+compactedIndex+`')`)
 	}
 	seedSearchItemsExec(t, s, "the option as the store builds it", `alter index `+compactedIndex+` reset (compaction)`)
@@ -375,9 +375,9 @@ func TestAStepWhoseCallerLeftIsNotCutByALimit(t *testing.T) {
 	}
 }
 
-const savedMessage = `
+const savedComment = `
 	insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-	values ('message', $1, now(), 'message', $1, $1, to_tsvector('english', $1))`
+	values ('comment', $1, now(), 'comment', $1, $1, to_tsvector('english', $1))`
 
 func unwrittenNotes(t *testing.T, s *Store) []string {
 	t.Helper()
@@ -409,7 +409,7 @@ func TestAWriteOutClearsOnlyTheNotesOfTheRowsThatItWrote(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	s := openTestStore(t)
-	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+	seedSearchItemsExec(t, s, "a comment", savedComment, "first")
 	testwait.Eventually(t, "the first save to be older than every open transaction", func() bool {
 		unwritten, err := s.SearchItemsUnwritten(ctx)
 		if err != nil {
@@ -421,10 +421,10 @@ func TestAWriteOutClearsOnlyTheNotesOfTheRowsThatItWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := open.Exec(ctx, savedMessage, "second"); err != nil {
+	if _, err := open.Exec(ctx, savedComment, "second"); err != nil {
 		t.Fatal(err)
 	}
-	seedSearchItemsExec(t, s, "a later message", savedMessage, "third")
+	seedSearchItemsExec(t, s, "a later comment", savedComment, "third")
 	var due SearchItemsUnwritten
 	testwait.Eventually(t, "the first save alone to be due", func() bool {
 		if due, err = s.SearchItemsUnwritten(ctx); err != nil {
@@ -488,7 +488,7 @@ func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
 					if index_name = '`+row.index+`' then raise exception 'planted'; end if;
 					return bm25_spill_index_itself(index_name);
 				end $$`)
-			seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+			seedSearchItemsExec(t, s, "a comment", savedComment, "first")
 			var due SearchItemsUnwritten
 			testwait.Eventually(t, "the save to be due", func() (ready bool) {
 				var err error
@@ -645,7 +645,7 @@ func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
 		name, statement string
 		args            []any
 	}{
-		{"a save", savedMessage, []any{"open"}},
+		{"a save", savedComment, []any{"open"}},
 		{"a change of an index's option", `alter index ` + compactedIndex + ` set (compaction = 'manual')`, nil},
 	} {
 		t.Run(open.name, func(t *testing.T) {
@@ -695,7 +695,7 @@ func TestTheMigrationOfTheNotesJoinsNoSegments(t *testing.T) {
 			if option != "" {
 				seedSearchItemsExec(t, s, option, `alter index `+compactedIndex+` set (`+option+`)`)
 			}
-			seedSearchItemsExec(t, s, "a message in the index's memory", savedMessage, "first")
+			seedSearchItemsExec(t, s, "a comment in the index's memory", savedComment, "first")
 			options := func() (options []string) {
 				t.Helper()
 				if err := s.Pool.QueryRow(testwait.Context(t), `select reloptions from pg_class where oid = $1::text::regclass`, compactedIndex).Scan(&options); err != nil {
@@ -723,14 +723,14 @@ func TestTheMigrationOfTheNotesWritesOutWhatTheIndexesHold(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
 	runNotesMigration(t, s, "down")
-	seedSearchItemsExec(t, s, "a message without a note", savedMessage, "first")
+	seedSearchItemsExec(t, s, "a comment without a note", savedComment, "first")
 	before := compactionLevels(t, s)
 	runNotesMigration(t, s, "up")
 	if after := compactionLevels(t, s); after.Levels[0] != before.Levels[0]+1 {
 		t.Errorf("the migration moved the segments of %s from %v to %v, want one more", compactedIndex, before.Levels, after.Levels)
 	}
 	requireNotes(t, s, "after the migration")
-	seedSearchItemsExec(t, s, "a later message", savedMessage, "second")
-	seedSearchItemsExec(t, s, "a changed message", `update search_items set text = 'changed' where id = 'first'`)
+	seedSearchItemsExec(t, s, "a later comment", savedComment, "second")
+	seedSearchItemsExec(t, s, "a changed comment", `update search_items set text = 'changed' where id = 'first'`)
 	requireNotes(t, s, "after a save and a change", "first", "second")
 }

@@ -68,6 +68,8 @@
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_21
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	-	-	moved from //packages/envoy/internal/dispatch/api/tests/plain:no_database_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5	-	-	moved from //packages/envoy/internal/dispatch/legion/statetoken:statetoken_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6	-	-	moved from //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_23
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7
@@ -102,7 +104,7 @@
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	480	INFRA-7852 found-rows-2:414
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	840	INFRA-7852 found-rows-2:414
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	480	slow by spec: INFRA-979's verification, b-k-no-loss, version 87 (the stopped-address control and the late-message control each wait out the 60 s bound)
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	840	slow by spec: INFRA-979's verification, b-k-no-loss, version 87 (after the kills, one replica down stores within 60 s, then both servers stay stopped 5 minutes)
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test	TestTwoReplicaRig	840	INFRA-7852 found-rows-2:414
 //tests/models:way_a_tlc_mains_compile_open_both	-	-	moved from //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise

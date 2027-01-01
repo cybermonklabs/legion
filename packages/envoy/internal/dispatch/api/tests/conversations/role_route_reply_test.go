@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -663,8 +664,19 @@ func TestADirectMessagesIntentAddresseeAnswersItBeforeTheRelayPinsIt(t *testing.
 		reply.Author.Kind != "session" || reply.Author.ID != addressed {
 		t.Fatalf("the stored reply = %#v, want the targeted session's own", reply)
 	}
-	if _, _, replyID := rig.MessageAttempt(t, mine); replyID == nil {
+	session, _, replyID := rig.MessageAttempt(t, mine)
+	if replyID == nil {
 		t.Fatal("the message's attempt holds no reply after the session it was sent to answered it")
+	}
+	if session != addressed {
+		t.Errorf("after the reply the message's attempt names %q, want %s", session, addressed)
+	}
+	reached, err := graphstore.History(t.Context(), rig.Database.Pool, graphstore.KindComment, mine.ID, graphstore.TupleDeliveredTo)
+	if err != nil {
+		t.Fatalf("read where the message was delivered: %v", err)
+	}
+	if len(reached) != 1 || reached[0].ToKind != graphstore.KindSession || reached[0].ToID != addressed {
+		t.Errorf("the message's delivered_to edges are %+v, want one to the session %s", reached, addressed)
 	}
 	theirs := rig.PendingDirect(t, addressed, "And the seed?")
 	apitest.ReplyRefused(t, "another session's reply to a pending direct message",

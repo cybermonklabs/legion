@@ -269,6 +269,7 @@ export type {
   RetryPlace,
 } from "./file-insertion";
 export type { LinkPreviewDrawer } from "./link-previews";
+export { documentContainsSnapshot } from "./parking";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,

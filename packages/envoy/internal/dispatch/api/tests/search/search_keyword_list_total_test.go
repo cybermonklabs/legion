@@ -375,8 +375,8 @@ func TestAKindsScanThatEndsOnDoubledEntriesIsReadAgain(t *testing.T) {
 		return list, open
 	}
 	want, open := read(12, false)
-	if len(want) != 60 || open {
-		t.Fatalf("one entry of each row: a list of %d rows, to be read again: %t; want 60 rows and a settled list", len(want), open)
+	if rows := 12 * len(core.SearchIndexedKinds); len(want) != rows || open {
+		t.Fatalf("one entry of each row: a list of %d rows, to be read again: %t; want %d rows and a settled list", len(want), open, rows)
 	}
 	if _, open := read(12, true); !open {
 		t.Error("twelve entries of six rows settle a list of twelve")
