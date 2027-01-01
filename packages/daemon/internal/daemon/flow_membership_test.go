@@ -579,7 +579,7 @@ func (f *flowTaskFront) hold(issue string, task dispatch.WorkflowTask) {
 func (f *flowTaskFront) closedWithoutDelivery(blocker string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.blockedBy, f.shown = []string{blocker}, 0
+	f.shown = 0
 }
 
 func (f *flowTaskFront) deliver() {
