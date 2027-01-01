@@ -40,6 +40,7 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../../api/types";
+import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import { pageFailedText } from "../../../theme/classes";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { dueDateControlName, dueDateTextControlName } from "../../issue/DueDateControl";
@@ -61,7 +62,6 @@ import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
-import { userPreferenceStorageKey } from "../../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { blockedByControlName } from "../details-names";

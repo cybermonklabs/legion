@@ -1,7 +1,6 @@
 import { useState } from "react";
-
+import { useUserPreference } from "../../hooks/userPreference";
 import type { InboxGroupBy } from "../refs/routes";
-import { useUserPreference } from "../shell/userPreference";
 import { DEFAULT_FOLDED_GROUPS } from "./grouping";
 
 type FoldedByGrouping = Partial<Record<InboxGroupBy, readonly string[]>>;
