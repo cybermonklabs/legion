@@ -790,8 +790,13 @@ func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact i
 	}
 	var moved int64
 	if recipient != nil {
-		if moved, err = q.doneMovedBeforeNotice(ctx, *recipient, fact.By, fact.Seq); err != nil {
+		var checked bool
+		moved, checked, err = q.readStopNoticeHistory(ctx, *recipient, fact.By, fact.Seq)
+		if err != nil {
 			return false, err
+		}
+		if checked {
+			ctx = workflow.WithStopNoticeHistory(ctx, fact, recipient.LastDispatchSeq)
 		}
 	}
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
@@ -843,23 +848,26 @@ func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact i
 	return false, q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
 
-func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, by string, seq int64) (int64, error) {
-	if _, raises := stopNoticeRaisesHold(recipient, by); raises || !recipient.Behind(seq-1) {
-		return 0, nil
+func (q *taskIssueQueue) readStopNoticeHistory(ctx context.Context, recipient record.Issue, by string, seq int64) (move int64, checked bool, err error) {
+	if !recipient.Behind(seq - 1) {
+		return 0, true, nil
+	}
+	if _, raises := stopNoticeRaisesHold(recipient, by); raises {
+		return 0, false, nil
 	}
 	if done, err := store.ReadOnly(ctx, q.work.pool, "read the status Dispatch shows of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return q.stopShownDone(ctx, tx, recipient)
 	}); err != nil || !done {
-		return 0, err
+		return 0, false, err
 	}
 	moved, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, recipient.LastDispatchSeq, seq-1)
 	if err != nil {
-		return 0, fmt.Errorf("read the event log of %s from %d through %d for a move before its stop notice at %d: %w", recipient.Key, recipient.LastDispatchSeq, seq-1, seq, err)
+		return 0, false, fmt.Errorf("read the event log of %s from %d through %d for a move before its stop notice at %d: %w", recipient.Key, recipient.LastDispatchSeq, seq-1, seq, err)
 	}
 	if moved == nil || moved.Status == record.DoneStatus {
-		return 0, nil
+		return 0, true, nil
 	}
-	return moved.Seq, nil
+	return moved.Seq, false, nil
 }
 
 func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, moved int64) intake.Handler {
