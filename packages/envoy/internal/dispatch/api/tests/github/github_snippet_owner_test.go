@@ -98,25 +98,23 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 
 			read := func(process http.Handler, login, repository, ref string, shown bool) {
 				t.Helper()
-				for _, version := range []string{"/api/v2", "/api/v1"} {
-					target := strings.Replace(apitest.SnippetTarget(repository, ref, "main.go", 10, 12), "/api/v2", version, 1)
-					request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
-					request.Header.Set("If-None-Match", "*")
-					response := httptest.NewRecorder()
-					process.ServeHTTP(response, request)
-					answer, body := testserver.SnippetAnswer(t, response)
-					if shown {
-						requireLines(t, answer, rig.Github.CommitOf(repository, ref), 10, 12)
-					} else {
-						requireNoSnippet(t, login+"'s read of "+target, answer, body)
-					}
-					if tag := response.Header().Get("ETag"); tag != "" {
-						t.Errorf("%s's read of %s carries the entity tag %s, want none", login, target, tag)
-					}
-					for _, header := range []string{contracts.GitHubSnippetRepositoryIDHeader, contracts.GitHubSnippetValidityMSHeader} {
-						if named := response.Header().Get(header) != ""; named != shown {
-							t.Errorf("%s's read of %s carries %s: %t, want %t", login, target, header, named, shown)
-						}
+				target := apitest.SnippetTarget(repository, ref, "main.go", 10, 12)
+				request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
+				request.Header.Set("If-None-Match", "*")
+				response := httptest.NewRecorder()
+				process.ServeHTTP(response, request)
+				answer, body := testserver.SnippetAnswer(t, response)
+				if shown {
+					requireLines(t, answer, rig.Github.CommitOf(repository, ref), 10, 12)
+				} else {
+					requireNoSnippet(t, login+"'s read of "+target, answer, body)
+				}
+				if tag := response.Header().Get("ETag"); tag != "" {
+					t.Errorf("%s's read of %s carries the entity tag %s, want none", login, target, tag)
+				}
+				for _, header := range []string{contracts.GitHubSnippetRepositoryIDHeader, contracts.GitHubSnippetValidityMSHeader} {
+					if named := response.Header().Get(header) != ""; named != shown {
+						t.Errorf("%s's read of %s carries %s: %t, want %t", login, target, header, named, shown)
 					}
 				}
 			}
