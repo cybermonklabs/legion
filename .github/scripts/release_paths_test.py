@@ -99,12 +99,40 @@ def tracked_paths():
         read += [name for name in ("package.json", "BUILD.bazel") if (ROOT / name).is_file()]
         if not read or set(read) - paths:
             raise AssertionError(f"{listing} lacks files the test reads from the checkout: {sorted(set(read) - paths) or 'none read'}")
+        # The listing is Bazel's tree, not git's: hold it against git's list of the checkout, which the
+        # packages repository writes (LEGION_TRACKED_FILES), so that a tracked file the tree leaves out and a
+        # release list or the CLI trigger covers fails here rather than go unseen by every test below.
+        tracked = runfile("LEGION_TRACKED_FILES", None)
+        git_paths = frozenset(path for path in Path(tracked).read_bytes().decode().split("\0") if path) if tracked else frozenset()
+        if not git_paths:
+            raise AssertionError(f"no tracked file listed in {tracked or 'LEGION_TRACKED_FILES, which is unset'}: "
+                                 f"the listing cannot be held against git")
+        absent, extra = sorted(git_paths - paths), sorted(paths - git_paths)
+        print(f"{tracked}: {len(git_paths)} tracked paths; absent from the listing, {len(absent)}: {absent}; "
+              f"listed and not tracked, {len(extra)}: {extra}", file=sys.stderr)
+        unseen = [path for path in absent if release_covered(path)]
+        if unseen:
+            raise AssertionError(f"{listing} lacks tracked paths that a release list or the CLI trigger covers: {unseen}")
     else:
         listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
         paths = frozenset(path for path in listed.split("\0") if path)
     if not paths:
         raise AssertionError(f"no file listed in {listing or 'git ls-files'}: the test would read an empty checkout")
     return paths
+
+
+@lru_cache(maxsize=None)
+def release_lists():
+    """Each release list (a family's paths or patch_paths), and the CLI workflow's pull_request paths."""
+    lists = tuple(tuple(entries) for family in FAMILIES.values() for key in ("paths", "patch_paths") if (entries := family.get(key)))
+    document = yaml.safe_load((SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text())
+    return lists, tuple(document.get("on", document.get(True))["pull_request"]["paths"])
+
+
+def release_covered(path):
+    """Whether a release list or the CLI workflow's pull_request trigger covers path."""
+    lists, trigger = release_lists()
+    return any(covered(path, entries) for entries in lists) or trigger_matches(trigger, path)
 
 
 @lru_cache(maxsize=None)

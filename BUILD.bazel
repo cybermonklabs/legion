@@ -775,11 +775,13 @@ harness_test(
         "//scripts:go-third-party-notices.sh",
         "//scripts:package.json",
         "//tools/legion-cli-release/internal/shipfixture:go",
+        "@legion_workspace_packages//:tracked-files",
         _LEGION_CLI_RELEASE_TOOL,
     ] + _LEGION_CLI_RELEASE_SOURCES,
     env = {
         "LEGION_CLI_GO_TEST_BINARY": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture:go)",
         "LEGION_CLI_RELEASE_TEST_BINARY": "$(rlocationpath %s)" % _LEGION_CLI_RELEASE_TOOL,
+        "LEGION_TRACKED_FILES": "$(rlocationpath @legion_workspace_packages//:tracked-files)",
         "LEGION_TREE_PATHS": "$(rlocationpath :tree_paths)",
     },
 )
