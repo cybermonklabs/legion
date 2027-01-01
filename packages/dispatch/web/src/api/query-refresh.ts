@@ -1,15 +1,17 @@
 import {
   focusManager,
   hashKey,
+  notifyManager,
   type Query,
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
+import { backgroundBudget, type StartBudget } from "./background-budget";
 import { ApiError } from "./client";
-import { heldAfterSearchTimeout } from "./query-client";
-import { backgroundRead, readingAs } from "./read-purpose";
+import { heldAfterSearchTimeout, owesAPersonsRead } from "./query-client";
+import { backgroundRead, type ReadContext, readingAs } from "./read-purpose";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
  *  by events. */
@@ -52,7 +54,9 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   query is fetched here and no timer is held: each keeps the fetch it owes, and the page shown
  *   again fetches each such query once, under these same rules. This holds for every fetch this
  *   scheduler starts, an owner's read among them;
- * - any other query is fetched now.
+ * - any other query is fetched now, or, where the tabs of the browser share a budget of such
+ *   starts (`api/background-budget.ts`), once the budget grants it one: until then it keeps the
+ *   fetch it owes, so a person's own fetch of it starts at once and pays the debt.
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
@@ -115,6 +119,7 @@ interface SchedulerState {
   readonly owners: Map<string, Set<() => void>>;
   inboxTimer: number | undefined;
   unhold: (() => void) | undefined;
+  claiming: boolean;
 }
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
@@ -142,6 +147,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     return existing;
   }
   const state: SchedulerState = {
+    claiming: false,
     deferred: new Map(),
     inboxTimer: undefined,
     owed: new Map(),
@@ -153,6 +159,28 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   };
   schedulers.set(queryClient, state);
   const cache = queryClient.getQueryCache();
+  const onFocus = cache.onFocus.bind(cache);
+  const onOnline = cache.onOnline.bind(cache);
+  cache.onFocus = () => {
+    if (backgroundBudget() === undefined) onFocus();
+    else
+      oweWhereDue(
+        state,
+        queryClient,
+        (on) => on.shouldFetchOnWindowFocus(),
+        (query) => query.onFocus()
+      );
+  };
+  cache.onOnline = () => {
+    if (backgroundBudget() === undefined) onOnline();
+    else
+      oweWhereDue(
+        state,
+        queryClient,
+        (on) => on.shouldFetchOnReconnect(),
+        (query) => query.onOnline()
+      );
+  };
   // One subscription for the client, not one per query, so nothing can be stranded.
   cache.subscribe((change) => {
     const query = change.query;
@@ -346,24 +374,100 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     scheduleInboxRefresh(state, queryClient);
     return;
   }
-  const started = state.started.get(hash);
-  const lastRead = Math.max(started ?? -Infinity, state.settled.get(hash) ?? -Infinity);
+  const wait = untilInterval(state, [hash]);
+  if (wait > 0) driveAfter(state, queryClient, hash, wait);
+  else start(state, queryClient, [query]);
+}
+
+function untilInterval(state: SchedulerState, hashes: readonly string[]): number {
+  const lastRead = Math.max(
+    ...hashes.flatMap((hash) => [
+      state.started.get(hash) ?? -Infinity,
+      state.settled.get(hash) ?? -Infinity,
+    ])
+  );
   // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  const wait = Math.min(
+  return Math.min(
     MIN_REFETCH_INTERVAL_MS,
     Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
   );
-  if (wait > 0) {
-    driveAfter(state, queryClient, hash, wait);
-    return;
-  }
-  forgive(state, hash);
-  fetchOwed(query);
 }
 
-function fetchOwed(query: Query): void {
-  readingAs(backgroundRead(), () => {
+function start(state: SchedulerState, queryClient: QueryClient, queries: readonly Query[]): void {
+  const budget = backgroundBudget();
+  for (const query of queries) {
+    if (budget === undefined || owesAPersonsRead(query)) fetchOwed(state, query, backgroundRead());
+  }
+  if (budget !== undefined && !state.claiming) void startWithin(budget, state, queryClient);
+}
+
+function fetchOwed(state: SchedulerState, query: Query, context: ReadContext): void {
+  forgive(state, query.queryHash);
+  readingAs(context, () => {
     void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  });
+}
+
+async function startWithin(
+  budget: StartBudget,
+  state: SchedulerState,
+  queryClient: QueryClient
+): Promise<void> {
+  state.claiming = true;
+  try {
+    while (readyRequests(state, queryClient).length > 0) {
+      const granted = await budget.claim(() => readyRequests(state, queryClient).length);
+      for (const queries of readyRequests(state, queryClient).slice(0, granted)) {
+        const context: ReadContext = { ...backgroundRead(), startClaimedAt: Date.now() };
+        for (const query of queries) fetchOwed(state, query, context);
+      }
+    }
+  } finally {
+    state.claiming = false;
+  }
+}
+
+function readyRequests(state: SchedulerState, queryClient: QueryClient): Query[][] {
+  const requests = new Map<string, Query[]>();
+  for (const hash of [...state.owed.keys()]) {
+    const query = queryClient.getQueryCache().get(hash);
+    if (query === undefined || !canRefresh(state, query)) continue;
+    const inboxHalf = query.meta?.inboxListHalf === true;
+    if (inboxHalf && state.inboxTimer !== undefined) continue;
+    const wait = untilInterval(state, [hash]);
+    if (wait > 0) {
+      if (inboxHalf) scheduleInboxRefresh(state, queryClient, wait);
+      else driveAfter(state, queryClient, hash, wait);
+      continue;
+    }
+    const request = inboxHalf ? "inbox" : query.meta?.readsTogether === true ? "together" : hash;
+    const queries = requests.get(request);
+    if (queries === undefined) requests.set(request, [query]);
+    else queries.push(query);
+  }
+  const onScreen = (queries: readonly Query[]) =>
+    queries.some((query) => queryScreenState(queryClient, query.queryHash) === "on");
+  return [...requests.values()].sort(
+    (first, second) => Number(onScreen(second)) - Number(onScreen(first))
+  );
+}
+
+function oweWhereDue(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  due: (observer: Query["observers"][number]) => boolean,
+  goOn: (query: Query) => void
+): void {
+  const now = Date.now();
+  notifyManager.batch(() => {
+    for (const query of queryClient.getQueryCache().getAll()) {
+      if (query.state.fetchStatus !== "idle" || !query.observers.some(due)) {
+        goOn(query);
+        continue;
+      }
+      owe(state, query, now);
+      drive(state, queryClient, query.queryHash);
+    }
   });
 }
 
@@ -379,31 +483,19 @@ function scheduleInboxRefresh(state: SchedulerState, queryClient: QueryClient, d
     }
     const cache = queryClient.getQueryCache();
     const ready: Query[] = [];
-    let latestRead = -Infinity;
     for (const hash of state.owed.keys()) {
       const query = cache.get(hash);
-      if (query?.meta?.inboxListHalf !== true || !canRefresh(state, query)) continue;
-      ready.push(query);
-      latestRead = Math.max(
-        latestRead,
-        state.started.get(hash) ?? -Infinity,
-        state.settled.get(hash) ?? -Infinity
-      );
+      if (query?.meta?.inboxListHalf === true && canRefresh(state, query)) ready.push(query);
     }
-    const wait = Math.min(
-      MIN_REFETCH_INTERVAL_MS,
-      Math.max(0, latestRead + MIN_REFETCH_INTERVAL_MS - Date.now())
+    const wait = untilInterval(
+      state,
+      ready.map((query) => query.queryHash)
     );
     if (wait > 0) {
       scheduleInboxRefresh(state, queryClient, wait);
       return;
     }
-    for (const query of ready) {
-      if (cache.get(query.queryHash) === query && canRefresh(state, query)) {
-        forgive(state, query.queryHash);
-        fetchOwed(query);
-      }
-    }
+    start(state, queryClient, ready);
   }, delay);
 }
 

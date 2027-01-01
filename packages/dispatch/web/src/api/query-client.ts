@@ -37,6 +37,7 @@ import {
 import { firstAttemptFunction } from "./first-attempt-function";
 import {
   backgroundRead,
+  promote,
   type ReadContext,
   readContext,
   readingAs,
@@ -160,12 +161,16 @@ const readContexts = new WeakMap<Query, ReadContext>();
 const unanswered = new WeakSet<Query>();
 
 function noteReadContext(event: QueryCacheNotifyEvent): void {
+  if (event.type === "observerAdded" && event.query.state.fetchStatus !== "idle") {
+    promote(readContexts.get(event.query));
+  }
   if (event.type !== "updated") return;
   const { action, query } = event;
   if (action.type === "fetch") {
     const context = readContext(query.state.data === undefined);
-    const restarts = context.purpose === "background" && unanswered.has(query);
-    if (!restarts) readContexts.set(query, context);
+    if (context.purpose !== "background" || !owesAPersonsRead(query)) {
+      readContexts.set(query, context);
+    }
     unanswered.add(query);
   } else if (answersAFetch(event)) {
     unanswered.delete(query);
@@ -174,6 +179,11 @@ function noteReadContext(event: QueryCacheNotifyEvent): void {
 
 export function lastReadContext(query: Query): ReadContext | undefined {
   return readContexts.get(query);
+}
+
+export function owesAPersonsRead(query: Query): boolean {
+  const last = readContexts.get(query);
+  return last !== undefined && last.purpose !== "background" && unanswered.has(query);
 }
 
 export class DispatchQueryClient extends QueryClient {
@@ -342,6 +352,7 @@ export class DispatchQueryClient extends QueryClient {
     }
     const hash = query.queryHash;
     const context = readContext(false);
+    if (context.purpose !== "background") promote(readContexts.get(query));
     let followUp = this.#followUps.get(hash);
     if (followUp === undefined) {
       const ended = running
@@ -520,6 +531,7 @@ export async function untilAnswered(client: QueryClient, queryHash: string): Pro
 export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promise<boolean> {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query === undefined) return false;
+  promote(readContexts.get(query));
   await fetchOut(query)?.then(
     () => undefined,
     () => undefined

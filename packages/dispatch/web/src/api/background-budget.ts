@@ -1,0 +1,173 @@
+import { sleep } from "@legion/contracts/dispatch-api-constants";
+import { committed, settled } from "@legion/proof-editor/indexed-db";
+import { focusManager } from "@tanstack/react-query";
+
+export const BACKGROUND_BURST = 30;
+export const BACKGROUND_REFILL_MS = 750;
+
+const NAME = "dispatch-background-reads";
+const STORE = "starts";
+const RECORD = "left";
+const STORAGE_ANSWER_MS = 10_000;
+
+interface Bucket {
+  readonly at: number;
+  readonly left: number;
+}
+
+interface Taken {
+  readonly bucket: Bucket;
+  readonly granted: number;
+  readonly waitMs: number;
+}
+
+function bucketOf(kept: unknown): Bucket | undefined {
+  if (typeof kept !== "object" || kept === null) return undefined;
+  const { at, left } = kept as Partial<Bucket>;
+  return Number.isFinite(at) && Number.isFinite(left) ? (kept as Bucket) : undefined;
+}
+
+function take(kept: Bucket | undefined, now: number, want: number): Taken {
+  const { at, left } = kept ?? { at: now, left: BACKGROUND_BURST };
+  const refilled = Math.max(0, left) + Math.max(0, now - at) / BACKGROUND_REFILL_MS;
+  const ready = Math.min(BACKGROUND_BURST, refilled);
+  const granted = Math.min(want, Math.floor(ready));
+  return {
+    bucket: { at: now, left: ready - granted },
+    granted,
+    waitMs: want === 0 || granted > 0 ? 0 : Math.ceil((1 - ready) * BACKGROUND_REFILL_MS),
+  };
+}
+
+function openDatabase(closed: () => void): Promise<IDBDatabase> {
+  const { promise, reject, resolve } = Promise.withResolvers<IDBDatabase>();
+  const request = globalThis.indexedDB.open(NAME, 1);
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore(STORE);
+  };
+  request.onsuccess = () => {
+    request.result.onclose = closed;
+    resolve(request.result);
+  };
+  request.onerror = () => reject(request.error);
+  return promise;
+}
+
+function calledOff(signal: AbortSignal): Promise<never> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  return promise;
+}
+
+async function pageShown(signal: AbortSignal | undefined): Promise<void> {
+  if (focusManager.isFocused()) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const stop = focusManager.subscribe((focused) => {
+    if (focused) resolve();
+  });
+  try {
+    await (signal === undefined ? promise : Promise.race([promise, calledOff(signal)]));
+  } finally {
+    stop();
+  }
+}
+
+export class BackgroundBudget {
+  #locks: LockManager | undefined = navigator.locks;
+  #database: Promise<IDBDatabase> | undefined;
+  #storageFailed = false;
+  #own: Bucket | undefined;
+  #last: Promise<unknown> = Promise.resolve();
+
+  claim(want: () => number, signal?: AbortSignal): Promise<number> {
+    if (signal?.aborted === true) return Promise.reject(signal.reason);
+    const turn = this.#last.then(() => (signal?.aborted === true ? 0 : this.#claim(want, signal)));
+    this.#last = turn.catch(() => undefined);
+    return signal === undefined ? turn : Promise.race([turn, calledOff(signal)]);
+  }
+
+  async #claim(want: () => number, signal: AbortSignal | undefined): Promise<number> {
+    for (;;) {
+      await pageShown(signal);
+      const hidden = new AbortController();
+      const stop = focusManager.subscribe((focused) => {
+        if (!focused) hidden.abort();
+      });
+      const ends = signal === undefined ? hidden.signal : AbortSignal.any([signal, hidden.signal]);
+      try {
+        return await this.#inTurn(ends, () => this.#granted(want, ends));
+      } catch (error) {
+        if (signal?.aborted === true || !hidden.signal.aborted) throw error;
+      } finally {
+        stop();
+      }
+    }
+  }
+
+  async #inTurn(signal: AbortSignal, run: () => Promise<number>): Promise<number> {
+    if (this.#locks !== undefined) {
+      try {
+        return await this.#locks.request(NAME, { signal }, run);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        this.#locks = undefined;
+      }
+    }
+    return run();
+  }
+
+  async #granted(want: () => number, signal: AbortSignal): Promise<number> {
+    for (;;) {
+      const { granted, waitMs } = await this.#take(want);
+      if (waitMs === 0) return granted;
+      await sleep(waitMs, signal);
+    }
+  }
+
+  async #take(want: () => number): Promise<Taken> {
+    if (!this.#storageFailed) {
+      const bound = new AbortController();
+      try {
+        const late = sleep(STORAGE_ANSWER_MS, bound.signal).then(() => {
+          throw new Error(`no answer in ${STORAGE_ANSWER_MS} ms`);
+        });
+        return await Promise.race([this.#takeShared(want), late]);
+      } catch (error) {
+        this.#storageFailed = true;
+        console.error("IndexedDB refused the budget the tabs share; this tab keeps its own", error);
+      } finally {
+        bound.abort();
+      }
+    }
+    const taken = take(this.#own, Date.now(), want());
+    this.#own = taken.bucket;
+    return taken;
+  }
+
+  async #takeShared(want: () => number): Promise<Taken> {
+    this.#database ??= openDatabase(() => {
+      this.#database = undefined;
+    });
+    const transaction = (await this.#database).transaction(STORE, "readwrite");
+    const store = transaction.objectStore(STORE);
+    const decided = settled(store.get(RECORD)).then((kept) => {
+      const taken = take(bucketOf(kept), Date.now(), want());
+      store.put(taken.bucket, RECORD);
+      return taken;
+    });
+    const [taken] = await Promise.all([decided, committed(transaction)]);
+    return taken;
+  }
+}
+
+export type StartBudget = Pick<BackgroundBudget, "claim">;
+
+let installed: StartBudget | undefined;
+
+export function limitBackgroundReads(budget: StartBudget | undefined): void {
+  installed = budget;
+}
+
+export function backgroundBudget(): StartBudget | undefined {
+  return installed;
+}
