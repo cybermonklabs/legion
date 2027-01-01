@@ -57,6 +57,46 @@ func TestZZUnreadLink(t *testing.T) {
 			h.admit()
 		},
 	}
+	type sequence struct {
+		name  string
+		steps []rootStep
+	}
+	sequences := []sequence{
+		{"in_progress by a session, person todo", []rootStep{provenClose, begunBySome, todoRoot}},
+		{"person todo, in_progress by a session", []rootStep{provenClose, todoRoot, begunBySome}},
+		{"person todo, in_progress by a person", []rootStep{provenClose, todoRoot, begunByPerson}},
+		{"person todo, close without proof, session todo", []rootStep{provenClose, todoRoot, otherClose, sessionTodo}},
+		{"person todo, close without proof, person todo", []rootStep{provenClose, todoRoot, otherClose, todoRoot}},
+	}
+	for _, field := range []string{"both", "lifecycle", "none"} {
+		for _, k := range kinds[:2] {
+			for _, seq := range sequences {
+				for way, read := range ways {
+					t.Run(field+" "+k.edit.name+" "+seq.name+" "+way, func(t *testing.T) {
+						t.Parallel()
+						h := newHistoryRig(t, k.edit)
+						h.served.omitLifecycle = field == "none"
+						h.served.omitReadmission = field != "both"
+						read(h, seq.steps)
+						for range 2 {
+							h.list(false)
+							h.admit()
+						}
+						h.deliver()
+						got := h.issue()
+						end := h.end()
+						fail := end.Failing
+						if len(fail) > 200 {
+							fail = fail[:200]
+						}
+						t.Logf("ZZF %s|%s|%s|%s|%s|%s gen=%d readmitted=%d stopped=%q at %d cursor=%d parent=%q proof=%t slot=%t start=%q readmission %d of %d|failing=%s", side, k.edit.name, field, "proven close, "+seq.name, way, end.Ends,
+							got.Generation, got.ReadmittedSeq, got.StoppedBy, got.StopSeq, got.LastDispatchSeq, intake.ParentKey(got.Parent), got.ClosedOnChecksAt != nil, h.slotted(), end.Start,
+							h.served.filled.Load(), h.served.asked.Load(), fail)
+					})
+				}
+			}
+		}
+	}
 	for _, field := range []string{"both", "lifecycle", "none"} {
 		for _, k := range kinds {
 			for closed, closing := range closes {
