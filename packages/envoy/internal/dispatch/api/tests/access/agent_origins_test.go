@@ -21,7 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -71,11 +71,11 @@ func newOriginRig(t *testing.T, serving testserver.TestServerOptions) *originRig
 		apitest.SeedExec(t, rig.Database, "the projects "+session+" worked in",
 			`insert into session_projects (session_id, project_key) select $1, unnest($2::text[])`, session, projects)
 	}
-	rig.says(agentNamingPrivate, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.PrivateTestProject)
-	rig.says(agentOnceInPrivate, apitest.ListedPerson, ciphertoken.ProjectScopePerson)
-	rig.says(agentThatReads, apitest.ListedPerson, ciphertoken.ProjectScopePerson, apitest.BrokerTestProject)
-	rig.says(agentOfOpen, apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
-	rig.says(agentOfBoth, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentNamingPrivate, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.PrivateTestProject)
+	rig.says(agentOnceInPrivate, apitest.ListedPerson, cipheroauth.ProjectScopePerson)
+	rig.says(agentThatReads, apitest.ListedPerson, cipheroauth.ProjectScopePerson, apitest.BrokerTestProject)
+	rig.says(agentOfOpen, apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentOfBoth, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
 	rig.write(t)
 	return rig
 }

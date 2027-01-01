@@ -18,8 +18,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -975,7 +976,7 @@ func TestARepeatedCloseNamesNoChildThatItsPersonOrAgentLost(t *testing.T) {
 		testserver.SeedMember(t, f.rig.Database, f.rig.Deps, apitest.UnlistedPerson, "full", "")
 		architect := f.rig.BrokerCredential(t, "the architect's token", func(answer *ciphertoken.Introspection) {
 			answer.Session, answer.Person = apitest.ChildStatusArchitect, apitest.UnlistedPerson
-			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+			answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 		})
 		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, f.rig.Database, f.child),
 			"reason": "The parent cancels the unfinished checks; the work is no longer wanted."}
