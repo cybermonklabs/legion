@@ -80,17 +80,32 @@ func goingDispatchWrite(tool string, arguments json.RawMessage) bool {
 	return err != nil || call.Method != http.MethodGet
 }
 
+// ServeGoingCall sends a row's call through the canonical route under key. A keyed route keeps a
+// refusal under its key and answers it again to a call under that key, and such a refusal wrote
+// nothing, so past a refusal the key replays the call goes again under the next key, as an Undo
+// does (ServeGoingCallReversal).
 func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
-	header := http.Header{}
-	if call.Keyed {
-		header.Set(contracts.IdempotencyKeyHeader, key)
+	for attempt := 0; ; attempt++ {
+		header := http.Header{}
+		if call.Keyed {
+			header.Set(contracts.IdempotencyKeyHeader, goingAttemptKey(key, attempt))
+		}
+		answer, code, got := s.serveGoingWrite(ctx, caller, call, header, atCommit)
+		if !call.Keyed || attempt+1 == goingAttemptKeys || !goingReplayedRefusal(answer, code, got) {
+			return answer, code, goingQueueWait(answer, code, got)
+		}
 	}
-	return s.sendGoingWrite(ctx, caller, call, header, atCommit)
+}
+
+func goingReplayedRefusal(answer agentwire.CallAnswer, code apicode.Code, header http.Header) bool {
+	return answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError &&
+		header.Get(contracts.IdempotencyReplayedHeader) != "" &&
+		code != apicode.KeyInFlight && code != apicode.KeyCommitted && code != apicode.AnswerNotKept
 }
 
 const (
 	goingReversalRetries = 3
-	goingReversalKeys    = 256
+	goingAttemptKeys     = 256
 )
 
 // ServeGoingCallReversal sends a row's Undo through the canonical route, as ServeGoingCall sends
@@ -100,10 +115,10 @@ const (
 // Retry-After the route answers, a few times, past one it answers now.
 func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, bool, error) {
 	retries := 0
-	for attempt := 0; attempt < goingReversalKeys; {
+	for attempt := 0; attempt < goingAttemptKeys; {
 		header := http.Header{}
 		if call.Keyed {
-			header.Set(contracts.IdempotencyKeyHeader, goingReversalKey(key, attempt))
+			header.Set(contracts.IdempotencyKeyHeader, goingAttemptKey(key, attempt))
 		}
 		answer, code, got := s.serveGoingWrite(ctx, caller, call, header, atCommit)
 		if busy := goingQueueWait(answer, code, got); busy > 0 {
@@ -130,10 +145,10 @@ func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCall
 		}
 	}
 	var none apicode.Code
-	return agentwire.CallAnswer{}, none, false, fmt.Errorf("the Undo was refused under %d request keys", goingReversalKeys)
+	return agentwire.CallAnswer{}, none, false, fmt.Errorf("the Undo was refused under %d request keys", goingAttemptKeys)
 }
 
-func goingReversalKey(key string, attempt int) string {
+func goingAttemptKey(key string, attempt int) string {
 	if attempt == 0 {
 		return key
 	}
