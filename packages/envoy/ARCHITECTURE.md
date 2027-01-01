@@ -4911,7 +4911,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a Dispatch that still asks those routes (`DISPATCH_SESSION_DELIVERY=listener`) takes such a session for gone.
   A message to such a session is stored on the session's own subject and never handed to its Legion daemon: fan-out delivers what is stored, and a hand-off would bring the message a second time.
   The projects that decide who may reach the session come from the entry, and a session that the sender may not see is answered as one that does not exist.
-  For that session the listener makes the same reads as for an id that nobody has, and answers "try again" wherever it would for that id.
+  For that session the listener asks the same stores as for an id that nobody has, and answers "try again" wherever it would for that id.
   Without this rule, "no live session" would show that the session exists while the log or the records of moves cannot be read.
   Its presence is read only after that decision, since a further read would show the sender that the session exists.
   "Running" comes from the presence of the session at the end of its chain of handovers, because fan-out delivers there.
