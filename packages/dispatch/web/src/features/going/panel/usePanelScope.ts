@@ -40,7 +40,14 @@ export function usePanelScope(): PanelScope {
   const held = useSyncExternalStore(watchHeldSelection, readHeldSelection);
   const selected = held?.at === `${address.pathname}${address.search}` ? held.scope : undefined;
   const carried = selectionContext(selected, address.pathname, address.search);
-  const pageScope = scopeOfPage(address.pathname, address.search, documentName, unknownToShell);
+  const issues = readSelectedIssues();
+  const pageScope = scopeOfPage(
+    address.pathname,
+    address.search,
+    documentName,
+    issues,
+    unknownToShell
+  );
   const scope = selected !== undefined && carried.blocks.length > 0 ? selected.name : pageScope;
   const issue = issueOfPage(address.pathname, address.search, unknownToShell);
   const project = projectOfPage(address.pathname, unknownToShell);
@@ -49,7 +56,7 @@ export function usePanelScope(): PanelScope {
       context: {
         ...carried,
         issue: issue ?? "",
-        issues: readSelectedIssues(),
+        issues,
         path: address.pathname,
         project: project ?? "",
         session: parseAgentLivePath(address.pathname, address.search)?.left ?? "",

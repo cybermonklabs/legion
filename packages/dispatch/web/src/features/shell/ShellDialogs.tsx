@@ -6,6 +6,7 @@ import { useLocation } from "react-router-dom";
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { type Opening, readOpening } from "../search/opening";
+import { useBarScope } from "../search/useBarScope";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { type EarlyWords, NOTHING_SAID, type SayEarly, useEarlyWords } from "./early-words";
@@ -58,27 +59,30 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
     return <parts.SearchPalette early={words} onClose={onClose} openedAt={openedAt} />;
   }
   return openedAt === undefined ? null : (
-    <WaitingSearch onClose={onClose} say={say} words={words} />
+    <WaitingSearch onClose={onClose} openedAt={openedAt} say={say} words={words} />
   );
 }
 
 function WaitingSearch({
   onClose,
+  openedAt,
   say,
   words,
 }: {
   onClose: () => void;
+  openedAt: Opening;
   say: SayEarly;
   words: EarlyWords;
 }): ReactNode {
+  const scope = useBarScope(openedAt);
   return (
     <EarlyDialog
-      bar
+      bar={{ scope: scope.chip }}
       field="Search"
       name="Search"
       onClose={onClose}
       onEnter={() => say({ entered: true })}
-      placeholder="Search Dispatch"
+      placeholder="Search or ask…"
       say={say}
       type="search"
       words={words}
