@@ -278,6 +278,7 @@ type sessionRelays struct {
 	ownershipChanged     bool
 	ownershipLost        bool
 	ownedBind            *bindEvidence
+	term                 *relayTerm
 	wake                 chan struct{}
 	beforeOwnershipDrain func()
 	beforeStartRecord    func(observationPoint)
@@ -1011,44 +1012,6 @@ func (m *sessionRelays) clk() clock.Clock {
 		return clock.Real()
 	}
 	return m.clock
-}
-
-func (m *sessionRelays) setOwned(owned bool) {
-	if m == nil {
-		return
-	}
-	m.eventsMu.Lock()
-	if owned && !m.owned.Load() {
-		if evidence := m.bindings.evidence(); evidence == nil || evidence.branch() != bindBranchSame {
-			m.looks.forgetAll()
-		}
-	}
-	m.framesMu.Lock()
-	changed := m.owned.Swap(owned) != owned
-	if changed && !owned {
-		m.receiptBinding++
-		m.proofs = nil
-	}
-	m.framesMu.Unlock()
-	if !changed {
-		m.eventsMu.Unlock()
-		return
-	}
-	if owned {
-		m.sweep.termGained()
-	} else {
-		m.delivery.registrations.clear()
-		m.sweep.termLost()
-	}
-	m.ownershipChanged = true
-	if !owned {
-		m.ownershipLost = true
-	} else {
-		m.ownedBind = m.bindings.evidence()
-	}
-	m.eventsMu.Unlock()
-	m.logger.Info("session relays follow the receive-term election", slog.Bool("relaying", owned))
-	m.signal()
 }
 
 func (m *sessionRelays) bindEpoch() uint64 {
@@ -1871,7 +1834,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 				return bus.SessionConsumerStart{}, nil, relayEnded
 			}
 			var pull *bus.SessionPull
-			if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
+			if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, nil); err == nil {
 				run.dropWake()
 				return start, pull, relayRetry
 			}
@@ -2009,7 +1972,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
 		var pull *bus.SessionPull
-		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, bus.PullRequeued(start.Requeued)); err == nil {
+		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, nil, bus.PullRequeued(start.Requeued)); err == nil {
 			run.dropWake()
 			return start, pull, relayRetry
 		}
@@ -2872,7 +2835,7 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	m.framesMu.Unlock()
 	m.endGiveBacks(run.sessionID, verdict)
 	msg.Data = verdict.data(msg.Data)
-	whole, err := m.sendFrame(callCtx, run, msg, frame)
+	whole, err := m.sendFrame(callCtx, run, msg, frame, nil)
 	if err != nil {
 		m.framesMu.Lock()
 		m.unsentLocked(frame.whole)
@@ -3112,7 +3075,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.frontFramed(run, notice.key)
 		}
 		source := frameSource{role: frame.role, streamID: streamID, judgedBy: frame.verdict.judgedBy}
-		if err := m.publishFrame(ctx, run, frame.msg, source, gap, gapReason, owed, notice); err != nil {
+		if err := m.publishFrame(ctx, run, frame.msg, source, gap, gapReason, owed, notice, nil); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded, true
 			}
@@ -3205,7 +3168,7 @@ func (m *sessionRelays) moreHandedOut(ctx context.Context, run *relayRun, pull *
 type relayHeldPull interface {
 	Detach(context.Context) error
 	MayLeaveRequest() bool
-	Release(context.Context) (int, error)
+	Release(context.Context, bus.ConsumerBound) (int, error)
 }
 
 func (m *sessionRelays) handOver(run *relayRun, pull relayHeldPull, reason relayCancelReason) {
@@ -3215,7 +3178,7 @@ func (m *sessionRelays) handOver(run *relayRun, pull relayHeldPull, reason relay
 	_ = pull.Detach(m.handOverCtx)
 	m.readReplies(m.handOverCtx)
 	returned, err := m.release(run)
-	fromPull, pullErr := pull.Release(m.handOverCtx)
+	fromPull, pullErr := pull.Release(m.handOverCtx, nil)
 	returned += fromPull
 	if pull.MayLeaveRequest() {
 		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
@@ -3460,7 +3423,7 @@ type frameSource struct {
 	judgedBy string
 }
 
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, source frameSource, gap bool, gapReason bus.RelayGapReason, owed string, notice *expiryNotice) error {
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, source frameSource, gap bool, gapReason bus.RelayGapReason, owed string, notice *expiryNotice, bound bus.ConsumerBound) error {
 	attempt, publication := bus.DirectSendOnFrame(run.sessionID, source.streamID, msg)
 	proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication})
 	replySession := run.sessionID
@@ -3504,7 +3467,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	}
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
-	whole, err := m.sendFrame(ctx, run, msg, frame)
+	whole, err := m.sendFrame(ctx, run, msg, frame, bound)
 	if err != nil {
 		m.framePublishFailed(frame)
 		return err
@@ -3518,7 +3481,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	return nil
 }
 
-func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) (bool, error) {
+func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame, bound bus.ConsumerBound) (bool, error) {
 	stored := msg
 	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
 	msg.Subject = shown
@@ -3542,7 +3505,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Data:    msg.Data,
 	}
 	frame.gapLeftOut = false
-	err := m.delivery.publishRelayFrame(ctx, out)
+	err := m.delivery.publishRelayFrame(ctx, out, bound)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
 		return err == nil, err
@@ -3556,26 +3519,26 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		if gap, reason := gapWithoutNotice(frame.gapMark); gap {
 			bus.MarkRelayGap(header, reason)
 		}
-		if err := m.delivery.publishRelayFrame(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.publishRelayFrame(ctx, out, bound); !errors.As(err, &tooLarge) {
 			return err == nil, err
 		}
 	}
 	if frame.proofReply != "" {
 		header.Del(relayHeaderFirstHandling)
 		header.Del(relayHeaderFirstHandlingReply)
-		if err := m.delivery.publishRelayFrame(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.publishRelayFrame(ctx, out, bound); !errors.As(err, &tooLarge) {
 			return err == nil, err
 		}
 	}
 	if scope != "" && !scopeDecides(stored, scope) {
 		header.Del(bus.RelayHeaderScopeSubject)
-		if err := m.delivery.publishRelayFrame(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.publishRelayFrame(ctx, out, bound); !errors.As(err, &tooLarge) {
 			return err == nil, err
 		}
 	}
 	noticeReply, fresh, wasPending := m.noticeReply(run, frame)
 	out.Reply = noticeReply
-	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, frame.judgedBy, tooLarge); err != nil {
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, frame.judgedBy, tooLarge, bound); err != nil {
 		m.noticeUnsent(frame, fresh, wasPending)
 		return false, err
 	}
@@ -3728,7 +3691,7 @@ func (m *sessionRelays) release(run *relayRun) (int, error) {
 	for _, frame := range dropped {
 		held = append(held, frame.acker)
 	}
-	return bus.ReturnMessages("the relay of session "+run.sessionID, held)
+	return bus.ReturnMessages("the relay of session "+run.sessionID, held, nil)
 }
 
 func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {

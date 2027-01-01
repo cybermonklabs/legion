@@ -23,7 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -113,6 +115,15 @@ type Caller struct {
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
+
+	// Authority is what the token may do, in the values that its trade answered and that its session states to the
+	// role service. It is nil for a token of a login that no exchange decided, and from a broker that does not say it.
+	Authority *native.TokenAnswer `json:"-"`
+
+	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
+	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
+	// the broker again (RecheckCurrent) before it decides by it.
+	SessionHeldByAnother bool
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
@@ -230,7 +241,7 @@ func New(options Options) (*Verifier, error) {
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
-		http:      client,
+		http:      redirects.Refused(client),
 		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,

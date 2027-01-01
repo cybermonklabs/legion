@@ -112,6 +112,38 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 		})
 	}
 
+	for _, create := range []struct {
+		name, route, table string
+		kind               docs.MarkKind
+		body               map[string]any
+	}{
+		{"a comment whose words the peer tore", "comments", "comments", docs.MarkComment, map[string]any{"body": "On beta.", "anchor": anchor}},
+		{"an ask whose words the peer tore", "asks", "asks", docs.MarkAsk, map[string]any{"question": "Is beta right?", "anchor": anchor}},
+	} {
+		t.Run(create.name, func(t *testing.T) {
+			rig, _, held, written := createFromABrowserMark(t, create.kind, create.route, create.body, func(tree *pmdoc.Node) error {
+				if err := apitest.SplitPeerBlock(tree, "ta", moved); err != nil {
+					return err
+				}
+				index, later, err := apitest.PeerBlock(tree, "ta")
+				if err != nil {
+					return err
+				}
+				apitest.ReplaceChild(tree, index, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Between."}}}, later)
+				return nil
+			})
+			var first, later, firstWords, laterWords string
+			if err := rig.Database.Pool.QueryRow(context.Background(), `select coalesce(anchor #>> '{torn_parts,0,block_id}', ''), coalesce(anchor #>> '{torn_parts,0,words}', ''),
+				coalesce(anchor #>> '{torn_parts,1,block_id}', ''), coalesce(anchor #>> '{torn_parts,1,words}', '') from `+create.table+` where id = $1`, written.ID).
+				Scan(&first, &firstWords, &later, &laterWords); err != nil {
+				t.Fatalf("read the record of the torn words: %v", err)
+			}
+			if first != held || firstWords != "be" || later != moved || laterWords != "ta" {
+				t.Errorf("the %s row records %q in the block %q and %q in %q, want be in %q and ta in %q", create.table, firstWords, first, laterWords, later, held, moved)
+			}
+		})
+	}
+
 	t.Run("a comment whose block the peer deleted", func(t *testing.T) {
 		rig, _, held, written := createFromABrowserMark(t, docs.MarkComment, "comments", map[string]any{"body": "On beta.", "anchor": anchor},
 			func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
