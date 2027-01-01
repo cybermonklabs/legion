@@ -495,6 +495,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("replay exit %d: %s%s; want exit 0 and the live report again", code, &stdout, &stderr)
 		}
 	})
+	// On the week the build service tested, which passes otherwise, #4's first readiness alone
+	// makes the report UNKNOWN.
 	for _, tc := range []struct {
 		name, want string
 		fault      liveFault
@@ -502,9 +504,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"pruned unread readiness still refuses",
 			"UNKNOWN: #4's first ready record is unknown: the group of " + oldUnknownAt.Format(time.RFC3339) +
 				" left it out fact_not_read, before its first ready record at " + oldReadyAt.Format(time.RFC3339),
-			liveFault{unreadBeforeFirstReady: true}},
+			liveFault{unreadBeforeFirstReady: true, buildTested: true}},
 		{"reopened after expiry still refuses", "UNKNOWN: #4's first readiness history expired before it reopened",
-			liveFault{reopenedAfterExpiry: true}},
+			liveFault{reopenedAfterExpiry: true, buildTested: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := filepath.Join(t.TempDir(), "goal.json")
