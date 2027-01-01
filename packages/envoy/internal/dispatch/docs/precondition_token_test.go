@@ -42,8 +42,7 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
+func TestABatchThatChangesNothingUnderAnyGuardAnswersTheDocumentsToken(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n")
 	if err != nil {
@@ -67,14 +66,10 @@ func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
 		{"blocks", model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: blockID, Token: blockToken}}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			answered, err := checkEditPrecondition(tree, test.precondition)
-			if err != nil {
+			if err := checkEditPrecondition(tree, test.precondition); err != nil {
 				t.Fatalf("checkEditPrecondition: %v", err)
 			}
-			if answered != token {
-				t.Fatalf("checkEditPrecondition answered %s, want the document token %s", answered, token)
-			}
-			batch, err := applyBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "Body.", With: "Body."}}, nil, answered, notInTransaction)
+			batch, _, err := applyGuardedBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "Body.", With: "Body."}}, test.precondition, nil, notInTransaction)
 			if err != nil {
 				t.Fatal(err)
 			}
