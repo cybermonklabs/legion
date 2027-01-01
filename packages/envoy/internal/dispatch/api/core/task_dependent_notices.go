@@ -200,8 +200,7 @@ const checkDefectSettleBound = 2 * time.Second
 // defects are still owed a notice, so a repeated or concurrent settlement sends each notice once.
 // Reads without the lock come first, so a settlement that owes nothing or has no architect to
 // tell, as before most closes, does not wait for the issue. With no architect, it sends nothing
-// and the notices stay owed. A notice is stored once for every reader of the issue, so it names the
-// commit of a result only where the issue itself holds that result.
+// and the notices stay owed.
 func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []displaymodel.CheckBlock) error {
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -213,15 +212,10 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 	if architect, err := CurrentTaskArchitect(ctx, pool, issue); err != nil || architect == "" {
 		return err
 	}
-	type failure struct{ check, at string }
-	failures := map[string]failure{}
+	results := map[string]displaymodel.CheckResult{}
 	for _, check := range checks {
 		for _, result := range check.Results {
-			failed := failure{check: check.BlockID}
-			if result.IssueKey == issue {
-				failed.at = fmt.Sprintf(" at commit `%s`", result.CommitSHA)
-			}
-			failures[result.ID] = failed
+			results[result.ID] = result
 		}
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkDefectSettleBound)
@@ -250,12 +244,15 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 		return err
 	}
 	notices := make([]TaskNoticeMessage, 0, len(owed))
-	for _, result := range owed {
-		failed := failures[result]
-		notices = append(notices, TaskNoticeMessage{Session: architect, DedupeID: CheckDefectNoticeKeyPrefix + result, Body: fmt.Sprintf(
+	for _, defect := range owed {
+		failed, commit := results[defect], ""
+		if failed.IssueKey == issue {
+			commit = fmt.Sprintf(" at commit `%s`", failed.CommitSHA)
+		}
+		notices = append(notices, TaskNoticeMessage{Session: architect, DedupeID: CheckDefectNoticeKeyPrefix + defect, Body: fmt.Sprintf(
 			"Dispatch recorded a defect: check `%s` failed after the merge, in result `%s`%s. "+
 				"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
-			failed.check, result, failed.at, result)})
+			failed.CheckBlockID, defect, commit, defect)})
 	}
 	events, err := AppendTaskNotices(bounded, tx, s.Deps.Events, issue, notices)
 	if err != nil {
