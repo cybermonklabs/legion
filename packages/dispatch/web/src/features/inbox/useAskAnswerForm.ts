@@ -73,8 +73,8 @@ import {
   firstAnswerOrNoWords,
   keptAnswerPick,
   keptAnswerText,
-  sentVersion,
   standsAsSent,
+  versionItNamed,
 } from "./answer-ask";
 import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
@@ -455,7 +455,7 @@ export function useAskAnswerForm({
       if (error.code === "ASK_EDITED" && answersThisQuestion(body, displayedAsk))
         setAskChanged(true);
       if (writes.once(row, "for its refusal")) {
-        readAgain(ask.id, error, sentVersion(body) ?? displayedAsk.edited_at);
+        readAgain(ask.id, error, versionItNamed(body, displayedAsk));
       }
     },
     onKeptSuccess: (updatedAsk, write, { body }) => {

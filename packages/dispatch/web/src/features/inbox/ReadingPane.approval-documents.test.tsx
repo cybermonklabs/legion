@@ -1665,6 +1665,56 @@ test("Retry of a kept Approve that Dispatch refuses because the request changed 
   }
 });
 
+test.each(["Approve", "Answer"] as const)(
+  "a kept %s that was sent before the request's first edit, refused when the newer request is already drawn, does not hold it",
+  async (control) => {
+    const user = userEvent.setup();
+    const question = control === "Answer";
+    const asked = question ? issueAsk({ id: "ask-question" }) : decided(specApproval());
+    const row = { ...asked, edited_at: MOVED_AT };
+    const getAsk = spyOn(api, "getAsk").mockReturnValue(new Promise<never>(() => {}));
+    const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(new Promise<never>(() => {}));
+    const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: `${control} of the request`,
+      request: answerAskRequest(row.id, {
+        expected_edited_at: null,
+        selected: question ? [] : ["Approve"],
+        text: question ? "Ship it." : "",
+      }),
+      subject: `${question ? "answer" : "approval"}:${row.id}`,
+    });
+    window.sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 })
+    );
+    answerAsk
+      .mockReturnValue(new Promise<never>(() => {}))
+      .mockRejectedValueOnce(new ApiError(409, { code: "ASK_EDITED", error: "it changed" }));
+    const { client, view } = renderApproval(row, undefined, PaneOfTheList);
+    const button = () => foot().getByRole("button", { name: control });
+    const sent = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+
+    try {
+      if (!question) await screen.findByLabelText("Document version 4");
+      act(() => writesOf(client).resume("alice"));
+      await user.click(await foot().findByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(getMyInbox).toHaveBeenCalled());
+      if (question) await user.type(await foot().findByLabelText("Your answer"), "Ship it now.");
+      await waitOutTheSecondOfANewVersion();
+      expect(button()).not.toHaveAttribute("aria-disabled");
+      await user.click(button());
+      await waitFor(() => expect(sent().at(-1)).toBe(MOVED_AT));
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+      answerAsk.mockRestore();
+      getAsk.mockRestore();
+      getMyInbox.mockRestore();
+    }
+  }
+);
+
 test("a move of the request whose document and version reads fail keeps the drawn version under the failure, holds Approve, and Retry draws the named one", async () => {
   const user = userEvent.setup();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);

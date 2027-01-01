@@ -49,7 +49,7 @@ import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import { DocumentName } from "./ApprovalDocumentPicks";
-import { answerAskInput, keptAnswerText, sentVersion } from "./answer-ask";
+import { answerAskInput, keptAnswerText, versionItNamed } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
@@ -351,11 +351,7 @@ export function ApprovalRequestReview({
         versions,
       });
       if (askEdited(error) && writes.once(row, "for its refusal")) {
-        readRequestAgain(
-          queryClient,
-          ask,
-          sentVersion(writes.requestOf(row)?.body) ?? ask.edited_at
-        );
+        readRequestAgain(queryClient, ask, versionItNamed(writes.requestOf(row)?.body, ask));
       }
     },
     onKeptSuccess: (answered, write, { body }) => {
