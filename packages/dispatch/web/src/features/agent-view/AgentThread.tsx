@@ -38,7 +38,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, useReadPress } from "../../components/held-press";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -218,7 +218,9 @@ function SendMark({
 }): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
-    <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
+    <div
+      className={`mt-1 flex items-center gap-2 text-xs xl:any-pointer-coarse:mt-2 ${textSecondaryOnCanvas}`}
+    >
       <span>{text}</span>
       {sendAgain === null || body === undefined || body === "" ? null : (
         <Button
@@ -227,7 +229,6 @@ function SendMark({
             sendAgain.press(body, turn, event.nativeEvent);
           }}
           pending={sendAgain.held || sendAgain.pending.has(turn)}
-          variant="secondary-compact"
         >
           Send again
         </Button>
@@ -621,10 +622,11 @@ function HistoryPageButton({
   label: string;
   load?: (() => Promise<void>) | undefined;
 }): ReactNode {
+  const { onClick } = useReadPress(disabled, () => load?.());
   return (
-    <div className="mt-1">
+    <div className="mt-1 xl:any-pointer-coarse:mt-2">
       <Button
-        onClick={load === undefined ? undefined : () => void load()}
+        onClick={onClick}
         pending={disabled}
         tabIndex={disabled ? -1 : undefined}
         variant="secondary"
@@ -655,7 +657,7 @@ function EarlierTurnsControl({
         load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
       />
       {control.kind === "page" && control.error ? (
-        <p className={`mt-1 text-sm ${dangerText}`} role="status">
+        <p className={`mt-1 text-sm xl:any-pointer-coarse:mt-2 ${dangerText}`} role="status">
           Could not load earlier turns. Try again.
         </p>
       ) : null}
@@ -1109,10 +1111,10 @@ export function AgentThread({
             ref={fileInputRef}
             type="file"
           />
-          <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
+          <div className="flex flex-wrap items-end gap-2">
             {}
             <div
-              className={`relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full ${BOX_LIMIT_WITH_KEYBOARD}`}
+              className={`relative min-w-0 flex-1 basis-12 group-data-[keyboard=up]/live:basis-full ${BOX_LIMIT_WITH_KEYBOARD}`}
             >
               <LiveMessageBox
                 box={inputRef}
@@ -1143,7 +1145,7 @@ export function AgentThread({
               ) : null}
             </div>
             <div
-              className={`flex min-h-11 shrink-0 items-center group-data-[keyboard=up]/live:shrink group-data-[keyboard=up]/live:flex-wrap ${CONTROL_GAP}`}
+              className={`flex min-h-11 flex-wrap items-center xl:any-pointer-coarse:py-2 ${CONTROL_GAP}`}
             >
               <IconButton
                 icon="attach"
