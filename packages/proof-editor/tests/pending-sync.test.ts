@@ -6,6 +6,7 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { keptEntries } from "../src/kept-text";
 import {
   discardPendingEdits,
   listKeptForInbox,
@@ -2462,6 +2463,42 @@ test("a restored row the server refuses as rebuilt stays kept in this tab and is
   expect(next.sent).toEqual([]);
   expect(await rowsOf(artifact)).toEqual([key]);
 });
+
+const recoveryEndings: [string, (sync: PendingSync, refusedAt: number) => Promise<unknown>][] = [
+  ["the server has rebuilt the document", (sync) => sync.rebuilt()],
+  ["the server names a part that it refuses", (sync, at) => refuse(sync, [[8221, at]])],
+];
+for (const [answer, end] of recoveryEndings) {
+  test(`the list shows all the text of a refused recovery row while the browser's storage fails, where ${answer}`, async () => {
+    const logged = quietConsoleError();
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const recovered = browserDoc(8221, server);
+    typeInto(recovered, " recovered");
+    const refusedAt = Y.getState(recovered.store, 8221);
+    appendParagraph(recovered, "refused");
+    const key = await storedRecovery(artifact, 8221, Y.encodeStateAsUpdate(recovered));
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    const provided = sentByProvider(page.doc);
+    await admit(page.sync, false);
+    page.sync.socketOpened();
+    page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+    await page.sync.frameReceived(syncStatusFrame(false));
+    const failing = failEveryTransaction();
+    try {
+      await end(page.sync, refusedAt);
+
+      const { rows, storageFailed } = await listKeptRows(artifact, undefined);
+      expect(storageFailed).toBe(true);
+      expect(keptEntries(rows).map((entry) => [entry.keys, entry.summary.insertedText])).toEqual([
+        [[key], "shared recovered\nrefused"],
+      ]);
+    } finally {
+      failing.mockRestore();
+      logged.mockRestore();
+    }
+  });
+}
 
 test("the document keeps what the page's own unanswered edit deleted, and lets it go once the server answers 1", async () => {
   const artifact = artifactId();

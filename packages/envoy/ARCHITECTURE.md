@@ -625,8 +625,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
-- A person's rebuild compares the builds of the live processes two times, before it reads the stored history and before it writes the new one, since a deploy can start between them.
-  It keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
+- A person's rebuild keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
   It holds the lock of its issue, or of the document where that has none, while it reads the stored updates, so other writes there wait for that read.
 
 - `docs.LoadBeforeLock` names what an edit prepares before its transaction, and `store.Pool.BeginInTurnLoading` runs that as a step of the edit's turn, with no connection held by the turn and no lock.
@@ -728,7 +727,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
   Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
   A rebuild refuses a document whose owner changed after the rebuild read it, except where this same process took the free document or gave it up.
-  Another process can have that document open for a moment even so, because a process opens a document before it takes it; the store then refuses an append from its room, which holds the replaced history.
+  Another process can have that document open for a moment even so, because a process opens a document before it takes it; the store then takes an edit from its room, which holds the replaced history, only where the edit fits the new one, and the room closes.
   An append and a history delete need no ownership, only the document's room lock.
   A process takes a document from another owner only when that owner has no responder on the bus; a timeout, or a lost connection of its own, does not show that the owner is gone.
   Shutdown reserves time within its caller's deadline for ownership release and the final bus flush, and stops new ownership takes before releasing held claims.
@@ -737,10 +736,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A server that runs without NATS has no other process, so it rebuilds a document that it owns.
   A document without an owner may be rebuilt.
   The rebuild that a person starts is refused beside a process of another build, whoever owns the document, because that process can take no notice of the replaced history.
+  It compares the builds of the live processes two times, before it reads the stored history and before it writes the new one, since a deploy can start between them.
 
 - A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
   The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
   A rebuild also refuses a browser heard by the process making the request, even when that process does not own the document.
+  It looks for such a browser again once it has taken the document, since one can come while the rebuild reads the stored history or waits for its own process to give the document up.
   An outage mark counts as such a browser in the document that it names alone, so one process's outage does not hold off the rebuild of every document.
   A holds question carries the ownership fence its asker read, so a late question releases no later claim.
   The owner remembers each judged or refused holds question for two minutes; a repeated question or a full history releases nothing.

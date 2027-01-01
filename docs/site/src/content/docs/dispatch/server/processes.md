@@ -61,7 +61,7 @@ A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a
 - A request that needs the block index of a document whose newest version is not indexed yet, as after a write of more than 2,000 blocks, answers `409 BLOCK_INDEX_OWED`.
 
 While Dispatch cannot tell that a killed process no longer holds a document, a request that must rebuild the document's history answers `409 DOCUMENT_LIVE` and writes nothing.
-A rebuild is refused in the same way while a process of another build is live, as during a rolling release.
+The rebuild that a person starts is refused in the same way while a process of another build is live, as during a rolling release.
 
 What several processes share, and what each keeps of its own:
 
@@ -168,6 +168,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A process that is the owner itself, or that finds no owner, asks nobody.
   An edit whose question fails is judged by the stored history and the answers that came.
   A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  The requesting process looks for such a browser again once it has taken the document, since one can come meanwhile.
   The rebuild that a person starts is also refused while a process of another build serves, because that process can take no notice of the replaced history.
   An outage mark counts as such a browser for 25 seconds, in the document that it names alone.
   A browser that announced no awareness is not heard.

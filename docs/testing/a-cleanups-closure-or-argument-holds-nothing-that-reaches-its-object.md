@@ -30,7 +30,7 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
 
-- `docs_norace_unloadable_test` checks the read and the rebuild of a document whose history does not decode.
+- `docs_norace_unloadable_test` checks the read and the rebuild of a document that does not load, also where its latest saved version is past the cap of items.
 
 - `docs_norace_rebuild_past_cap_test`, `docs_norace_rebuild_past_cap_waiting_test` and `docs_norace_rebuild_unreadable_test` check document rebuilds past the cap of items.
 

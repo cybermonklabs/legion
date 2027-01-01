@@ -97,6 +97,7 @@ interface RestoredRow {
   key: PendingKey;
   ordinal: number;
   recovery: boolean;
+  stored: Uint8Array;
   sent: Uint8Array;
 }
 
@@ -849,6 +850,7 @@ export function startPendingSync({
             key: row.key,
             ordinal: nextOrdinal,
             recovery: true,
+            stored: row.update,
             sent: row.update,
           };
           restoredRows.push(restoredRow);
@@ -906,6 +908,7 @@ export function startPendingSync({
             key: row.key,
             ordinal: nextOrdinal,
             recovery: false,
+            stored: row.update,
             sent: row.update,
           });
           Y.applyUpdate(doc, row.update, remoteOrigin);
@@ -976,7 +979,7 @@ export function startPendingSync({
     const droppedHeld = new Set(
       held.filter((_, index) => tainted[restoredOrdinary.length + recorded.length + index])
     );
-    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.sent));
+    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
     const keptEdits = [
       ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
       ...[...droppedRecorded].flatMap((entry) =>
@@ -996,7 +999,7 @@ export function startPendingSync({
       ...recoveryParks.map((row) => ({
         key: row.key,
         kind: "recovery" as const,
-        update: row.sent,
+        update: row.stored,
       })),
     ];
     if (kept.length > 0) {
@@ -1196,12 +1199,7 @@ export function startPendingSync({
         const droppedHeld = new Set(
           held.filter((_, index) => tainted[stored.length + unstored.length + index])
         );
-        const storedRecovery = new Map(
-          rows.filter((row) => row.kind === "recovery").map((row) => [keyText(row.key), row.update])
-        );
-        const recoveryParks = restoredRows.filter(
-          (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
-        );
+        const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
         const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
         const unwritten = [...droppedUnstored].flatMap((entry) =>
           entry.stored === false && entry.seq !== undefined
@@ -1230,7 +1228,7 @@ export function startPendingSync({
             ...recoveryParks.map((row) => ({
               key: row.key,
               kind: "recovery" as const,
-              update: storedRecovery.get(keyText(row.key)) ?? row.sent,
+              update: row.stored,
             })),
           ];
           if (keptRows.length > 0) {
@@ -1278,7 +1276,7 @@ export function startPendingSync({
         [
           {
             key: row.key,
-            update: row.sent,
+            update: row.stored,
             ...(row.recovery ? { kind: "recovery" as const } : {}),
           },
         ],

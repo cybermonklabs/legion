@@ -631,6 +631,7 @@ func New(deps Deps) *Service {
 	pg.headCommitted = service.headCommitted
 	service.catchUps = newRoomCatchUps(service)
 	service.awarenessRelay = newAwarenessRelay(service)
+	pg.openElsewhere = service.awarenessRelay.hearsRemote
 	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {

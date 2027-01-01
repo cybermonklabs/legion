@@ -83,7 +83,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   Any message ends the time for the first one.
   The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so that time cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
-  That time and the one for the first message start again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  That time starts again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
+  A focus while the first message is awaited gives only the rest of that message's time, which starts again in the same way; where no time is left, it replaces the socket at once, also while bytes leave it.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).

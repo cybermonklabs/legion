@@ -37,6 +37,7 @@ type PgVersioned struct {
 	owners          *roomowner.Owners
 	roomBus         *roombus.Bus
 	openHere        func(room string) bool
+	openElsewhere   func(room string) bool
 	unfoldableMu    sync.Mutex
 	unfoldable      map[string]rowVersion
 	foldBufferLimit int64
@@ -711,6 +712,9 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row, or because this process was still giving it up", readAgainFirst)
 	} else if err != nil {
 		return RebuildReport{}, err
+	}
+	if p.openElsewhere != nil && p.openElsewhere(room) {
+		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, roomOpenElsewhere, askAfterTwoMinutes)
 	}
 	head, pending, err := p.headAfterPrune(ctx, tx, room)
 	if err != nil {
