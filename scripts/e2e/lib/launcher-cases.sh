@@ -143,7 +143,8 @@ run_case_stop() {
   while IFS= read -r line; do note "agent-stop.sh: $line"; done <"$evidence/agent-stop.log"
   case_runner capture --label end >/dev/null || note "the runner could not capture the end of $issue"
   case_runner cleanup >/dev/null || case_runner cleanup --abort >/dev/null || note "the runner could not clean up what $issue owns on $repo"
-  case_verdict "$status" "the background job of an agent that the launcher does not run outlives the stop"
+  case_verdict "$status" "the background job of an agent that the launcher does not run outlives the stop" \
+    '^FAIL: (.*; )?job wrote [0-9.]+ seconds after the stop' "$evidence/agent-stop.log"
 }
 
 restart_plan() {
@@ -196,15 +197,20 @@ run_case_restart() {
   done
   wait "$restarter" || status=$?
   while IFS= read -r line; do note "agent-restart.sh: $line"; done <"$evidence/agent-restart.log"
-  case_verdict "$status" "the agent's processes that agent-restart.sh noted do not run on after the restart"
+  case_verdict "$status" "the agent's processes that agent-restart.sh noted do not run on after the restart" \
+    'the process [0-9]+ of the agent does not run on after the restart' "$evidence/agent-restart.log"
 }
 
-# case_verdict STATUS WORDS: the case passes with 0. Its control must end with 1, for the reason in WORDS.
+# case_verdict STATUS WORDS PATTERN LOG: the case passes with 0. Its control must end with 1, for the reason in WORDS:
+# LOG must hold a line that the extended regular expression PATTERN matches, so a control that fails for another
+# reason, or exits 1 before it reaches its check, does not count.
 case_verdict() {
   if [ "$control" != yes ]; then
     [ "$1" = 0 ] || fail "$launcher_case exited $1"
   else
     [ "$1" = 1 ] || fail "the control of $launcher_case exited $1, want 1: $2"
+    grep -Eq -- "$3" "$4" ||
+      fail "the control of $launcher_case exited 1, but not because $2: no line of $4 matches $3"
     note "the control failed the check as it must: $2"
   fi
   pass
