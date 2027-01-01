@@ -2709,9 +2709,10 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 	}
 }
 
-// A CI-named check takes no agent result without evidence of absence. Unknown pull request
-// evidence refuses every role before checking ordinary commit placement.
-func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
+// A CI-named check takes an agent's result only at a current or former pull request head of its
+// issue. At a commit that no such head holds, every role is refused before ordinary commit
+// placement is checked.
+func TestResultOfACICheckAtACommitOfNoPullRequestHeadIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.ResultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
 		map[string]bool{apitest.HeadCommit: true}, func(string, string) string { return "diverged" })
@@ -2740,7 +2741,7 @@ func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 // holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
 // gives a ci_check to a check already holding a result, before any settlement: the results read
 // shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
-// further result. Its sibling, given the same ci_check and holding no result, needs proof that its named CI job is absent. The next
+// further result. Its sibling, given the same ci_check and holding no result, takes an agent's result only at a pull request head of its issue. The next
 // settlement takes the inert ci_check off the block holding results, with one block.invalid
 // naming the fourth rule, and keeps its sibling's.
 func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
