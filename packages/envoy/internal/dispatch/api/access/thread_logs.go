@@ -60,7 +60,7 @@ func QueueSeen(ctx context.Context, b *pgx.Batch, of core.ProjectPath, path core
 			code, message := SightNotFound(of, question.idsOf())
 			refusal = core.Errorf(code, "%s", message)
 		}
-		question.answered(ctx, of, path, viewer, refusal)
+		question.answered(of, path, viewer, refusal)
 		return refusal
 	})
 }

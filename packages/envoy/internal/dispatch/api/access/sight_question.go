@@ -44,12 +44,11 @@ func (q *sightQuestion) idsOf() *routing.IDRoute {
 	return q.route.IDs
 }
 
-func (q *sightQuestion) answered(ctx context.Context, of core.ProjectPath, path core.PathValues, viewer model.Viewer, refusal error) {
+func (q *sightQuestion) answered(of core.ProjectPath, path core.PathValues, viewer model.Viewer, refusal error) {
 	if q == nil {
 		return
 	}
 	q.viewer.Fill(viewer)
-	access.KeepReader(ctx, viewer)
 	if refusal == nil && of == q.route.ProjectOf && core.SightName(of, path) == q.named {
 		q.passed = true
 	}

@@ -447,7 +447,8 @@ func sightNow(statement func(viewer string) string) string {
 // QueueSightNow queues a read of what the caller of a request may see now, whether the issue, the
 // document or the ask that its path names is there, and whether they may see it. answer is given the
 // three once the batch has run, and its error ends the batch. So a read whose first batch takes its
-// snapshot tests that row in no round trip of its own. An id that is no uuid names no row.
+// snapshot tests that row in no round trip of its own. An id that is no uuid names no row. Each viewer
+// that it reads is kept for the request (access.KeepReader).
 func QueueSightNow(ctx context.Context, b *pgx.Batch, of ProjectPathForAPI, path PathValues, answer func(viewer model.Viewer, found, sees bool) error) error {
 	statement, held := sightNowStatements[of]
 	if !held {
@@ -475,6 +476,7 @@ func QueueSightNow(ctx context.Context, b *pgx.Batch, of ProjectPathForAPI, path
 		if err != nil {
 			return err
 		}
+		access.KeepReader(ctx, viewer)
 		return answer(viewer, sees != nil, sees != nil && (*sees || access.SeesEveryRow(viewer)))
 	})
 	return nil
