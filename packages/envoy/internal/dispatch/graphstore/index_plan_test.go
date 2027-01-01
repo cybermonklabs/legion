@@ -1221,6 +1221,10 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_unlike_absent", table: "graph_nodes",
 		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
 	},
+	{
+		name: "graph_nodes_plan_attributes", table: "graph_nodes",
+		keys: "using gin (attributes jsonb_path_ops", predicate: "kind = 'plan'",
+	},
 }
 
 // laterGraphTuplesIndex is one index of graph_tuples a migration after the first declares, with
@@ -1300,6 +1304,31 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
 		},
 		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_priority_in", table: "graph_tuples",
+			keys: "to_kind, to_id, kind, from_kind, from_id, seq desc", predicate: "to_kind = 'priority'",
+		},
+		migration:        "20270101054300_graph_tuples_priority_in.up.sql",
+		aheadOfItsReader: "the issues of a priority, which the next release reads from the graph",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_advances", table: "graph_tuples",
+			keys: "from_kind, kind, to_kind, from_id, to_id, seq desc", predicate: "kind = 'advances' and to_kind = 'priority'",
+		},
+		migration:        "20270101054400_graph_tuples_advances.up.sql",
+		aheadOfItsReader: "the priorities of each issue, which the next release reads from the graph",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_moved_links", table: "graph_tuples",
+			keys:      "from_kind, from_id, kind, to_kind, to_id, seq desc",
+			predicate: "to_kind <> 'value' and from_kind in ('step', 'plan', 'attestation', 'attestation_run', 'pull_request_attestation')",
+		},
+		migration:        "20270101054500_graph_tuples_moved_links.up.sql",
+		aheadOfItsReader: "the links of a step, a plan or an attestation, which the next release reads from the graph",
 	},
 }
 
