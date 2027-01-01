@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An edit of a document with many links holds its issue's lock for less time. Each edit of a text looks for the decisions and readings of its document. It now finds them in a small index of its own, `graph_nodes_typed_address`, and no longer goes through every block and link of the document for them. Where the table `graph_nodes` is larger than 64 MiB, a background job builds the index after the release starts, and until then the answer is the same.
+time: 2027-01-01T01:45:00Z
+custom:
+  Issue: INFRA-7364
