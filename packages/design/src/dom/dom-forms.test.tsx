@@ -7,12 +7,14 @@ import { Field, Input } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 import { ICON_NAMES } from "../ui/icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/Menu";
+import { Popover, PopoverPopup } from "../ui/Popover";
 import {
   createButton,
   createField,
   createFileInput,
   createMenuItem,
   createMenuList,
+  createPopup,
   highlightMenuItem,
 } from "./index";
 
@@ -149,6 +151,26 @@ test("a menu list and its item have the classes, role and name of MenuPopup and 
   ]);
 });
 
+test.each([
+  ["form", "form", "p-4"],
+  ["div", "line", "px-3 py-2"],
+] as const)(
+  "a %s popup with the room of a %s has the frame of PopoverPopup",
+  async (tag, room, padding) => {
+    render(
+      <Popover open>
+        <PopoverPopup anchor={document.body} aria-label="Frame" className={padding} />
+      </Popover>
+    );
+    const frame = words((await screen.findByRole("dialog", { name: "Frame" })).className);
+    const placed = ["max-h-(--available-height)", "overflow-y-auto", "z-(--layer-popup)"];
+    expect(frame.filter((word) => placed.includes(word))).toEqual(placed);
+    const popup = createPopup(document, { room, tag });
+    expect(popup.localName).toBe(tag);
+    expect(words(popup.className)).toEqual(frame.filter((word) => !placed.includes(word)));
+  }
+);
+
 test("a highlighted menu item carries the mark its row draws", () => {
   const item = createMenuItem(document, { label: "Table" });
   highlightMenuItem(item, true);
@@ -195,7 +217,7 @@ test.each([
 ] as const)("the %s look is a plain button that keeps its own focus treatment", (_, button) => {
   expect(button.type).toBe("button");
   expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).not.toContain("rounded-md");
+  expect(words(button.className)).not.toContain("rounded-md");
 });
 
 test("the outline handle draws its signs as shapes in the text colour, with no character", () => {

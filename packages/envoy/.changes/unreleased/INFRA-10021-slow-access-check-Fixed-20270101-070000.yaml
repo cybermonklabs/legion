@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private or a member is limited, every open live view asks again within five seconds what its reader may see, also while the database answers slowly or not at all. So a live view of an agent sends nothing more ten seconds after its reader lost the agent, without an exception for a slow database.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-10021

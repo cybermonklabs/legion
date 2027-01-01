@@ -144,7 +144,7 @@ func TestTheOwnerLockGateContractOverlapsThePreviousReleasesFleetOperations(t *t
 	pooled.Release()
 	runner.locking.Timeout = 30 * time.Second
 	finished := startOwnerLockGateContract(t, ctx, runner)
-	if err, early := awaitBlockedBy(t, database, marker.Conn().PgConn().PID(), pid, finished); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(marker), pid, finished); early {
 		t.Fatalf("the actual DROP did not overlap the operations: %v", err)
 	}
 	var dropping, fleetLock bool
@@ -376,5 +376,20 @@ func TestTheOwnerLockGateDrainRefusesFailedObservations(t *testing.T) {
 				t.Fatal("failed observation changed helpers, data, refusal objects or versions")
 			}
 		})
+	}
+}
+
+// statementEnd is a pgx tracer that calls itself with the text of each statement as it ends.
+type statementEnd func(sql string)
+
+type statementEndText struct{}
+
+func (s statementEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, statementEndText{}, data.SQL)
+}
+
+func (s statementEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if sql, ok := ctx.Value(statementEndText{}).(string); ok {
+		s(sql)
 	}
 }

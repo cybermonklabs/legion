@@ -90,8 +90,8 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 			seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 			seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B",
-				LastDispatchSeq: 1}),
+				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B",
+				LastDispatchSeq: 4}),
 			records.PutGate(context.Background(), tx, record.DesignGate{Issue: root, Step: record.DesignStepCriteria,
 				ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutGate(context.Background(), tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec,
@@ -104,8 +104,7 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 		}
 	})
 
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, admission.engine)
+	apply(t, pool, admission, "handover", handOverEvent(child, root, 5), admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Merging {
 		t.Fatalf("the handed-over child = %#v, want its own tree at generation 2, still merging", got)

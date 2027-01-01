@@ -180,3 +180,28 @@ func stopsSent(g *rig, token claim.Token) int {
 	}
 	return n
 }
+
+// The launcher took the stop, and its connection drops before it answers. Nothing says then that the
+// process has ended, so the daemon has to ask the launcher again once it is back.
+func TestAStopWhoseLauncherDropsBeforeItsAnswerIsNotTakenAsTheEnd(t *testing.T) {
+	t.Parallel()
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	g := newRig(t, nil, withHeldStops(held))
+	loc := g.spawn(workerSpec(t))
+	answered := make(chan error, 1)
+	go func() { answered <- g.r.Stop(context.WithoutCancel(g.ctx), loc) }()
+	g.eventually("the stop to reach the launcher", func() bool { return stopsSent(g, workerToken) == 1 })
+	dropLauncher(t, g, workerToken)
+	if err := testwait.Receive(t, "the answer of the stop", answered); err == nil {
+		t.Fatal("the stop was answered as done, and its launcher never said that the process has ended")
+	}
+
+	again := redial(t, g, workerToken, loc.Sandbox.Generation, false)
+	if err := g.r.Stop(g.ctx, loc); err != nil {
+		t.Fatalf("the stop on the new connection: %v", err)
+	}
+	if got := again.commands(); got != "stop 1" {
+		t.Fatalf("the launcher that came back was sent %q, want the stop again", got)
+	}
+}

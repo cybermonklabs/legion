@@ -72,11 +72,15 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		"actor": apitest.DaemonSessionOf("WF"), "task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
 		"result": "passed", "ended_at": apitest.At(15),
 	})
+	privateAcceptance := apitest.StartRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, apitest.At(20))
+	apitest.SeedExec(t, database, "an acceptance run made by the private project's daemon",
+		`update workflow_nodes set made_by = '{"kind": "session", "id": "legion-daemon:PRIV"}' where kind = 'step' and id = $1`, privateAcceptance)
 
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	retimeWrites(t, database, "plan", plan, day.Add(9*time.Hour))
 	retimeWrites(t, database, "step", implementer, day.Add(9*time.Hour+30*time.Minute))
 	retimeWrites(t, database, "step", acceptance, day.Add(10*time.Hour), day.Add(24*time.Hour))
+	retimeWrites(t, database, "step", privateAcceptance, day.Add(11*time.Hour))
 	retimeWrites(t, database, "plan", privatePlan, day.Add(24*time.Hour-time.Microsecond))
 
 	read := func(login, query string) ([]workflowChangeRead, []byte) {
@@ -100,15 +104,16 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	}
 	planWrite := workflowChangeRead{Node: plan, Kind: "plan", Issue: issue, ChangedAt: day.Add(9 * time.Hour)}
 	acceptanceStart := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(10 * time.Hour)}
+	privateRun := workflowChangeRead{Node: privateAcceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(11 * time.Hour)}
 	privateWrite := workflowChangeRead{Node: privatePlan, Kind: "plan", Issue: hidden, ChangedAt: day.Add(24*time.Hour - time.Microsecond)}
 	acceptanceEnd := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(24 * time.Hour)}
 
-	if got, _ := read("alice", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart, privateWrite}) {
-		t.Fatalf("alice's changes of 2026-12-07 = %+v, want the plan, the acceptance run's start and the private plan, in time order",
+	if got, _ := read("alice", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart, privateRun, privateWrite}) {
+		t.Fatalf("alice's changes of 2026-12-07 = %+v, want the plan, the acceptance run's start, the private daemon's run and the private plan, in time order",
 			got)
 	}
 	if got, _ := read("bob", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
-		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's, whose project he does not see", got)
+		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's and none that its daemon made, since he does not see that project", got)
 	}
 	if got, _ := read("alice", "day=2026-12-08"); !same(got, []workflowChangeRead{acceptanceEnd}) {
 		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the acceptance run's end alone", got)
@@ -116,14 +121,14 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	if _, body := read("alice", "day=2026-12-09"); !bytes.Equal(bytes.TrimSpace(body), []byte(`{"changes":[]}`)) {
 		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)
 	}
-	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?day=2026-12-07", nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?day=2026-12-07", nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 	for _, tc := range []struct{ query, code string }{
 		{"", "INVALID_QUERY"},
 		{"day=bad", "INVALID_QUERY"},
 		{"day=2026-12-32", "INVALID_QUERY"},
 		{"day=2026-12-07&issue=WF-1", "QUERY_KEY_UNKNOWN"},
 	} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
 	}
 }
 

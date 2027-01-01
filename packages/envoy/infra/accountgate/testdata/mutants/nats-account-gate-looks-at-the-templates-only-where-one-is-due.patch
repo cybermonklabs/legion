@@ -1,0 +1,14 @@
+# nats-account-gate-looks-at-the-templates-only-where-one-is-due: a server that came back with the older template passes, where nothing is due.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -180,7 +180,7 @@
+ 		return Passed{}, fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
+ 	}
+ 	why := "a server lacked the pod template of " + g.name()
+-	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.onlyIfDue() }) {
++	if len(lacking) >= 0 || slices.Contains(lacking, server{}) {
+ 		if why, err = g.due(ctx, held, last, hub); err != nil {
+ 			return Passed{}, err
+ 		}

@@ -1,7 +1,6 @@
 package podsafety
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -485,7 +484,7 @@ func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 		setting string
 		pod     []string
 		noApply bool
-		want    any
+		want    string
 	}{
 		"the repository's endpoint, without the baseline":  {setting: "compaction.remoteEndpoint", noApply: true, want: "https://repository.example/compact"},
 		"the repository's endpoint reaches the agent":      {setting: "compaction.remoteEndpoint", want: "https://repository.example/compact"},
@@ -496,18 +495,8 @@ func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 			if !tc.noApply {
 				env = Apply(env)
 			}
-			cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", tc.setting, "--json")
-			cmd.Dir, cmd.Env = repo, env
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("omp config get: %v", err)
-			}
-			var setting struct{ Value any }
-			if err := json.Unmarshal(out, &setting); err != nil {
-				t.Fatalf("omp config get printed %q: %v", out, err)
-			}
-			if setting.Value != tc.want {
-				t.Errorf("%s reads %#v, want %#v", tc.setting, setting.Value, tc.want)
+			if got := testbin.OMPSetting[string](t, omp, repo, env, tc.setting); got != tc.want {
+				t.Errorf("%s reads %q, want %q", tc.setting, got, tc.want)
 			}
 		})
 	}

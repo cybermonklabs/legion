@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"io"
 	"maps"
 	"net/http"
@@ -22,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// logTestTimeout prints the -test.timeout this test binary got. The entry16 startup-aggregate
-// controls require the line: it shows that their mutant run ends at the timeout they set.
-func logTestTimeout(t *testing.T) {
-	t.Helper()
-	t.Logf("test.timeout=%s", flag.Lookup("test.timeout").Value)
-}
 
 type judgeRoundTrip func(*http.Request) (*http.Response, error)
 
@@ -99,7 +91,7 @@ func TestJudgeHTTPKeepsNilProductionAndArmedBodyLifetimes(t *testing.T) {
 			}
 			parent, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			req, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v1/issues/EX-42", nil)
+			req, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v2/issues/EX-42", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +216,6 @@ func TestStartupAndAccessUseTheSameClockAndRequestedBounds(t *testing.T) {
 
 func TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents(t *testing.T) {
 	t.Parallel()
-	logTestTimeout(t)
 	for _, parentFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "aggregate", true: "earlier parent"}[parentFirst], func(t *testing.T) {
 			fake := clocktest.Held()
@@ -296,10 +287,10 @@ func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]int{
-		"GET /api/v1/issues/EX-42":                     1,
-		"GET /api/v1/issues/EX-42/artifacts/spec/text": 1,
-		"GET /api/v1/asks/" + ask:                      1,
-		"GET /api/v1/projects/EX/membership":           1,
+		"GET /api/v2/issues/EX-42":           1,
+		"GET /api/v2/issues/EX-42/artifacts": 1,
+		"GET /api/v2/asks/" + ask:            1,
+		"GET /api/v2/projects/EX/membership": 1,
 	}
 	ctx := testwait.Context(t)
 	testwait.Until(t, "one startup check to ask Dispatch once for each access-account read", func() (map[string]int, bool) {
@@ -337,7 +328,7 @@ func TestAccessBodyRemainsArmedUntilItIsReadAndClosed(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		judgeAccessAccountStatus(testwait.Context(t), client, "https://dispatch.example/api/v1/issues/EX-42", "access-token")
+		judgeAccessAccountStatus(testwait.Context(t), client, "https://dispatch.example/api/v2/issues/EX-42", "access-token")
 	}()
 	testwait.Receive(t, "the access-account body read", body.reading)
 	if body.ctx.Err() != nil || len(fake.Armed()) != 1 {
@@ -360,7 +351,7 @@ func TestArmedJudgeHTTPRefusesRedirectsAndReleasesTheBody(t *testing.T) {
 		body.ctx = r.Context()
 		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://elsewhere.example/credential"}}, Body: body, Request: r}, nil
 	}), fake)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://dispatch.example/api/v1/issues/EX-42", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://dispatch.example/api/v2/issues/EX-42", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +383,6 @@ func (c judgeAggregateClock) WithTimeout(ctx context.Context, bound time.Duratio
 
 func TestTheStartupAggregateStillOwnsTheAccessAccountPhase(t *testing.T) {
 	t.Parallel()
-	logTestTimeout(t)
 	fake := clocktest.Held()
 	entered := make(chan struct{}, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

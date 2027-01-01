@@ -35,7 +35,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	state.runner.startJob(jobPrivateProjects, func() {
 		state.privateProjects.Run(state.ctx)
 	})
-	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
+	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
 }
 
 func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {

@@ -1,12 +1,13 @@
+//go:build testhooks
+
 package mergewindow_test
 
 import (
 	"fmt"
 	"reflect"
-	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -130,7 +131,7 @@ type stRealized struct {
 	base, stale, edge bool
 }
 
-func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	sibPlace := 40
 	if c.tie {
 		sibPlace = 20
@@ -215,16 +216,27 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 			}
 		}
 	}
-	a := answer(s, edges...)
+	return s, roles, edges
+}
+
+func stBuild(c stCase) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+	s, roles, edges := stSnapshot(c)
+	w := mergewindow.NewPassWindow(s)
+	a := answerOf(s.BaseSHA, w.Needed(), edges...)
 	var realized [2]stRealized
+	var lowers, peers [2]string
+	for k, r := range roles {
+		if r.lower != 0 {
+			lowers[k] = headOf(r.lower)
+		}
+		peers[k] = headOf(r.peer)
+	}
+	unrelated := headOf(9)
 	for key, given := range a {
 		for k, r := range roles {
-			below, lower := "", ""
-			if r.lower != 0 {
-				below, lower = headOf(r.lower), headOf(r.lower)
-			}
+			below, lower := lowers[k], lowers[k]
 			atUpper := key.Below == below && key.Head == "hU"
-			if r.member.holder != holdNone && key.Protected == headOf(r.peer) {
+			if r.member.holder != holdNone && key.Protected == peers[k] {
 				switch {
 				case r.lower != 0 && key.Head == lower:
 					realized[k].edge = true
@@ -239,7 +251,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 				given.Verdict, given.Files, given.Error = conflicts.VerdictError, []string{}, conflicts.StackNotUpToDatePrefix+" below is not an ancestor of head"
 				realized[k].stale = true
 			}
-			if key.Protected != headOf(9) {
+			if key.Protected != unrelated {
 				continue
 			}
 			if r.member.landing == landUpper && atUpper || r.member.landing == landLower && r.lower != 0 && key.Below == "" && key.Head == lower {
@@ -249,7 +261,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 		}
 		a[key] = given
 	}
-	return s, a, realized
+	return w, s, a, realized
 }
 
 var stKindNames = map[mergewindow.VerdictKind]string{
@@ -312,12 +324,30 @@ type stOutcome struct {
 	published, unsettled, strictGreen int
 }
 
+func stCloneAnswers(a mergewindow.Answers) mergewindow.Answers {
+	clone := make(mergewindow.Answers, len(a))
+	for key, given := range a {
+		given.Files = slices.Clone(given.Files)
+		clone[key] = given
+	}
+	return clone
+}
+
+// stCheck evaluates combination c published and judged, each on inputs of its own, so nothing one
+// evaluation does to its snapshot or answers reaches the other. The judged inputs are the snapshot
+// built again and a copy of the answers taken before either evaluation, not answers asked of
+// Needed a second time; the snapshot built again must be the one Needed was asked of.
 func stCheck(c stCase) stOutcome {
-	s, a, realized := stBuild(c)
-	published := mergewindow.Evaluate(s, a)
-	s, a, _ = stBuild(c)
-	judged := mergewindow.EvaluateJudged(s, a)
+	w, s, a, realized := stBuild(c)
+	js, _, _ := stSnapshot(c)
+	ja := stCloneAnswers(a)
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
+	if !reflect.DeepEqual(s, js) {
+		o.violations = append(o.violations, "the snapshot built again for the judged evaluation is not the one the window asked its questions of")
+		return o
+	}
+	published := w.Evaluate(a)
+	judged := mergewindow.EvaluateJudged(js, ja)
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
 		for _, p := range published.Admissions {
@@ -403,6 +433,7 @@ func stCheck(c stCase) stOutcome {
 
 func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	t.Helper()
+	defer debug.SetGCPercent(debug.SetGCPercent(400))
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
 		for holder := holdNone; holder <= holdUnread; holder++ {
@@ -431,22 +462,9 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		}
 	}
 	outcomes := make([]stOutcome, len(cases))
-	var wg sync.WaitGroup
-	next := make(chan int)
-	for range runtime.GOMAXPROCS(0) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for k := range next {
-				outcomes[k] = stCheck(cases[k])
-			}
-		}()
-	}
-	for k := range cases {
-		next <- k
-	}
-	close(next)
-	wg.Wait()
+	inParallel(len(cases), func() func(int) {
+		return func(k int) { outcomes[k] = stCheck(cases[k]) }
+	})
 
 	var blind, admissions, newlyFree, violations, missed []string
 	published, confirmed, unsettled, strictGreen := 0, 0, 0, 0
@@ -561,36 +579,39 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 // GitHub gives one check run to a head shared by several pull requests, so publishing one
 // member's base conflict must not change another member's judgement, the head's conclusion or the
 // admission list.
+//
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
-	t.Parallel()
 	stRequireRule(t, capNone, []bool{false})
 }
 
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *testing.T) {
-	t.Parallel()
 	stRequireRule(t, capNone, []bool{true})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
 // cap with places free, in the combinations whose ranks do not tie.
+//
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom(t *testing.T) {
-	t.Parallel()
 	stRequireRule(t, capRoom, []bool{false})
 }
 
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks(t *testing.T) {
-	t.Parallel()
 	stRequireRule(t, capRoom, []bool{true})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap: the same rule under a full queue
 // cap, in the combinations whose ranks do not tie.
+//
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap(t *testing.T) {
-	t.Parallel()
 	stRequireRule(t, capFull, []bool{false})
 }
 
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanks(t *testing.T) {
-	t.Parallel()
 	stRequireRule(t, capFull, []bool{true})
 }

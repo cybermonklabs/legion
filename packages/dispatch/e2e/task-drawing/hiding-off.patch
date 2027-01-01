@@ -10,10 +10,9 @@ diff --git a/packages/dispatch/web/src/features/refs/task-comments.ts b/packages
    if (scope === undefined) {
      scope = { kind: "cut", eligible };
 diff --git a/packages/envoy/internal/dispatch/api/graph/graph_excerpt_comments.go b/packages/envoy/internal/dispatch/api/graph/graph_excerpt_comments.go
-index b9fdbef33718..017629e2740e 100644
 --- a/packages/envoy/internal/dispatch/api/graph/graph_excerpt_comments.go
 +++ b/packages/envoy/internal/dispatch/api/graph/graph_excerpt_comments.go
-@@ -190,6 +190,8 @@ func (s *Server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
+@@ -191,6 +191,8 @@ func (s *Server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
  			continue
  		}
  		drawing := drawExcerptComments(edge.Excerpt.Text, list.wholeTextOf(index))

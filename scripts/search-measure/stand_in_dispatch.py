@@ -4,13 +4,17 @@ A test gives it a table: each path beside the rows of its list, the members of i
 bytes of its file version. The table for the issue list names its project, as
 `/api/v2/issues?project=ALPHA`. The stand-in answers a target from that table by the rules the
 server keeps, so a caller that reads one page of a longer list, sends a key the route does not
-declare, leaves out the include a member needs, or asks a route of another version is seen to.
+declare, leaves out the include a member needs, excludes a member it then uses, or asks a route of
+another version is seen to.
 """
 
 import hashlib
 import json
 import re
+import threading
 from dataclasses import dataclass, field
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qsl, urlsplit
 
 from dispatch_read import DispatchRefused
@@ -23,6 +27,7 @@ class _Route:
     keys: frozenset = frozenset()
     include: dict = field(default_factory=dict)
     most: int = 200
+    exclude: dict = field(default_factory=dict)
 
     def serves(self, path):
         return re.fullmatch(re.sub(r"\{\w+\}", "[^/]+", self.path), path)
@@ -33,7 +38,8 @@ _ROUTES = (
     _Route("/api/v2/projects", keys=_LIST),
     _Route("/api/v2/projects/{key}/artifacts", "PROJECT_NOT_FOUND", _LIST),
     _Route("/api/v2/issues", keys=_LIST | {"project", "continuation", "page_token"}, most=250),
-    _Route("/api/v2/issues/{key}", "ISSUE_NOT_FOUND", frozenset({"include"}), {"children": ("children",)}),
+    _Route("/api/v2/issues/{key}", "ISSUE_NOT_FOUND", frozenset({"include", "exclude"}), {"children": ("children",)},
+           exclude={"artifacts": ("artifacts",)}),
     _Route("/api/v2/issues/{key}/artifacts", "ISSUE_NOT_FOUND", _LIST),
     _Route("/api/v2/issues/{key}/comments", "ISSUE_NOT_FOUND", _LIST),
     _Route("/api/v2/issues/{key}/asks", "ISSUE_NOT_FOUND", _LIST),
@@ -64,6 +70,13 @@ def _asked(target):
             next((route for route in _ROUTES if route.serves(parts.path)), None))
 
 
+def _members(target, key):
+    """The members an include or an exclude names: a key given twice names those of both, and an
+    empty member is one that no route declares."""
+    return {member for name, value in parse_qsl(urlsplit(target).query, keep_blank_values=True) if name == key
+            for member in value.split(",")}
+
+
 def refusal(target):
     """The status and the body that refuse a GET of target whatever the server holds, else None."""
     path, query, route = _asked(target)
@@ -73,6 +86,9 @@ def refusal(target):
         return 400, problem(400, "QUERY_KEY_UNKNOWN")
     if path == "/api/v2/search-results" and not query.get("project", "-").strip():
         return 400, problem(400, "INVALID_PROJECT")
+    if any(not _members(target, key) <= declared.keys()
+           for key, declared in (("include", route.include), ("exclude", route.exclude))):
+        return 400, problem(400, "INVALID_QUERY")
     return None
 
 
@@ -89,10 +105,9 @@ def serve(table, target):
         return _page(route, path, held, query)
     if isinstance(held, bytes):
         return 200, held, None
-    asked = set(query.get("include", "").split(",")) - {""}
-    if not asked <= route.include.keys():
-        return 400, problem(400, "INVALID_QUERY"), None
+    asked, excluded = _members(target, "include"), _members(target, "exclude")
     left_out = {member for name, members in route.include.items() if name not in asked for member in members}
+    left_out |= {member for name in excluded for member in route.exclude[name]}
     return 200, {member: value for member, value in held.items() if member not in left_out}, None
 
 
@@ -110,17 +125,36 @@ def _page(route, path, rows, query):
     return 200, {"items": page, "total": len(rows), "limit": limit, "offset": start}, following
 
 
+def records_page(records, query, *, most=500):
+    """The page of records that `/api/v2/search-records` answers to query, a name and its value each:
+    the records searched in its window whose client starts with its client_prefix, ordered by the
+    time and the id, after its cursor, at most most of them. The total counts the window without the
+    cursor, as the server does. A query without both bounds of the window fails, as the server refuses it."""
+    start, end = (datetime.fromisoformat(query[bound]) for bound in ("from", "to"))
+    rows = sorted((row for row in records
+                   if start <= datetime.fromisoformat(row["searched_at"]) < end
+                   and row["client"].startswith(query.get("client_prefix", ""))),
+                  key=lambda row: (row["searched_at"], row["id"]))
+    at, _, last = query.get("after", "").partition(",")
+    following = [row for row in rows if "after" not in query or (row["searched_at"], row["id"]) > (at, last)]
+    limit = min(int(query["limit"]), most)
+    return {"items": following[:limit], "total": len(rows), "limit": limit, "offset": 0}
+
+
 class V2Reads:
-    """The client a program reads with, answered from a table. reads holds each path without its query."""
+    """The client a program reads with, answered from a table. reads holds each path without its query,
+    targets each path with it."""
 
     base = "https://example.invalid"
 
     def __init__(self, routes=None):
         self.routes = {} if routes is None else routes
         self.reads = []
+        self.targets = []
 
     def _read(self, target):
         self.reads.append(urlsplit(target).path)
+        self.targets.append(target)
         status, body, following = serve(self.routes, target)
         if status != 200:
             raise DispatchRefused(status, json.dumps(body), body["code"])
@@ -167,3 +201,34 @@ def directory_routes(directory, issue, documents=()):
             for number in sorted(versions)]
         routes.update({file_path(issue, slug, number): held for number, held in versions.items()})
     return {f"/api/v2/issues/{issue}/artifacts": listed, **routes}
+
+
+class QuietHandler(BaseHTTPRequestHandler):
+    """A stand-in server's handler that logs nothing and answers with JSON or bytes."""
+
+    def log_message(self, *_args):
+        pass
+
+    def respond(self, status, body, *, links=(), location=None):
+        """Answer status with body, JSON unless it is bytes, each of links as a Link header, and location,
+        if any, as the Location header."""
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        for link in links:
+            self.send_header("Link", link)
+        if location is not None:
+            self.send_header("Location", location)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def serving(test, server):
+    """server, answering on a thread of its own until test ends."""
+    test.addCleanup(server.server_close)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    test.addCleanup(thread.join)
+    test.addCleanup(server.shutdown)
+    return server

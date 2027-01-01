@@ -453,10 +453,12 @@ test("the header variant draws the person and the priority bars on the trigger o
       const shown = select.querySelector(":scope > span > span");
       if (assignee === null) {
         expect(shown?.textContent).toBe(CONTROL_LABELS.unassigned);
-        expect(wrapper.querySelector("[data-initial]")).toBeNull();
+        expect(wrapper.querySelector("[data-person-avatar]")).toBeNull();
       } else {
-        expect(shown?.textContent).toBe(assignee);
-        expect(wrapper.querySelector("[data-initial]")?.getAttribute("data-initial")).toBe("A");
+        expect(shown?.textContent).toBe(`A${assignee}`);
+        const badge = wrapper.querySelector("[data-person-avatar]");
+        expect(badge?.textContent).toBe("A");
+        expect(badge?.getAttribute("aria-hidden")).toBe("true");
       }
       expectHeaderWrapper(wrapper);
     } finally {
@@ -581,7 +583,7 @@ test("inRow draws no label and the words of Details", async () => {
     });
     expect(none.textContent).toBe(CONTROL_LABELS.none);
     expect(none.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-    expect(classOf(none)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
+    expect(classOf(parentOf(none))).toEqual(expect.arrayContaining(tokens(pageQuietText)));
     expect(noRepository.queryByRole("combobox")).toBeNull();
     const repository = within(caseOf(view, "repository"));
     expect(
@@ -795,7 +797,7 @@ function spelledNames(view: RenderResult): Record<string, string | null | undefi
 async function namelessSentences(view: RenderResult): Promise<(string | undefined)[]> {
   const subscribed = within(caseOf(view, "subscribed, nameless"));
   await userEvent.setup().click(subscribed.getByRole("button", { name: "Unsubscribe" }));
-  const dialog = await subscribed.findByRole("dialog", { name: "Unsubscribe" });
+  const dialog = await within(view.baseElement).findByRole("dialog", { name: "Unsubscribe" });
   return [
     dialog.querySelector("p"),
     ...caseOf(view, "routes, nameless").querySelectorAll(".sr-only"),
@@ -1208,13 +1210,14 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     expect(text().textContent).toBe(LONG_REPOSITORY);
     expect(text().getAttribute("title")).toBeNull();
     expect(text().hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
-    expect(classOf(text())).toEqual(expect.arrayContaining(tokens(pageInkText)));
+    expect(classOf(parentOf(text()))).toEqual(expect.arrayContaining(tokens(pageInkText)));
     expect(text()).toHaveAccessibleDescription(LONG_REPOSITORY);
     const described = text().getAttribute("aria-describedby");
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
     expect(scope.queryByRole("combobox")).toBeNull();
-    expect(classOf(text())).toEqual(
-      expect.arrayContaining(["[overflow-wrap:anywhere]", "min-w-0", "max-w-full"])
+    expect(classOf(text())).toContain("min-w-0");
+    expect(classOf(parentOf(scope.getByText(LONG_REPOSITORY, { selector: "button *" })))).toEqual(
+      expect.arrayContaining(["min-w-0", "wrap-anywhere"])
     );
     const row = caseOf(view, "row");
     const holding: string[] = [];
@@ -1278,8 +1281,8 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     const scope = within(inherited.container);
     const text = scope.getByRole("button", { name: "acme/web, Repository of CORE-2" });
     expect(text.textContent).toBe("acme/web");
-    expect(classOf(text)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(classOf(text)).not.toContain(pageInkText);
+    expect(classOf(parentOf(text))).toEqual(expect.arrayContaining(tokens(pageQuietText)));
+    expect(classOf(parentOf(text))).not.toContain(pageInkText);
     expect(document.getElementById(text.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       `acme/web, ${CONTROL_LABELS.repository_inherited}`
     );

@@ -1,6 +1,8 @@
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { matchPath } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
@@ -55,7 +57,7 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
+export const PROJECT_TABS = ["architecture", "issues", "documents", "finished", "access"] as const;
 const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "pipeline"];
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
@@ -94,8 +96,8 @@ export function isPlainIssueRoute(route: IssueRoute): route is PlainIssueRoute {
   return ISSUE_TAB_ROUTES.some((tab) => tab === route.kind);
 }
 
-export const projectKeyPattern = "[A-Z][A-Z0-9]{1,9}";
-export const issueKeyPattern = `${projectKeyPattern}-[1-9]\\d*`;
+export const projectKeyPattern = PROJECT_KEY_PATTERN.source.slice(1, -1);
+export const issueKeyPattern = ISSUE_KEY_PATTERN.source.slice(1, -1);
 const issuePathPattern = new RegExp(`^/issues/(${issueKeyPattern})(?:/(.*))?$`);
 const projectPathPattern = new RegExp(`^/projects/(${projectKeyPattern})(?:/(.*))?$`);
 const issueDocumentPathPattern = new RegExp(

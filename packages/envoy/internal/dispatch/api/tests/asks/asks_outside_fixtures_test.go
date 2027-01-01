@@ -191,7 +191,7 @@ func outsideRelationsOf(t *testing.T, database *store.Store, ask string) []outsi
 
 type outsideBackend struct {
 	handler http.Handler
-	pid     uint32
+	pid     storetest.CurrentPID
 }
 
 func (rig outsideRig) backends(t *testing.T) (first, second outsideBackend) {
