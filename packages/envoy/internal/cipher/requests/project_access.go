@@ -41,10 +41,11 @@ var errProjectNotNamed = errors.New("project not named")
 // holds a project-tagged name, and a project-channels value released to a credential that names
 // any project: every such AirlockSecret expires no later than the read time plus this, and the
 // proxy drops a value within its own mintAgainBefore of that expiry, so a pod holding values
-// re-runs the release checks (AirlockValues, checkRelease) within this bound of the read. Whether
-// a project is private, and which channels its owner allows, are Dispatch's, not the policy
-// version's, so nothing else would make the proxy read a held value again when access is lost or
-// a named project turns private.
+// re-runs the release checks (checkRelease: AirlockValues for a request, AirlockCheck for the
+// proxy's watch of carried calls, which checks again each ten minutes after) within this bound of
+// the read. Whether a project is private, and which channels its owner allows, are Dispatch's, not
+// the policy version's, so nothing else would make the proxy read a held value again when access is
+// lost or a named project turns private.
 const airlockProjectRecheck = 10 * time.Minute
 
 // projectFacts is what a release's policy check reads of Dispatch for one credential and one set

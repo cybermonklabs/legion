@@ -1340,6 +1340,7 @@ A broker pod checks a binding, an App and a key version, when the binding become
 While the binding stays current, the pod reuses that check, and the token while it is under eight minutes old; a value that names another key version starts a new binding, which is checked again, even when it names a key version checked before, and two releases that start a binding at once can each check it.
 Where GitHub answers another App than `app_id`, the pod refuses the secret `value-malformed`, naming the App GitHub answered.
 Where Cloud KMS or GitHub cannot be asked, the pod logs that the value could not be read and checks again at its next load; the release checks the binding itself before its first call meanwhile.
+After three such checks in a row of one binding, the pod parks its check: it checks again at most once an hour for a day, then on a staged pod's load, a new policy version or a reread of the secret, once at activation, and as soon as another check of the binding passes in the pod ([The value read](/legion/broker/operate/#the-value-read)).
 The check that passes logs `broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs`, with the secret, the App and the key version, and its token is the one the first release carries.
 Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs one `github app kms binding` line with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page shows its keys, so the key version can be matched to one of them. The line carries no key material, and a pod writes it at its boot and at each binding change.
 Where Cloud KMS does not give the public key within ten seconds, the pod logs `broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it` at WARN instead, with the key version and the error, and serves the secret all the same: `GET /app` is what proves the key version is the App's.
@@ -1965,10 +1966,10 @@ The broker evaluates every name
   leaves each at least 50, so three of its runs in a row may fail before a release is refused. The
   margin does not bound the grant: GitHub fixes a token's life at one hour, so a token can outlive
   its grant by up to an hour, and the broker adds no revocation. A stored token with 20 minutes or
-  less left is refused `502 MINT_FAILED` (`class=upstream`), and the airlock's proxy, which reads
-  the grant again five minutes before a token comes within the margin, answers a call it cannot
-  carry `503` until the minter stores a newer token. The broker gives no such token back to
-  GitHub: it is the stored one, which every other release of the secret hands over too. Where a
+  less left is refused `502 MINT_FAILED` (`class=upstream`), and the airlock's proxy, whose next
+  request reads the grant again five minutes before a token comes within the margin, answers a
+  call it cannot carry `503` until the minter stores a newer token. The broker gives no such token
+  back to GitHub: it is the stored one, which every other release of the secret hands over too. Where a
   person must approve a request for such a profile, the broker makes the same checks on the
   stored token before it asks anybody.
   The exec form puts a profile's release in the command's environment as the broker hands it
@@ -2015,9 +2016,10 @@ The broker evaluates every name
   whatever seconds its `judge` tag gives the judge ([The model judge](#the-model-judge)).
   The federation rule's `token_lifetime_seconds` must be 3600 or less, since a grant of the secret
   lasts an hour at most; the broker refuses a longer token, naming that setting. The minted value
-  expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
-  it, as it does for every minted value; the release's `expires_at` is the grant's end. A Google
-  session value names the Cloud KMS key version that signs, what Google's provider expects
+  expires at the token's own end, and the airlock's proxy mints it again for the first request that
+  uses it within five minutes of that end, as it does for every minted value; the release's
+  `expires_at` is the grant's end. A Google session value names the Cloud KMS key version that
+  signs, what Google's provider expects
   (`issuer`, `audience` and `kid`), and the accounts each registered service may assert,
   `{"kms_key_version": "projects/…", "issuer": "https://…", "audience": "https://iam.googleapis.com/…", "kid": "…", "accounts": {"<service>": ["dev-box-<project>", "legion-<project>-worker"]}}`,
   and its release returns one signed JSON Web Token, which names the session and the account its

@@ -1693,11 +1693,12 @@ func settingsNamed(cfg config.Config) map[string]string {
 // load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
 // broker's GitHub App minter, whose check of each github-app-kms binding
 // (secrets.GitHubApp.CheckValue) the first load and each new binding run, so a pod serves no
-// binding GitHub answers another App for.
+// binding GitHub answers another App for, and whose record of the checks that passed, a release's
+// mint's among them (secrets.GitHubApp.ValueChecked), ends a parked check at once.
 func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, githubApp secrets.GitHubApp) policy.Loader {
 	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
 		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
-		CheckValue: githubApp.CheckValue}
+		CheckValue: githubApp.CheckValue, ValueChecked: githubApp.ValueChecked}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
