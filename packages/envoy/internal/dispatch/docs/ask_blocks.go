@@ -166,7 +166,7 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 			node = held
 		}
 		claims = append(claims, graphstore.Claim{
-			FromKind: refs.BlockNodeKind, FromID: node, Kind: graphstore.TupleCopiedFrom,
+			FromKind: refs.BlockNodeKind, FromID: node, Kind: graphstore.LinkCopiedFrom,
 			ToKind: graphstore.KindAsk, ToID: source,
 			At: at, Who: who,
 		})
@@ -207,7 +207,7 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 				return nil, fmt.Errorf("read a removal an ask node holds: %w", err)
 			}
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleRemovedBy,
+				FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.LinkRemovedBy,
 				ToKind: graphstore.KindPerson, ToID: person, At: at, Who: who,
 			})
 		}

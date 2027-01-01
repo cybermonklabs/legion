@@ -1235,6 +1235,41 @@ func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64
 	return Transact(ctx, s.pool, lift)
 }
 
+const claimStopHolds = `select stopped_start_row <> 0 and last_start_row <= greatest(stopped_start_row, 0) from claims where token = $1`
+
+// ClaimStopHolds reads the stored claim as supervise.Claim.StopHolds does.
+func ClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds)
+}
+
+// KeepClaimStop answers as ClaimStopHolds does, and no write lifts the stop before tx ends.
+func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds+" for share")
+}
+
+// ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.
+func ClaimWasGivenRow(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) (given bool, err error) {
+	err = tx.QueryRow(ctx, `select $2 = any(delivered_rows) from claims where token = $1`, string(token), row).Scan(&given)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether claim %s was given outbox row %d: %w", token, row, err)
+	}
+	return given, nil
+}
+
+func readClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token, query string) (holds bool, err error) {
+	err = tx.QueryRow(ctx, query, string(token)).Scan(&holds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the stop of claim %s holds: %w", token, err)
+	}
+	return holds, nil
+}
+
 const claimStartStop = `select stopped_start_row from claims
 	where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`
 

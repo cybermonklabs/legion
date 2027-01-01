@@ -24,7 +24,7 @@ func requireObjectNode(t *testing.T, database *store.Store, kind, id, supertag, 
 	if err != nil || !held {
 		t.Fatalf("the store holds no node %s/%s (held %t, err %v)", kind, id, held, err)
 	}
-	if node.Supertag != supertag || node.State != graphstore.StateLive || node.Visibility != graphstore.VisibilityProject ||
+	if node.Type.Supertag() != supertag || node.State != graphstore.StateLive || node.Visibility != graphstore.VisibilityProject ||
 		node.Project != project || !slices.Equal(node.Parties, parties) || node.SourceEvent != event {
 		t.Errorf("node %s/%s is %+v, want supertag %s, live, project-visible, project %q, parties %v, caused by event %d",
 			kind, id, node, supertag, project, parties, event)
