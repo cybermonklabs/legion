@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -153,8 +154,21 @@ func TestRightsProgramScripts(t *testing.T) {
 	}
 	clitest.Scripts(t, rightsProgram(t), testscript.Params{
 		Files: files,
-		Cmds:  map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
+		Cmds:  map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand, "held": heldCommand},
 	})
+}
+
+func heldCommand(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: held FILE|-")
+	}
+	dir, err := os.MkdirTemp(ts.Getenv("WORK"), "state")
+	ts.Check(err)
+	if args[0] != "-" {
+		ts.Check(os.Mkdir(filepath.Join(dir, "rightsprog"), 0o700))
+		ts.Check(os.WriteFile(filepath.Join(dir, "rightsprog", "rights.json"), []byte(ts.ReadFile(args[0])), 0o600))
+	}
+	ts.Setenv("XDG_STATE_HOME", dir)
 }
 
 func rightsProgram(t *testing.T) string {
