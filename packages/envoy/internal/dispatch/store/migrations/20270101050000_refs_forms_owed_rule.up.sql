@@ -8,6 +8,10 @@
 --
 -- scope: a document whose questions changed, so each text that can name one of them by its `#id` is read
 -- again (refs.ScopeSources).
+--
+-- Each write of a text writes refs_forms_owed and waits behind this file's lock, so one try waits half a
+-- second at most. The runner tries again after a pause.
+set local lock_timeout = '500ms';
 drop trigger refs_forms_owed_decisions_relay on refs_forms_owed;
 drop trigger refs_forms_owed_store_relay on refs_forms_owed;
 drop trigger refs_forms_owed_result_relay on refs_forms_owed;
