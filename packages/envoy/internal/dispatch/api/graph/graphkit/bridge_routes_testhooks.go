@@ -3,7 +3,7 @@
 package graphkit
 
 import (
-	apicontext "context"
+	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -11,7 +11,7 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ServerOwedBlockTextForTest = func(s *core.Server, ctx apicontext.Context, artifactID string, version int, blockID string) (string, bool, error) {
+var ServerOwedBlockTextForTest = func(s *core.Server, ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
 	return Of(s).owedBlockText(ctx, artifactID, version, blockID)
 }
 

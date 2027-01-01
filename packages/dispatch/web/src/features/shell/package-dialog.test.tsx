@@ -5,8 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
+import { KeptPanel } from "../../components/KeptPanel";
 import { closeUnderDialogs, EnclosingPanel } from "../../components/panel-nesting";
-import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { DIALOG_SCOPE, useKeymap } from "./keymap";
 import { dialogOpen, dialogOpenWithin, useDialog, usePackageDialog } from "./useDialog";
