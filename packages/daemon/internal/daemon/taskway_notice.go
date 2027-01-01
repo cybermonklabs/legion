@@ -292,6 +292,10 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
 	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
-	return n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
+	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state.nextAt = now.Add(state.gap)
+	return err
 }
