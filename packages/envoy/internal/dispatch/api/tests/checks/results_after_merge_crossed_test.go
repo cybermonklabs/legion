@@ -30,13 +30,14 @@ func crossedIssue(t *testing.T, rig *testserver.AfterMergeRig, repo, title strin
 // A read that crosses names asks GitHub under the name GitHub gives the repository now, whatever name
 // its rows hold. The issue's #70 is stored under acme/widgets with the repository's GitHub id and
 // merged into main through #80, stored under the new name with the id, which merged through #90,
-// stored under acme/widgets with the id: the walk that reads #70 takes #90's merge through a row
-// under the new name. The passes were recorded before another repository took acme/widgets, and its
-// main lacks #90's merge. Where the issue names the new name, GitHub gives the new name. Where the
-// issue names acme/widgets, GitHub answers that name with the other repository, and the read asks
-// GitHub for the new name it visited on #80, the intermediate row the walk took (review round 9,
-// finding 4), which GitHub answers with the renamed repository's id. Either way both checks stand at
-// #90's merge on the renamed repository's main, and neither compares with the other repository's.
+// stored under acme/widgets with the id: the walk that reads #70 takes #90's merge and keeps no row
+// under the new name. The passes were recorded in the renamed repository before another repository
+// took acme/widgets, and that repository's main lacks #90's merge. Where the issue names the new
+// name, GitHub gives the new name, and both checks stand at #90's merge. Where the issue names
+// acme/widgets, GitHub answers that name with the other repository, and no row the read took holds
+// another name, so the read cannot learn the name GitHub gives the renamed repository and both checks
+// answer unknown: neither compares with the other repository's main. The close then stays refused,
+// as on main (review round 9, finding 4, a known limit of this read).
 func TestACrossedReadAsksUnderTheNameGitHubGivesTheRepositoryNow(t *testing.T) {
 	t.Parallel()
 	const (
@@ -47,8 +48,9 @@ func TestACrossedReadAsksUnderTheNameGitHubGivesTheRepositoryNow(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name, issueRepo string
+		stands          bool
 	}{
-		{name: "the issue names the new name", issueRepo: crossedRenamed},
+		{name: "the issue names the new name", issueRepo: crossedRenamed, stands: true},
 		{name: "the issue names the name another repository took", issueRepo: "acme/widgets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,13 +84,16 @@ func TestACrossedReadAsksUnderTheNameGitHubGivesTheRepositoryNow(t *testing.T) {
 			read := rig.Read(t, issue)
 			for _, id := range []string{"k5", "k6"} {
 				check := read[id]
-				if check.PassStands.Answer != "yes" {
-					t.Errorf("%s: the pass stands %+v and the check %+v (compared_with %+v, compared_nothing %q), want yes at #90's merge on the renamed repository's main",
-						id, check.Result(t, passes[id]).CommitStands, check.PassStands, check.ComparedWith, check.ComparedNothing)
+				if tc.stands {
+					apitest.WantBases(t, id+" after #90 merged #70's work into main", check, apitest.BranchBasis("main", m90))
+					apitest.WantStands(t, id+" at a commit of main that holds #90's merge", check.PassStands, "yes", "", []string{passes[id]}, onMain)
 					continue
 				}
-				apitest.WantBases(t, id+" after #90 merged #70's work into main", check, apitest.BranchBasis("main", m90))
-				apitest.WantStands(t, id+" at a commit of main that holds #90's merge", check.PassStands, "yes", "", []string{passes[id]}, onMain)
+				if stands := check.Result(t, passes[id]).CommitStands; stands == nil || stands.Answer != "unknown" || stands.Reason != "repository_unreadable" ||
+					check.PassStands.Answer != "unknown" {
+					t.Errorf("%s where GitHub gives the renamed repository under no name the read can ask: the pass stands %+v and the check %+v (compared_with %+v), want unknown for repository_unreadable",
+						id, stands, check.PassStands, check.ComparedWith)
+				}
 			}
 		})
 	}

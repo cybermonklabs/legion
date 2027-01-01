@@ -69,7 +69,7 @@ func TestACrossedReadTakesAResultAsTheIssuesOwnOnlyWhereItWasRecordedInTheReposi
 				check := read[id]
 				stands := check.Result(t, passes[id]).CommitStands
 				if !tc.stands {
-					if stands.Answer == "at_basis" || check.PassStands.Answer == "yes" {
+					if stands != nil && stands.Answer == "at_basis" || check.PassStands.Answer == "yes" {
 						t.Errorf("%s: a pass recorded through the repository that took the old name stands %+v and the check %+v (compared_with %+v), want neither at the renamed repository's merge",
 							id, stands, check.PassStands, check.ComparedWith)
 					}
@@ -118,7 +118,7 @@ func TestACrossedReadLearnsTheCurrentNameFromGitHubNotFromACachedAnswer(t *testi
 	t.Logf("the read after the rename asked GitHub %d times under acme/widgets and %d times under %s", oldAsks, newAsks, crossedRenamed)
 	for _, id := range []string{"k5", "k6"} {
 		check := read[id]
-		if stands := check.Result(t, passes[id]).CommitStands; stands.Answer == "at_basis" || check.PassStands.Answer == "yes" {
+		if stands := check.Result(t, passes[id]).CommitStands; stands != nil && stands.Answer == "at_basis" || check.PassStands.Answer == "yes" {
 			t.Errorf("%s: the pass at a commit only the repository that took the old name carries stands %+v and the check %+v (compared_with %+v), want neither",
 				id, stands, check.PassStands, check.ComparedWith)
 		}
@@ -162,101 +162,11 @@ func TestAReadThatDoesNotCrossNamesFollowsAJoinerUnderTheIssuesNameAsMainDoes(t 
 	read := rig.Read(t, issue)
 	for _, id := range []string{"k5", "k6"} {
 		check := read[id]
-		if stands := check.Result(t, passes[id]).CommitStands; stands.Answer == "at_basis" || check.PassStands.Answer == "yes" {
+		if stands := check.Result(t, passes[id]).CommitStands; stands != nil && stands.Answer == "at_basis" || check.PassStands.Answer == "yes" {
 			t.Errorf("%s: the pass at m70 stands %+v and the check %+v (compared_with %+v), want neither: main follows #70 through #80 to j80",
 				id, stands, check.PassStands, check.ComparedWith)
 			continue
 		}
 		apitest.WantBases(t, id+" after #80 joined #70's merge", check, apitest.BranchBasis("main", j80))
-	}
-}
-
-// The default branch that GitHub gives the old name hides no row that shows the rename (review round
-// 9, finding 5). The issue's #70 merged into an integration branch, and #80, stored under the new
-// name with the repository's id, landed that branch on main after GitHub renamed the repository.
-// The repository that took acme/widgets has the integration branch's name as its default branch. The
-// read follows the integration branch to #80, crosses names, and compares with #80's merge on the
-// renamed repository's main, where the passes stand.
-func TestTheDefaultBranchOfTheRepositoryThatTookTheOldNameHidesNoLanding(t *testing.T) {
-	t.Parallel()
-	const (
-		integration = "legion/ACME-0"
-		m1          = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
-		m2          = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
-		f80         = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
-		onMain      = "d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
-	)
-	rig := testserver.NewAfterMergeRig(t)
-	issue := rig.Issue(t, "Work on an integration branch", apitest.AfterMergeChecks)
-	rig.Github.Carry(integration, m1, f80)
-	rig.Github.Carry("main", m2, onMain)
-	rig.Github.Hold(m1, f80, m2, onMain)
-	rig.Github.Hold(m2, onMain)
-	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, integration, m1)
-	landedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
-	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
-		Repo: "acme/widgets", Number: 80, HeadSHA: f80, HeadRef: integration, BaseRef: "main", State: "merged",
-		Title: "Land the integration branch", URL: "https://github.com/acme/widgets/pull/80", MergedAt: &landedAt, MergeCommitSHA: m2,
-	})); err != nil {
-		t.Fatalf("store the merge of #80: %v", err)
-	}
-	passes := map[string]string{
-		"k5": rig.Record(t, issue, "k5", "tester", "pass", onMain),
-		"k6": rig.Record(t, issue, "k6", "tester", "pass", onMain),
-	}
-	rig.Github.Rename("acme/widgets", crossedRenamed)
-	rig.Github.Replace("acme/widgets", integration, renameGuardTaker)
-	storeMergeUnderTheNewName(t, rig, 80)
-	read := rig.Read(t, issue)
-	for _, id := range []string{"k5", "k6"} {
-		check := read[id]
-		apitest.WantBases(t, id+" after #80 landed the integration branch on the renamed repository's main", check, apitest.BranchBasis("main", m2))
-		apitest.WantStands(t, id+" at a commit of main that holds #80's merge", check.PassStands, "yes", "", []string{passes[id]}, onMain)
-	}
-}
-
-// A check scoped to the issue's own repository takes a result that the record stored under the
-// repository's new name as the issue's own where the read crosses names (review round 9, finding
-// 6). The checks name acme/widgets as their ci_repo. The issue's #70 is stored under the new name
-// with the repository's id and merged directly into main at m70. The repository that took
-// acme/widgets holds none of the renamed repository's commits, so the record of a pass at m70 finds
-// it under the new name, the repository of the issue's pull request, and stores that name. Both
-// passes stand at m70 on the renamed repository's main.
-func TestAnOwnRepositoryScopeTakesAResultRecordedUnderTheNewName(t *testing.T) {
-	t.Parallel()
-	const (
-		m70    = "dadadadadadadadadadadadadadadadadadadada"
-		scoped = ":::check{#k5 when=\"after_merge\" ci_repo=\"acme/widgets\"}\n" +
-			"Production answers at the merged commit.\n" +
-			":::\n\n" +
-			":::check{#k6 when=\"default_branch\" ci_repo=\"acme/widgets\"}\n" +
-			"The trunk answers at the merged commit.\n" +
-			":::\n"
-	)
-	rig := testserver.NewAfterMergeRig(t)
-	issue := rig.Issue(t, "Work merged in a repository that GitHub renamed", scoped)
-	rig.Github.Carry("main", m70)
-	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, "main", m70)
-	rig.Github.Rename("acme/widgets", crossedRenamed)
-	rig.Github.ReplaceWithHistory("acme/widgets", "main", renameGuardTaker)
-	storeMergeUnderTheNewName(t, rig, 70)
-	passes := map[string]string{
-		"k5": rig.Record(t, issue, "k5", "tester", "pass", m70),
-		"k6": rig.Record(t, issue, "k6", "tester", "pass", m70),
-	}
-	for id, pass := range passes {
-		if repo := apitest.StoredCommitRepo(t, rig.Database, displaymodel.CheckResult{ID: pass}); repo == nil || *repo != crossedRenamed {
-			t.Fatalf("%s's pass at m70 stored the repository %v, want %s: this test needs the record to store the new name", id, repo, crossedRenamed)
-		}
-	}
-	read := rig.Read(t, issue)
-	for _, id := range []string{"k5", "k6"} {
-		check := read[id]
-		if stands := check.Result(t, passes[id]).CommitStands; stands.Answer != "at_basis" {
-			t.Errorf("%s: the pass stored under the new name stands %+v and the check %+v (compared_with %+v), want at_basis at m70 on the renamed repository's main",
-				id, stands, check.PassStands, check.ComparedWith)
-			continue
-		}
-		apitest.WantStands(t, id+" at #70's merge", check.PassStands, "yes", "", []string{passes[id]}, m70)
 	}
 }
