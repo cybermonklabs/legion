@@ -136,7 +136,7 @@ func (l *mixWeighedLoad) newDocuments(ctx context.Context, kind *mixWeighedKind,
 }
 
 func (l *mixWeighedLoad) texts(ctx context.Context, form versions.Form, documents, version string, limit, most int) ([]string, error) {
-	rows, err := l.conn.Query(ctx, `select coalesce(v.text, '') from (select a.id from public.artifacts a `+documents+` order by md5(a.id::text) limit $1) d
+	rows, err := l.conn.Query(ctx, `select coalesce(v.text, '') from (select a.id from public.artifacts a `+l.setup.listText.of(documents)+` order by md5(a.id::text) limit $1) d
 		cross join lateral (select `+form.TextOf("v")+` as text from public.artifact_versions v
 			where v.artifact_id = d.id and `+form.IsDocument("v")+` `+version+` order by v.number desc limit 1) v
 		order by md5(d.id::text)`, limit)

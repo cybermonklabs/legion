@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1155,6 +1157,131 @@ func TestTheReplaysDocumentPoolsTakeTheServersLiveDocuments(t *testing.T) {
 	held := c.value(t, `select coalesce(string_agg(t.id, ','), '') from (`+mixTargetSpecs["POST /api/v1/artifacts/{id}/edits"].held+`) t(id, person, session, extra)`)
 	if held != restored {
 		t.Errorf("the edit pool holds %q, want the restored document %s alone (retired %s, deleted %s)", held, restored, retired, deleted)
+	}
+}
+
+func serversClauses(t *testing.T) mixListText {
+	t.Helper()
+	document := func(alias string) string {
+		return liveDocumentSQL(alias) + ` and ` + alias + `.session_id is null and ` + access.DocumentClause(alias, mixSharedTokenViewer) + ` and ` + outsideProbeProjects(alias+".project_key")
+	}
+	served := strings.NewReplacer(
+		mixSharedTokenIssue, access.ProjectClause("i.project_key", mixSharedTokenViewer)+` and `+outsideProbeProjects("i.project_key"),
+		mixSharedTokenAsk, access.ItemOwnerClause("k.issue_key", "k.artifact_id", mixSharedTokenViewer)+` and `+outsideProbeItems("k"),
+		mixSharedTokenComment, access.ItemOwnerClause("c.issue_key", "c.artifact_id", mixSharedTokenViewer)+` and `+outsideProbeItems("c"),
+		mixSharedTokenResult, access.IssueProjectClause("r.issue_key", mixSharedTokenViewer)+` and `+outsideProbeProjects("split_part(r.issue_key, '-', 1)")+
+			` and (r.check_issue_key is null or `+access.IssueProjectClause("r.check_issue_key", mixSharedTokenViewer)+`)`,
+		mixVisibleDocument("a"), document("a"), mixVisibleDocument("b"), document("b"))
+	return func(list string) string {
+		text := served.Replace(list)
+		if strings.Contains(text, mixReadable) {
+			t.Errorf("the list still names the readable projects beside the server's clauses:\n%s", text)
+		}
+		return text
+	}
+}
+
+func TestTheReplaysListsHoldTheItemsTheServerShowsTheSharedToken(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	for _, key := range []string{"PR", probeProjectA} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": key, "name": "Project " + key})
+	}
+	c.exec(t, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+			select key, split_part(key, '-', 1), split_part(key, '-', 2)::integer, 'Issue ' || key, 'triage', '{"kind":"user","id":"alice"}'::jsonb, 'm' || (900 + n)
+			from unnest(array['ED-9', 'PR-1', 'PROBEA-1']) with ordinality made(key, n);
+		insert into artifacts (project_key, session_id, slug, name, kind, created_by)
+			select project, session, slug, slug || '.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb
+			from (values ('ED', null, 'charter'), ('ED', null, 'binned'), ('ED', null, 'gone'), ('PR', null, 'secret'), ('PROBEA', null, 'probe'),
+				(null, 'ses-open', 'open'), (null, 'ses-shut', 'shut')) made(project, session, slug);
+		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'Text.', '[]'::jsonb from artifacts where issue_key is null;
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+			select id, now(), '{"kind":"user","id":"alice"}'::jsonb, 1 from artifacts where slug = 'binned';
+		insert into comments (issue_key, artifact_id, author, body)
+			select null, id, created_by, slug from artifacts where issue_key is null
+			union all select key, null, created_by, key from issues where number in (1, 9) and key <> 'ED-1';
+		insert into comments (issue_key, author, body, deleted_at) values ('ED-1', '{"kind":"user","id":"alice"}', 'withdrawn', now());
+		insert into asks (issue_key, artifact_id, author, question)
+			select null, id, created_by, slug from artifacts where issue_key is null
+			union all select key, null, created_by, key from issues where number in (1, 9) and key <> 'ED-1';
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, session, actor)
+			select r.issue, r.holder, a.id, 'check-1', 1, 'sha', 'tester', lpad(r.n::text, 40, '0'), 'pass', 'ses-recorder', '{"kind":"session","id":"ses-recorder"}'::jsonb
+			from (values (1, 'ED-2', 'ED-1'), (2, 'ED-2', 'PR-1'), (3, 'PR-1', 'ED-1'), (4, 'PROBEA-1', 'PROBEA-1'), (5, 'ED-2', 'PROBEA-1'), (6, 'ED-9', 'ED-1'), (7, 'ED-1', 'ED-9')) r(n, issue, holder)
+			join artifacts a on a.issue_key = 'ED-1' and a.is_primary;
+		insert into session_projects_filled default values on conflict do nothing;
+		insert into session_projects (session_id, project_key) values ('ses-open', 'ED') on conflict do nothing;
+		insert into session_owners (session_id, login) values ('ses-open', 'bob') on conflict do nothing`)
+	c.exec(t, `update projects set visibility = 'private', owner = 'alice' where key = 'PR'`)
+	if err := pgx.BeginFunc(ctx, c.database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{`set local session_replication_role = replica`, `delete from artifacts where slug = 'gone'`, `delete from issues where key = 'ED-9'`} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	session, err := readMixListText(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := serversClauses(t)
+	read := func(list string, text mixListText) []mixTarget {
+		t.Helper()
+		rows, err := readMixTargets(ctx, conn, list, "", func(target *mixTarget, extra string) error {
+			target.key = extra
+			return nil
+		}, nil, mixPoolLimit, mixReplicaForm{multiple: 1, listText: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	for _, mount := range sortedKeys(mixTargetSpecs) {
+		for what, list := range map[string]string{"targets": mixTargetSpecs[mount].held, "refused targets": mixTargetSpecs[mount].refused} {
+			if list == "" {
+				continue
+			}
+			want := read(list, servers)
+			for form, text := range map[string]mixListText{"the list session": session, "a session of its own": nil} {
+				if got := read(list, text); !reflect.DeepEqual(got, want) {
+					t.Errorf("the %s of %s are %+v in %s, and %+v by the server's clauses", what, mount, got, form, want)
+				}
+			}
+		}
+	}
+	var ids []string
+	for _, target := range read(mixTargetSpecs["PATCH /api/v1/comments/{id}"].held, session) {
+		ids = append(ids, target.id)
+	}
+	const shown = "binned, charter, open"
+	if got := c.value(t, `select coalesce(string_agg(body, ', ' order by body), '') from comments where id::text = any($1) and body not like 'A %'`, ids); got != shown {
+		t.Errorf("beside those the copy held before, the replay edits the comments %q, want %q", got, shown)
+	}
+
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7},
+		mixDocument{Schema: mixSchema, Routes: []mixRoute{targetRoute("POST /api/v1/issues/{key}/asks", mixPersonKind, map[string]float64{"2xx": 1000})}}, "",
+		copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 9}, {Project: "PR", Issues: 1}, {Project: probeProjectA, Issues: 1}}}, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]int{}
+	s.listed = func(name string, rows int, _ time.Duration) { listed[name] = rows }
+	pools, err := loadMixPools(ctx, c.url, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := strings.Split(c.value(t, servers(`select string_agg(i.key, ',' order by md5(i.key)) from public.issues i where i.closed_at is null and `+mixSharedTokenIssue)), ",")
+	if want := map[string][]string{"ED": open}; len(open) != 3 || !reflect.DeepEqual(pools.openSources, want) || listed["the open issues"] != len(open) {
+		t.Errorf("the open issues are %v of %d rows logged, want the three of %v", pools.openSources, listed["the open issues"], want)
 	}
 }
 
