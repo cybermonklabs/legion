@@ -24,7 +24,7 @@ Write the spec as a conversation with the person in the issue's conversation tre
    Write requirement and check text in `skill://asd-ste100`'s strict mode.
    A requirement is a sentence of the spec: it stands alone in the Spec view, with no word about questions, answers or this conversation, and no part still open.
    When a later answer makes an accepted requirement wrong or out of date, change its text and each of its checks that the change makes wrong, and say in one line under it what the person will now see differently.
-   When a later answer or post of the person's bears on a requirement it does not stand under, add it to that requirement's `--informed-by` list. An accepted requirement stays accepted. The edit replaces the whole list, so give again each `informed by` address that the conversation read prints, with the revision.
+   When a later answer or post of the person's bears on a requirement, add it to that requirement's `--informed-by` list, wherever it stands. An accepted requirement stays accepted. The edit replaces the whole list, so give again each `informed by` address that the conversation read prints, with the revision.
 
 5. **Propose its first check in the same command.** Give what it shows, the command or the tests that run it (also tests not yet written), where it looks, and a fault that, traced through the check, makes it fail. Run it after the merge only when it cannot run before.
    When one pull-request CI job runs the check, name that job in place of a command, never `ci-ok`.
