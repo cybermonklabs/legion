@@ -34,7 +34,8 @@ Plant no fault beside a check that runs code: its test failed before the code ex
 
 Use the change in production as its user reaches it. Confirm that the deployment contains the assigned merge. Staging does not count. Record the applicable observations at the merge commit. Do not invent a result. Give a fresh reader the evidence, merge and requirements to check.
 
-- **Bound production task.** Use the recorded merge commit named as the revision in the brief. Send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail` with `handoff_complete`. Set `report` to JSON text with `head` equal to the merge commit. Cite the live evidence in the summary. Omit `check_opened_at`, `look_id`, `wake_at`, `return_to` and `failed_tasks`.
+- **Bound production task.** Use the recorded merge commit named as the revision in the brief. Send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail` with `handoff_complete`. Set `report` to JSON text with `head` equal to the merge commit. Cite the live evidence in the summary. Omit `check_opened_at`, `look_id`, `wake_at`, `return_to` and `failed_tasks`. <!-- task_by_command: no -->
+- **Bound production task.** Use the recorded merge commit named as the revision in the brief. Report the verdict `pass` or `fail` as the end of your task's text says. Cite the live evidence in the summary. <!-- task_by_command: yes -->
   Fail only for an observed unmet requirement. If the deployment does not contain the merge or evidence is missing, do not send a verdict. Preserve what you observed and tell the architect.
 
 ## Working with Legion
@@ -44,7 +45,8 @@ Use the change in production as its user reaches it. Confirm that the deployment
   - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
   - `failed`: the number of `failures`.
 
-  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. Copy the `task_report` identity unchanged if the brief supplies it.
+  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. Copy the `task_report` identity unchanged if the brief supplies it. <!-- task_by_command: no -->
+  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. <!-- task_by_command: yes -->
 - **Protected merge refusal.** If a bound task asks you to identify failed inputs after a refusal, use the assigned merger's direct report. Check that its head matches the refused head. A CI failure notice alone is not that report. Verify which unmerged inputs failed. Name only those inputs in your test report.
 
 - For failures and flaky tests, use `skill://systematic-debugging`.
