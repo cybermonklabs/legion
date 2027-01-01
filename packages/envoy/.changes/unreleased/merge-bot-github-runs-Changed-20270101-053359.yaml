@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The merge bot reads GitHub Actions run state from GitHub again, and no longer from Dispatch's CI
+  record: its read of a pull request's own CI runs, its read of a merge group's runs and attempts,
+  and its staging step's read of a staging's bound push run each list the runs from GitHub,
+  whatever the record holds. Where the CI lane does not serve, as now, the bot sends the same
+  requests as before.
+time: 2027-01-01T05:33:59Z
+custom:
+    Issue: INFRA-3663

@@ -234,7 +234,11 @@ func runRequestsCase(t *testing.T, kind, record string, planting plant) []passCo
 	switch kind {
 	case "window":
 		if stored {
-			storeRun(31, 1, requestsHead, "pull_request", "feature", "completed", "success")
+			conclusion := "success"
+			if record == "stored_failure" {
+				conclusion = "failure"
+			}
+			storeRun(31, 1, requestsHead, "pull_request", "feature", "completed", conclusion)
 		}
 		pass = func() {
 			if fact := bot.OwnCI(t.Context(), requestsRepo, 7, requestsHead, "main"); fact.State != mergebot.OwnCIPassed || fact.Run != 31 {
@@ -323,16 +327,16 @@ func logPassCounts(t *testing.T, name string, counts []passCount) {
 
 // Bot.OwnCI, Bot.GitHub.MergeGroupRuns, and Bot.OnPass followed by Bot.Step on an in-flight
 // staging whose push run is bound and running send no more GitHub requests per pass than main
-// does, against a fake GitHub that answers 304 to a matching If-None-Match. Where the CI record
-// holds the runs whole and the CI lane serves (stored) they list no runs and read no attempt. Where
-// the record holds none (store_lacks_run), or holds them while the lane is active and not serving
-// (lane_not_serving), each pass lists the runs once; lane_not_serving is bounded by main's
-// store_lacks_run counts, since main never reads the record, so the rows it holds cannot change
-// main's requests. Each Step pass reads the run's jobs, so a Step that does nothing fails. A case
-// with no recorded main count fails. Two planted controls check the bound: a pass that sends its
-// first request again without If-None-Match (planted_excess) is over it, and a pass that sends one
-// runs listing again with the ETag GitHub answered (planted_not_modified) is over it in total and
-// listings alone, its charged count unchanged.
+// does, against a fake GitHub that answers 304 to a matching If-None-Match. Each pass lists the
+// runs once from GitHub whatever the CI record holds: the runs whole while the CI lane serves
+// (stored), none (store_lacks_run), or the runs while the lane is active and not serving
+// (lane_not_serving). lane_not_serving is bounded by main's store_lacks_run counts, since main
+// never reads the record, so the rows it holds cannot change main's requests. Each Step pass reads
+// the run's jobs, so a Step that does nothing fails. A case with no recorded main count fails. Two
+// planted controls check the bound: a pass that sends its first request again without
+// If-None-Match (planted_excess) is over it, and a pass that sends one runs listing again with the
+// ETag GitHub answered (planted_not_modified) is over it in total and listings alone, its charged
+// count unchanged.
 func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"window", "outcome", "staging"} {
@@ -343,11 +347,8 @@ func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 				counts := runRequestsCase(t, kind, record, plantNone)
 				logPassCounts(t, name, counts)
 				for i, c := range counts {
-					if record == "stored" && (c.listings != 0 || c.attempts != 0) {
-						t.Errorf("%s pass %d listed runs %d times and read %d attempts, want neither from a whole CI record", name, i+1, c.listings, c.attempts)
-					}
-					if record != "stored" && c.listings != 1 {
-						t.Errorf("%s pass %d listed runs %d times, want once where the CI record may lack the run", name, i+1, c.listings)
+					if c.listings != 1 {
+						t.Errorf("%s pass %d listed runs %d times, want once from GitHub whatever the CI record holds", name, i+1, c.listings)
 					}
 					if kind == "staging" && c.jobs == 0 {
 						t.Errorf("%s pass %d read no jobs, want the bound run's jobs read", name, i+1)
@@ -398,4 +399,16 @@ func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Bot.OwnCI answers from GitHub where the CI record holds the pull request's run whole and the CI
+// lane serves: the record says the run failed and GitHub says it passed, and each read answers
+// GitHub's run 31 passed after one runs listing.
+func TestMergeBotReadsItsOwnCIFromGitHubWhereTheCIRecordIsWhole(t *testing.T) {
+	t.Parallel()
+	for i, c := range runRequestsCase(t, "window", "stored_failure", plantNone) {
+		if c.listings != 1 {
+			t.Errorf("read %d listed runs %d times, want once from GitHub", i+1, c.listings)
+		}
+	}
 }

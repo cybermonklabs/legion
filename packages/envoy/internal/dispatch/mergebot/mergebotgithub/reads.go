@@ -29,6 +29,10 @@ import (
 // cause.
 const FailedTargetsLimit = 32 << 20
 
+// CIWorkflow is the workflow file whose runs the bot reads: GitHub's ci.yaml, the file its runs
+// listings name.
+const CIWorkflow = ".github/workflows/ci.yaml"
+
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client   *githubapp.Client
@@ -36,10 +40,8 @@ type Reads struct {
 	clock    clock.Clock
 	attempts *completedAttempts
 	ownCI    *ownCIKept
-	gone     *goneRuns
 	staging  bool
 	log      *slog.Logger
-	stored   StoredRunsReader
 }
 
 type writerApp struct {
@@ -53,7 +55,7 @@ var _ mergebot.LandReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
-	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}, gone: &goneRuns{}}
+	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}}
 }
 
 // ForStaging adds staging-only failure classification while preserving the
@@ -78,23 +80,8 @@ func (r Reads) writerSlug(ctx context.Context) (string, error) {
 	return slug, err
 }
 
-func (r Reads) logger() *slog.Logger {
-	if r.log == nil {
-		return slog.Default()
-	}
-	return r.log
-}
-
-func (r Reads) attemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
-	if errors.Is(err, delivery.ErrRunNotFound) {
-		r.gone.add(owner+"/"+repo, run)
-	}
-	return jobs, err
-}
-
 func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
-	jobs, err := r.attemptJobs(ctx, owner, repo, run, attempt)
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
 	if err != nil || !r.staging {
 		return jobs, err
 	}
@@ -113,7 +100,11 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 			}
 		}
 		if err != nil {
-			r.logger().WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
+			log := r.log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
 				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
 			continue
 		}
@@ -620,6 +611,21 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 			}
 		}
 		out = append(out, stagingRunOf(run))
+	}
+	return out, nil
+}
+
+// EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt.
+func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	runs, err := r.EventRuns(ctx, repo, sha, event)
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.StagingRun
+	for _, listed := range runs {
+		if listed.ID == run {
+			out = append(out, listed)
+		}
 	}
 	return out, nil
 }

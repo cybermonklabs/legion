@@ -1698,7 +1698,6 @@ The four share one module, which pins their dependency versions, and one image; 
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
   Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.
   `cievents.ReadHeads` sends several, so it refuses a transaction that does not keep one snapshot.
-  The merge bot reads a head's GitHub Actions runs with `cievents.WorkflowRunsAt`, which reads in one snapshot and answers whole only where no rule shows that the record may lack a run; for any other answer the bot reads GitHub.
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
