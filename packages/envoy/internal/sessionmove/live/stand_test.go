@@ -129,8 +129,7 @@ func awaitHealthy(t *testing.T, listener *listenertest.Listener) {
 
 func (s *stand) follow(t *testing.T) {
 	t.Helper()
-	const heardAlsoOnceOverwritten = nats.KeyValueMaxHistory
-	if _, err := s.hub.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, History: heardAlsoOnceOverwritten, Storage: nats.MemoryStorage, Replicas: s.copies(t)}); err != nil {
+	if _, err := s.hub.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 64, Storage: nats.MemoryStorage, Replicas: s.copies(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.hub.JS.Subscribe(recordSubject+">", func(m *nats.Msg) {

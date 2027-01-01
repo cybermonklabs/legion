@@ -293,7 +293,7 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 		projects := filepath.Join(configDir, "projects")
 		folder := filepath.Join(projects, resumeFolder)
 		transcript := filepath.Join(folder, resumeSessionID+".jsonl")
-		writeSession(t, transcript, time.Now())
+		writeTranscript(t, transcript, claudeMessage, time.Now())
 		elsewhere := t.TempDir()
 		if err := os.Symlink(elsewhere, filepath.Join(projects, "elsewhere")); err != nil {
 			t.Fatal(err)
