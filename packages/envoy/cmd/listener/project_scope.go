@@ -80,7 +80,7 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 }
 
 func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause refusal.Cause) {
-	refusals.count(r, cause)
+	refusals.refuse(r, cause, e.status)
 	e.write(w)
 }
 

@@ -1536,8 +1536,8 @@ func TestARegistrationThatFailedStopsNoLaterNarrowing(t *testing.T) {
 // session's entry that its token does not name, and is then answered 503 before it is admitted,
 // because the list of private projects, which its topic of another project needs, cannot be read.
 // Where a newer registration is stored while it takes that project, it renews neither the newer
-// entry nor a role of the session, and writes no presence record. Control: with nothing newer it
-// renews both roles and writes the record.
+// entry nor a role of the session, writes no presence record and leaves a missed renewal of each role.
+// Control: with nothing newer it renews both roles, writes the record and leaves none.
 func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 	t.Parallel()
 	for _, superseded := range []bool{true, false} {
@@ -1595,6 +1595,9 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 			for _, role := range roles {
 				if renewed := epochLeaderClaim(t, registry, role).Revision != before[role].Revision; renewed == superseded {
 					t.Errorf("%s was renewed: %t, want %t", role, renewed, !superseded)
+				}
+				if failure, missed := registry.RenewalFailedWithin(role, privIntruder, time.Hour); missed != superseded {
+					t.Errorf("the registration left a missed renewal of %s: %t (%v), want %t", role, missed, failure.Err, superseded)
 				}
 			}
 			if after, err := elsewhere.ReadCredential(testwait.Context(t), privIntruder); superseded && (err != nil || !after.StoredAt.Equal(newer.StoredAt)) {
