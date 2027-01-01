@@ -1,0 +1,236 @@
+//go:build testhooks
+
+package bus
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const (
+	probedSubject  = "notifications.probed"
+	probedConsumer = "kept"
+	probedMessages = 3
+)
+
+type heldConsumer struct {
+	Config  nats.ConsumerConfig
+	Created time.Time
+}
+
+type heldStream struct {
+	Config    nats.StreamConfig
+	Created   time.Time
+	Messages  uint64
+	FirstSeq  uint64
+	LastSeq   uint64
+	Consumers map[string]heldConsumer
+}
+
+func probedServer(t *testing.T, deny ...string) (*Client, nats.JetStreamContext) {
+	t.Helper()
+	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: deny},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	})
+	js, err := testnats.Connect(t, server.AdminURL).JetStream()
+	if err != nil {
+		t.Fatalf("open the admin's JetStream: %v", err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the stream: %v", err)
+	}
+	for range probedMessages {
+		if _, err := js.Publish(probedSubject, []byte("held")); err != nil {
+			t.Fatalf("store a message in the stream: %v", err)
+		}
+	}
+	if _, err := js.AddConsumer(Stream, &nats.ConsumerConfig{Durable: probedConsumer, AckPolicy: nats.AckExplicitPolicy, FilterSubject: probedSubject}); err != nil {
+		t.Fatalf("create the consumer: %v", err)
+	}
+	client, err := Connect([]string{server.URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client, js
+}
+
+func serverHoldings(t *testing.T, js nats.JetStreamContext) map[string]heldStream {
+	t.Helper()
+	read := nats.Context(testnats.Context(t))
+	held := map[string]heldStream{}
+	for name := range js.StreamNames(read) {
+		info, err := js.StreamInfo(name, read)
+		if err != nil {
+			t.Fatalf("read the stream %s: %v", name, err)
+		}
+		stream := heldStream{Config: info.Config, Created: info.Created, Messages: info.State.Msgs, FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq, Consumers: map[string]heldConsumer{}}
+		for consumer := range js.ConsumerNames(name, read) {
+			info, err := js.ConsumerInfo(name, consumer, read)
+			if err != nil {
+				t.Fatalf("read the consumer %s of %s: %v", consumer, name, err)
+			}
+			stream.Consumers[consumer] = heldConsumer{Config: info.Config, Created: info.Created}
+		}
+		held[name] = stream
+	}
+	return held
+}
+
+func apiErrors(t *testing.T, js nats.JetStreamContext) uint64 {
+	t.Helper()
+	info, err := js.AccountInfo(nats.Context(testnats.Context(t)))
+	if err != nil {
+		t.Fatalf("read the account's JetStream use: %v", err)
+	}
+	return info.API.Errors
+}
+
+func probeUncertainty(subject string) error {
+	return &publishUncertain{subject: subject, violation: fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)}
+}
+
+func writeBody(t *testing.T, write any) []byte {
+	t.Helper()
+	if write == nil {
+		return nil
+	}
+	if body, ok := write.([]byte); ok {
+		return body
+	}
+	body, err := json.Marshal(write)
+	if err != nil {
+		t.Fatalf("encode the write %+v: %v", write, err)
+	}
+	return body
+}
+
+func consumerCreate(config nats.ConsumerConfig) map[string]any {
+	return map[string]any{"stream_name": Stream, "config": config}
+}
+
+func TestAnInertProbeChangesNoStreamAndNoConsumer(t *testing.T) {
+	t.Parallel()
+	client, js := probedServer(t)
+	held := serverHoldings(t, js)
+	stream, ok := held[Stream]
+	if _, kept := stream.Consumers[probedConsumer]; !ok || !kept || stream.Messages != probedMessages {
+		t.Fatalf("the server holds %+v, want the stream %s with %d messages and the consumer %s: a probe's change could not be seen", held, Stream, probedMessages, probedConsumer)
+	}
+	changedStream := stream.Config
+	changedStream.Description = "changed by the write"
+	changedConsumer := stream.Consumers[probedConsumer].Config
+	changedConsumer.Description = "changed by the write"
+	for _, row := range []struct {
+		name      string
+		subject   string
+		write     any
+		err       error
+		ownerless bool
+		probed    bool
+	}{
+		{name: "a create of a stream that is absent", subject: jsAPI("STREAM.CREATE", "ABSENT"), write: nats.StreamConfig{Name: "ABSENT", Subjects: []string{"absent.>"}, Storage: nats.MemoryStorage}, probed: true},
+		{name: "an update of the stream", subject: jsAPI("STREAM.UPDATE", Stream), write: changedStream, probed: true},
+		{name: "a create of the consumer under its name and filter", subject: jsAPI("CONSUMER.CREATE", Stream, probedConsumer, probedSubject), write: consumerCreate(changedConsumer), probed: true},
+		{name: "a create of a consumer that is absent", subject: jsAPI("CONSUMER.CREATE", Stream, "absent", probedSubject), write: consumerCreate(nats.ConsumerConfig{Durable: "absent", AckPolicy: nats.AckExplicitPolicy, FilterSubject: probedSubject}), probed: true},
+		{name: "a create of a consumer with no name", subject: jsAPI("CONSUMER.CREATE", Stream), write: consumerCreate(nats.ConsumerConfig{AckPolicy: nats.AckExplicitPolicy, FilterSubject: probedSubject}), probed: true},
+		{name: "a create of a durable that is absent", subject: jsAPI("CONSUMER.DURABLE.CREATE", Stream, "durable"), write: consumerCreate(nats.ConsumerConfig{Durable: "durable", AckPolicy: nats.AckExplicitPolicy}), probed: true},
+		{name: "a purge of the stream", subject: jsAPI("STREAM.PURGE", Stream), probed: true},
+		{name: "a delete of the consumer", subject: jsAPI("CONSUMER.DELETE", Stream, probedConsumer), probed: true},
+		{name: "a delete of the stream", subject: jsAPI("STREAM.DELETE", Stream)},
+		{name: "a publish to the stream's subject", subject: probedSubject, write: []byte("stored")},
+		{name: "a key-value write", subject: "$KV.absent.key", write: []byte("stored")},
+		{name: "a purge that is not uncertain", subject: jsAPI("STREAM.PURGE", Stream), err: context.DeadlineExceeded},
+		{name: "a delete of the consumer with no client", subject: jsAPI("CONSUMER.DELETE", Stream, probedConsumer), ownerless: true},
+	} {
+		owner, err := client, row.err
+		if row.ownerless {
+			owner = nil
+		}
+		if err == nil {
+			err = probeUncertainty(row.subject)
+		}
+		before, answered := apiErrors(t, js), uint64(0)
+		if row.probed {
+			answered = 1
+		}
+		if refusal := probedRefusal(testnats.Context(t), owner, &nats.Msg{Subject: row.subject, Data: writeBody(t, row.write)}, err); refusal != nil {
+			t.Errorf("the probe after %s = %v, want no refusal: the grant permits %s", row.name, refusal, row.subject)
+		}
+		if got := apiErrors(t, js) - before; got != answered {
+			t.Errorf("JetStream requests answered with an error after %s = %d, want %d", row.name, got, answered)
+		}
+		if now := serverHoldings(t, js); !reflect.DeepEqual(now, held) {
+			t.Errorf("the probe after %s changed what the server holds:\nbefore %+v\nafter  %+v", row.name, held, now)
+			held = now
+		}
+	}
+}
+
+func TestAProbeOfASubjectTheGrantRefusesIsTheWritesDefiniteRefusal(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name      string
+		subject   string
+		err       error
+		ownerless bool
+		denied    bool
+	}{
+		{name: "a stream create", subject: jsAPI("STREAM.CREATE", "REFUSED"), denied: true},
+		{name: "a stream update", subject: jsAPI("STREAM.UPDATE", Stream), denied: true},
+		{name: "a stream purge", subject: jsAPI("STREAM.PURGE", Stream), denied: true},
+		{name: "a consumer create with a name and a filter", subject: jsAPI("CONSUMER.CREATE", Stream, "refused", probedSubject), denied: true},
+		{name: "a consumer create with no name", subject: jsAPI("CONSUMER.CREATE", Stream), denied: true},
+		{name: "a durable create", subject: jsAPI("CONSUMER.DURABLE.CREATE", Stream, "refused"), denied: true},
+		{name: "a consumer delete", subject: jsAPI("CONSUMER.DELETE", Stream, "refused"), denied: true},
+		{name: "a stream delete", subject: jsAPI("STREAM.DELETE", Stream)},
+		{name: "a stream read", subject: jsAPI("STREAM.INFO", "REFUSED")},
+		{name: "a stream create with a token too many", subject: jsAPI("STREAM.CREATE", "REFUSED", "more")},
+		{name: "a consumer delete that names no consumer", subject: jsAPI("CONSUMER.DELETE", "REFUSED")},
+		{name: "a publish to the stream's subject", subject: probedSubject},
+		{name: "a key-value write", subject: "$KV.refused.key"},
+		{name: "a core publish", subject: "refused.core"},
+		{name: "a purge that is not uncertain", subject: jsAPI("STREAM.PURGE", Stream), err: context.DeadlineExceeded},
+		{name: "a purge with no client", subject: jsAPI("STREAM.PURGE", Stream), ownerless: true},
+	}
+	var deny []string
+	for _, row := range rows {
+		deny = append(deny, row.subject)
+	}
+	client, _ := probedServer(t, deny...)
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			owner, err := client, row.err
+			if row.ownerless {
+				owner = nil
+			}
+			if err == nil {
+				err = probeUncertainty(row.subject)
+			}
+			refusal := probedRefusal(testnats.Context(t), owner, &nats.Msg{Subject: row.subject}, err)
+			if !row.denied {
+				if refusal != nil {
+					t.Fatalf("the probe after %s = %v, want none: no probe is sent for it", row.name, refusal)
+				}
+				return
+			}
+			if !errors.Is(refusal, ErrPublishDenied) || errors.Is(refusal, ErrPublishUncertain) {
+				t.Fatalf("the probe after %s = %v, want ErrPublishDenied", row.name, refusal)
+			}
+			if want := `Permissions Violation for Publish to "` + row.subject + `"`; !strings.Contains(refusal.Error(), want) {
+				t.Fatalf("the probe's refusal = %v, want it to name %q", refusal, want)
+			}
+		})
+	}
+}

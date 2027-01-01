@@ -250,21 +250,18 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 			wait, releaseWait := fakeWait(t.Context(), clocktest.New(time.Now()))
 			defer releaseWait()
 
-			// Neither is sent twice: an UpdateConsumer could overwrite a newer configuration with its
-			// second copy, and an AddConsumer reads the consumer first and then creates it, two
-			// publishes. So the refusal stays uncertain.
-			want, sends := ErrPublishUncertain, 1
+			want, sends := ErrPublishDenied, 2
 			relay.Arm(0)
 			created := runCall(func() (struct{}, error) { return struct{}{}, create.call(client.JS(), &cfg, wait) })
 			_, err := created.await(t, "the "+create.name+" the grant refuses to end on the refusal: its wait runs on a clock the row never moves")
-			if !errors.Is(err, want) || want == ErrPublishUncertain && errors.Is(err, ErrPublishDenied) {
+			if !errors.Is(err, want) || errors.Is(err, ErrPublishUncertain) {
 				t.Fatalf("the %s, whose subject %s the grant refuses, = %v, want %v", create.name, create.own, err, want)
 			}
 			if want := `Permissions Violation for Publish to "` + create.own + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", create.name, err, want)
 			}
 			if got := relay.Sent(); got != sends {
-				t.Fatalf("sends of %s = %d, want %d: the row's create sends that subject, and once more on a connection of its own where it is one named create", create.own, got, sends)
+				t.Fatalf("sends of %s = %d, want %d: the row's create sends that subject, and the probe of it once more on a connection of its own", create.own, got, sends)
 			}
 		})
 	}

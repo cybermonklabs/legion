@@ -66,10 +66,8 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	replyWait := func() { waited = true }
 	client.replyWaitBegins.Store(&replyWait)
 	_, err = client.UpdateExistingConsumer(ctx, stream, config)
-	// The bus does not send an update twice, since a second copy could overwrite a newer
-	// configuration, so the refusal on the shared connection stays uncertain.
-	if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("an update the grant refuses = %v, want ErrPublishUncertain and not ErrPublishDenied", err)
+	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("an update the grant refuses = %v, want ErrPublishDenied from the probe of its subject on a connection of its own", err)
 	}
 	if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", stream, durable, filter) + `"`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refused update = %v, want it to name %q", err, want)
@@ -124,54 +122,6 @@ func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *te
 	}
 	if info, err := owner.JS().ConsumerInfo(Stream, created); err != nil || info.Config.MaxAckPending != first.Config.MaxAckPending {
 		t.Fatalf("consumer %s after the refused create = %+v, %v; want MaxAckPending %d as the first create made it", created, info, err, first.Config.MaxAckPending)
-	}
-}
-
-func TestTheGrantsAnswerForAConsumersCreateSubjectChangesNoConsumer(t *testing.T) {
-	t.Parallel()
-	const kept, absent, refused = "answer-kept", "answer-absent", "answer-refused"
-	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyDenied(t, public, jsAPI("CONSUMER.CREATE", Stream, refused))
-	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	client := serverClient(t, uri, WithEnvironment(testnats.SeedOnly(seed)))
-	requireConsumerActions(t, client)
-	configOf := func(durable string) nats.ConsumerConfig {
-		return nats.ConsumerConfig{Durable: durable, DeliverSubject: "deliver." + durable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: ">"}
-	}
-	keptConfig := configOf(kept)
-	held, err := owner.JS().AddConsumer(Stream, &keptConfig)
-	if err != nil {
-		t.Fatalf("create consumer %s: %v", kept, err)
-	}
-	changed := held.Config
-	changed.MaxAckPending = held.Config.MaxAckPending / 2
-
-	for _, config := range []nats.ConsumerConfig{changed, configOf(absent)} {
-		if err := client.ConsumerWriteRefusal(t.Context(), Stream, config); err != nil {
-			t.Fatalf("the grant's answer for consumer %s's create subject = %v, want nil: the grant admits it", config.Durable, err)
-		}
-	}
-	if info, err := owner.JS().ConsumerInfo(Stream, kept); err != nil || info.Config.MaxAckPending != held.Config.MaxAckPending {
-		t.Fatalf("consumer %s after the ask = %+v, %v; want MaxAckPending %d as it was", kept, info, err, held.Config.MaxAckPending)
-	}
-	if _, err := owner.JS().ConsumerInfo(Stream, absent); !errors.Is(err, nats.ErrConsumerNotFound) {
-		t.Fatalf("the read of consumer %s after the ask = %v, want nats.ErrConsumerNotFound: the ask created it", absent, err)
-	}
-	if err := client.ConsumerWriteRefusal(t.Context(), Stream, configOf(refused)); !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("the grant's answer for consumer %s's create subject = %v, want ErrPublishDenied", refused, err)
-	} else if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", Stream, refused) + `"`; !strings.Contains(err.Error(), want) {
-		t.Fatalf("the grant's refusal = %v, want it to name %q", err, want)
-	}
-
-	if _, err := client.UpdateExistingConsumer(t.Context(), Stream, changed); err != nil {
-		t.Fatalf("control: update consumer %s: %v", kept, err)
-	}
-	if info, err := owner.JS().ConsumerInfo(Stream, kept); err != nil || info.Config.MaxAckPending != changed.MaxAckPending {
-		t.Fatalf("control: consumer %s after its update = %+v, %v; want MaxAckPending %d, or the read cannot see a change", kept, info, err, changed.MaxAckPending)
 	}
 }
 

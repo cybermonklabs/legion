@@ -45,13 +45,10 @@ func TestADeniedBucketLookupIsSentOnceMoreForItsDefiniteAnswer(t *testing.T) {
 	}
 }
 
-// requireUncertainNotDenied fails t unless err, the outcome of a send that is not safe to send twice
-// and whose refusal came on a connection that other sends share, is ErrPublishUncertain and not
-// ErrPublishDenied.
-func requireUncertainNotDenied(t *testing.T, what string, err error) {
+func requireDeniedNotUncertain(t *testing.T, what string, err error) {
 	t.Helper()
-	if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("%s = %v, want ErrPublishUncertain and not ErrPublishDenied", what, err)
+	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("%s = %v, want ErrPublishDenied from the probe of its subject on a connection of its own, and not ErrPublishUncertain", what, err)
 	}
 }
 
@@ -84,9 +81,7 @@ func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
 	})
 	_, err := raised.await(t, "the raise the grant refuses to end on the refusal: no wait of it ends within the row")
-	// A stream update is not sent twice, since a second copy could overwrite a newer configuration, so
-	// the refusal on the shared connection stays uncertain.
-	requireUncertainNotDenied(t, "a raise the grant refuses", err)
+	requireDeniedNotUncertain(t, "a raise the grant refuses", err)
 	for _, want := range []string{"raise " + stream + ": " + ReplicasEnvVar + "=3: ", `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.` + stream + `"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refused raise = %v, want it to name %q", err, want)
@@ -180,8 +175,7 @@ func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	_, err := created.await(t, "the create the grant refuses to end on the refusal: no wait of it ends within the row")
-	// A stream create is not sent twice, so the refusal on the shared connection stays uncertain.
-	requireUncertainNotDenied(t, "a create the grant refuses", err)
+	requireDeniedNotUncertain(t, "a create the grant refuses", err)
 	if want := `Permissions Violation for Publish to "` + createSubject(bucket) + `"`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refused create = %v, want it to name %q", err, want)
 	}
@@ -214,9 +208,7 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 			defer release()
 			called := runCall(func() (struct{}, error) { return struct{}{}, row.call(wait) })
 			_, err := called.await(t, "the "+row.name+" the grant refuses to end on the refusal: its wait runs on a clock the row never moves")
-			// Neither is sent twice: nats.go's AddConsumer reads the consumer before it creates it, two
-			// publishes, and a delete is not safe to send twice. So the refusal stays uncertain.
-			requireUncertainNotDenied(t, "a "+row.name+" the grant refuses", err)
+			requireDeniedNotUncertain(t, "a "+row.name+" the grant refuses", err)
 			if want := `Permissions Violation for Publish to "` + row.subject + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", row.name, err, want)
 			}
@@ -406,11 +398,7 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 				client.Close()
 				t.Fatal("a client whose grant refuses the stream's ensure started")
 			}
-			// A refused read gets its definite answer on a connection of its own; a stream create is not
-			// sent twice, so its refusal stays uncertain.
-			if row.name == "create" {
-				requireUncertainNotDenied(t, "the refused ensure", err)
-			} else if !errors.Is(err, ErrPublishDenied) {
+			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
 				t.Fatalf("the refused ensure = %v, want ErrPublishDenied", err)
 			}
 			if want := `Permissions Violation for Publish to "` + row.refused + `"`; !strings.Contains(err.Error(), want) {

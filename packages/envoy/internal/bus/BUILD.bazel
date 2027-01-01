@@ -292,6 +292,7 @@ go_test(
         "hook_stall_test.go",
         "hub_build_test.go",
         "inbox_prefix_test.go",
+        "inert_probe_test.go",
         "keeper_clock_test.go",
         "keeper_grant_test.go",
         "keeper_hold_test.go",
@@ -650,6 +651,7 @@ go_test_binary(
     testonly = True,
     srcs = [
         "hidden_refusal_test.go",
+        "inert_probe_test.go",
         "queue_subscriptions_test.go",
     ],
     embed = [":bus"],
@@ -689,6 +691,7 @@ _CONTROLS = [(
     ("queue-subscription-stands-after-its-revoke", "TestAQueueSubscriptionEndsByItsOwnRefusalBeforeItIsKept/its_own_right_was_revoked", "a subscription stands that the server ended before it was kept"),
     ("last-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_before_the_read", "the older refusal answered it"),
     ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_during_the_read", "the older refusal answered it"),
+    ("probe-carries-the-writes-body", "TestAnInertProbeChangesNoStreamAndNoConsumer", "changed what the server holds"),
 ]]
 
 # keep
