@@ -8,20 +8,19 @@ import {
   useState,
 } from "react";
 
+import { type HeldLine, holdTheLine, lineThrough } from "../doc/held-line";
 import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { LivePlace } from "./live-views";
 import {
   awaitingTurns,
-  type HeldLine,
-  holdTheLine,
   lineAt,
-  lineThrough,
   placedTurn,
   rememberTurn,
   renderedIds,
   showsIds,
   THE_TOP,
+  TURN_SELECTOR,
 } from "./readers-line";
 
 const END_TOLERANCE_PX = 1;
@@ -558,7 +557,7 @@ export function useLiveFollow({
       const box = element.getBoundingClientRect();
       const target = event.target.getBoundingClientRect();
       if (target.bottom <= box.top || target.top >= box.bottom) return;
-      line.current = lineThrough(element, event.target) ?? line.current;
+      line.current = lineThrough(element, TURN_SELECTOR, event.target) ?? line.current;
     };
     element.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     element.addEventListener("keydown", pressed, { capture: true, passive: true });

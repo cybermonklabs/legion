@@ -42,6 +42,7 @@ import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
+import { KeptReading } from "./KeptReading";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
@@ -462,7 +463,9 @@ export const AskCard = memo(function AskCard({
               until: ask.snoozed_until,
             }}
           >
-            {content}
+            <KeptReading replies={threadQuery.data?.replies} scroller={pane?.scroller}>
+              {content}
+            </KeptReading>
           </HeadFrame>
         )}
       </article>
