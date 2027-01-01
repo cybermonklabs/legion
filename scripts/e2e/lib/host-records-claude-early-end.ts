@@ -5086,7 +5086,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
   const isTheSecond = winner !== "the-first-plugin";
   const refusals: string[] = [];
   const sendsAsAPerson = (to: string, body: string, isRead: () => boolean | Promise<boolean>, end: number): Promise<number | null> =>
-    sentByAPerson(relay, { to, body, end }, isRead, { refused: (reason) => refusals.push(reason) });
+    sentByAPerson(relay, { to, body, end }, isRead, { refused: (reason) => refusals.push(reason), taken: () => undefined });
   const isSettled = (each: string): boolean =>
     relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done"));
   const stopped = new Set<number>();
