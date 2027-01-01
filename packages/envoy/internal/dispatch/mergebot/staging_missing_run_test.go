@@ -197,27 +197,44 @@ func TestStagingAnUnlistedRunHasNoResultAfterBothWaits(t *testing.T) {
 	}
 }
 
-// A sent push whose run never completes ends the staging as stalled six hours after its push
-// (StagingRunLimit), and not before.
-func TestStagingASentPushWithNoCompletionStallsAtItsLimit(t *testing.T) {
+// A sent push whose listed checks have not ended six hours after its push (StagingRunLimit), while
+// its run still runs, has no result (spec, what must pass on a test branch): the bot tests the same
+// commit again, at most twice, and not before the limit. After the third run the group ends as
+// cancelled three times, and no staging ends as stalled.
+func TestStagingASentPushWithNoCompletionHasNoResultAtItsLimit(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.everyRun([]mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}})
-	s := r.steps(t, 4)
-	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() || s.Verdict != "" {
-		t.Fatalf("staging = %+v; want a bound run that runs", s)
-	}
-	age := func(interval string) {
-		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$2::interval where staging=$1`, s.ID, interval); err != nil {
+	age := func(s mergebot.Staging, n int, interval string) {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$3::interval where staging=$1 and n=$2`, s.ID, n, interval); err != nil {
 			t.Fatal(err)
 		}
 	}
-	age("5 hours 59 minutes")
-	if got := r.steps(t, 1); got.Verdict != "" {
-		t.Fatalf("staging = %+v; want the run still waited for before its limit", got)
+	for n := 1; n <= 3; n++ {
+		s := r.steps(t, 4)
+		if len(s.Pushes) != n || s.Pushes[n-1].Run != int64(n*100) || !s.Pushes[n-1].CompletedAt.IsZero() || s.Verdict != "" {
+			t.Fatalf("staging = %+v; want push %d with its bound run that runs", s, n)
+		}
+		age(s, n, "5 hours 59 minutes")
+		if got := r.steps(t, 1); got.Verdict != "" || len(got.Pushes) != n {
+			t.Fatalf("staging = %+v; want push %d still waited for before its limit", got, n)
+		}
+		age(s, n, "6 hours 1 minute")
+		got := r.steps(t, 1)
+		if got.Cancels[mergebot.CIOKCheck] != n || got.Verdict == mergebot.StagingStalled {
+			t.Fatalf("staging = %+v; want push %d with no result at its limit, naming %s", got, n, mergebot.CIOKCheck)
+		}
+		if n < 3 && (got.Verdict != "" || len(got.Pushes) != n+1 || got.Pushes[n].Reason != mergebot.PushOutsideCancel) {
+			t.Fatalf("staging = %+v; want the same commit tested again after push %d", got, n)
+		}
 	}
-	age("6 hours 1 minute")
-	if got := r.steps(t, 1); got.Verdict != mergebot.StagingStalled || got.EndedAt.IsZero() {
-		t.Fatalf("staging = %+v; want the staging ended as stalled at its limit", got)
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingCancelledThrice || s.EndedAt.IsZero() || len(s.Pushes) != 3 {
+		t.Fatalf("staging = %+v; want the group ended as cancelled three times after its third run", s)
+	}
+	for _, row := range recoveryLeft(t, r) {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Test != mergebot.CIOKCheck || row.Run != 300 {
+			t.Fatalf("departure = %+v; want each member left as cancelled three times on %s in run 300", row, mergebot.CIOKCheck)
+		}
 	}
 }
