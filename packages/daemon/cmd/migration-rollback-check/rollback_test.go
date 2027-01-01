@@ -2347,13 +2347,13 @@ func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
 	}
 }
 
-// The commits of the releases the task fence record's audit read: legion-v47.3.0, the newest published
-// Legion release on 2027-01-01, and legion-v47.4.0, whose tag then named the next one.
-var taskFenceAuditedReleases = []string{"449952897e16e199f5dc5ea06790f256d186247c", "64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4"}
+// The commits of the releases the task fence record's audit read: legion-v47.4.0, legion-v47.5.0, the
+// newest published Legion release on 2027-01-01, and legion-v48.0.0, whose tag then named the next one.
+var taskFenceAuditedReleases = []string{"64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4", "d140d9d61d699fd7f801128eda33e4a1bdd046e8", "37919afe5d8bc2f142ae78a543e264f6226e3494"}
 
 // TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce runs check on a candidate that adds the task
 // fence migration as this commit embeds it. With no record, both of its statements refuse and print
-// their findings. The shipped record names that file, its SHA-256, the two audited releases and the two
+// their findings. The shipped record names that file, its SHA-256, the three audited releases and the two
 // findings, and with it as the record of the previous commit the check accepts each finding once.
 func TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
