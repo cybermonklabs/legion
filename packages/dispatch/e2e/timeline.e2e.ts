@@ -191,6 +191,17 @@ async function documentAt(
   );
 }
 
+async function overtake(key: string, slug: string, task: string): Promise<void> {
+  const node = encodeURIComponent(`dispatch://${key}/artifact/${slug}#b-${task}`);
+  const response = await fetch(new URL(`/api/v2/issues/${key}/nodes/${node}/state`, baseUrl), {
+    body: JSON.stringify({ actor: { id: "o-planner", kind: "session" }, state: "overtaken" }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "PUT",
+  });
+  if (!response.ok)
+    throw new Error(`overtake ${task} of ${key}: ${response.status} ${await response.text()}`);
+}
+
 async function readerOn(
   browser: Browser,
   login: string,
@@ -517,6 +528,74 @@ test("a closed issue's timeline ends at its close and forecasts nothing", async 
       TIMELINE_WORDS.agents_most(1)
     );
     await expect(timeline(page).locator("[data-timeline-agents]")).not.toContainText(" now,");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds two tasks with two runs, closes the issue, opens it again, and reads once.
+test("a reopened issue's timeline runs on to now, forecasts its open tasks again and keeps the runs before the close", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLR", name: "Timeline reopened" });
+  const { key } = await createIssue({ project: "TLR", title: "Finish the widget again" });
+  await seedPlan(key, "plan-tasks-two-sized-one-needing-the-other");
+  await run(key, "t1", "implement", -5, -4, { session: "r-implementer" });
+  await run(key, "t1", "test", -3, null, { session: "r-tester" });
+  await patchIssue(key, { status: "done" });
+  await sql(`update issues set closed_at = '${at(-1)}' where key = ${sqlLiteral(key)}`);
+  await patchIssue(key, { status: "in_progress" });
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    const read = await openTimeline(page, key);
+    expect(read.closed_at, "the reopened issue's timeline still ends at its close").toBeNull();
+    await expect(timeline(page).locator("[data-timeline-now]")).toHaveText(TIMELINE_WORDS.now);
+    await expect
+      .poll(() => marks(page, "t1"), { message: "the runs before the close do not show" })
+      .toEqual([
+        TIMELINE_WORDS.no_step,
+        ran("Implement 1h", -5, -4),
+        `Test 3h, started ${when(-3)}, still running`,
+      ]);
+    await expect(
+      row(page, "t2").getByRole("img", { name: /^Still expected, 1h\b/ }),
+      "t2 is not forecast again from now"
+    ).toHaveCount(1);
+    await expect(facts(page, "t2")).toContainText(TIMELINE_WORDS.by(day(1)));
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and a run, marks two of the plan's tasks overtaken, and reads once.
+test("a task of the plan marked overtaken keeps a row out of the plan when it ran, and has none when it did not", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLO", name: "Timeline overtaken" });
+  const { key } = await createIssue({ project: "TLO", title: "Walk past the old plan" });
+  const { slug } = await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  await run(key, "t1", "implement", -3, -2, { session: "o-harness" });
+  for (const task of ["t1", "t3"]) await overtake(key, slug, task);
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    const read = await openTimeline(page, key);
+    expect(read.tasks.map(({ in_plan, key: id, label }) => [id, label, in_plan])).toEqual([
+      ["t2", "Read the rows back", true],
+      ["t1", "Stand the harness up", false],
+    ]);
+    const rows = timeline(page).locator("[data-timeline-task]");
+    await expect(rows, "the timeline does not draw the two tasks left").toHaveCount(2);
+    expect(
+      await rows.evaluateAll((all) => all.map((one) => one.getAttribute("data-timeline-task")))
+    ).toEqual(["t2", "t1"]);
+    await expect(row(page, "t1").locator("[data-author-text]")).toHaveText("Stand the harness up");
+    await expect(hours(page, "t1")).toHaveText(`1h · ${TIMELINE_WORDS.not_in_plan}`);
+    await expect(
+      row(page, "t1").getByRole("img", { name: ran("Implement 1h", -3, -2) }),
+      "the overtaken task's run does not show"
+    ).toHaveCount(1);
   } finally {
     await context.close();
   }
