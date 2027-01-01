@@ -156,6 +156,12 @@ export class MailboxIdentities {
     this.advances();
   }
 
+  missesGap(store: string, seq: bigint, moment: number, isOfPage = false): void {
+    const isAway = this.#store !== store;
+    this.#unseen.hears({ store, id: `gap ${seq}`, seq, moment, isSure: true, isAway, isOfPage });
+    this.advances();
+  }
+
   goesOver(question: Question, through: bigint, copies: readonly SessionCopyId[]): void {
     const shown = new Set(copies.map(({ message_id }) => message_id));
     this.#unseen.goesOver(this.#store, question, through, (id, isCovered) => {

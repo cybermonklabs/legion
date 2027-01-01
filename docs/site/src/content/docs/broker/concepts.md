@@ -1737,6 +1737,13 @@ no Inbox lists them, and its `requesters` entry admits no session. The broker re
 account the deployment names (`BROKER_DIRECTORY_ACCOUNT`); with none, it reads no group, and every
 group admits nobody ([Operate](/legion/broker/operate/#what-to-run)).
 
+A sync outside the broker may also send it every group's members, the whole set at once, at
+`PUT /v1/groups`, as the caller `BROKER_API_ACCOUNTS` names `group-sync`
+([Operate](/legion/broker/operate/#what-to-run)). The broker keeps that set in its database
+(`groups.Directory` in `packages/envoy/internal/cipher/groups`). Each broker process loads the set
+at start, follows every write and exports the set's age, but no decision reads it yet: everything
+this section says of who is a member is still the Workspace read above.
+
 Who is a member is no part of the policy's version, so the broker checks every grant of a group's
 secret again at each release and at each reuse, whatever the version, as it checks every grant of
 a secret with a `requesters` list (`anyGroupOwned` in

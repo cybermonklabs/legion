@@ -3,7 +3,7 @@
 # must fail: TestTheVerifierRefuses/reader-stepdown-elsewhere
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -368,7 +368,6 @@
+@@ -354,7 +354,6 @@
  		}
  	}
  	reads, stepDowns := natsgrant.JSRead().Publish, natsgrant.StepDown().Publish
@@ -11,10 +11,10 @@
  	readers := j.readerAccounts()
  	names := make([]string, 0, len(readers))
  	for name := range readers {
-@@ -382,8 +381,6 @@
+@@ -366,8 +365,6 @@
+ 		exporters := map[string]string{}
+ 		for _, i := range a.ServiceImports {
  			switch {
- 			case i.Alias != "":
- 				j.refuse(RuleReaderAccount, name, i.Subject, "a reader imports it under %s: no reader import carries a mapping", i.Alias)
 -			case slices.Contains(stepDowns, i.Subject) && name != notificationsReader:
 -				j.refuse(RuleReaderAccount, name, i.Subject, "a step-down pattern in a reader other than %s", notificationsReader)
  			case !slices.Contains(reads, i.Subject) && !slices.Contains(stepDowns, i.Subject):

@@ -62,7 +62,7 @@ func connectedStore(t *testing.T, url string) *Store {
 	conn, err := testnats.AwaitConnectSeed(t, url, "", nats.UserInfo("store", "store"), nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox), nats.ReconnectBufSize(-1))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	store, err := New(conn, NewPlaces(), List, new(bus.LeaderAsks))
+	store, err := New(oneSet(conn), NewPlaces(), SignIn, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return store
 }
