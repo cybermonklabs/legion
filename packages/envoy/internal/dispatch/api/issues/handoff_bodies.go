@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -65,7 +66,7 @@ func (s *Server) writeHandoffBodies(w http.ResponseWriter, r *http.Request, ids 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func parseHandoffBodyIDs(values []string) ([]string, error) {
@@ -113,8 +114,7 @@ func (s *Server) readHandoffBodies(ctx context.Context, key string, ids []string
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var issue string
-	if err := tx.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&issue); err != nil {
+	if err := tx.QueryRow(ctx, issueKeyQuery, key).Scan(new(string)); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select id::text, body from handoffs where issue_key = $1 and id = any($2::uuid[])`, key, ids)

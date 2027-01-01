@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the OpenAPI 3.1 document of this server's calls under /api/internal, which only Dispatch's own programs make and which GET /api/v2/openapi and GET /api/v2 do not mention. It works as GET /api/v2/openapi does: it needs no credential, is rendered once before the server listens, and answers gzip, strong ETags and 304 in the same way. But an approve-only token, which reads the public document, is refused here: 403 APPROVE_ONLY_TOKEN.",
+    "description": "Read the OpenAPI 3.1 document of this server's calls under /api/internal, which only Dispatch's own programs make and which GET /api/v2/openapi and GET /api/v2 do not mention. It works as GET /api/v2/openapi does: it needs no credential, is rendered once before the server listens, and answers gzip, strong ETags and 304 in the same way. But a token that is limited to some routes is refused here, as on any route that its limit does not name, though it reads the public document: an approve-only token gets 403 APPROVE_ONLY_TOKEN, for example.",
     "operationId": "getApiInternalOpenapi",
     "parameters": [
       {
@@ -100,6 +100,7 @@
       "NUL_CHARACTER": 400,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "UNAUTHORIZED": 401
     }

@@ -1,0 +1,14 @@
+# nats-calls-leaving-name-stands-in-the-receipt: a receipt's answer names a finished mailbox until the second look has taken its name out.
+# package: ./internal/catchup/calls/
+# must fail: TestAReceiptNamesEveryMailboxThatIsRead
+--- a/packages/envoy/internal/catchup/calls/receipt.go
++++ b/packages/envoy/internal/catchup/calls/receipt.go
+@@ -118,7 +118,7 @@
+ 		return native.SessionPlaces{}, err
+ 	}
+ 	for session, finished := range look {
+-		if finished {
++		if finished && at.Record.Leaving == nil {
+ 			delete(places, session)
+ 		}
+ 	}

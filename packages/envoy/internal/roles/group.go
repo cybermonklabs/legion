@@ -51,6 +51,9 @@ const (
 // ErrNewerGroup is the error of a record that a later release wrote. This release cannot say who serves the
 // group. Each release that adds a field to the record raises its version, so a record of this version with an
 // unknown field is no record at all.
+//
+// A release that writes a newer form of the record also raises rolerules.RoleRules, so that a deployment can see
+// beforehand which listeners read it: one that does not stops the group.
 var ErrNewerGroup = errors.New("a later release wrote the record of the group")
 
 var (

@@ -223,14 +223,14 @@ func TestAnImportedTesterEndsItsOwnAttemptAndStartsTheReviewer(t *testing.T) {
 	head := r.repo.Head(t, branch)
 	r.repo.Identify(attestationRepositoryID)
 	var pull struct {
-		ID    int64  `json:"id"`
+		attestationPullObservation
 		Title string `json:"title"`
 	}
 	r.hub(r.left.task, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, r.number), nil, http.StatusOK, &pull)
-	if pull.ID == 0 || pull.Title == "" {
-		t.Fatalf("the retained pull %d has no provider identity: %+v", r.number, pull)
+	if pull.ID == 0 || pull.Title == "" || pull.UpdatedAt.IsZero() || pull.Head.SHA != head {
+		t.Fatalf("the retained pull %d does not identify its provider head %s: %+v", r.number, head, pull)
 	}
-	recordAttestationPull(r.tasksRig, attestationProvider(r.tasksRig), r.number, pull.ID, pull.Title, branch, head, r.repo.Head(t, "main"))
+	recordAttestationPull(r.tasksRig, attestationProvider(r.tasksRig), r.number, pull.ID, pull.Title, branch, head, r.repo.Head(t, "main"), pull.UpdatedAt)
 	r.boot()
 	r.meet(claim.RoleArchitect)
 	r.resumedInItsSession(claim.RoleArchitect)

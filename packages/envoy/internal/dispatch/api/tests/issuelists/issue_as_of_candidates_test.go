@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,13 +60,13 @@ func (f cutReadForm) At(t testing.TB, cut asof.Cut) cutReadForm {
 }
 
 var (
-	mainCutReads      = cutReadForm{children: apiMoveIssues.IssueChildrenStatementForTest, row: mainIssueRowStatementAtCut, blocks: apiMoveIssues.IssueBlocksStatementForTest}
-	candidateCutReads = cutReadForm{children: apiMoveIssues.IssueChildrenStatementAtCutForTest, row: issueRowWithProgressStatementAtCut, blocks: apiMoveIssues.IssueBlocksStatementAtCutForTest}
+	mainCutReads      = cutReadForm{children: apiissues.IssueChildrenStatementForTest, row: mainIssueRowStatementAtCut, blocks: apiissues.IssueBlocksStatementForTest}
+	candidateCutReads = cutReadForm{children: apiissues.IssueChildrenStatementAtCutForTest, row: issueRowWithProgressStatementAtCut, blocks: apiissues.IssueBlocksStatementAtCutForTest}
 )
 
 func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	t.Helper()
-	return explaintest.Spliced(t, apiMoveIssues.IssueBlocksStatementAtCutForTest, explaintest.Part{
+	return explaintest.Spliced(t, apiissues.IssueBlocksStatementAtCutForTest, explaintest.Part{
 		Name: "the candidate read of the table events", Opens: "from events e ", Closes: "where ", Text: "from public.events e ",
 	})
 }
@@ -375,11 +375,11 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 			name, want.children[w.subject], want.blocks[w.subject], want.ownBlockers, want.childrenDone, want.childrenTotal)
 	}
 
-	uncut := cutRows(t, database, apiMoveIssues.IssueChildrenStatementAtCutForTest, w.subject)
+	uncut := cutRows(t, database, apiissues.IssueChildrenStatementAtCutForTest, w.subject)
 	if keys := firstColumn(uncut); !slices.Contains(keys, w.added) || slices.Contains(expected[0].children[w.subject], w.added) {
 		t.Errorf("the children read with the cut taken off answers %v: want it to answer %s, the child added after the first cut", keys, w.added)
 	}
-	today := cutRows(t, database, apiMoveIssues.IssueBlocksStatementForTest, w.subject)
+	today := cutRows(t, database, apiissues.IssueBlocksStatementForTest, w.subject)
 	if keys := blockedKeys(t, today); !slices.Contains(keys, w.linkedAfter) || slices.Contains(expected[0].blocks[w.subject], w.linkedAfter) {
 		t.Errorf("the blocked-by read from today's issue_links answers %v: want it to answer %s, whose link was added after the first cut", keys, w.linkedAfter)
 	}
@@ -446,7 +446,7 @@ func (b cutBulk) Write(t *testing.T, database *store.Store, template cutBulkTemp
 		)
 		insert into issue_last_event as stored (key, project_key, last_event_id)
 		select issue_key, '` + b.project + `', id from appended
-		` + store.IssueLastEventOnConflict("stored"), Arguments: []any{template.actor, template.payload, template.notify}})
+		` + store.IssueLastEventOnConflict, Arguments: []any{template.actor, template.payload, template.notify}})
 	}
 	statements = append(statements, apitest.CutBulkStatement{Text: `insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `

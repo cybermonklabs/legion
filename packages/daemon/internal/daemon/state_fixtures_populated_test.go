@@ -563,7 +563,7 @@ func populatedDeployment(s *seeding) composition {
 		repos.keepRead(ghrepo.MustParse(read.name), read.apps, read.readError)
 	}
 	repos.keepWebhookAnswer(ghrepo.MustParse("zeta/tools"),
-		"Dispatch's GitHub App is not installed on zeta/tools: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed")
+		"Dispatch's GitHub App is not installed on zeta/tools: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed", false)
 	return composition{
 		cfg: cfg, now: populatedReadAt, startedAt: at(22, 9, 15, 2),
 		wakes: []supervise.WaitingWake{

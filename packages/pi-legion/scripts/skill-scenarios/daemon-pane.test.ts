@@ -254,7 +254,7 @@ test.skipIf(skip)(
   "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
   () => {
     const names = [
-      "TestTheRigListsDeploymentRolesAndChecks",
+      "TestTheRigListsDeploymentRoles",
       "TestTheToolRestatesTheDaemonsPlanGuidance",
       "TestTheToolGivesModelsToArchitectsAlone",
       "TestTheToolJoinsAPromptAsTheDaemonDoes",

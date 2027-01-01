@@ -849,7 +849,7 @@ func TestListReadsTheCurrentStateByIndexRanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	since := time.Now().Add(-Window)
 	type read struct {
 		name, statement string
@@ -1008,7 +1008,7 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 			}
 		}
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false)
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}
@@ -1099,7 +1099,7 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 		t.Errorf("once a reply after the cursor records the outcome of %s, the list as of the cursor lists messages %v, want %v as the read at the cursor did",
 			laterOutcome.ID, got, want)
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true)
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}

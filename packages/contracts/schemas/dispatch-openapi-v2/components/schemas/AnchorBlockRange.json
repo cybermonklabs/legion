@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "from": {
+      "description": "Start offset in UTF-16 units from the start of the block's editor content.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "quote": {
+      "type": "string"
+    },
+    "to": {
+      "description": "Exclusive end offset in UTF-16 units from the start of the block's editor content.",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "block_id",
+    "from",
+    "to",
+    "quote"
+  ],
+  "type": "object"
+}

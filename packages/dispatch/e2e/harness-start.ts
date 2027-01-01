@@ -395,7 +395,10 @@ function createProcessControl(
     return state;
   };
 
-  const notifyProxy = async (action: "stopped" | "started", target: DispatchProcess) => {
+  const notifyProxy = async (
+    action: "stopped" | "drained" | "started",
+    target: DispatchProcess
+  ) => {
     if (proxyOrigin === undefined) return;
     const response = await fetch(`${proxyOrigin}/_proxy/${action}/${target}`, { method: "POST" });
     if (!response.ok) {
@@ -427,6 +430,7 @@ function createProcessControl(
   const stopUnlocked = async (target: DispatchProcess, kill = false): Promise<void> => {
     const state = managedAs(target);
     await notifyProxy("stopped", target);
+    if (!kill) await notifyProxy("drained", target);
     if (state.current !== undefined) {
       const running = state.current;
       state.current = undefined;
