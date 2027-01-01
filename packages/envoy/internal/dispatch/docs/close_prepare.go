@@ -285,7 +285,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err != nil {
 		return err
 	}
-	if err := s.storeRoomAhead(ctx, tx, write, "a close"); err != nil {
+	if err := s.storeRoomAhead(ctx, tx, write.artifactID, write.state, write.point, "a close"); err != nil {
 		return err
 	}
 	credit, err := s.settlementCredit(ctx, tx, write.state, room, settlementRead{point: write.point, through: write.forkSeq})

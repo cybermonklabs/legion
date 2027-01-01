@@ -289,7 +289,7 @@ const (
 	// RefreshWritesNothing is for an ask that its transaction opens after its document writes. The
 	// refresh moves the anchor the ledger holds for the ask (Ledger.RefreshedAnchor) and writes
 	// nothing for it: asks.Open stores the ask with that anchor and the clear's record, and hands out
-	// the refresh's event after the ask's own.
+	// the refresh's event after the ask's own. SnapshotVersion moves it where it writes no version too.
 	RefreshWritesNothing
 )
 
@@ -618,26 +618,25 @@ func movedAnchors(ctx context.Context, artifactID string, tree *pmdoc.Node, anch
 	return changed, nil
 }
 
-// RefreshPendingAnchor moves the anchor that the transaction's ledger holds for the open row id to where its mark stands
-// in the document that the transaction writes. SnapshotVersion refreshes no anchor where it writes no version, so a row
-// that no other document write of its transaction refreshes keeps a place that its mark has left.
-func (s *Service) RefreshPendingAnchor(ctx context.Context, artifactID, id string) error {
-	row := pendingAnchor(pendingAnchorsOf(ctx, artifactID), id)
-	if row == nil {
+func refreshUnstoredAnchors(ctx context.Context, artifactID string, tree *pmdoc.Node) error {
+	if live := joinedLiveWrite(ctx, artifactID); live != nil && live.anchorsTree == tree {
 		return nil
 	}
-	ctx = commentMarkOperation(ctx)
-	tree, err := s.docTree(ctx, artifactID)
-	if err != nil {
-		return err
+	var unstored []anchoredMark
+	for _, row := range pendingAnchorsOf(ctx, artifactID) {
+		if row.Writes == RefreshWritesNothing {
+			unstored = append(unstored, anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, closed: !row.Open, pending: row})
+		}
 	}
-	mark := anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, pending: row}
-	moved, err := movedAnchors(ctx, artifactID, tree, []anchoredMark{mark}, anchorRefreshing{})
+	if len(unstored) == 0 {
+		return nil
+	}
+	moved, err := movedAnchors(ctx, artifactID, tree, unstored, anchorRefreshing{})
 	if err != nil {
 		return err
 	}
 	for _, anchor := range moved {
-		left := *row
+		left := *anchor.mark.pending
 		left.Anchor = anchor.refresh.Anchor
 		ledgerFrom(ctx).RegisterPendingAnchor(left)
 	}
