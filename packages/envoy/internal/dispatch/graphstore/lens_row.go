@@ -93,11 +93,11 @@ var lensArtifactIDsStatement = `
 	),
 	appended as (
 		insert into graph_tuples (` + tupleWriteColumns + `)
-		select '` + KindLens + `', changed.lens, '` + AttributeArtifactID + `', '` + KindValue + `',
-		       coalesce(changed.standing_row, changed.held_row), changed.at, changed.who, changed.source_event,
-		       null, changed.standing_row is not null
-		from changed
-		order by changed.lens
+		select ` + storedTupleColumns + ` from ` + storedTuples(`select '`+KindLens+`' as from_kind, changed.lens as from_id, '`+AttributeArtifactID+`' as kind, '`+KindValue+`' as to_kind,
+			       coalesce(changed.standing_row, changed.held_row) as to_id, changed.at, changed.who, changed.source_event,
+			       null::bigint as legacy_source_seq, changed.standing_row is not null as asserted
+			from changed`, projectOfNode) + `
+		order by from_id
 		on conflict do nothing
 	)
 	select placements.lens, placements.to_kind, placements.to_id from placements

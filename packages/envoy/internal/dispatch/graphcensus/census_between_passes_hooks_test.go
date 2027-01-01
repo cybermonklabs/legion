@@ -144,13 +144,14 @@ func TestEachReaderPlacesTheBlocksOfALargeVersionBetweenItsTwoPasses(t *testing.
 		count:  len(before.edges) - 1,
 		placed: map[string]string{kept: joined, removed: joined, added: placement},
 	}
-	requirePlacements(t, rig.database, "between the passes, with the rows whole,", document.RefKey, map[string]string{
-		kept: "in_document part_of live", removed: "in_document part_of live gone", added: "part_of live",
-	}, between)
-	storetest.LeaveFirstRowsToPlacements(t, rig.database)
-	requirePlacements(t, rig.database, "between the passes, with the rows short,", document.RefKey, map[string]string{
+	requirePlacements(t, rig.database, "between the passes", document.RefKey, map[string]string{
 		kept: "part_of", removed: "part_of gone", added: "part_of live",
 	}, between)
+	storetest.StoreRowsWhole(t, rig.database)
+	requirePlacements(t, rig.database, "between the passes, with the rows of an older build,", document.RefKey, map[string]string{
+		kept: "part_of in_document live", removed: "part_of in_document live gone", added: "part_of live",
+	}, between)
+	storetest.LeaveFirstRowsToPlacements(t, rig.database)
 
 	if indexed := rig.indexOwedDocuments(t); indexed != 1 {
 		t.Fatalf("the second pass indexed %d documents, want the large one", indexed)

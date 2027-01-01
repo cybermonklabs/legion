@@ -377,7 +377,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			}
 		},
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
-			{refs.BlockNodeKind, graphstore.AttributeState}:         {"block", "block_gone"},
+			{refs.BlockNodeKind, graphstore.AttributeState}:         {"block_gone"},
 			{refs.BlockNodeKind, graphstore.TupleDecidedBy}:         {"decision"},
 			{refs.BlockNodeKind, graphstore.TupleMovedTo}:           {"block_move"},
 			{refs.BlockNodeKind, refs.TupleKeptBy}:                  {"keep"},

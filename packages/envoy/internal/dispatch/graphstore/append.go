@@ -136,7 +136,7 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 	if len(nodes) == 0 {
 		counted(b.QueueBuilt("append graph tuples", `
 			insert into graph_tuples (`+tupleWriteColumns+`)
-			select `+tupleWriteColumns+` from (`+stated+`) appended
+			select `+storedTupleColumns+` from `+storedTuples(stated, projectOfNode)+`
 			order by major, minor
 			on conflict do nothing
 		`, build), write.appended)
@@ -188,11 +188,9 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			where graph_nodes.kind = moved.kind and graph_nodes.id = moved.id
 		)
 		insert into graph_tuples (`+tupleWriteColumns+`)
-		select `+tupleWriteColumns+` from (
-			`+stated+`
+		select `+storedTupleColumns+` from `+storedTuples(stated+`
 			union all
-			select `+tupleWriteColumns+`, major, minor from based
-		) appended
+			select `+tupleWriteColumns+`, major, minor from based`, projectOfNode)+`
 		order by major, minor
 		on conflict do nothing
 	`, build), write.appended)
@@ -213,11 +211,9 @@ func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string, appende
 			where asserted
 		)
 		insert into graph_tuples (`+tupleWriteColumns+`)
-		select `+tupleWriteColumns+` from (
-			select `+tupleWriteColumns+`, major, minor from changes change
+		select `+storedTupleColumns+` from `+storedTuples(`select `+tupleWriteColumns+`, major, minor from changes change
 			where not exists (
-				select 1 from changes_held held where held.from_kind = change.from_kind and held.from_id = change.from_id)
-		) appended
+				select 1 from changes_held held where held.from_kind = change.from_kind and held.from_id = change.from_id)`, projectOfNode)+`
 		order by major, minor
 		on conflict do nothing
 	`, func() ([]any, error) {
