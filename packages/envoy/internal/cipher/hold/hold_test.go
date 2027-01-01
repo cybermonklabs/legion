@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -603,6 +604,76 @@ func TestHoldGateUsesTheClientsFailureMemory(t *testing.T) {
 	}
 }
 
+type delayedHoldCounts struct {
+	*store.Store
+	afterRead func()
+	once      sync.Once
+}
+
+func (k *delayedHoldCounts) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
+	counts, err := k.Store.AccessCounts(ctx, names)
+	k.once.Do(k.afterRead)
+	return counts, err
+}
+
+func TestAdmissionUsesSavedHoldAfterDispatchAskExpires(t *testing.T) {
+	const countsDelay = 40 * time.Millisecond
+	const askTimeout = 100 * time.Millisecond
+	for _, tc := range []struct {
+		name       string
+		fresh      bool
+		callerWait time.Duration
+	}{
+		{name: "shared ask"},
+		{name: "fresh ask", fresh: true},
+		{name: "short caller", callerWait: 70 * time.Millisecond},
+		{name: "short fresh caller", fresh: true, callerWait: 70 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := rigStart.AddDate(100, 0, 0)
+			clk := clocktest.New(start)
+			st := storetest.Open(t)
+			at, keptUntil := start.Add(-time.Minute), start.Add(time.Hour)
+			if _, err := st.KeepPersonAnswer(t.Context(), ada, projectaccess.MemberFull, at, new(false), at, &keptUntil, 0); err != nil {
+				t.Fatal(err)
+			}
+			url, calls := never(t)
+			client := projectaccess.New(url, projectaccesstest.StaticAccount("token"), nil)
+			client.UseClock(clk.Now)
+			client.Keep(&delayedHoldCounts{Store: st, afterRead: func() { clk.Advance(countsDelay) }}, slog.New(slog.DiscardHandler), nil)
+			gate := hold.New(hold.Config{Access: client, Clock: clk, Now: clk.Now, AskTimeout: askTimeout})
+			ctx := t.Context()
+			if tc.fresh {
+				ctx = projectaccess.Fresh(ctx)
+			}
+			wantWait, wantKind, wantUntil := countsDelay+askTimeout, hold.Served, keptUntil
+			if tc.callerWait != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, start.Add(tc.callerWait+hold.ReadReserve))
+				defer cancel()
+				wantWait, wantKind, wantUntil = tc.callerWait, hold.AskBudgetElapsed, time.Time{}
+			}
+			decision := make(chan hold.Verdict, 1)
+			go func() { decision <- gate.Decide(ctx, ada) }()
+			testwait.Until(t, "the hold question to reach Dispatch", func() (int, bool) {
+				n := calls()
+				return n, n == 1
+			})
+			if got := clk.Now().Sub(start); got != countsDelay {
+				t.Fatalf("time spent before asking Dispatch = %s, want %s", got, countsDelay)
+			}
+			armed := clk.AwaitArmed(t, "the deadline for the hold question", 1)
+			if got := armed[0].Sub(start); got != wantWait {
+				t.Errorf("deadline from the start of admission = %s, want %s", got, wantWait)
+			}
+			clk.Set(armed[0])
+			if got := testwait.Receive(t, "admission after the selected deadline", decision); got.Kind != wantKind || !got.Until.Equal(wantUntil) {
+				t.Errorf("admission after a hanging Dispatch question = %+v, want kind %v and deadline %v", got, wantKind, wantUntil)
+			}
+		})
+	}
+}
+
 const calloutBudget = 1500 * time.Millisecond
 
 func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *testing.T) {
@@ -965,20 +1036,9 @@ type holdTestTransport func(*http.Request) (*http.Response, error)
 
 func (f holdTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-type holdJoinClock struct {
-	*clocktest.Fake
-	joined chan time.Time
-}
-
-func (c holdJoinClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
-	ctx, cancel := c.Fake.WithDeadline(ctx, at)
-	c.joined <- at
-	return ctx, cancel
-}
-
 func TestADirectAdmissionWaitsForATimelyHeldAnswer(t *testing.T) {
 	refresh := time.Now()
-	clk := holdJoinClock{clocktest.New(refresh.Add(15*time.Second - time.Millisecond)), make(chan time.Time, 1)}
+	clk := clocktest.New(refresh.Add(15*time.Second - time.Millisecond))
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
 	started, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
@@ -1011,16 +1071,7 @@ func TestADirectAdmissionWaitsForATimelyHeldAnswer(t *testing.T) {
 	testwait.Receive(t, "the first ask at R+54s", (<-chan struct{})(started))
 	clk.Set(refresh.Add(56*time.Second + 100*time.Millisecond))
 	go func() { joined <- gate.Decide(t.Context(), ada) }()
-	select {
-	case v := <-joined:
-		t.Fatalf("the direct check admitted on the saved answer before the timely held reply: verdict %v", v.Kind)
-	case until := <-clk.joined:
-		if want := asked.Add(hold.AskTimeout); !until.Equal(want) {
-			t.Fatalf("the joining check waits until R+%s, want R+%s", until.Sub(refresh), want.Sub(refresh))
-		}
-	case <-testwait.Context(t).Done():
-		t.Fatal("the direct check neither joined the question nor returned a verdict")
-	}
+	clk.AwaitArmedCountAt(t, "both callers to wait until the first question's cutoff", asked.Add(hold.AskTimeout), 2)
 	clk.Set(refresh.Add(56*time.Second + 500*time.Millisecond))
 	finish()
 	for _, result := range []<-chan hold.Verdict{first, joined} {

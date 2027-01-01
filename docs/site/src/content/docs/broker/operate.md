@@ -2462,8 +2462,7 @@ The audit record names `operator:<account>` as the one who ended it, and not the
 Give the operator another account than Dispatch: one Google account for both, with the same audience in `BROKER_GOOGLE_OIDC_AUDIENCE` and `BROKER_NATS_GOOGLE_AUDIENCE`, would record what a person ends in Dispatch as the operator's, and Dispatch would no longer list any service's login or be able to end one.
 The refusal of an operator whose own pod or account was ended carries its name, `service_ended`, in the field `error`; each other refusal of these routes carries its name in `code`.
 
-If you cannot block the person's sign-in with Google, only the last answer that the broker keeps from Dispatch about them can stop a new sign-in: one that says that they are held, or one that is too old to use.
-With `BROKER_HOLD_REQUIRES_DEADLINE=true`, a missing answer and one without a deadline stop it too.
+During an outage, the broker still refuses admission if its last saved answer marks the person as held or provides an expired `not_held_until` deadline.
 
 These steps leave open:
 
@@ -3269,7 +3268,10 @@ A saved restriction stays in force during an outage until a dated answer clears 
 The broker uses the last saved hold when a reply lacks `held` or a nonzero `member_kind_as_of`.
 A reply with `held` and a nonzero `member_kind_as_of` also needs a nonzero `as_of` to update the hold in `person_standing`.
 The broker honors a `not_held_until` deadline when Dispatch supplies one.
-A hold notice from Dispatch saves the hold in the same transaction that ends the person's access tokens.
+A marked hold notice saves the person's held standing and records which token connections to cut.
+The access tokens stay active. Ordinary loss notices end the tokens they name.
+A marked notice must name a person, leave the project empty, and leave `limited` false.
+If a marked notice fails these checks, `POST /v1/access-losses` refuses the whole batch with `400 INVALID_LOSSES`.
 A later live not-held answer can release that hold.
 
 Remove `BROKER_HOLD_REQUIRES_DEADLINE` from the broker environment before starting this release.

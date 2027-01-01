@@ -200,6 +200,11 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse,
 			return cachedPerson{}, fmt.Errorf("%w: fresh read of %s", ErrNotCached, person)
 		}
 		until := budget.deadline(0)
+		if !until.IsZero() {
+			var cancel context.CancelFunc
+			ctx, cancel = budget.clock.WithDeadline(ctx, until)
+			defer cancel()
+		}
 		answer, err := c.personAnswerNow(ctx, person, use, basis)
 		if !until.IsZero() && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) && until.After(budget.clock.Now()) {
 			err = pendingPersonAsk(until, err)
@@ -265,7 +270,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse,
 	if joined && hook != nil {
 		hook()
 	}
-	if joined && !until.IsZero() {
+	if !until.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = budget.clock.WithDeadline(ctx, until)
 		defer cancel()

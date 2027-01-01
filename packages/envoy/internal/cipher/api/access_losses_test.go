@@ -123,6 +123,54 @@ func TestAccessLossesUseTheConfiguredSource(t *testing.T) {
 	}
 }
 
+func TestInvalidMarkedAccessLossRejectsWholeBatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		person  string
+		project string
+		limited bool
+		detail  string
+	}{
+		{name: "no person", detail: "person"},
+		{name: "names a project", person: lossBob, project: "ACME", detail: "project"},
+		{name: "sets limited", person: lossBob, limited: true, detail: "limited"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLossTokens(t, func(*api.Deps) {})
+			valid := newLoss(signInAda, "")
+			invalid := newLoss(tc.person, tc.project)
+			valid.Held, invalid.Held, invalid.Limited = true, true, tc.limited
+
+			status, body := l.ui(t, http.MethodPost, "/v1/access-losses", wire.AccessLosses{Losses: []wire.AccessLoss{valid, invalid}})
+			if status != http.StatusBadRequest || !strings.Contains(string(body), "INVALID_LOSSES") ||
+				!strings.Contains(string(body), "losses[1]") || !strings.Contains(string(body), tc.detail) {
+				t.Errorf("batch containing a malformed hold (%s) returned %d %s, want 400 INVALID_LOSSES naming losses[1] and %s",
+					tc.name, status, body, tc.detail)
+			}
+			if stored := l.column(t, `select id::text from access_losses where id in ($1, $2)`, valid.ID, invalid.ID); len(stored) != 0 {
+				t.Errorf("the refused batch persisted %v, want no loss rows", stored)
+			}
+			if held := l.column(t, `select person from person_standing where held and person in ($1, $2)`, signInAda, lossBob); len(held) != 0 {
+				t.Errorf("the refused batch held %v, want no holds", held)
+			}
+		})
+	}
+}
+
+func TestValidMarkedAccessLossIsStored(t *testing.T) {
+	t.Parallel()
+	l := newLossTokens(t, func(*api.Deps) {})
+	l.token(t, "ada's live token", oauthwire.Scope, personIn(signInAda, "ACME"))
+	note := newLoss(signInAda, "")
+	note.Held = true
+
+	l.told(t, note)
+	wantNames(t, "people held by the marked note", l.column(t, `select person from person_standing where held`), []string{signInAda})
+	wantNames(t, "tokens named for cuts", l.toCut(t, note.ID), []string{"ada's live token"})
+	wantNames(t, "tokens left live after the hold", l.live(t), []string{"ada's live token"})
+}
+
 func (l *lossTokens) told(t *testing.T, losses ...wire.AccessLoss) {
 	t.Helper()
 	if status, body := l.ui(t, http.MethodPost, "/v1/access-losses", wire.AccessLosses{Losses: losses}); status != http.StatusNoContent {

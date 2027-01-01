@@ -1,6 +1,10 @@
 package wire
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 const RequestDeadline = 45 * time.Second
 
@@ -494,4 +498,21 @@ type AccessLoss struct {
 type AccessLosses struct {
 	// The losses, 1 to 500 of them.
 	Losses []AccessLoss `json:"losses"`
+}
+
+func ValidateHoldLosses(losses []AccessLoss) error {
+	for i, loss := range losses {
+		if !loss.Held {
+			continue
+		}
+		switch {
+		case strings.TrimSpace(loss.Person) == "":
+			return fmt.Errorf("losses[%d]: a hold must name a person", i)
+		case loss.Project != "":
+			return fmt.Errorf("losses[%d]: a hold cannot name a project", i)
+		case loss.Limited:
+			return fmt.Errorf("losses[%d]: a hold cannot set limited", i)
+		}
+	}
+	return nil
 }

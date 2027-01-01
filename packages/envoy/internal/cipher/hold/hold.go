@@ -143,15 +143,13 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 	if person == "" {
 		return time.Time{}, errors.New("hold: a person's hold is checked, and none was named")
 	}
-	bound := g.askTimeout
+	var callerCutoff time.Time
 	if deadline, ok := ctx.Deadline(); ok {
-		if left := deadline.Sub(g.clock.Now()) - g.readReserve; left < bound {
-			bound = left
-		}
+		callerCutoff = deadline.Add(-g.readReserve)
 	}
 	var answer projectaccess.PersonAnswer
 	var err error
-	if bound <= 0 {
+	if !callerCutoff.IsZero() && !callerCutoff.After(g.clock.Now()) {
 		if mode == natsCheck {
 			answer, err = g.access.PersonStartingAsk(ctx, person, g.clock, g.askTimeout)
 		} else {
@@ -160,10 +158,12 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 		if _, pending := err.(*projectaccess.PendingPersonAsk); !pending && errors.Is(err, projectaccess.ErrNotCached) {
 			err = errNoTimeToAsk
 		}
-	} else {
-		askCtx, cancel := g.clock.WithTimeout(ctx, bound)
+	} else if !callerCutoff.IsZero() {
+		askCtx, cancel := g.clock.WithDeadline(ctx, callerCutoff)
 		answer, err = g.access.PersonWaitingForAsk(askCtx, person, g.clock, g.askTimeout)
 		cancel()
+	} else {
+		answer, err = g.access.PersonWaitingForAsk(ctx, person, g.clock, g.askTimeout)
 	}
 	switch {
 	case err == nil:

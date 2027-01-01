@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  The broker saves separately timed membership and hold answers from Dispatch. A hold notice
-  saves the held standing when it ends access tokens, and a later live not-held reply can release
-  the hold. Dispatch relay accounts can read person access counts from the broker. Remove
-  `BROKER_HOLD_REQUIRES_DEADLINE` before starting this release. The broker honors deadlines
-  supplied by Dispatch.
+  The broker saves separately timed membership and hold answers from Dispatch. A marked hold
+  saves the held standing and preserves access tokens. Ordinary loss notices end the tokens
+  they name. A later live not-held reply can release the hold. Dispatch relay accounts can read
+  person access counts from the broker. Remove `BROKER_HOLD_REQUIRES_DEADLINE` before starting
+  this release. The broker honors deadlines supplied by Dispatch.
 time: 2026-12-31T21:30:07Z
 custom:
   Issue: INFRA-4143

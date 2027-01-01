@@ -16,8 +16,8 @@ const accessLossesPath = "/v1/access-losses"
 // broker's generated HTTP reference documents a route's body from a type this package declares.
 type accessLossesBody = wire.AccessLosses
 
-// tellLosses says yes to every loss or to none, and refuses none for what it names: Dispatch keeps
-// all of a request until the yes, so one refused loss would hold up the others.
+// tellLosses takes a whole batch. It checks the subject of every hold before handing the
+// batch to the receiver. Ordinary notes keep the receiver's usual filtering.
 func (s *server) tellLosses(w http.ResponseWriter, r *http.Request, _ string) {
 	var body accessLossesBody
 	if !readJSON(w, r, &body, "INVALID_LOSSES") {
@@ -25,6 +25,10 @@ func (s *server) tellLosses(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	if len(body.Losses) == 0 || len(body.Losses) > wire.MaxAccessLosses {
 		writeError(w, http.StatusBadRequest, "INVALID_LOSSES", fmt.Sprintf("losses holds %d losses, and a request tells 1 to %d", len(body.Losses), wire.MaxAccessLosses))
+		return
+	}
+	if err := wire.ValidateHoldLosses(body.Losses); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_LOSSES", err.Error())
 		return
 	}
 	err := s.deps.AccessLosses.EndLost(r.Context(), body.Losses)

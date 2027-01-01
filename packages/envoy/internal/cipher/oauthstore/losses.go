@@ -103,6 +103,9 @@ func LockTokensSQL(where string) string {
 // grants and hide lost projects. A loss that names nobody and nothing is left out, since an
 // empty person alone would read as everybody.
 func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
+	if err := wire.ValidateHoldLosses(losses); err != nil {
+		return err
+	}
 	losses = namedLosses(losses)
 	if len(losses) == 0 {
 		return nil
@@ -176,8 +179,8 @@ func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 		person := fold.Login(loss.Person)
 		switch {
 		case err != nil, strings.ContainsRune(person+loss.Project, 0):
-		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited || loss.Held):
-		case (loss.Limited || loss.Held) && loss.Project != "":
+		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited):
+		case loss.Limited && loss.Project != "":
 		case len(person) > maxLostName, len(loss.Project) > maxLostName:
 		default:
 			loss.ID, loss.Person = id.String(), person
