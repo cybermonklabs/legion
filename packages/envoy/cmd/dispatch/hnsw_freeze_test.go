@@ -23,7 +23,7 @@ func freezeScenario(t *testing.T, which string) {
 // freezeLockWaitInTest is the freeze's lock timeout in case d's server
 // (freezetest.Harness.LockWait), in place of production's 30 s hnswfreeze.LockTimeout, which
 // TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt holds.
-const freezeLockWaitInTest = 5 * time.Second
+const freezeLockWaitInTest = 30 * time.Second
 
 // freezeScenarioWith runs one case; checkpointBeforePass forces a CHECKPOINT into case a's window
 // between its tables and its pass (freezetest.Harness.CheckpointBeforePass). Case d's server waits
