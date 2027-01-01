@@ -839,7 +839,10 @@ func unknownBeside(doc *Node, err error) error {
 
 // refuseUncreatable is the refusal of a write that makes nodes, the whole document it stores,
 // holding an element this build reads but may not create yet (creatable_since above
-// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
+// SchemaVersion), naming the first one in document order, or nil. refuseUncreatableEdit answers it
+// for an edit from the top-level blocks that differ, since the document before holds what stands in
+// the others, and from each block with a typed block that has no id, which may keep no `minutes`
+// outside the bound whoever wrote it (heldMinutes). It and refuseUncreatableFragment
 // run in the validation of every tree a write produces: markdown parsed for a write, Update, and
 // the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
 // SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
@@ -856,6 +859,14 @@ func unknownBeside(doc *Node, err error) error {
 // (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, true)
+}
+
+func refuseUncreatableEdit(before, out *Node) error {
+	was, now := DifferingBlocks(before, out, "")
+	if err := refuseSetMinutes(now.Children, func() *Node { return was }, true); err != nil {
+		return err
+	}
+	return refuseMadeElements(now.Children, func() *Node { return before })
 }
 
 // refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
@@ -878,6 +889,10 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	if err := refuseSetMinutes(nodes, held, whole); err != nil {
 		return err
 	}
+	return refuseMadeElements(nodes, held)
+}
+
+func refuseMadeElements(nodes []*Node, held func() *Node) error {
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil

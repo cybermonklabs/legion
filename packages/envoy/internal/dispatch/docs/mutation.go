@@ -358,7 +358,11 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	var added, newAsks map[string]struct{}
 	if contentChanged {
-		added, newAsks = addedAskBlockIDs(before.Node(), tree.Node())
+		was, now := before.Node(), tree.Node()
+		if opts.edited != nil {
+			was, now = pmdoc.DifferingBlocks(was, now)
+		}
+		added, newAsks = addedAskBlockIDs(was, now)
 	}
 	if was := anchoredMarkSplits(before.Node()); len(was) > 0 {
 		removed, err := recordRemovedMarkBlocks(nil, before.Node(), was, anchoredMarkSplits(tree.Node()))
@@ -449,7 +453,11 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 			return nil, err
 		}
 	}
-	if err := refuseWrittenBlocks(ctx, tx, artifactID, written.tree, prior, written.offsets); err != nil {
+	tree := written.tree
+	if judge != nil {
+		prior, tree = pmdoc.DifferingBlocks(prior, tree)
+	}
+	if err := refuseWrittenBlocks(ctx, tx, artifactID, tree, prior, written.offsets); err != nil {
 		return nil, err
 	}
 	return excused, nil
@@ -544,7 +552,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 					return checkErr
 				}
 			}
-			if dropped := droppedAskBlocks(retry.batch.beforeTree, retry.batch.tree); len(dropped) > 0 {
+			if dropped := droppedAskBlocks(pmdoc.DifferingBlocks(retry.batch.beforeTree, retry.batch.tree)); len(dropped) > 0 {
 				if checkErr := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, retry.batch.tree, dropperOf(ctx, actor), false); checkErr != nil {
 					return checkErr
 				}

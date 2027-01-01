@@ -364,6 +364,8 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 		done[operation.name]++
 		next, err := valid.Edited(tree, "test")
 		_, wantErr := ValidateDocument(tree, "test")
+		_, alone := valid.ValidateEdit(tree, "test")
+		same("ValidateEdit after "+what, all(alone), all(wantErr))
 		if same("Edited after "+what, all(err), all(wantErr)); err != nil {
 			t.Fatalf("seed %d step %d: %s made a document that is not valid: %v", seed, step, what, err)
 		}

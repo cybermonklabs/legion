@@ -538,6 +538,7 @@ go_test(
         "block_rest_page_test.go",
         "block_text_reads_test.go",
         "caller_content_test.go",
+        "changed_blocks_generated_test.go",
         "check_branches_test.go",
         "ci_check_test.go",
         "clock_seams_hooks_test.go",
