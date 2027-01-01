@@ -2084,7 +2084,7 @@ func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payl
 	if !ok {
 		return fmt.Errorf("the Dispatch client cannot notify the assignee of %s", row.Issue)
 	}
-	if err := client.PostIssueMessageForAssignee(ctx, row.Issue, payload.Posted(row.ID), key); err != nil {
+	if err := client.PostIssueMessageForAssignee(ctx, row.Issue, payload.Posted(row.ID), ""); err != nil {
 		return fmt.Errorf("post the assignee message for %s: %w", row.Issue, err)
 	}
 	return nil
