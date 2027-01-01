@@ -14,6 +14,7 @@ printf '{' > "$work/brace.json"
 printf '{"%s": ["%s"]}\n' "$alpha" 'TestAlph\ud800' > "$work/surrogate.json"
 printf '{"%s": ["TestAlph\377"]}\n' "$alpha" > "$work/latin1.json"
 printf '{"%s": ["/sub"]}\n' "$alpha" > "$work/no-top.json"
+printf '{"%s": ["%s"]}\n' "$alpha" 'Test\u00e9' > "$work/accented.json"
 printf '%s\n' TestAlpha TestBravo TestCharlie TestStore TestStoreTwo > "$work/declared"
 printf '%s\n' TestAlpha TestCharlie TestStore > "$work/shard-0"
 printf '%s\n' TestBravo TestStoreTwo > "$work/shard-1"
@@ -137,6 +138,15 @@ malformed "a prefix bound by reference to a namespace that holds the separator" 
   '<testsuites><testcase name="TestAlpha"><x:failure xmlns:x="&#x7d;"/></testcase></testsuites>' 'xmlns:x="}" binds a namespace that holds }, the separator of an expanded name'
 malformed "a public id with a character XML refuses there" "<!DOCTYPE testsuites PUBLIC \"^\" \"\"><testsuites>$passing</testsuites>" \
   'a markup declaration other than one DOCTYPE, with no internal subset, before the document element'
+accented=$'<testsuites><testcase name="Test\xc3\xa9"/></testsuites>'
+run "a spaced ISO-8859-1 declaration on a report that lacks the required case" 2 \
+  "fixture-check: cannot read rules_go's test.xml $work/test.xml: xml: encoding \"ISO-8859-1\" declared but Decoder.CharsetReader is nil" none "" \
+  MATCH=line TEST_TARGET="$alpha" CASES="$work/accented.json" REPORT="<?xml version=\"1.0\" encoding = \"ISO-8859-1\"?>$accented" --
+malformed "a spaced UTF-16 declaration on an ASCII report" $'<?xml version="1.0" encoding\t=\t\'UTF-16\'?>'"<testsuites>$passing</testsuites>" \
+  'xml: encoding "UTF-16" declared but Decoder.CharsetReader is nil'
+malformed "a spaced version 1.1" $'<?xml version\n=\r\n"1.1"?>'"<testsuites>$passing</testsuites>" 'xml: unsupported version "1.1"; only version 1.0 is supported'
+run "a spaced UTF-8 declaration" 0 "fixture-check: $alpha: all 1 required cases passed" none "" MATCH=line TEST_TARGET="$alpha" \
+  CASES="$work/accented.json" REPORT="<?xml version = '1.0' encoding = \"utf-8\" ?>$accented" --
 
 shard_run() {
   printf '%s' "$3" > "$work/shard-alpha"

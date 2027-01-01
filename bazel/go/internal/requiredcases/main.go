@@ -337,6 +337,11 @@ func readReport(report string) (map[string]bool, error) {
 			if strings.EqualFold(t.Target, "xml") && (t.Target != "xml" || offset != 0 || !xmlDeclaration.Match(t.Inst)) {
 				return nil, malformed("an XML declaration that is malformed or not at the start of the file")
 			}
+			if t.Target == "xml" {
+				if err := declaredVersionAndEncoding(t.Inst); err != nil {
+					return nil, malformed(err.Error())
+				}
+			}
 		case xml.Directive:
 			if root != nil || doctype || !documentType.Match(raw) {
 				return nil, malformed("a markup declaration other than one DOCTYPE, with no internal subset, before the document element")
@@ -357,6 +362,20 @@ func readReport(report string) (map[string]bool, error) {
 		return nil, naming
 	}
 	return cases, nil
+}
+
+func declaredVersionAndEncoding(declaration []byte) error {
+	m := xmlDeclaration.FindSubmatch(declaration)
+	if version := string(m[1][1 : len(m[1])-1]); version != "1.0" {
+		return fmt.Errorf("xml: unsupported version %q; only version 1.0 is supported", version)
+	}
+	if len(m[3]) == 0 {
+		return nil
+	}
+	if encoding := string(m[3][1 : len(m[3])-1]); !strings.EqualFold(encoding, "utf-8") {
+		return fmt.Errorf("xml: encoding %q declared but Decoder.CharsetReader is nil", encoding)
+	}
+	return nil
 }
 
 func attributes(t xml.StartElement, raw []byte) ([]xml.Attr, error) {
