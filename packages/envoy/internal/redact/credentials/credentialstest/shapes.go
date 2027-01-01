@@ -320,6 +320,7 @@ func curlShapes() []Shape {
 	tlsPassword := noise(alnum, 14, 47)
 	bearer := noise(alnum, 24, 39)
 	proxyPassword := noise(alnum, 14, 45)
+	lineCookie := noise(alnum, 26, 57)
 	return []Shape{
 		{"a cookie after a curl option cluster that ends in b", join("curl -sb sid=", cluster, " https://app.example/api"),
 			[]string{"sid=" + cluster}, "curl -s -o out.bin https://app.example/api"},
@@ -342,6 +343,8 @@ func curlShapes() []Shape {
 			[]string{"deploy:" + proxyPassword}, ""},
 		{"a password after curl --proxy-u, a shorter abbreviation", join("curl --proxy-u deploy:", proxyPassword, " https://app.example/api"),
 			[]string{"deploy:" + proxyPassword}, "curl --proxy-header X-Trace:1 https://app.example/api"},
+		{"a cookie a --cookie argument sends on a line of its own", join("  --coo", "kie 'sid=", lineCookie, "; theme=dark' \\"),
+			[]string{"sid=" + lineCookie + "; theme=dark"}, ""},
 	}
 }
 

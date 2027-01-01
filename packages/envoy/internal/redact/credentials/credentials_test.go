@@ -1,9 +1,11 @@
 package credentials
 
 import (
+	"maps"
 	"math/rand/v2"
 	"reflect"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
@@ -344,10 +346,11 @@ func missed(t *testing.T, extra string) []string {
 	return names
 }
 
-// TestGitleaksDefaultRulesAloneFindTheseShapes: gitleaks' default rule set finds each shape it has
-// a rule for with no rule of credentials.toml beside it, the JWT and the Anthropic API key among
-// them, so neither needs a rule of that file. It misses the shapes each rule of the file is for,
-// which TestEachExtraRuleHasAShapeThatFailsWithoutIt holds rule by rule.
+// TestGitleaksDefaultRulesAloneFindTheseShapes: gitleaks' default rule set, with the reader of a
+// curl line beside it (curlSpans), finds each shape it has a rule for with no rule of
+// credentials.toml beside it, the JWT and the Anthropic API key among them, so neither needs a rule
+// of that file. It misses the shapes each rule of the file is for, which
+// TestEachExtraRuleHasAShapeThatFailsWithoutIt holds rule by rule.
 func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 	t.Parallel()
 	want := []string{
@@ -389,8 +392,6 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a token query parameter of low entropy",
 		"an access_token query parameter of low entropy",
 		"a pwd query parameter",
-		"a cookie a curl -b argument sends",
-		"a cookie a quoted --cookie argument sends",
 		"an AWS secret access key that starts with +",
 		"an Azure account key that starts with /",
 		"an OpenAI project key that ends in -",
@@ -400,18 +401,7 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a secret key of 16 characters",
 		"a client secret of letters alone of low entropy",
 		"a private_key_id of low entropy",
-		"a cookie after a curl option cluster that ends in b",
-		"a cookie attached to a curl -b",
-		"a passphrase after curl --pass",
-		"a certificate and its password after curl -E",
-		"a TLS password after curl --tlspassword",
-		"a token after curl --oauth2-bearer",
-		"a proxy's user and password after curl -x",
-		"a proxy's user and password after curl --proxy",
-		"a proxy's user and password after curl --preproxy",
-		"a token after curl --oauth2, an abbreviation",
-		"a password after curl --proxy-us, an abbreviation",
-		"a password after curl --proxy-u, a shorter abbreviation",
+		"a cookie a --cookie argument sends on a line of its own",
 		"a short SECRET",
 		"a short API_KEY",
 		"a short GITHUB_TOKEN",
@@ -610,5 +600,147 @@ func TestBothCurlReadersReadTheSameOptions(t *testing.T) {
 		if text := "curl " + option + " " + value + " https://app.example/api"; hides(text) {
 			t.Errorf("the control: Spans hides the value of %q", text)
 		}
+	}
+}
+
+// keptEdges are the rules of rules, by id, that start a token at a boundary other than openStart,
+// and those that end one at a boundary other than openEnd, in any alternative at the top of their
+// regex, as regexp/syntax parses it. A boundary is a first or last element that is or holds an
+// empty-width assertion (\b, \B, ^, $, \z).
+func keptEdges(t *testing.T, rules map[string]config.Rule) (starts, ends []string) {
+	t.Helper()
+	for id, rule := range rules {
+		if rule.Regex == nil {
+			continue
+		}
+		re, err := syntax.Parse(rule.Regex.String(), syntax.Perl)
+		if err != nil {
+			t.Fatalf("rule %s does not parse: %v", id, err)
+		}
+		alternatives := []*syntax.Regexp{re}
+		if re.Op == syntax.OpAlternate {
+			alternatives = re.Sub
+		}
+		start, end := false, false
+		for _, alternative := range alternatives {
+			parts := []*syntax.Regexp{alternative}
+			if alternative.Op == syntax.OpConcat {
+				parts = alternative.Sub
+			}
+			first, last := parts[0], parts[len(parts)-1]
+			start = start || (holdsEmptyWidth(first) && !isOpenStart(first))
+			end = end || (holdsEmptyWidth(last) && !isOpenEnd(last))
+		}
+		if start {
+			starts = append(starts, id)
+		}
+		if end {
+			ends = append(ends, id)
+		}
+	}
+	slices.Sort(starts)
+	slices.Sort(ends)
+	return starts, ends
+}
+
+func holdsEmptyWidth(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpWordBoundary, syntax.OpNoWordBoundary, syntax.OpBeginLine, syntax.OpEndLine, syntax.OpBeginText, syntax.OpEndText:
+		return true
+	}
+	return slices.ContainsFunc(re.Sub, holdsEmptyWidth)
+}
+
+// isOpenStart reports whether re is openStart: (?:\b|_).
+func isOpenStart(re *syntax.Regexp) bool {
+	return re.Op == syntax.OpAlternate && len(re.Sub) == 2 && re.Sub[0].Op == syntax.OpWordBoundary &&
+		re.Sub[1].Op == syntax.OpLiteral && string(re.Sub[1].Rune) == "_"
+}
+
+// isOpenEnd reports whether re is openEnd: (?:[^0-9A-Za-z]|$), a class that holds no ASCII letter
+// or digit and holds the marks, or the text's end. A (?i) before it adds the case folds of k and
+// s to the letters the class leaves out.
+func isOpenEnd(re *syntax.Regexp) bool {
+	if re.Op != syntax.OpAlternate || len(re.Sub) != 2 || re.Sub[0].Op != syntax.OpCharClass || re.Sub[1].Op != syntax.OpEndText {
+		return false
+	}
+	holds := func(r rune) bool {
+		class := re.Sub[0].Rune
+		for i := 0; i+1 < len(class); i += 2 {
+			if class[i] <= r && r <= class[i+1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" {
+		if holds(r) {
+			return false
+		}
+	}
+	for _, r := range " ,.)]_-/&<\"'\u201d" {
+		if !holds(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// TestEachRuleThatKeepsAStartOrAnEndIsListed: each rule of the detector that starts or ends a token
+// at a boundary openEnded does not open (keptEdges) is listed here with the reason it keeps it, and
+// no other rule does. A gitleaks release that spells a start or an end another way, or adds a rule
+// that does, fails this test with its rule named, where it would otherwise print a token. The
+// controls: gitleaks' rules as gitleaks writes them keep the end of the npm rule, the end of the
+// Azure rule and the start of the Artifactory rule, so the check can see each.
+func TestEachRuleThatKeepsAStartOrAnEndIsListed(t *testing.T) {
+	t.Parallel()
+	keptStarts := map[string]string{
+		"azure-ad-client-secret":   "its secret may hold a _, so it starts after a blank, a quote or an assignment's mark alone",
+		"sourcegraph-access-token": "its bare form of 40 hex digits is a commit SHA's shape (rewritten)",
+		"kubernetes-secret-yaml":   "it reads a YAML document's keys, no token",
+		"dispatch-agent-token":     "a token may hold _ and -, so no match starts inside a longer one",
+		"assigned-secret":          "it reads a name before an assignment, no token",
+		"authorization-header":     "it reads a header's name, no token",
+		"cookie-header":            "it reads a header's name, no token",
+		"curl-credential-option":   "it reads an option's name, no token",
+	}
+	keptEnds := map[string]string{
+		"1password-secret-key":                        "\\b: any mark ends the token but a _",
+		"airtable-personnal-access-token":             "\\b: any mark ends the token but a _",
+		"artifactory-api-key":                         "\\b: any mark ends the token but a _",
+		"artifactory-reference-token":                 "\\b: any mark ends the token but a _",
+		"aws-access-token":                            "\\b: any mark ends the token but a _",
+		"clickhouse-cloud-api-secret-key":             "\\b: any mark ends the token but a _",
+		"easypost-api-token":                          "\\b: any mark ends the token but a _",
+		"easypost-test-api-token":                     "\\b: any mark ends the token but a _",
+		"gitlab-pat-routable":                         "\\b: any mark ends the token but a _",
+		"gitlab-runner-authentication-token-routable": "\\b: any mark ends the token but a _",
+		"perplexity-api-key":                          "\\b: any mark ends the token but a _",
+		"openshift-user-token":                        "its token may hold _ and -, and any other mark ends it",
+		"sentry-org-token":                            "its token may hold + and /, and any other mark ends it",
+		"sidekiq-sensitive-url":                       "a URL's path, query or port ends its host",
+		"curl-auth-header":                            "a header's value ends at a blank or a quote",
+		"curl-auth-user":                              "a user and password end at a blank",
+		"sourcegraph-access-token":                    "its bare form of 40 hex digits is a commit SHA's shape (rewritten)",
+		"publication-api-key":                         "closingEnd: its value may hold . = - + and /",
+		"google-oauth-client-secret":                  "its secret may hold _ and -, and any other mark ends it",
+		"private-key-cut":                             "a cut key runs to the text's end",
+		"assigned-secret":                             "a quoted value ends at its quote or the line's end",
+		"curl-credential-option":                      "curlValue: a value ends at a blank outside quotes",
+	}
+	starts, ends := keptEdges(t, detector().Config.Rules)
+	if want := slices.Sorted(maps.Keys(keptStarts)); !reflect.DeepEqual(starts, want) {
+		t.Errorf("the rules that keep a start are %q, want %q", starts, want)
+	}
+	if want := slices.Sorted(maps.Keys(keptEnds)); !reflect.DeepEqual(ends, want) {
+		t.Errorf("the rules that keep an end are %q, want %q", ends, want)
+	}
+	cfg, err := gitleaksConfig(extraRules)
+	if err != nil {
+		t.Fatalf("the rules do not compile: %v", err)
+	}
+	starts, ends = keptEdges(t, cfg.Rules)
+	if !slices.Contains(starts, "artifactory-api-key") || !slices.Contains(ends, "npm-access-token") || !slices.Contains(ends, "azure-ad-client-secret") {
+		t.Errorf("the control: gitleaks' own rules keep the starts %q and the ends %q, want the Artifactory start and the npm and Azure ends among them", starts, ends)
 	}
 }
