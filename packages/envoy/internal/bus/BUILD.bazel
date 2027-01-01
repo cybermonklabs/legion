@@ -378,6 +378,7 @@ go_test(
         "privacy_answer_test.go",
         "private_projects_marker_test.go",
         "private_projects_unopened_test.go",
+        "probed_write_paths_test.go",
         "production_clocks_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",
