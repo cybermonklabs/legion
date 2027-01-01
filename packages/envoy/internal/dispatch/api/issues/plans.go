@@ -392,7 +392,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	checkAttestations := taskForm && holder.Current
-	readsPrior := checkAttestations && previous.TaskForm() && !previous.FixedGroup()
+	checkPullBindings := len(tasks) > 1 && len(pullReads.observed) != 0
+	readsPrior := previous.TaskForm() && (checkPullBindings || checkAttestations && !previous.FixedGroup())
 	carries, err := holdsCarriedHeads(ctx, tx, key, previous)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -622,6 +623,9 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := workflowstore.ValidateSavedTaskPullBindings(ctx, tx, write.previous, selected, write.priorWorkflow); err != nil {
+		return nil, nil, err
+	}
 	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
 		return nil, nil, err
 	}
@@ -688,7 +692,7 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		prior, found := byID[task.ID]
 		if !found || prior.TaskKey() != task.TaskKey() || prior.ChildIssue != task.ChildIssue ||
 			prior.Checking() != task.Checking() || (prior.Role == workflowstore.RoleAcceptance) != (task.Role == workflowstore.RoleAcceptance) ||
-			prior.Joins() != task.Joins() || prior.ProducesWork() != task.ProducesWork() ||
+			prior.Joins() != task.Joins() || prior.HasProducerRole() != task.HasProducerRole() ||
 			!reflect.DeepEqual(prior.Merges, task.Merges) ||
 			!stringSlicePointersEqual(prior.Needs, task.Needs) || !slices.Equal(prior.Attests, task.Attests) {
 			return true

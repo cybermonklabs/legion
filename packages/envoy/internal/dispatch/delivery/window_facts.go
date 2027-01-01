@@ -815,7 +815,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
 				then f.github_readiness end,
-			coalesce(w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+			coalesce(w.default_branch = h.base_ref and (f.github_readiness->>'base' is distinct from w.base_sha
+					or f.github_readiness->>'base_behind_read' = 'true')
 				and not exists (select from (` + windowReadinessLandingMembers + `) l
 					where l.number = h.number and l.head = h.head_sha), false)
 		from pull_request_heads h

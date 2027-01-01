@@ -5,6 +5,7 @@ package workflow_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -293,12 +295,222 @@ func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing
 
 func requireVerifiedCloseOnce(t *testing.T, close testserver.CloseRig) {
 	t.Helper()
-	request, revision := uuid.NewString(), close.Revision(t)
-	first := close.Close(t, close.Daemon, request, revision)
-	testserver.WantClosed(t, first, core.CloseOutcomeClosedForTest)
-	again := close.Close(t, close.Daemon, request, revision)
-	if again.Code != first.Code || again.Body.String() != first.Body.String() || close.Events(t, "issue.closed") != 1 {
-		t.Fatalf("the close did not replay its single transition: first %d %s, replay %d %s", first.Code, first.Body, again.Code, again.Body)
+	close.RequireVerifiedCloseOnce(t)
+}
+
+func TestAMergingAttesterDeliversItsOutputThroughVerifiedClose(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	for _, row := range []struct {
+		name, role, roleType         string
+		input, merges, joins, prunes bool
+	}{
+		{name: "joiner", role: "joiner", input: true, merges: true, joins: true},
+		{name: "implementer", role: "implementer", input: true, merges: true, joins: true},
+		{name: "repository implementation", role: "repo-implementation", roleType: "implementation", input: true, merges: true, joins: true},
+		{name: "tester retains the joined output after pruning", role: "joiner", input: true, merges: true, joins: true, prunes: true},
+		{name: "reviewer on existing pull", role: "reviewer", merges: true},
+		{name: "check without merge duty", role: "joiner", input: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const head = apitest.TaskWorkflowHead
+			out := nextChangeWork{head: head, merge: apitest.MergeCommit, pull: apitest.SettlementPull}
+			input := out
+			pulls := []nextChangeWork{out}
+			if row.joins {
+				input.pull++
+				pulls = append(pulls, input)
+			}
+			f := testserver.NewTaskSettlementFixture(t)
+			apitest.ActivateQualifiedNeedFixture(t, f.Database)
+			openNextChangePulls(t, f, pulls...)
+			check := map[string]any{"id": "join", "role": row.role, "merges": row.merges}
+			if row.roleType != "" {
+				check["type"] = row.roleType
+			}
+			if row.merges {
+				check["repository"], check["pull_request"] = apitest.SettlementRepo, out.pull
+			}
+			tasks := []map[string]any{check}
+			if row.input {
+				check["attests"] = []string{"input"}
+				tasks = append(tasks, map[string]any{"id": "input", "role": "implementer", "merges": !row.joins})
+			}
+			if row.joins {
+				tasks = append(tasks, map[string]any{"id": "follow", "role": "reviewer", "attests": []string{"join"}})
+			}
+			if row.prunes {
+				tasks = append(tasks, map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
+			}
+			var marked strings.Builder
+			for _, task := range tasks {
+				id := task["id"].(string)
+				marked.WriteString(":::plan_task{#" + id + "}\nRun " + id + ".\n:::\n\n")
+			}
+			doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", marked.String())
+			testserver.AwaitSettled(t, f.Database, doc.ID)
+			apitest.WantStatus(t, "select the plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1, "tasks": tasks,
+			}), http.StatusOK)
+			source := "join"
+			if !row.merges {
+				source = "input"
+			}
+			waiter := testserver.NewDependencyPlanIssue(t, f.RouteTour, "consume")
+			ref := "dispatch://" + f.Issue.Key + "/artifact/" + doc.Slug + "#b-" + source
+			apitest.WantStatus(t, "select a task in another issue that needs this output",
+				f.Serve(waiter.Selection(t, uuid.NewString(), 2,
+					map[string]any{"id": "consume", "role": "design", "needs": []string{ref}})), http.StatusOK)
+			waiterView := testserver.TaskSettlementFixture{TaskWorkflowRig: waiter.TaskWorkflowRig}
+			waiting := func() workflowstore.TaskSlot {
+				return apitest.TaskSlotIn(t, waiterView.Workflow(t), "consume")
+			}
+			var inputRun string
+			if row.input {
+				inputRun = testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "input"))
+				writer := f.Worker(t, "session-source")
+				f.ReportFor(t, inputRun, input.confirm(t, f, inputRun, writer, input.head), writer, input.published("Published the input"))
+				t.Log("input report accepted")
+			}
+			review := func(task string, facts report.Facts) (string, report.Receipt) {
+				t.Helper()
+				run := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), task))
+				worker, binding := f.Worker(t, "session-"+task), uuid.NewString()
+				launch := apitest.WantStatus(t, "confirm "+task+" as review of its assigned commit",
+					f.Call(t, http.MethodPut, "/runs/"+run+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+						TeamRun: f.Team, BindingID: binding, Session: worker.Token, AgentKey: worker.Token, RoleType: "review",
+						Repository: apitest.SettlementRepo, PullRequest: out.pull, Revision: out.head, ReadinessRevision: f.LaunchRevision(t, run),
+					}), http.StatusOK)
+				got := apitest.DecodeBody[report.Confirmation](t, launch)
+				if got.Placement == nil || got.Placement.PullRequest != out.pull || got.Placement.Revision != out.head {
+					t.Fatalf("%s confirmed the wrong pull or commit: %+v", task, got.Placement)
+				}
+				t.Logf("%s launched as review of pull %d", task, got.Placement.PullRequest)
+				return run, f.ReportFor(t, run, binding, worker, facts)
+			}
+			facts := report.Facts{Summary: "Checked the assigned work", Commit: head, Verdict: "pass", Body: "{}"}
+			if row.roleType != "" {
+				facts.Body = ""
+			}
+			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, out.pull)
+			pull := report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: out.pull, RepositoryID: repositoryID, PullID: pullID}
+			if row.joins {
+				facts.PullRequest = &pull
+			}
+			join, receipt := review("join", facts)
+			joined := apitest.TaskAttemptIn(t, f.Workflow(t), join)
+			if !joined.PassStands || joined.Delivered || joined.RoleType != "review" ||
+				inputRun != "" && !slices.Contains(joined.Independent, apitest.TaskAttemptIn(t, f.Workflow(t), inputRun).TaskKey) {
+				t.Fatalf("the bound review did not stand independently before merge: %+v", joined)
+			}
+			t.Logf("join report accepted at %s with result pull %+v", receipt.Commit, receipt.PullRequest)
+			if row.joins {
+				follow, _ := review("follow", report.Facts{Summary: "Independently reviewed the output", Commit: head, Verdict: "pass", Body: "{}"})
+				if checked := apitest.TaskAttemptIn(t, f.Workflow(t), follow); !checked.PassStands || !slices.Contains(checked.Independent, joined.TaskKey) {
+					t.Fatalf("the check of the output did not stand independently: %+v", checked)
+				}
+			}
+			var tested report.Receipt
+			if row.prunes {
+				test := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "test"))
+				tester := f.Worker(t, "session-pruning-tester")
+				binding := f.ConfirmRevision(t, test, tester, head)
+				f.PublishAt(t, head, nil)
+				tested = f.ReportFor(t, test, binding, tester, report.Facts{Summary: "Tested the joined output", Commit: head, Verdict: "pass", Body: "{}"})
+				if kept := apitest.TaskAttemptIn(t, f.Workflow(t), test); !kept.PassStands || kept.CheckSerial == 0 ||
+					!slices.Contains(kept.Independent, joined.TaskKey) {
+					t.Fatalf("the test at the joined revision did not use its output pull's passing check set: %+v", kept)
+				}
+			}
+			if slot := waiting(); slot.Ready {
+				t.Fatalf("the other issue can take the output before protected merge: %+v", slot)
+			}
+			before := f.Workflow(t)
+			sourceKey := apitest.TaskSlotIn(t, before, source).Key
+			duty := func(workflow workflowstore.TaskWorkflow, role string) workflowstore.TaskSlot {
+				t.Helper()
+				var slots []workflowstore.TaskSlot
+				for _, slot := range workflow.Tasks {
+					if slot.Role == role && slot.Serves != nil && *slot.Serves == sourceKey && !slot.Cancelled {
+						slots = append(slots, slot)
+					}
+				}
+				if len(slots) != 1 || !slots[0].Ready {
+					t.Fatalf("want one ready %s for %s, got %+v", role, sourceKey, slots)
+				}
+				return slots[0]
+			}
+			mergeSlot := duty(before, "merger")
+			retroSlot := duty(before, "retro")
+			merger := testserver.TakeGeneratedRolesTask(t, f, mergeSlot)
+			mergeWorker := f.Worker(t, "session-merger")
+			mergeBinding := out.confirm(t, f, merger, mergeWorker, out.head)
+			mergedPull := pull
+			mergedPull.MergeCommit = out.merge
+			mergeFacts := report.Facts{Summary: "Merged the checked output", Commit: out.head, PullRequest: &mergedPull}
+			apitest.RequireRefused(t, f.Submit(t, merger, mergeBinding, mergeWorker, mergeFacts), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			t.Log("generated merger confirmed and refused credit before the protected observation")
+			if row.joins {
+				apitest.WriteHead(t, f.Database, apitest.SettlementRepo, input.pull, input.head, "closed", f.Issue.Key)
+				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, input.pull)
+			}
+			out.merged(t, f)
+			t.Log("protected merge observed")
+			if row.prunes {
+				computed, err := apidelivery.CheckStatesSettlerComputeForTest(f.Settler, t.Context(), f.Issue.Key)
+				if err != nil || len(apidelivery.CheckStatesComputedHeadsForTest(&computed)) != 0 {
+					t.Fatalf("compute the post-merge check scope: %v", err)
+				}
+				if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, computed); err != nil {
+					t.Fatal(err)
+				}
+				pruned := f.Workflow(t)
+				test := apitest.TaskAttemptIn(t, pruned, tested.Run)
+				if len(pruned.Checks) != 0 || test.Report == nil || test.Report.ID != tested.ID || !test.PassStands ||
+					!slices.Contains(test.Independent, joined.TaskKey) {
+					t.Fatalf("pruning the protected output's exact check set discarded the test report's standing: %+v, checks %+v", test, pruned.Checks)
+				}
+			}
+			mergedReport := f.ReportFor(t, merger, mergeBinding, mergeWorker, mergeFacts)
+			after := f.Workflow(t)
+			sourceRun := join
+			if !row.merges {
+				sourceRun = inputRun
+			}
+			if got := apitest.TaskAttemptIn(t, after, sourceRun); !got.Delivered {
+				t.Fatalf("protected merge did not deliver the task with merge duty: %+v", got)
+			}
+			if got := apitest.TaskAttemptIn(t, after, join); got.Delivered != row.merges {
+				t.Fatalf("check delivery = %t, want %t for the assigned merge duty", got.Delivered, row.merges)
+			}
+			if got := apitest.TaskAttemptIn(t, after, merger); got.Delivered || got.Report == nil || got.Report.ID != mergedReport.ID {
+				t.Fatalf("generated merger did not retain its report independently of delivery: %+v", got)
+			}
+			slot := waiting()
+			if len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Attempt != sourceRun ||
+				slot.DependencyInputs[0].Revision != out.merge || !slot.Ready {
+				t.Fatalf("the other issue did not receive the exact protected output: %+v", slot)
+			}
+			apitest.WantStatus(t, "take the released task in the other issue", waiter.Call(t, http.MethodPost,
+				"/tasks/"+url.PathEscape(slot.Key)+"/take", waiter.Daemon, map[string]any{
+					"team_run": uuid.NewString(), "request_id": uuid.NewString(),
+					"readiness_revision": slot.ReadinessRevision, "dependency_inputs": slot.DependencyInputs,
+				}), http.StatusOK)
+			t.Log("the other issue took the task needing the protected merge")
+			offered := duty(after, "retro")
+			if offered.Key != retroSlot.Key {
+				t.Fatalf("the protected merge replaced its retrospective: %q to %q", retroSlot.Key, offered.Key)
+			}
+			retro := testserver.TakeGeneratedRolesTask(t, f, offered)
+			retroWorker := f.Worker(t, "session-retro")
+			retroBinding := out.confirm(t, f, retro, retroWorker, out.head)
+			f.ReportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the completed workflow"})
+			if finished := apitest.TaskAttemptIn(t, f.Workflow(t), retro); !finished.PassStands || finished.Delivered || len(finished.Launches) != 1 {
+				t.Fatalf("the one retrospective did not finish as its own task: %+v", finished)
+			}
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			requireVerifiedCloseOnce(t, close)
+			t.Log("verified close accepted and replayed once")
+		})
 	}
 }
 

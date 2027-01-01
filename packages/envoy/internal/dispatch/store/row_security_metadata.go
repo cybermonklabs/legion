@@ -172,7 +172,7 @@ func (l RowSecurityList) KeysOwedSQL(name string) (string, error) {
 	if !found || !table.installed() || len(table.CustomKeyColumns) != 0 {
 		return "", fmt.Errorf("row security: %s has no keys that the list gives", name)
 	}
-	keys, stale, err := l.staleKeys(name, false)
+	keys, stale, err := l.staleKeys(name)
 	if err != nil {
 		return "", err
 	}
