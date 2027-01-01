@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var sightOutsiderSeeded = []string{"GET /api/v2/me/answers"}
@@ -200,7 +201,8 @@ const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
 
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
-	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}"}, route.Pattern)
+	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}",
+		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}"}, route.Pattern)
 }
 
 func holdSightWalkPart(t *testing.T) {
@@ -231,6 +233,7 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	embedSightMeaning(t, tour)
+	storetest.TakeKeysAway(t, tour.Database)
 	t.Logf("part %d of %d seeded in %.1f s, its server's start included", part+1, sightWalkParts, time.Since(began).Seconds())
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
 		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)
@@ -292,8 +295,8 @@ func holdSightWalkPart(t *testing.T) {
 			workflowRowsHere++
 		}
 	}
-	if runReportRows != 3 {
-		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt", runReportRows)
+	if runReportRows != 4 {
+		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt, and the internal read of a receipt", runReportRows)
 	}
 	if !slices.Contains(names, sightWorkflowRow) {
 		t.Errorf("the server lists no %s row, so no part reads HIDDEN's workflow", sightWorkflowRow)

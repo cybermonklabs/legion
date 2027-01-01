@@ -22,7 +22,7 @@ if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == repos/example/project/releases/
     prerelease | draft-over-prerelease) release='{"draft":false,"prerelease":true}' ;;
     *) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   esac
-  jq -r "$4" <<< "$release"
+  jq '.published_at = (((env.RELEASE_TEST_NOW // now) | tonumber) - ((env.AGE // "3600") | tonumber) | todateiso8601)' <<< "$release" | jq -r "$4"
   exit
 fi
 [[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request or a release by tag: $*" >&2; exit 2; }
@@ -43,7 +43,7 @@ head='query($owner: String!, $name: String!) { repository(owner: $owner, name: $
 [[ $query == "$head"*'} } ' ]] || { echo "not a query of example/project: $query" >&2; exit 2; }
 fields=${query#"$head"}
 fields=${fields%'} } '}
-lookup='^ (r[0-9]+): release\(tagName: "([^"]*)"\) \{ isDraft isPrerelease \}(.*)$'
+lookup='^ (r[0-9]+): release\(tagName: "([^"]*)"\) \{ isDraft isPrerelease publishedAt \}(.*)$'
 pairs='' tags=''
 while [[ $fields =~ $lookup ]]; do
   pairs+="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"$'\n'
@@ -73,7 +73,9 @@ esac
 answer=$(jq -Rnc '
   [inputs | select(length > 0) | split("\t") | {alias: .[0], tag: .[1], state: .[2]}] as $rows
   | {data: {repository: ($rows | map({key: .alias, value: (
-      if .state == "public" then {isDraft: false, isPrerelease: false}
+      if .state == "public" then {isDraft: false, isPrerelease: false, publishedAt:
+        (if env.AGE == "missing" then null elif env.AGE == "invalid" then "bad-date"
+         else (((env.RELEASE_TEST_NOW // now) | tonumber) - ((env.AGE // "3600") | tonumber) | todateiso8601) end)}
       elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
       elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
       else null end)}) | from_entries)}}
@@ -1002,9 +1004,105 @@ highest_merged_forces_release_on_unchanged() {
   npm_latest=1.1.0
 }
 
+recent_release_archive_retries() (
+  local fake=$work/registry
+  mkdir -p "$fake"
+  cat > "$fake/bun" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == install ]] && exit 0
+[[ "$1 $2 $3" == 'pm pack --destination' ]] || exit 2
+tar -czf "$4/head.tgz" . || exit 2
+cp "$4/head.tgz" "$RETRY_DIR/same.tgz"
+SH
+  cat > "$fake/npm" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == view ]]; then echo '"1.0.0"'; exit 0; fi
+[[ $1 == pack && $2 == *@1.0.0 && $3 == --pack-destination && $5 == --prefer-online ]] || exit 2
+echo "$2" >> "$RETRY_DIR/calls"
+if (( $(wc -l < "$RETRY_DIR/calls") <= FAILURES )); then
+  printf partial > "$4/aborted.tgz"
+  if [[ $2 == alias@* ]]; then CODE=${CODE#*,}; else CODE=${CODE%%,*}; fi
+  if [[ $CODE == legacy ]]; then echo 'npm ERR! code E404' >&2; else echo "npm error code $CODE" >&2; fi
+  exit 1
+fi
+cp "$RETRY_DIR/same.tgz" "$4/previous.tgz"
+SH
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$1" >> "$RETRY_DIR/waits"' > "$fake/sleep"
+  cat > "$fake/date" <<'SH'
+#!/usr/bin/env bash
+[[ $* == '-u +%s' ]] || exit 2
+awk -v start="$RELEASE_TEST_NOW" '{start+=$1} END {print start}' "$RETRY_DIR/waits"
+SH
+  chmod +x "$fake"/{npm,bun,sleep,date}
+  RELEASE_TEST_NOW=$(date -u +%s)
+  export RELEASE_TEST_NOW
+  checkout "$initial"
+  unset LEGION_LAZY_BUN_CHECKOUT_INSTALL LEGION_LAZY_BUN_CHECKOUT_TOOL
+  check_download() {
+    local age=$1 code=$2 failures=$3 calls=$4 wait=$5 expected=$6 state=${7:-public}
+    local names=(--npm example)
+    if [[ ${8:-} == alias ]]; then names+=(--npm alias); fi
+    remote "1.0.0:$initial:$state"
+    : > "$fake/calls"
+    : > "$fake/waits"
+    status=0
+    result=$(
+      cd "$work/run" &&
+        env PATH="$fake:$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+          RELEASE_SOURCE_ROOT="$work/run" RETRY_DIR="$fake" CODE="$code" FAILURES="$failures" AGE="$age" \
+          bash "$root/release-plan.sh" widget-v widget "$work/notes.md" "${names[@]}" -- 2> "$work/error"
+    ) || status=$?
+    [[ $(wc -l < "$fake/calls") == "$calls" ]] || fail "age $age, $code: expected $calls downloads"
+    [[ $(awk '{s+=$1} END {print s+0}' "$fake/waits") == "$wait" ]] || fail "age $age, $code: expected $wait seconds"
+    if [[ ${8:-} == alias ]]; then
+      [[ $(cat "$fake/calls") == $'example@1.0.0\nalias@1.0.0' ]] || fail 'did not try both names in order'
+    fi
+    if [[ $expected == skip ]]; then
+      [[ $status == 0 && $result == skip=true* ]] || fail 'expected identical archive to skip the release'
+    else
+      [[ $status != 0 && -z $result ]] || fail 'planned a release with unknown prior content'
+      grep -Eq 'cannot establish prior content|pack comparison against npm .* failed' "$work/error" || fail 'missing comparison failure'
+      if [[ $code == *,* ]]; then
+        if [[ $code == E500,E403 ]]; then
+          grep -Fq 'could not download example@1.0.0' "$work/error" || fail 'lost the failing primary package'
+          grep -Fq 'npm error code E500' "$work/error" || fail 'lost the server error'
+        fi
+        local denied=example
+        if [[ $code == *,E403 ]]; then denied=alias; fi
+        grep -Fq "could not download $denied@1.0.0" "$work/error" || fail 'reported the wrong package name'
+        grep -Fq 'npm error code E403' "$work/error" || fail 'lost the permission error'
+      fi
+    fi
+  }
+  check_download 30 E500,E403 2 2 0 fail public alias
+  check_download 120 ETARGET 1 2 30 skip
+  check_download 650 E404 2 3 60 skip
+  check_download 30 E404 1 2 30 skip draft-over-public
+  check_download 104 ETARGET 10 11 300 skip
+  check_download 30 E404 20 21 600 skip
+  check_download 90 E404 48 49 1440 skip
+  check_download 1655 ETARGET 5 6 145 skip
+  check_download 1655 E404 6 6 145 fail
+  check_download 1799 E404 2 2 1 fail
+  check_download 0 ETARGET 61 61 1800 fail
+  check_download 3600 E404 1 1 0 fail
+  check_download 30 E403 1 1 0 fail
+  check_download -600 E404 1 1 0 fail
+  check_download 30 E404 0 1 0 skip
+  check_download 30 E404 1 2 0 skip public alias
+  check_download 30 E403,E404 2 2 0 fail public alias
+  check_download 30 E404,E403 2 2 0 fail public alias
+  check_download 30 legacy 1 2 30 skip
+  check_download missing E404 1 1 0 fail
+  check_download invalid E404 1 1 0 fail
+  check_download 30 E404 1 1 0 fail bare
+  check_download 1800 E404 1 1 0 fail
+)
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
+    recent_release_archive_retries
     only_public_releases_bound_the_notes
     previous_only_reads_the_published_ancestor
     a_test_image_names_its_rollback_target

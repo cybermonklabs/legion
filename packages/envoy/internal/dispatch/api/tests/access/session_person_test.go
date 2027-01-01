@@ -4,7 +4,6 @@ package access_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -459,6 +459,25 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	}
 }
 
+// TestATokensTieIsTheServersOwnWork: a request's token is proved before its reader is known, so a server whose store serves
+// requests writes the tie as its own work.
+func TestATokensTieIsTheServersOwnWork(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "alices-session-broker-token"
+	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	deps := rig.Deps
+	deps.Store = storetest.Request(t, rig.Database)
+	proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
+	if err := core.ServerRecordSessionTokenForTest(testserver.DirectServer(deps).Server, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil), proof); err != nil {
+		t.Fatalf("tie the session on a request store: %v", err)
+	}
+	if ties := apitest.CountRows(t, rig.Database, `select count(*) from session_owners where session_id = $1`, apitest.BrokerTestSession); ties != 1 {
+		t.Errorf("the token left %d ties of its session, want one", ties)
+	}
+}
+
 func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)
@@ -506,7 +525,7 @@ func TestARefusedDirectReadDoesNotStoreDisplayTrees(t *testing.T) {
 		insert into messages (id, author, body, target)
 		values ($1, $2::jsonb, $3, $4)
 	`, id, apitest.IdPrefixAuthor, body, "session:"+apitest.BrokerTestSession)
-	sum := sha256.Sum256([]byte(body))
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	checkStored := func(want bool) {
 		t.Helper()
 		api.ServerDetachedForTest(p.rig.Served).Wait()
@@ -682,6 +701,8 @@ func TestEveryLegionDaemonsSessionIsRefusedAlikeToAPersonalToken(t *testing.T) {
 	for _, project := range []string{apitest.PrivateTestProject, apitest.BrokerTestProject, quiet, missing} {
 		apitest.WantAccess(t, "the check-ins of "+project+"'s daemon, whose id is none that Envoy routes",
 			apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents/"+daemon(project)+"/check-ins", nil, plain), http.StatusBadRequest, apicode.InvalidSessionID)
+		apitest.WantAccess(t, "the issues whose check-in names "+project+"'s daemon, whose id is none that Envoy routes",
+			apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues?check_in="+daemon(project), nil, plain), http.StatusBadRequest, apicode.InvalidInput)
 	}
 	apitest.WantStatus(t, "the shared token, which names no person, reads the answers of a daemon",
 		apitest.SessionRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+daemon(apitest.BrokerTestProject)+"/answers", nil), http.StatusOK)

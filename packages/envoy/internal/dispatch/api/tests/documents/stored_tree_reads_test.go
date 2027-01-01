@@ -194,23 +194,23 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 		t.Fatalf("drop the stored trees: %v", err)
 	}
 	for _, text := range []string{question, answer} {
-		if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(text), pmdoc.DisplayLatest); held {
+		if _, held := pmdoc.HeldDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum(text), pmdoc.DisplayLatest); held {
 			t.Fatalf("UNKNOWN: the process already holds the tree of %q, so the read would ask the table for none", text)
 		}
 	}
 	storedReply := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The tree the table holds for the reply."}]}]}`)
-	if bytes.Equal(apitest.SameShape(t, storedReply), apitest.SameShape(t, pmdoc.DisplayTreeToStore(reply, pmdoc.DisplayBody))) {
+	if bytes.Equal(apitest.SameShape(t, storedReply), apitest.SameShape(t, pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(reply), reply, pmdoc.DisplayBody))) {
 		t.Fatalf("UNKNOWN: the tree stored for %q is the one a read builds, so serving it shows no store read", reply)
 	}
 	if err := texttrees.New(database.Pool).StoreModeTrees(context.Background(), []texttrees.ModeTree{
-		{Key: texttrees.Key{Sum: pmdoc.TextSum(reply), Mode: pmdoc.DisplayBody}, Tree: storedReply},
+		{Key: texttrees.Key{Sum: pmdoc.TextSum(reply), Mode: pmdoc.DisplayBody}, Schema: pmdoc.ServedSchema(), Tree: storedReply},
 	}); err != nil {
 		t.Fatalf("store the reply's tree: %v", err)
 	}
 	if held, stored := apitest.TableTreeIn(t, database, pmdoc.DisplayBody, reply); !stored || !bytes.Equal(apitest.SameShape(t, held), apitest.SameShape(t, storedReply)) {
 		t.Fatalf("UNKNOWN: the table holds %s for the reply %q, not the tree this test stored", held, reply)
 	}
-	if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(reply), pmdoc.DisplayBody); held {
+	if _, held := pmdoc.HeldDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum(reply), pmdoc.DisplayBody); held {
 		t.Fatalf("UNKNOWN: the process already holds the body tree of %q, so the read would ask the table for none", reply)
 	}
 	testserver.AwaitQuietDatabase(t, database, false)

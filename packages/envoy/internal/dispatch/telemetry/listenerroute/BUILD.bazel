@@ -34,6 +34,7 @@ go_test(
         }),
     },  # keep
     race = "on",  # keep
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/envoybus/envoybustest",
