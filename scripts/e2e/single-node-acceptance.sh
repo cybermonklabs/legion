@@ -1122,8 +1122,8 @@ done
 (cd "$source_root/packages/envoy" &&
   env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
   stamp=$(nats_server_stamp .) &&
-  read -r -a stamp_args <<<"$stamp" &&
-  env -u GOWORK go build "${stamp_args[@]}" -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) \
+  mapfile -t stamp_args < <(printf '%s' "$stamp") &&
+  env -u GOWORK go build "${stamp_args[@]}" -buildvcs=true -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) \
   >"$evidence/logs/listener-build.log" 2>&1 ||
   fail "the listener or fixturebuckets of $commit did not build; see logs/listener-build.log"
 built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}" "$work/envoy-listener" "$work/fixturebuckets") ||
