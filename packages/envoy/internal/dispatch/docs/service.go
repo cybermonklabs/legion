@@ -1083,6 +1083,9 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 			s.releaseIfUnused(room)
 			s.retireSettlementRoom(room)
 		}()
+		if s.stopping.Load() {
+			return
+		}
 		leave, err := s.takeSettleLine(room)
 		if err != nil {
 			if s.serving.Err() == nil {
