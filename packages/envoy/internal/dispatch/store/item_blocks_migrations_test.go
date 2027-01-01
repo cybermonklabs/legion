@@ -147,6 +147,8 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	}
 }
 
+// TestTheItemBlockMigrationsOweEveryStoredItem stores comments and messages before 0142 and between 0142 and its
+// trigger, and reads each of them owed once the database is migrated to the head.
 func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

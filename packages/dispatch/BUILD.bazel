@@ -1,5 +1,5 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@dispatch_build_pins//:pins.bzl", "PINS")
+load("@dispatch_build_pins//:pins.bzl", "PINS", "PREVIOUS_RELEASE_OVERRIDDEN")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -409,6 +409,7 @@ bun_test(
         "e2e/cross-build-driver.ts",
         "e2e/harness-reaper.ts",
         "e2e/reaper.ts",
+        "e2e/teardown-errors.ts",
     ],
     bun_args = ["e2e/cross-build-driver.test.ts"],
     script = "test:harness",
@@ -603,6 +604,8 @@ bun_test(
     bun_args = ["e2e/harness-restart.test.ts"],
     data = _LANE_DATA + ["//scripts/e2e/lib:reads_dispatch"],
     script = "test:harness",
+    # A real PostgreSQL for the case whose reaper stops a server a failed stop left running.
+    tools = ["postgresql_server"],
 )
 
 bun_test(
@@ -914,6 +917,7 @@ filegroup(
         "e2e/settled.ts",
         "e2e/signal-ignores.ts",
         "e2e/subject-matches.ts",
+        "e2e/teardown-errors.ts",
         "e2e/testdata/github-provider/graphql/private-not-visible-to-token.live.json",
         "e2e/testdata/github-provider/graphql/public-text-at-branch.live.json",
         "e2e/tools/dispatch-browser-built-inputs.sh",
@@ -1960,54 +1964,65 @@ test_suite(
     ],
 )
 
-genrule(
-    name = "cross_build_previous_pg_key",
-    testonly = True,
-    outs = ["cross-build-previous-pg.key"],
-    cmd = " ".join([
-        "bash $(location e2e/build-cross-build-postgres.sh)",
-        '"$(location //bazel/postgres:bin_postgres)"',
-        "key",
-        shell.quote(PINS["PREVIOUS_RELEASE_COMMIT"]),
-        '"$(location //scripts/e2e/lib:held-port.py)"',
-        '> "$@"',
-    ]),
-    tools = [
-        "e2e/build-cross-build-postgres.sh",
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//scripts/e2e/lib:held-port.py",
-    ],
-)
+_CROSS_BUILD_RELEASE_PINS = {
+    "earlier_page": "EARLIER_PAGE_COMMIT",
+    "previous": "PREVIOUS_RELEASE_COMMIT",
+}
 
-genrule(
-    name = "cross_build_previous_pg_template",
-    testonly = True,
-    srcs = [
-        ":cross_build_previous_pg_key",
-        _MULTIPROCESS_RELEASE,
-    ],
-    outs = [
-        "cross-build-previous-pg.sha256",
-        "cross-build-previous-pg.tar.gz",
-    ],
-    cmd = " ".join([
-        "bash $(location e2e/build-cross-build-postgres.sh)",
-        '"$(location //bazel/postgres:bin_postgres)"',
-        "build",
-        '"$(location %s)"' % _MULTIPROCESS_RELEASE,
-        '"$(location :cross_build_previous_pg_key)"',
-        '"$(location //scripts/e2e/lib:held-port.py)"',
-        '"$(location :cross-build-previous-pg.tar.gz)"',
-        '"$(location :cross-build-previous-pg.sha256)"',
-    ]),
-    tools = [
-        "e2e/build-cross-build-postgres.sh",
-        "//bazel/postgres",
-        "//bazel/postgres:bin_postgres",
-        "//scripts/e2e/lib:held-port.py",
-    ],
-)
+[
+    genrule(
+        name = "cross_build_%s_pg_key" % build,
+        testonly = True,
+        outs = ["cross-build-%s-pg.key" % build],
+        cmd = " ".join([
+            "bash $(location e2e/build-cross-build-postgres.sh)",
+            '"$(location //bazel/postgres:bin_postgres)"',
+            "key",
+            shell.quote(PINS[pin]),
+            '"$(location //scripts/e2e/lib:held-port.py)"',
+            '> "$@"',
+        ]),
+        tools = [
+            "e2e/build-cross-build-postgres.sh",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//scripts/e2e/lib:held-port.py",
+        ],
+    )
+    for build, pin in _CROSS_BUILD_RELEASE_PINS.items()
+]
+
+[
+    genrule(
+        name = "cross_build_%s_pg_template" % build,
+        testonly = True,
+        srcs = [
+            ":cross_build_%s_pg_key" % build,
+            "//packages/envoy/scripts:dispatch_%s_release" % build,
+        ],
+        outs = [
+            "cross-build-%s-pg.sha256" % build,
+            "cross-build-%s-pg.tar.gz" % build,
+        ],
+        cmd = " ".join([
+            "bash $(location e2e/build-cross-build-postgres.sh)",
+            '"$(location //bazel/postgres:bin_postgres)"',
+            "build",
+            '"$(location //packages/envoy/scripts:dispatch_%s_release)"' % build,
+            '"$(location :cross_build_%s_pg_key)"' % build,
+            '"$(location //scripts/e2e/lib:held-port.py)"',
+            '"$(location :cross-build-%s-pg.tar.gz)"' % build,
+            '"$(location :cross-build-%s-pg.sha256)"' % build,
+        ]),
+        tools = [
+            "e2e/build-cross-build-postgres.sh",
+            "//bazel/postgres",
+            "//bazel/postgres:bin_postgres",
+            "//scripts/e2e/lib:held-port.py",
+        ],
+    )
+    for build in _CROSS_BUILD_RELEASE_PINS
+]
 
 cc_binary(
     name = "cross-build-chromium-netlink.so",
@@ -2077,7 +2092,20 @@ _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
 
 _CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
 
-_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability:"
+# The cases that need a page of a release before the document-delete capability (INFRA-9179 R7).
+_CROSS_BUILD_EARLIER_FLAGS = "(?:returning tab|deleted on return|count 0):"
+
+_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!%s)" % _CROSS_BUILD_EARLIER_FLAGS
+
+_CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
+
+_CROSS_BUILD_DELETED_ON_RETURN = "safe delete: flag and capability: deleted on return:"
+
+_CROSS_BUILD_COUNT_ZERO = "safe delete: flag and capability: count 0:"
+
+_CROSS_BUILD_EARLIER_INPUT = "safe delete: earlier page keeps its rows: a page of"
+
+_CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
 
 _CROSS_BUILD_TRANSPORT = "works against the server"
 
@@ -2093,10 +2121,30 @@ _CROSS_BUILD_MOVED = [
     for suffix, pattern in [
         ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
         ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
+        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
+        ("_deleted_on_return", _CROSS_BUILD_DELETED_ON_RETURN),
+        ("_count_zero", _CROSS_BUILD_COUNT_ZERO),
+        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
+        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
         ("_transport", _CROSS_BUILD_TRANSPORT),
         ("_store", _CROSS_BUILD_STORE),
         ("_reload", _CROSS_BUILD_RELOAD),
     ]
+]
+
+_CROSS_BUILD_EARLIER_PAGE = [
+    "_count_zero",
+    "_deleted_on_return",
+    "_earlier_input",
+    "_returning_tab",
+    "_stale_reconnect",
+]
+
+# Each of these targets runs one case that stops Dispatch B and never starts it again, so the case is
+# the last one on its stack (DISPATCH_E2E_TERMINAL_CASE, e2e/cross-build-driver.ts).
+_CROSS_BUILD_TERMINAL = [
+    "_deleted_on_return",
+    "_returning_tab",
 ]
 
 _CROSS_BUILD_PHASES = [
@@ -2104,8 +2152,17 @@ _CROSS_BUILD_PHASES = [
         "",
         "--grep-invert",
         "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "previous",
     ),
-] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
+] + [
+    (
+        suffix,
+        "--grep",
+        pattern,
+        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE and not PREVIOUS_RELEASE_OVERRIDDEN else "previous",
+    )
+    for suffix, pattern in _CROSS_BUILD_MOVED
+]
 
 # If this test fails because it is brittle, delete it.
 [
@@ -2119,20 +2176,25 @@ _CROSS_BUILD_PHASES = [
         ],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
-            ":cross-build-previous-pg.sha256",
-            ":cross-build-previous-pg.tar.gz",
-            ":cross_build_previous_pg_key",
+            ":cross-build-%s-pg.sha256" % build,
+            ":cross-build-%s-pg.tar.gz" % build,
+            ":cross_build_%s_pg_key" % build,
             ":e2e_group_inputs",
-            _MULTIPROCESS_RELEASE,
+            "//packages/envoy/scripts:dispatch_%s_release" % build,
             "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
-            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        },
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % build,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_%s_pg_key)" % build,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-%s-pg.tar.gz)" % build,
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_%s_release)" % build,
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS[_CROSS_BUILD_RELEASE_PINS[build]],
+        } | ({
+            "DISPATCH_E2E_REQUIRE_ALL_CASES": "1",
+        } if suffix in _CROSS_BUILD_EARLIER_PAGE or suffix == "_safe_delete" else {}) | ({
+            "DISPATCH_E2E_TERMINAL_CASE": "1",
+        } if suffix in _CROSS_BUILD_TERMINAL else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -2141,7 +2203,7 @@ _CROSS_BUILD_PHASES = [
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
-    for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
+    for suffix, filter_flag, pattern, build in _CROSS_BUILD_PHASES
 ]
 
 bun_script_test(
@@ -2165,7 +2227,7 @@ bun_script_test(
                 flag,
                 pattern,
             )
-            for suffix, flag, pattern in _CROSS_BUILD_PHASES
+            for suffix, flag, pattern, _ in _CROSS_BUILD_PHASES
         ]),
         "DISPATCH_E2E_DASHBOARD_SHARDS": str(_MULTIPROCESS_DASHBOARD_SHARDS),
     },
@@ -2503,7 +2565,10 @@ filegroup(
         "e2e/package.json",
         "e2e/pg-url.ts",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(

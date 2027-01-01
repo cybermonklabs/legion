@@ -641,13 +641,16 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 }
 
 func (w *liveWrite) storedRendering() renderedTree {
-	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout}
+	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
 }
 
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
 	known, path := write.rendered, &s.renderPaths.beforeFromWrite
 	if write.forkRendering != nil && startErr == nil {
 		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	if known != nil && known.Schema != schema {
+		known = nil
 	}
 	write.forkRendering = nil
 	if known != nil && known.Schema != pmdoc.ServedSchema() {
@@ -666,7 +669,9 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 		}
 		s.renderPaths.beforeRendered.Add(1)
 		rendered, err := renderedDocumentOf(schema, before)
-		write.rendered = rendered
+		if err == nil {
+			write.rendered = rendered
+		}
 		return rendered, err
 	})
 }

@@ -47,6 +47,16 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment")
 			a.AzureFederationAudience = pulumi.StringRef("api://AzureADTokenExchange")
 		}), []string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT", "DISPATCH_EMBED_KEEP_WARM_INTERVAL", "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"}},
+		{"Azure reranker", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			setAzureSignIn(a)
+			a.AzureRerankEndpoint = pulumi.String("https://rerank.example.com")
+			a.AzureRerankDeployment = pulumi.String("example-rerank")
+			a.RerankTimeout = pulumi.StringRef("650ms")
+			a.RerankEverySearch = pulumi.BoolRef(true)
+		}), []string{
+			"DISPATCH_RERANKER", "DISPATCH_AZURE_RERANK_ENDPOINT", "DISPATCH_AZURE_RERANK_DEPLOYMENT", "DISPATCH_RERANK_TIMEOUT",
+			"DISPATCH_RERANK_EVERY_SEARCH",
+		}},
 		{"public origin", dispatchPublicOriginArgs, nil},
 		{"load balancer", dispatchEntranceArgs, nil},
 		{"existing network, cluster and database", func() *gcp.DispatchArgs {
@@ -63,7 +73,6 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.TerminationGracePeriodSeconds = pulumi.IntRef(60)
 			a.AppPdbMinAvailable = pulumi.IntRef(1)
 			a.ConsumerNames = "fresh"
-			a.RoleDelivery = "service"
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
 		{"IAP", dispatchIAPArgs, nil},
@@ -105,6 +114,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		{"forward-merge manual results", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ForwardMergeManualResults = true
 		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
+		{"role delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.RoleDelivery = "service" }), []string{"DISPATCH_ROLE_DELIVERY"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

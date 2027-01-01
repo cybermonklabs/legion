@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -157,7 +158,7 @@ var processDefaultLogger = slog.Default()
 func TestServerLogger(t testing.TB) *slog.Logger {
 	handler := testServerHandler{
 		output: &testOutput{},
-		own:    slog.NewTextHandler(t.Output(), nil),
+		own:    slog.NewTextHandler(t.Output(), logform.Options(nil)),
 		derive: func(handler slog.Handler) slog.Handler { return handler },
 	}
 	testcleanup.Add(t, handler.output.End)
@@ -402,7 +403,7 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			  and a.attname <> all($1::text[])) end
 		from pg_tables t
 		where t.schemaname = 'public'
-		  and t.tablename not in ('duty_holds', 'duty_lease_generations')
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up')
 	`, eventsUnhashed)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)

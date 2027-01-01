@@ -509,13 +509,25 @@ func storable(s string) string {
 // redelivered older message never moves it back; and clears its open fetch's time. A batch of
 // another epoch than the stored one moves no sequence: the gap watch resets the position when the
 // stream is created again.
-func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time) error {
+//
+// acknowledged holds the publish times of the batch's messages that are not handed back. open is a
+// time that no message still to be applied is older than. It is the time of the oldest message that
+// the intake still holds, and no later than NATS's time at the check before the batch, or than the
+// newest message of the batch while NATS has messages that it has not delivered: once a newer message
+// is applied, the loss of one that the intake never read shows in behind_since alone.
+//
+// Where behind_since is the time of an acknowledged message it moves on to open, since the gap watch
+// takes a behind_since past MaxAge for a loss. A message that NATS delivered and the intake never read
+// has no known time, so while there is one the caller passes no acknowledged time, and behind_since
+// stays.
+func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time, acknowledged []time.Time, open time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,
 			last_applied_published_at = case when stream_epoch = $2 then greatest(last_applied_published_at, $4)
 				else last_applied_published_at end,
 			last_commit_at = now(),
-			oldest_open_published_at = null
-		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published)
+			oldest_open_published_at = null,
+			behind_since = case when stream_epoch = $2 and behind_since = any($5) then $6 else behind_since end
+		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published, acknowledged, open)
 	return err
 }
