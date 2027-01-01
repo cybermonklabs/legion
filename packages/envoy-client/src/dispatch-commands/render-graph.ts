@@ -99,6 +99,25 @@ export function graphReferences(
   return presentOrUnavailable(cut, LEFT_OUT.graph, () => client.getReferences(query));
 }
 
+export async function linksEndingInside(
+  client: DispatchClient,
+  issueRef: string,
+  cut?: ReadCut
+): Promise<readonly string[]> {
+  if (cut !== undefined) return [];
+  try {
+    const links = await client.readLinksWithin(issueRef);
+    return links.flatMap((link) =>
+      link.at === undefined
+        ? []
+        : [`${edgeLine(link, "in")} · at ${link.at.kind} ${link.at.ref ?? link.at.id}`]
+    );
+  } catch (error) {
+    if (dispatchAnswered(error, 400) || answeredByOlderBuild(error)) return [];
+    return [`- links that end at a part of this issue: ${unavailableReason(error)}`];
+  }
+}
+
 export function issueReferencesOrUnavailable(
   client: DispatchClient,
   key: string,
