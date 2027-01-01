@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead ends the daemon's token while
@@ -135,7 +136,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			owner := store.IssueOwner(f.Issue.Key)
 			var introspections atomic.Int32
 			var recheckArmed atomic.Bool
-			verifier := newVerifier(&http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			verifier := newVerifier(&http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == ciphertoken.IntrospectPath {
 					introspections.Add(1)
 					if recheckArmed.Load() {
@@ -216,7 +217,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 					}
 					heldGitHub(w, r)
 				})
-				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					t.Errorf("unexpected conflict worker request %s %s", r.Method, r.URL.Path)
 					return nil, errors.New("unexpected conflict worker request")
 				})})

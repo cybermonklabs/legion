@@ -27,6 +27,8 @@ import (
 
 const configMap = "example-config"
 
+var declaredStore = natscensus.Store{Name: "EXAMPLE_KEPT", Subjects: []string{"example-kept.>"}}
+
 const exampleAccounts = `  EXAMPLE_A {
     exports: [
       {"accounts": ["EXAMPLE_B"], "service": "example.project-7.one"}
@@ -161,6 +163,7 @@ func (p *proofs) proof(t *testing.T) (digest string, ok bool) {
 type rig struct {
 	cluster          *testnats.Cluster
 	censusKey, ready string
+	readySeed        string
 	census           *nats.Conn
 	servers          []string
 	file             []byte
@@ -171,7 +174,7 @@ func startRig(t *testing.T, text string) *rig {
 	t.Helper()
 	censusSeed, census := testnats.User(t)
 	readySeed, ready := testnats.User(t)
-	r := &rig{censusKey: census, ready: ready, servers: []string{"n1", "n2", "n3"}, proofs: &proofs{data: map[string]string{"other": "kept"}}}
+	r := &rig{censusKey: census, ready: ready, readySeed: readySeed, servers: []string{"n1", "n2", "n3"}, proofs: &proofs{data: map[string]string{"other": "kept"}}}
 	r.file = named(t, configMap, r.withUsers(t, text))
 	r.cluster = testnats.StartClusterConfigWithSeed(t, 3, string(r.file), readySeed)
 	r.census = r.connect(t, censusSeed, nats.CustomInboxPrefix(natsgrant.HoldCensusInbox))
@@ -252,10 +255,23 @@ func (r *rig) hub() natsproof.Hub {
 	})
 }
 
+func (r *rig) look(stores ...natscensus.Store) natsproof.Look {
+	if len(stores) == 0 {
+		stores = []natscensus.Store{declaredStore}
+	}
+	return natsproof.Look{Stores: stores, Read: func(ctx context.Context) ([]natscensus.JSZ, error) {
+		servers := make([]natscensus.MonitoredServer, len(r.servers))
+		for i, name := range r.servers {
+			servers[i] = natscensus.MonitoredServer{Name: name, URL: r.cluster.Servers[i].MonitorURL()}
+		}
+		return natscensus.ReadMonitoredStores(ctx, servers, 0)
+	}}
+}
+
 func (r *rig) requireProved(t *testing.T) {
 	t.Helper()
 	before := r.proofs.written
-	digest, err := natsproof.Prove(testwait.Context(t), r.hub())
+	digest, err := natsproof.Prove(testwait.Context(t), r.hub(), r.look())
 	require.NoError(t, err)
 	require.Equal(t, before+1, r.proofs.written, "the writes that set the key")
 	want, err := natslayout.DeclaredGraphDigestOf(r.file)
@@ -269,7 +285,7 @@ func (r *rig) requireProved(t *testing.T) {
 func (r *rig) requireRefused(t *testing.T, hub natsproof.Hub, differs bool) string {
 	t.Helper()
 	r.proofs.put(t, "an old proof")
-	digest, err := natsproof.Prove(testwait.Context(t), hub)
+	digest, err := natsproof.Prove(testwait.Context(t), hub, r.look())
 	return r.proofs.requireNone(t, digest, err, differs)
 }
 
@@ -299,7 +315,7 @@ func (r *rig) requireRefusedInTime(t *testing.T, hub natsproof.Hub, differs bool
 		}
 		return read(ctx)
 	}
-	digest, err := natsproof.Prove(ctx, hub)
+	digest, err := natsproof.Prove(ctx, hub, r.look())
 	refused := r.proofs.requireNone(t, digest, err, differs)
 	require.Equal(t, 3, reads)
 	return refused

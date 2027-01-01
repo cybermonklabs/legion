@@ -4,12 +4,12 @@
 # must fail: TestJudge/instruction-to-the-replaced-session-on-its-agent-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -486,7 +486,7 @@
+@@ -555,7 +555,7 @@
  	if len(sessions) == 0 {
  		return false
  	}
 -	return slices.ContainsFunc([]string{c.frame.Subject(), c.origin}, func(subject string) bool {
 +	return slices.ContainsFunc([]string{c.frame.Subject()}, func(subject string) bool {
- 		input := native.ParseAgentInputSubject(subject)
- 		return input.Class == native.AgentInputInFamily && slices.Contains(sessions, input.Input.Session)
+ 		to := InputSession(subject)
+ 		return to != "" && slices.Contains(sessions, to)
  	})

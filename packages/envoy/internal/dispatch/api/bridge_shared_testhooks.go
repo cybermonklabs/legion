@@ -167,6 +167,8 @@ func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *Se
 
 var RegisterWithForTest = registerWith
 
+var RegistryRoutesForTest = registryRoutes
+
 var RouteContextForTest = routeContext
 
 var RouteFactsOfForTest = routeFactsOf
@@ -343,6 +345,10 @@ var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
 	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
+}
+
+func ServerKeptSuccessWithheldForTest(v *server) *func(*http.Request) {
+	return &v.Hooks.KeptSuccessWithheld
 }
 
 var ServerKeyedWritesForTest = func(s *server, mounted apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -534,6 +540,8 @@ var ServerSettleRelayIntentForTest = func(s *server, arg0 apicontext.Context, ar
 var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *apihttp.Request, claim apicore.RequestKeyClaim, answer *apicore.KeyedAnswer, settlement apicore.KeySettlement) {
 	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
 }
+
+func ServerLargeBodiesForTest(v *server) *core.LargeBodies { return &v.LargeBodies }
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
 

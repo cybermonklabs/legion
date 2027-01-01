@@ -16,7 +16,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -77,6 +78,7 @@ var stepsSentByAToken = []string{
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
@@ -122,7 +124,7 @@ var stepsKeepingTheirAnswer = map[string]string{
 	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }
 
-var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
@@ -596,7 +598,7 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	named := func(name, project string) repeatSender {
 		return agentHolding(t, rig, name, func(says *ciphertoken.Introspection) {
-			says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{project}
+			says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{project}
 		})
 	}
 	own, other := named("the named token of the project", repeatsHidden), named("the named token of another project", repeatsOpen)

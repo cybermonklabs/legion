@@ -39,8 +39,6 @@ import type {
   DeliveryRankRequest,
   DeliveryRankUnread,
   Deploy,
-  DeployInput,
-  DeployResponse,
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
@@ -143,6 +141,7 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CredentialPendingRow,
+  type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueTreeRead,
@@ -562,6 +561,10 @@ export class DispatchNoRouteError extends DispatchServiceError {
 
 export function answeredByOlderBuild(error: unknown): boolean {
   return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
+export function referencesTimedOut(error: unknown): boolean {
+  return error instanceof DispatchServiceError && error.code === "REFERENCES_TIMEOUT";
 }
 
 export function refusedForGood(error: unknown): boolean {
@@ -2378,7 +2381,7 @@ export class DispatchClient {
     );
   }
 
-  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
+  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<{ deploy: Deploy }>> {
     const { write_recipients, ...deploy } = await this.#write<WithWriteRecipients<Deploy>>(
       "POST",
       ["api", "v2", "deploys"],
@@ -3331,10 +3334,13 @@ export class DispatchClient {
     );
   }
 
-  async getIssueReferenceSummary(issue: string): Promise<ReferenceSummaryV2> {
+  async getIssueReferenceSummary(
+    issue: string,
+    query?: { readonly mentions: false }
+  ): Promise<ReferenceSummaryV2> {
     return this.#read(
       ["api", "v2", "issues", await this.#resolveIssue(issue), "reference-summary"],
-      undefined,
+      query,
       { noRouteStands: true }
     );
   }

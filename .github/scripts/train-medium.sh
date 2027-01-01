@@ -47,8 +47,9 @@ printf 'Train medium target: %s\n' "${labels[@]}"
 
 source bazel/full-suite.sh
 resources=$(full_suite_resource_args /sys/fs/cgroup)
+previous=$(bash .github/actions/setup-bazel/day-old-release.sh "$head")
 mapfile -t resource_args <<< "$resources"
 exec "$bazel" test --config=ci --nocache_test_results "${resource_args[@]}" \
   "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
-  "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" "--build_metadata=COMMIT_SHA=$head" \
+  "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" "--repo_env=TWO_BUILDS_PREVIOUS=$previous" "--build_metadata=COMMIT_SHA=$head" \
   "--build_event_json_file=$work/bep.json" "${labels[@]}"

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // R16 and v-work-disposition: the owner cancels a running implementation
@@ -328,7 +329,7 @@ func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path
 	var timed atomic.Pointer[core.AuthTimeForTest]
 	api.ServerDepsForTest(rig.Served).BrokerTokens = apitest.StubBrokerTokens(t, rig.BrokerTokens, func(options *ciphertoken.Options) {
 		options.Now = fake.Now
-		options.HTTP = &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		options.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if checking.Load() {
 				current := timed.Load()
 				core.AuthTimeMuForTest(current).Lock()

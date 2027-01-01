@@ -324,7 +324,7 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 	}
 	if behind {
 		document, _, _ := strings.Cut(value, "#")
-		return checkResolution{}, core.BlockIndexOwed(document, value, latest)
+		return checkResolution{}, core.BlockIndexOwed(ctx, document, value, latest)
 	}
 	return checkResolution{
 		indexedCheck:          indexed,

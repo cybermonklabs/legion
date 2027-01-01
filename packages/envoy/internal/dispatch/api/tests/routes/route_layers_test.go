@@ -10,8 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -79,13 +78,13 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	t.Parallel()
 	served := &api.ServerForTest{Server: &core.Server{}}
 	(*api.ServerPublisherRefusalForTest(served)) = api.LegionPublisherRefusalForForTest(api.ServerRoutesForTest(served))
-	judgeService, publisherService := oauthwire.DispatchJudge, "legion-full-suite-publisher"
+	judgeService, publisherService := cipheroauth.DispatchJudge, "legion-full-suite-publisher"
 	dispatchJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone}}
+		Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone}}
 	writingJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ProjectScope: ciphertoken.ProjectScopeNone}}
+		Credential: &model.Credential{ProjectScope: cipheroauth.ProjectScopeNone}}
 	projectJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Projects: []string{"D"}}}
+		Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Projects: []string{"D"}}}
 	writingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{}}
 	readingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{ReadOnly: true}}
 	publisherNamedAccount := model.Actor{Service: &publisherService,
@@ -99,8 +98,8 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		want              testserver.LayerVerdict
 	}{
 		{"the Dispatch judge's read-only credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", dispatchJudge, true, unauthorized},
-		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionCheck, apitest.CapabilityChecksPath, writingJudge, true, unauthorized},
-		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionCheck, apitest.CapabilityChecksPath, projectJudge, true, unauthorized},
+		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", writingJudge, true, unauthorized},
+		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", projectJudge, true, unauthorized},
 		{"the Legion publisher's writing credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", writingPublisher, true, publisherRefused},
 		{"the Legion publisher's read-only credential on a read other than its staging records", "GET /api/v2/issues/{key}", "/api/v2/issues/D-1", readingPublisher, true, publisherRefused},
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",

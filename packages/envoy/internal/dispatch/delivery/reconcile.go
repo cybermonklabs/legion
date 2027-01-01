@@ -44,28 +44,28 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A worker without an App can replay kept events through its reader,
 // or replay only the pull request heads it can store without one.
 type Reconcile struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	withoutApp        *githubapp.Client
-	replayPulls       bool
-	pullReplayAfter   owedPullPosition
-	events            *events.Broker
-	attributor        *Attributor
-	branches          *Branches
-	prCloses          PullRequestCloses
-	ciRepair          *cievents.RepairStep
-	appCoverage       ProjectAppCoverage
-	interval          time.Duration
-	gitHubReads       githubreads.Recorder
-	mergedHeadRecords CIRecords
-	pushes            PushImports
-	outcomes          *EventOutcomes
-	clock             reconcileClock
-	parentReadEvery   time.Duration
-	buildCommit       string
-	warnedRuns        map[warnedProductionRun]struct{}
-	log               *slog.Logger
-	jobConsumer       *jobConsumerRemoval
+	pool            *store.Pool
+	github          *githubapp.Client
+	withoutApp      *githubapp.Client
+	replayPulls     bool
+	pullReplayAfter owedPullPosition
+	events          *events.Broker
+	attributor      *Attributor
+	branches        *Branches
+	prCloses        PullRequestCloses
+	ciRepair        *cievents.RepairStep
+	ciRepairLimit   time.Duration
+	appCoverage     ProjectAppCoverage
+	interval        time.Duration
+	gitHubReads     githubreads.Recorder
+	pushes          PushImports
+	outcomes        *EventOutcomes
+	clock           reconcileClock
+	parentReadEvery time.Duration
+	buildCommit     string
+	warnedRuns      map[warnedProductionRun]struct{}
+	log             *slog.Logger
+	jobConsumer     *jobConsumerRemoval
 }
 
 type reconcileClock interface {
@@ -91,13 +91,6 @@ func (r *Reconcile) ReadWithoutApp(reader *githubapp.Client) *Reconcile {
 // ReplayPullRequestsWithoutReader runs the kept pull request pass for a worker with a pull request intake.
 func (r *Reconcile) ReplayPullRequestsWithoutReader(enabled bool) *Reconcile {
 	r.replayPulls = enabled
-	return r
-}
-
-// ReadMergedHeadCI supplies the listener's CI records for replaying saved merges and settlements.
-// Without a reader, reconcile leaves those deliveries for a server that has one.
-func (r *Reconcile) ReadMergedHeadCI(records CIRecords) *Reconcile {
-	r.mergedHeadRecords = records
 	return r
 }
 
@@ -463,14 +456,22 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now.Add(-r.tickInterval()/2))
+	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
 	if err != nil {
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
-		if err == nil && read.answered && !read.applied {
-			err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
+		var err error
+		if head.taskBaseDue {
+			_, err = r.readTaskPullBase(ctx, head, now, r.tickInterval(), false)
+		} else if head.PullRepositoryID > 0 {
+			err = r.refreshBoundPullRepository(ctx, head, now)
+		} else {
+			var read headRefresh
+			read, err = r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
+			if err == nil && read.refused {
+				err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
+			}
 		}
 		if err == nil {
 			return nil

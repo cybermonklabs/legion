@@ -51,7 +51,6 @@ var childStatusRoutes = []childStatusRoute{
 	{name: "v2 patch", method: http.MethodPatch, version: "v2"},
 	{name: "v1 cascade", method: http.MethodPost, version: "v1", suffix: "/status-change", cascade: true},
 	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
-	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
 	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
 	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
 	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
@@ -172,14 +171,13 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	rig := childStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, root, issues.IssueRoleHolderForTest{Role: "reviewer", Session: apitest.ChildStatusArchitect})
-	tag, err := rig.Database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
-		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, apitest.ChildStatusArchitect)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("change the legacy holder's role: rows=%d err=%v", tag.RowsAffected(), err)
+	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session, daemon_proven)
+		values ($1, 'architect', $2, true)`, root, apitest.ChildStatusArchitect); err != nil {
+		t.Fatalf("name the session architect in the older table: %v", err)
 	}
 	mirrored := testserver.ReadRoleHolderSessionSet(t, rig.Handler, root).Holders
 	if len(mirrored) != 1 || mirrored[0].Session != apitest.ChildStatusArchitect || mirrored[0].Role != "architect" {
-		t.Fatalf("the legacy update mirrored %+v; want the same session as architect", mirrored)
+		t.Fatalf("the older table's write mirrored %+v; want the same session as architect", mirrored)
 	}
 	child := rig.Issue(t, nil, root, "triage")
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -890,7 +888,7 @@ func TestStatusChangeRecordsThePersonalBearersUnprovedSession(t *testing.T) {
 		{"user actor", fmt.Sprintf(`{"status":"done","actor":{"kind":"user","id":%q}}`, apitest.BrokerTestPerson)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requireStatusChangeRefusal(t, change(t, scoped, tc.body), http.StatusBadRequest, "ACTOR_KIND")
+			apitest.RequireRefused(t, change(t, scoped, tc.body), http.StatusBadRequest, "ACTOR_KIND")
 			requireChildStatusUnchanged(t, rig, before, root, child)
 		})
 	}
@@ -921,7 +919,7 @@ func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
 		{"kind": "user", "id": apitest.BrokerTestPerson},
 	} {
 		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done", "actor": actor}))
-		requireStatusChangeRefusal(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
+		apitest.RequireRefused(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
 		requireChildStatusUnchanged(t, rig, before, root, child)
 	}
 	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done"}))
@@ -954,7 +952,7 @@ func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T
 	before := childStatusSnapshotOf(t, rig, root, child)
 	body := map[string]any{"status": "backlog"}
 	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, "other-project-controller", body))
-	requireStatusChangeRefusal(t, response, http.StatusForbidden, "PROJECT_SCOPE")
+	apitest.RequireRefused(t, response, http.StatusForbidden, "PROJECT_SCOPE")
 	requireChildStatusUnchanged(t, rig, before, root, child)
 
 	response = rig.Serve(caller.Presenting(t, http.MethodPost, path, "own-project-controller", body))
@@ -996,14 +994,6 @@ func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
 		requireStatusCloseActor(t, rig, parent, session, false)
 		requireStatusCloseActor(t, rig, child, session, false)
 	})
-}
-
-func requireStatusChangeRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-	if response.Code != status || refusal.Code != code {
-		t.Errorf("status=%d body=%s; want %d %s", response.Code, response.Body, status, code)
-	}
 }
 
 func requireStatusCloseActor(t *testing.T, rig *testserver.LegionStatusRig, issue, session string, proven bool) {

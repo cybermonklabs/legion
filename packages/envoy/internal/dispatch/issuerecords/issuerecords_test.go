@@ -466,7 +466,7 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			name: "an issue that a person moved through a session of a hidden project", eventType: "issue.updated",
 			stored:      `{"key":"OPEN-2","status":"todo"}`,
 			actor:       `{"kind":"user","id":"alice","act":{"session":"shut-session","token_name":"cli"}}`,
-			hiddenActor: `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"cli"}}`,
+			hiddenActor: `{"kind":"user","id":"alice","act":{"session":"dispatch"}}`,
 		},
 		{
 			name: "an issue that a session of a hidden project claimed", eventType: "issue.claimed",

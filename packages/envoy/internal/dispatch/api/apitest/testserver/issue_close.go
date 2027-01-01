@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,7 +35,7 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, closeRigOptions(t))
+	return newCloseRig(t, project, closeRigOptions(t, nil, nil))
 }
 
 func NewCloseRigWithComparison(t *testing.T, project string, compare func(base, head string) (int, string)) CloseRig {
@@ -47,7 +47,7 @@ func NewCloseRigWithComparison(t *testing.T, project string, compare func(base, 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	options := closeRigOptions(t)
+	options := closeRigOptions(t, nil, nil)
 	options.ParentStatusRuleProjects = []string{project}
 	return newCloseRig(t, project, options)
 }
@@ -56,20 +56,41 @@ func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 // park and which settles no document by its timer while the test runs.
 func NewParkingCloseRig(t *testing.T, project string) (CloseRig, *docs.Service) {
 	t.Helper()
-	options := closeRigOptions(t)
+	options := closeRigOptions(t, nil, nil)
 	options.DocumentTestHooks, options.BrowserPeers, options.Settle = true, true, time.Hour
 	rig := newCloseRig(t, project, options)
 	return rig, rig.Served.Deps.Docs.(ContentWriteRecorder).Service
 }
 
-func closeRigOptions(t *testing.T) TestServerOptions {
+// NewCloseRigServing is NewCloseRig whose GitHub also serves each repository that branches names,
+// with the default branch it names, such as the new name of a repository that GitHub renamed.
+// apitest.CloseRepo's default branch is main unless branches names another.
+func NewCloseRigServing(t *testing.T, project string, branches map[string]string) CloseRig {
 	t.Helper()
-	return ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	return newCloseRig(t, project, closeRigOptions(t, branches, nil))
+}
+
+// NewCloseRigServingAs is NewCloseRigServing whose GitHub answers the repository read of each name
+// with the full name and GitHub id that identity gives it, such as a GitHub that renamed
+// apitest.CloseRepo (RenamedRepository).
+func NewCloseRigServingAs(t *testing.T, project string, branches map[string]string, identity RepositoryIdentity) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, closeRigOptions(t, branches, identity))
+}
+
+func closeRigOptions(t *testing.T, branches map[string]string, identity RepositoryIdentity) TestServerOptions {
+	t.Helper()
+	defaults := map[string]string{apitest.CloseRepo: "main"}
+	for repo, branch := range branches {
+		defaults[repo] = branch
+	}
+	options, _ := ResultsGitHubBranchesOptions(t, defaults, identity, nil, func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
 	})
+	return options
 }
 
 // NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an

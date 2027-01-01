@@ -1,7 +1,8 @@
-// Package envoy is Dispatch's client for the Envoy listener's HTTP control API
-// (cmd/listener/api.go). It calls the listener through listenerclient.Client, so every body it sends
-// and every answer it reads is the listener's own type, and adds what is Dispatch's: its identity at
-// the listener, the window of a call, and the errors below.
+// Package envoy is how Dispatch reads Envoy's sessions and sends to them (Directory). Client does it
+// over the listener's HTTP control API (cmd/listener/api.go). It calls the listener through
+// listenerclient.Client, so every body it sends and every answer it reads is the listener's own type,
+// and adds what is Dispatch's: its identity at the listener, the window of a call, and the errors
+// below. Direct takes the reads of sessions and the ends of follows from Envoy's public interfaces.
 // It also holds Dispatch's sender to Envoy's role service (RoleSender), the one place that uses the
 // names of that service's contract.
 package envoy
@@ -93,7 +94,7 @@ func unavailableStatus(code int, err error) error {
 // A session or role resolution lookup that times out sends no message.
 var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in time")
 
-// ErrSendLimit reports a send whose deadline passed before its next HTTP request started.
+// ErrSendLimit reports a send whose limit passed before its next HTTP request started.
 var ErrSendLimit = errors.New("envoy listener send limit passed before the request started")
 
 // ErrNotFound reports that the listener has no record of the requested session.
@@ -192,12 +193,12 @@ const listenerRefillingCode = listenerwire.CodeRefilling
 // RefillingError is ErrRefilling as one list read met it.
 type RefillingError struct {
 	RetryAfter string
-	route      string
+	answered   string
 	reason     string
 }
 
 func (e *RefillingError) Error() string {
-	return fmt.Sprintf("%v: %s returned %d: %s", ErrRefilling, e.route, http.StatusServiceUnavailable, e.reason)
+	return fmt.Sprintf("%v: %s: %s", ErrRefilling, e.answered, e.reason)
 }
 
 // Is makes every RefillingError match ErrRefilling.
@@ -244,7 +245,9 @@ const (
 // SessionIncludingStopped's answer alone, stopped. It is built from the listener's own answers,
 // listenerwire.SessionInfo for a registry read or the list (sessionOf) and listenerwire.RoleHolder
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
-// its route roster stores the rows (api/issue_route_status.go) and GET /api/v1/agents answers them.
+// its route roster stores the rows (api/core/issue_route_status.go) and GET /api/v1/agents answers them.
+// HolderEpoch is the epoch of the role's claim in an answer of Role, 0 where that answer told none, and no part
+// of the JSON.
 type Session struct {
 	SessionID    string                  `json:"session_id"`
 	Title        string                  `json:"title"`
@@ -257,7 +260,8 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
-	FromRecord   bool                    `json:"-"`
+	FromRecord   bool                    `json:"from_record,omitempty"`
+	HolderEpoch  uint64                  `json:"-"`
 }
 
 func (s *Session) normalize(sessionID string) {
@@ -912,6 +916,7 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 		Roles:        []string{role},
 		Capabilities: answer.Capabilities,
 		State:        string(answer.HolderState),
+		HolderEpoch:  answer.HolderEpoch,
 	}
 	if answer.LastSeen != nil {
 		holder.LastSeen = *answer.LastSeen
@@ -928,6 +933,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerclient.Re
 	if refusal.Holder != "" && refusal.HolderState == StateUnresponsive {
 		holder, err := c.Session(ctx, refusal.Holder)
 		if err == nil {
+			holder.HolderEpoch = refusal.HolderEpoch
 			return holder, nil
 		}
 		if !errors.Is(err, ErrNotFound) {
@@ -1029,10 +1035,14 @@ func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (li
 	case refusal != nil:
 		return listenerwire.LiveMoveRegistration{}, unavailableGetStatus(refusal)
 	}
+	return registration, checkLiveMove(registration, sessionID)
+}
+
+func checkLiveMove(registration listenerwire.LiveMoveRegistration, sessionID string) error {
 	if registration.SessionID == sessionID && registration.RegistrationPrincipal != "" {
-		return registration, nil
+		return nil
 	}
-	return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: invalid live move registration", ErrUnavailable)
+	return fmt.Errorf("%w: invalid live move registration", ErrUnavailable)
 }
 
 // StoppedMoveOwner reads the owner only for a first assignment after the live record is gone.
@@ -1047,11 +1057,15 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	case refusal != nil:
 		return listenerwire.StoppedMoveOwner{}, stoppedMoveRefusal(refusal)
 	}
+	return owner, checkStoppedMoveOwner(owner, sessionID)
+}
+
+func checkStoppedMoveOwner(owner listenerwire.StoppedMoveOwner, sessionID string) error {
 	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
 		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
-		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
+		return fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
-	return owner, nil
+	return nil
 }
 
 // StoppedMoveRegistration reads the stopped registration a legacy move takes over: its principal
@@ -1066,10 +1080,14 @@ func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) 
 	case refusal != nil:
 		return listenerwire.StoppedMoveRegistration{}, stoppedMoveRefusal(refusal)
 	}
+	return registration, checkStoppedMove(registration, sessionID)
+}
+
+func checkStoppedMove(registration listenerwire.StoppedMoveRegistration, sessionID string) error {
 	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
-		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
+		return fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
 	}
-	return registration, nil
+	return nil
 }
 
 func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerclient.Refusal, error) {
@@ -1489,7 +1507,10 @@ func listenerRefusal(refusal *listenerclient.Refusal, reason string) error {
 func listFailure(refusal *listenerclient.Refusal) error {
 	var body listenerwire.APIError
 	if refusal.Status == http.StatusServiceUnavailable && decodeRefusal(refusal, &body) == nil && body.Code == listenerRefillingCode {
-		return &RefillingError{RetryAfter: refusal.Header.Get("Retry-After"), route: refusal.Route, reason: body.Error}
+		return &RefillingError{
+			RetryAfter: refusal.Header.Get("Retry-After"),
+			answered:   fmt.Sprintf("%s returned %d", refusal.Route, refusal.Status), reason: body.Error,
+		}
 	}
 	return unavailableGetStatus(refusal)
 }
