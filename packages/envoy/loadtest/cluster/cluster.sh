@@ -343,9 +343,12 @@
 # issuer (oidc_issuer), the key's public half (oidc_key) and the token (secrets.account_token);
 # manifests/oidc-issuer.yaml serves the discovery document and the key set inside the namespace,
 # and manifests/dispatch.yaml mounts the token from the run's Secret as Dispatch's
-# ENVOY_ACCOUNT_TOKEN_FILE. Once the copy is up, up checks that the listener admits that token and,
-# where its build reads role marks, takes a send's role mark from it (check_dispatch_identity), and
-# stops naming the listener's answer when it does not: the replay's role-routed issues need it.
+# ENVOY_ACCOUNT_TOKEN_FILE, and as its NATS_SERVICE_TOKEN_FILE: the copy's NATS asks for no login,
+# and with one each Dispatch pod renews it every 5 to 9 minutes, as production's do
+# (natscred.ServiceLoginRenewBefore). Once the copy is up, up checks that the listener admits that
+# token and, where its build reads role marks, takes a send's role mark from it
+# (check_dispatch_identity), and stops naming the listener's answer when it does not: the replay's
+# role-routed issues need it.
 # The mint runs once the lock is taken, so up checks before the lock that the loadgen it will run
 # answers oidc-mint -sub (loadgen_mints), and the issuer it renders is this namespace's exact one.
 #
