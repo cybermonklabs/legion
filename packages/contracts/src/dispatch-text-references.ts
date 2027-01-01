@@ -31,9 +31,59 @@ export interface DispatchTextReferenceRow {
   links?: readonly string[];
   inCode?: readonly string[];
   grammar?: true;
+  issueList?: {
+    readonly projects: readonly string[];
+    readonly statuses: readonly string[];
+    readonly labels: readonly string[];
+    readonly priorities: readonly string[];
+  } | null;
 }
 
 const WRITTEN: readonly DispatchTextReferenceRow[] = [
+  {
+    body: "dispatch://issues?priority=none&status=done&label=%EF%AC%80&project=OTHER&project=CORE&label=needs%20review&label=🚀&project=OTHER&status=todo&priority=P0",
+    refs: [],
+    issueList: {
+      projects: ["CORE", "OTHER"],
+      statuses: ["done", "todo"],
+      labels: ["needs review", "🚀", "ﬀ"],
+      priorities: ["P0", "none"],
+    },
+  },
+  {
+    body: "dispatch://issues?label=needs+review&label=needs%20review",
+    refs: [],
+    issueList: { projects: [], statuses: [], labels: ["needs review"], priorities: [] },
+  },
+  { body: "dispatch://issues?priority=P7", refs: [], issueList: null },
+  { body: "dispatch://issues?label=", refs: [], issueList: null },
+  { body: "dispatch://issues?label=+", refs: [], issueList: null },
+  { body: "dispatch://issues?status=todo&label=%C2%A0", refs: [], issueList: null },
+  {
+    body: "dispatch://issues?project=INFRA&project=OSSV&label=overnight&status=todo&priority=P0",
+    refs: [],
+    issueList: {
+      projects: ["INFRA", "OSSV"],
+      statuses: ["todo"],
+      labels: ["overnight"],
+      priorities: ["P0"],
+    },
+  },
+  {
+    body: "dispatch://issues?priority=P0&status=todo&project=OSSV&label=overnight&project=INFRA",
+    refs: [],
+    issueList: {
+      projects: ["INFRA", "OSSV"],
+      statuses: ["todo"],
+      labels: ["overnight"],
+      priorities: ["P0"],
+    },
+  },
+  {
+    body: "dispatch://issues?label=%FF%FF-%E1%80X",
+    refs: [],
+    issueList: { projects: [], statuses: [], labels: ["��-�X"], priorities: [] },
+  },
   { body: "Tied to dispatch://CORE-1 here.", refs: ["dispatch://CORE-1"] },
   { body: "Tied to **dispatch://CORE-1** here.", refs: ["dispatch://CORE-1"] },
   {

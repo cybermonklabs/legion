@@ -397,14 +397,17 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	blocks := index.blocks
 	if len(d.blocks.placedIDs) > 0 {
 		blocks = maps.Clone(index.blocks)
+		if blocks == nil {
+			blocks = make(map[string]storedBlock, len(d.blocks.placedIDs))
+		}
 		for _, id := range d.blocks.placedIDs {
-			if row, stored := blocks[id]; stored {
+			if row, stored := blocks[id]; stored || index.partial {
 				row.node = blockNodeAddress(d.blocks.refKey, id)
 				blocks[id] = row
 			}
 		}
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed}
+	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed, partial: index.partial}
 	return nil
 }
 
@@ -653,7 +656,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, sum)
 		b.excerpts = append(b.excerpts, BlockExcerpt(body, origins))
 		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
-		held[block.ID] = storedBlock{sum: sum, joined: now, node: namedNode(refKey, block.ID, nodes.fits(position))}
+		held[block.ID] = storedBlock{sum: sum, typ: block.Type, joined: now, node: namedNode(refKey, block.ID, nodes.fits(position))}
 		if !nodes.fits(position) {
 			continue
 		}
@@ -661,7 +664,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.supertag(block.ID, block.Type), true))
 		members = append(members, membership(address, refKey, now, record.Writer))
 	}
-	if err := b.planTextSince(ctx, q, index); err != nil {
+	if err := b.planTextSince(ctx, q, index, nil); err != nil {
 		return QuestionCitations{}, err
 	}
 	parents, placement, err := b.planBlockParents(ctx, q, index, nodes, typed.askParents, added, record.Writer)

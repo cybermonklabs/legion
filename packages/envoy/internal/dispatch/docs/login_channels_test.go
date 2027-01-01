@@ -2,11 +2,13 @@ package docs
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -111,6 +113,17 @@ func readableIn(payload string) string {
 	return readable
 }
 
+// awarenessHeard reads a message with or without its seal: whether it has one is for the test to judge.
+func awarenessHeard(notification *pgconn.Notification) awarenessMessage {
+	body, sealed := openPostgresAwareness(testRoomSeal, notification.Payload, time.Now())
+	if !sealed {
+		body = notification.Payload
+	}
+	var message awarenessMessage
+	_ = json.Unmarshal([]byte(body), &message)
+	return message
+}
+
 func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -159,6 +172,26 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	setAwareness(t, page, carolClient, carolState)
 	requireAwareness(t, reader, holdsAwareness(carolClient, carolState), "carol's state reaching the other process on Postgres, with both room buses down")
 	requireAwareness(t, page, holdsAwareness(bobClient, cursorOf(readerLogin, 1)), "the reader's cursor, with which the other process answered the first page's question")
+
+	forwarded := service.awarenessRelay.order.Load()
+	other.awarenessRelay.ask(artifactID)
+	var answer awarenessMessage
+	login.hearUntil(t, "carol's process answers the other one", func(notification *pgconn.Notification) bool {
+		answer = awarenessHeard(notification)
+		return answer.Sender == service.processID && answer.Data != "" && answer.Order > forwarded
+	})
+	// A process that does not answer still sends one message more: that carol is gone, once her text has
+	// waited too long to be stored and her page is closed.
+	entries, err := relayNotificationUpdate(answer)
+	if err != nil {
+		t.Fatalf("read what carol's process sent: %v", err)
+	}
+	if !slices.ContainsFunc(entries, func(entry awarenessEntry) bool { return entry.client == carolClient && !entry.removed }) {
+		t.Fatal("carol's process did not answer the other one: the next message that it sent does not hold her state")
+	}
+	if gate.waiting.Load() != 1 {
+		t.Fatal("control: carol's text was stored before her process answered, so the answer had no unsaved text to hold back")
+	}
 	gate.release()
 	settleCurrentGeneration(t, service, artifactID)
 	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "Quillfeather marmalade") || !strings.Contains(stored, "thistledown-gooseberry") {

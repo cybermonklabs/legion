@@ -28,11 +28,23 @@
       }
     },
     "changes": [
-      {"kind": "level", "issue": "ACME-1", "field": "priority", "before": "P2", "after": "P1"},
-      {"kind": "level", "issue": "ACME-1", "field": "resolved_priority", "before": "P2", "after": "P1"},
-      {"kind": "level", "issue": "ACME-1", "field": "title", "before": "", "after": "Example renderer"},
-      {"kind": "level", "issue": "ACME-1", "field": "rank", "after": "rank-b"},
-      {"kind": "level", "issue": "ACME-1", "field": "deleted", "before": "false", "after": "true"}
+      { "kind": "level", "issue": "ACME-1", "field": "priority", "before": "P2", "after": "P1" },
+      {
+        "kind": "level",
+        "issue": "ACME-1",
+        "field": "resolved_priority",
+        "before": "P2",
+        "after": "P1"
+      },
+      {
+        "kind": "level",
+        "issue": "ACME-1",
+        "field": "title",
+        "before": "",
+        "after": "Example renderer"
+      },
+      { "kind": "level", "issue": "ACME-1", "field": "rank", "after": "rank-b" },
+      { "kind": "level", "issue": "ACME-1", "field": "deleted", "before": "false", "after": "true" }
     ],
     "text": "Updated ACME-1: priority P2 to P1; title set to Example renderer; rank set to rank-b; deleted"
   }

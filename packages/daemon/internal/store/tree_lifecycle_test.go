@@ -213,6 +213,46 @@ func TestAClaimDoesNotLaunchInItsTreeOpenedAgainUnderTheOtherAuthority(t *testin
 	}
 }
 
+// The mark that a claim's tree was opened again belongs to that tree: a write that keeps the tree keeps
+// it, and a claim moved to its issue's new tree launches there.
+func TestAClaimMovedOutOfATreeOpenedAgainLaunchesInItsNewTree(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	worker, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-reviewer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve the cleanup of the first tree = %+v, reserved %t, err %v", lifecycle, reserved, err)
+	}
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
+		t.Fatal(err)
+	}
+	const moved = "LEGION-300"
+	for _, tree := range []string{rootIssue, moved} {
+		if _, err := store.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open %s: %v", tree, err)
+		}
+	}
+	if _, err := store.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckLaunch(ctx, worker); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the worker still in the tree opened again = %v, want the closed lifecycle's refusal", err)
+	}
+	worker.Tree = moved
+	if _, err := store.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckLaunch(ctx, worker); err != nil {
+		t.Fatalf("launch of the worker moved to %s = %v, want none", moved, err)
+	}
+}
+
 // A claim that joined an earlier lifetime of the operator's tree neither launches in the tree the
 // operator opened again nor stays in it once its issue has moved.
 func TestAClaimOfAnEarlierLifetimeOfTheOperatorsTreeNeitherLaunchesNorStaysInIt(t *testing.T) {
