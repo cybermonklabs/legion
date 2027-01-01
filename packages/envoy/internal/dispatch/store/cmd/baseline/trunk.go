@@ -79,6 +79,7 @@ func (m *trunk) readMerge(ctx context.Context, repo string) error {
 	for _, name := range files[1:] {
 		if _, err := os.Stat(name); err == nil {
 			m.unfinished = rebase
+			return nil
 		}
 	}
 	text, err := os.ReadFile(files[0])
@@ -152,7 +153,9 @@ func (m *trunk) workIn(ctx context.Context, repo, migrations string) (work check
 			return work, err
 		}
 		for _, entry := range entries {
-			names[entry.Name()] = true
+			if strings.HasSuffix(entry.Name(), ".sql") {
+				names[entry.Name()] = true
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
