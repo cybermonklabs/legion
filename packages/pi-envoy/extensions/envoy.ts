@@ -10377,9 +10377,9 @@ function installReconcile(
       );
     }
     handle.check();
-    const still = await savedNow();
     const restored =
       native === undefined ? vars.relay?.restored : savedFollows(await native.records.view());
+    const still = await savedNow();
     handle.check();
     const stillOwn = new Set(rememberedTopics(still?.topics).map(normalizeSubscriptionTopic));
     const notRememberedAsOwn = new Set(still?.unfollowed);
