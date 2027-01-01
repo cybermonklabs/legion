@@ -1,10 +1,9 @@
 // Package metrics computes each issue's facts for work time to merge, phase time by worker type,
 // rework, splitting, slot wait and idle time.
 //
-// It is split the way api/delivery_pipeline.go is split: ReadProject and ReadIssues make every
-// database read a computation needs, and ProjectFactsClosed and ProjectFilings turn that
-// population into the facts and touch nothing, so every reader of the facts shares one body
-// rather than two implementations of the rules.
+// ReadProject and ReadIssues make every database read a computation needs, and ProjectFactsClosed and
+// ProjectFilings turn that population into the facts and touch nothing, so every reader of the facts
+// shares one body rather than two implementations of the rules.
 //
 // Two disciplines run through it:
 //
@@ -36,7 +35,7 @@ import (
 )
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
-// ask to a person and the two that take it back (api/events.go names the same family). Migration
+// ask to a person and the two that take it back. asof.AskStateTypes holds these among others. Migration
 // 20261204124953's partial index events_issue_ask_turns names the same list in its predicate, and
 // the read keeps to that index (TestEachFactsReadReadsItsTablesThroughAnIndex).
 var askTurnEventTypes = []string{"ask.opened", "ask.handed_back", "ask.answered", "ask.resolved"}
@@ -376,7 +375,7 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time, k
 	var through int64
 	// The eight reads below write disjoint fields — seven take the keys above and write fields of
 	// those issues, the eighth the population's phase work — so they run together rather than
-	// one after another, as the delivery population's independent reads do (api/delivery.go).
+	// one after another.
 	// poolguard.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
 	if err := poolguard.ReadSideBySide(ctx,
