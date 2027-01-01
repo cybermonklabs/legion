@@ -146,6 +146,13 @@ func (s *Server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller
 		if of == routing.ProjectPathNone || of == routing.ProjectPathSession && step.Route.ProjectOf != routing.ProjectPathSession {
 			continue
 		}
+		if owner := step.Route.Hooks.DocumentOwner; owner != nil && of == documentRowOf(*step.Route) {
+			project, _, err := hookResolver(owner)(ctx, q, step.Path)
+			if err != nil || project == "" || !caller.Viewer.Reads(project) {
+				return false, err
+			}
+			continue
+		}
 		found, sees, err := core.ReadCallerRow(ctx, q, of, step.Path, caller.Viewer)
 		if err != nil || !found || !sees {
 			return false, err

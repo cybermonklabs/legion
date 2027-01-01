@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -31,7 +32,7 @@ func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
 	t.Helper()
 	documents := openAPIDocuments{}
 	for _, version := range testserver.OpenAPIVersions {
-		node, _ := testserver.ReadOpenAPITreeOf(t, version)
+		node, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, version)
 		documents[version], _ = node.(map[string]any)
 	}
 	return documents

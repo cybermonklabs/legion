@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 )
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
@@ -112,12 +113,5 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 			{"v2 spec source", http.MethodPut, v2 + "/spec-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
 			{"v2 spec source removal", http.MethodDelete, v2 + "/spec-sources/legion/arch" + session, nil, http.StatusNoContent},
 		}
-	},
-})
-
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"POST /api/v2/projects/{key}/spec-check-results": func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key := tour.ProjectOf(t, tour.Issue(t))
-		return callerSend{target: "/api/v2/projects/" + key + "/spec-check-results", body: callerPassingResult(t, tour, key)}
 	},
 })

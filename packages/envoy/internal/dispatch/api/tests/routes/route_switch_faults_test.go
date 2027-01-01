@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -347,7 +348,7 @@ func composedServer(t *testing.T) *api.ServerForTest {
 	t.Helper()
 	lifetime, end := context.WithCancel(context.Background())
 	t.Cleanup(end)
-	return apptest.RegisterModules(&routing.RecordingMux{}, lifetime, core.Deps{Docs: callerDocumentService{}})
+	return apptest.RegisterModules(&routing.RecordingMux{}, lifetime, core.Deps{Docs: callerfixture.CallerDocumentService{}})
 }
 
 // A route with cases made of rows that the server serves, whose old addresses stay, starts.
