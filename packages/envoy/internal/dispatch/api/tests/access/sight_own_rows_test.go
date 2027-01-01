@@ -115,7 +115,7 @@ func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows
 		}
 		send(http.StatusOK, http.MethodPut, "/api/v1/asks/"+rows.agreed[project]+"/agreement",
 			map[string]any{"answer_event_id": event, "agreed": true}, login)
-		rows.reviewed[project] = id(send(http.StatusCreated, http.MethodPost, "/api/v1/artifacts/"+documents[project]+"/reviews",
+		rows.reviewed[project] = id(send(http.StatusCreated, http.MethodPost, "/api/v2/artifacts/"+documents[project]+"/reviews",
 			map[string]any{"state": "approved"}, login))
 		thread := id(send(http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}, login))
 		send(http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "An answer.", "reply_to": thread}, "alice")

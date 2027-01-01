@@ -471,7 +471,7 @@ func TestAReadByItsTagIsAnsweredAgainOnceAnAgentItNamesIsHidden(t *testing.T) {
 func TestAFileIsAnsweredByItsTagWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	rig := newOriginRig(t, testserver.TestServerOptions{})
-	uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/issues/"+rig.issue+"/artifacts", map[string]string{"name": "quay.png"},
+	uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v2/issues/"+rig.issue+"/artifacts", map[string]string{"name": "quay.png"},
 		"quay.png", "image/png", apitest.PngBytes("the quay"), apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "upload an image", uploaded, http.StatusCreated)
 	image := "/api/v2/artifacts/" + apitest.DecodeBody[apitest.Uploaded](t, uploaded).Artifact.ID + "/versions/1"

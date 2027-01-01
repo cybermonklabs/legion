@@ -23,7 +23,7 @@ func TestTheServeModeArmsThePausesTheRecordersWorldArmed(t *testing.T) {
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	callerHookedDocuments(t, served, &deps, database)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "spec.md", "content": "A spec.\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {

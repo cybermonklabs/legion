@@ -50,7 +50,7 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 		}
 		results.parent = file(apitest.SightSeen, "Holds the checks", "")
 		results.child = file(apitest.SightHidden, "Runs the checks", results.parent)
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+results.parent, "verification.md",
+		apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+results.parent, "verification.md",
 			apitest.CheckStatesBlock("both", "", "Both issues run this one.")+apitest.CheckStatesBlock("hidden", "", "The child alone runs this one.")+
 				apitest.CheckStatesBlock("role", "", "The child's tester runs this one.")+
 				apitest.CheckStatesBlock("conflict", "", "The parent passes this one and the child fails it.")+

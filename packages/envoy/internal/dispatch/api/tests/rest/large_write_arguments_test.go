@@ -58,7 +58,7 @@ var largeWrites = []largeWrite{
 		}
 	}},
 	{"an upload's text", func(t *testing.T, rig largeWriteRig) {
-		testserver.UploadVersions(t, rig.handler, "/api/v1/issues/"+rig.issueKey, "large-log.txt", "text/plain",
+		testserver.UploadVersions(t, rig.handler, "/api/v2/issues/"+rig.issueKey, "large-log.txt", "text/plain",
 			[]byte(largeMarkdown("A line of the uploaded log.")))
 	}},
 	{"a comment, its stored display tree and its event's payload", func(t *testing.T, rig largeWriteRig) {

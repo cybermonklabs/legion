@@ -165,7 +165,7 @@ func seedPastWorld(t *testing.T, w *pastWorld) {
 	}
 	placed, mover := agentOf(f.HiddenSession, f.Hidden.Key, pastHiddenTitle), agentOf(pastMovedSession, f.Seen.Key, pastMovedTitle)
 
-	on := "/api/v1/artifacts/" + w.document
+	on := "/api/v2/artifacts/" + w.document
 	taken("the hidden agent edits the document", w.agent(http.MethodPost, on+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "A line of the hidden agent. " + link}},
 	}))

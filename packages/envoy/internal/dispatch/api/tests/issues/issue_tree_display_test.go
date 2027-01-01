@@ -374,7 +374,7 @@ func TestIssueTreeRefusesDeferredFootnoteContextUntilTheDocumentIsIndexed(t *tes
 	issue := apitest.CreateInteractionIssue(t, handler, "TRFN", "Deferred footnote definitions",
 		issueTreeFootnoteBlocks+"\n[^old]: The old definition.\n")
 	requireIssueTreeFootnoteRevision(t, handler, issue.Key, true)
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md",
+	uploaded := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "spec.md",
 		strings.Repeat("- x\n", apitest.ItemsOverTheBlockBound)+"\n"+issueTreeFootnoteBlocks+"\n[^new]: The new definition.\n")
 	if uploaded.Artifact.ID != issue.PrimaryArtifactID {
 		t.Fatalf("upload replaced document %s, want the spec %s", uploaded.Artifact.ID, issue.PrimaryArtifactID)
@@ -410,7 +410,7 @@ func TestIssueTreeFootnotesUseTheIndexedDocumentRevision(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "TRFV", "Indexed footnote definitions",
 		issueTreeFootnoteBlocks+"\n[^old]: The old definition.\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "spec.md",
 		issueTreeFootnoteBlocks+"\n[^new]: The new definition.\n")
 	apitest.SeedExec(t, database, "keep the tree's indexed revision at its first version", `
 		update document_block_versions set version=1,store_version=1 where artifact_id=$1::uuid`,
@@ -441,7 +441,7 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 		issue.PrimaryArtifactID, holder, "````\n  "+whole+"\n````")
 	apitest.RequireIndexedAt(t, database, issue.PrimaryArtifactID, 1)
 	documentRef := apitest.QmArtifactRefKey(t, database, issue.PrimaryArtifactID)
-	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": "dispatch://" + documentRef + "#b-quoted", "kind": "pre-mortem",
 	}, "alice")
 	apitest.RequireTaken(t, "invoke a lens under the quoted requirement", invoked, http.StatusCreated)

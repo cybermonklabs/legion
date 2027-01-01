@@ -59,13 +59,13 @@ func seedEveryKind(t *testing.T, f *testserver.SightFixture, login string) every
 	seeded := everyKind{rows: map[string]string{}, conversation: seedConversation(t, f, login)}
 	seeded.issue = apitest.CreatedIssue(t, "file HIDDEN's issue with every kind of row for "+login, f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "Every kind for " + login, "spec": "# Spec\n\nA passage.", "force": true})).Key
-	uploaded := writtenAs(t, handler, http.StatusCreated, http.MethodPost, "/api/v1/projects/"+apitest.SightHidden+"/artifacts",
+	uploaded := writtenAs(t, handler, http.StatusCreated, http.MethodPost, "/api/v2/projects/"+apitest.SightHidden+"/artifacts",
 		map[string]any{"name": "kinds-" + strings.ReplaceAll(login, "@", "-") + ".md", "content": "# Kinds\n\nA passage."}, "alice")
 	artifact, _ := uploaded["artifact"].(map[string]any)
 	seeded.document = writtenID(t, artifact)
 	for _, place := range []struct{ name, path, document string }{
 		{"issue", "/api/v1/issues/" + seeded.issue, f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, seeded.issue)},
-		{"document", "/api/v1/artifacts/" + seeded.document, seeded.document},
+		{"document", "/api/v2/artifacts/" + seeded.document, seeded.document},
 	} {
 		word := func(kind string) string { return everyKindWords([]string{place.name}, kind)[0] }
 		ask := func(kind, of, by string) string {

@@ -55,9 +55,9 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	w.closedBefore = open(issue, map[string]any{"question": "Which day do we review?", "options": []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}}})
 	w.resolvedBefore = open(issue, map[string]any{"question": "Was this one needed?"})
 	w.resolved = open(issue, map[string]any{"question": "Is this one needed?"})
-	document := apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/"+project, "plan.md", "# Plan\n\nThe plan.\n")
+	document := apitest.AsOfUpload(t, w.Handler, "/api/v2/projects/"+project, "plan.md", "# Plan\n\nThe plan.\n")
 	w.document = document.ID
-	w.onProject = open("/api/v1/artifacts/"+document.ID, map[string]any{"question": "Is the plan right?"})
+	w.onProject = open("/api/v2/artifacts/"+document.ID, map[string]any{"question": "Is the plan right?"})
 	reply := func(ask, body string) model.Comment {
 		t.Helper()
 		return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, issue+"/comments", map[string]any{"body": body, "ask_id": ask}, "alice"))
@@ -81,7 +81,7 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	w.answer(t, w.onProject, map[string]any{"text": "Yes."})
 	w.late = open(issue, map[string]any{"question": "Opened after the cut?"})
 	w.patchIssue(t, map[string]any{"assignee": "bob", "priority": 0, "title": "Renamed after the cut", "status": "in_progress"})
-	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/artifacts/"+w.document, map[string]any{"name": "renamed.md"}, "alice")
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v2/artifacts/"+w.document, map[string]any{"name": "renamed.md"}, "alice")
 	w.Settle(t)
 	return w
 }
@@ -661,8 +661,8 @@ func newInheritedAsks(t *testing.T, project, parents string) *inheritedAsks {
 	raised := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": "Two below the parent", "parent": between, "spec": "Intro.\n"})
 	w.raised, w.spec = raised.Key, raised.PrimaryArtifactID
 	w.moved = issue(map[string]any{"project": project, "title": "Below another parent later", "parent": w.high})
-	w.document = apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/"+project, "plan.md", "# Plan\n").ID
-	w.ofRaised, w.ofMoved, w.onProject = ask("/api/v1/issues/"+w.raised), ask("/api/v1/issues/"+w.moved), ask("/api/v1/artifacts/"+w.document)
+	w.document = apitest.AsOfUpload(t, w.Handler, "/api/v2/projects/"+project, "plan.md", "# Plan\n").ID
+	w.ofRaised, w.ofMoved, w.onProject = ask("/api/v1/issues/"+w.raised), ask("/api/v1/issues/"+w.moved), ask("/api/v2/artifacts/"+w.document)
 	w.inSpec = apitest.WriteBlockAsk(t, w.Handler, w.raised, w.spec, "side", ":::ask{#side}\nWhich side?\n\n- Left\n- Right\n:::\n", "Which side?")
 
 	w.cut = takeCut()

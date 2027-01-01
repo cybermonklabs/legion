@@ -41,11 +41,11 @@ func commentSteps() []oneSourceStep {
 				map[string]any{"body": "The sentence stands.", "reply_to": w.ids["quoting comment"]})
 		}},
 		{name: "comment on a document of the project", do: func(w *oneSourceWorld, p *dispatchProcess) error {
-			return w.create(p, "comment", "document comment", w.person("replier"), "/api/v1/artifacts/"+w.notes+"/comments",
+			return w.create(p, "comment", "document comment", w.person("replier"), "/api/v2/artifacts/"+w.notes+"/comments",
 				map[string]any{"body": "A comment on the document."})
 		}},
 		{name: "reply on the document as a person's agent", crosses: true, do: func(w *oneSourceWorld, p *dispatchProcess) error {
-			return w.create(p, "comment", "document reply", w.agentForPerson(), "/api/v1/artifacts/"+w.notes+"/comments",
+			return w.create(p, "comment", "document reply", w.agentForPerson(), "/api/v2/artifacts/"+w.notes+"/comments",
 				map[string]any{"body": "A person's agent replies.", "reply_to": w.ids["document comment"], "actor": w.session("commenter")})
 		}},
 	}

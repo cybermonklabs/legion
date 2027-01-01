@@ -455,7 +455,7 @@ func TestTreeCheckpointAnswersAHiddenDocumentAsAnAbsentOne(t *testing.T) {
 	for _, name := range []string{"reserved", "retired", "deleted"} {
 		ids[name] = testserver.CreateIssueDocument(t, handler, issue, name+".md", "The "+name+" document.\n").ID
 	}
-	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses",
 		map[string]any{"on": "dispatch://" + issue, "kind": "trade-off"}, "alice")
 	apitest.RequireTaken(t, "invoke a lens on the issue", invoked, http.StatusCreated)
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked).ID

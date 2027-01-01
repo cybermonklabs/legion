@@ -69,7 +69,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 	}
 	uploadAs := func(login, issue, markdown string) *httptest.ResponseRecorder {
 		t.Helper()
-		documents := "/api/v1/issues/" + issue + "/artifacts"
+		documents := "/api/v2/issues/" + issue + "/artifacts"
 		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, documents, map[string]any{
 			"name": "work.md", "content": markdown, "precondition": apitest.UploadBaseNamed(t, rig.handler, documents, "work.md"),
 		}, login)
@@ -123,7 +123,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		t.Fatalf("read work.md: %v", err)
 	}
 	read := apitest.DecodeBody[core.ArtifactText](t, apitest.WantStatus(t, "read work.md",
-		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+artifact+"/text", nil, "alice"), http.StatusOK))
+		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text", nil, "alice"), http.StatusOK))
 	if want := `serves="` + block + " " + ours.Address + `"`; !strings.Contains(read.Markdown, want) {
 		t.Errorf("work.md reads %s, want it to hold %s", read.Markdown, want)
 	}

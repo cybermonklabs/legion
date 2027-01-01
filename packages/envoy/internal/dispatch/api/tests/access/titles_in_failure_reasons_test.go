@@ -402,7 +402,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	at := "/api/" + version
 	var retriedComment, retriedMessage, retriedRole string
 	w := newReasonWorld(t, nil, func(w *reasonWorld) {
-		issue, document := "/api/v1/issues/"+w.Seen.Issue, "/api/v1/artifacts/"+w.Seen.Document
+		issue, document := "/api/v1/issues/"+w.Seen.Issue, "/api/v2/artifacts/"+w.Seen.Document
 		w.plantOnComment(t, w.Seen.Comment)
 		w.plantOnRoleMessage(t, w.Seen.Message)
 		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", document+"/comments", map[string]any{"body": "On the document."}))
@@ -751,7 +751,7 @@ func TestATagOfAnAnswerWithAReasonEndsWhenItsAgentIsHidden(t *testing.T) {
 	var list string
 	var open *httptest.ResponseRecorder
 	w := newReasonWorld(t, nil, func(w *reasonWorld) {
-		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", "/api/v1/artifacts/"+w.Seen.Document+"/comments", map[string]any{"body": "On the document."}))
+		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", "/api/v2/artifacts/"+w.Seen.Document+"/comments", map[string]any{"body": "On the document."}))
 		list = "/api/v2/artifacts/" + w.Seen.Document + "/comments"
 		open = w.readByTag(t, w.outsider, list, "")
 		requireReasons(t, "the list while its agent is public", open, reasonsOnComment(true))

@@ -29,7 +29,7 @@ type countedRead struct {
 // deletes, which the command line prints as `Delete count:`.
 func readWithCount(t *testing.T, handler http.Handler, document string) countedRead {
 	t.Helper()
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
 	}
@@ -55,7 +55,7 @@ func blockTokenOf(t *testing.T, handler http.Handler, document, block string) st
 // and the count of deletes it was made at.
 func sessionEdit(t *testing.T, handler http.Handler, document string, op map[string]string, precondition map[string]any, deletes int64) *httptest.ResponseRecorder {
 	t.Helper()
-	return sessionEditAt(t, handler, "/api/v1/artifacts/"+document+"/edits", op, precondition, deletes)
+	return sessionEditAt(t, handler, "/api/v2/artifacts/"+document+"/edits", op, precondition, deletes)
 }
 
 func sessionEditAt(t *testing.T, handler http.Handler, path string, op map[string]string, precondition map[string]any, deletes int64) *httptest.ResponseRecorder {
@@ -107,7 +107,7 @@ func askBlock(id, question string) string {
 func writeAskBlocks(t *testing.T, handler http.Handler, deps core.Deps, title, markdown string, questions map[string]string) (issueKey, spec string) {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
-	requireEditStored(t, "write the decision blocks", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	requireEditStored(t, "write the decision blocks", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	}))
@@ -149,7 +149,7 @@ func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec 
 // fails the test unless the read answers 200.
 func historyText(t *testing.T, handler http.Handler, document string) string {
 	t.Helper()
-	response := apitest.TextRead(t, handler, "/api/v1/artifacts/"+document+"/text?blocks=true", true)
+	response := apitest.TextRead(t, handler, "/api/v2/artifacts/"+document+"?include=text,blocks", true)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s's text with its blocks: %d %s, want 200", document, response.Code, response.Body.String())
 	}
@@ -294,7 +294,7 @@ func TestEveryContentWriteRefusesACountNoReadPrinted(t *testing.T) {
 	issueKey, spec := writeAskBlocks(t, handler, deps, "Writes naming a count no read printed", askBlock("a1", "Which one?"), map[string]string{"a1": "Which one?"})
 	askID := apitest.BlockAskID(t, handler, issueKey, "a1")
 	notes := testserver.CreateIssueDocument(t, handler, issueKey, "notes.md", "Notes.\n")
-	project := apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact
+	project := apitest.UploadDocument(t, handler, "/api/v2/projects/TEST", "project-notes.md", "Project notes.\n").Artifact
 
 	insert := func(words string) map[string]any {
 		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": words + "."}}}

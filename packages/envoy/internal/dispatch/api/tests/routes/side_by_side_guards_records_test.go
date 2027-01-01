@@ -98,7 +98,7 @@ func guardedRebuild(t *testing.T, g *guarding) {
 func guardedBlockAsk(t *testing.T, g *guarding) {
 	t.Helper()
 	key := g.issueOfAsk(t)
-	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.alice(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.alice(t, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 		map[string]string{"name": "asking-" + uuid.NewString()[:8] + ".md", "content": apitest.TourQuestionBlock})).Artifact.ID
 	testserver.AwaitSettled(t, g.w.database, g.record)
 	block, _, _ := strings.Cut(strings.TrimPrefix(apitest.TourQuestionBlock, ":::ask{#"), "}")
@@ -206,7 +206,7 @@ func latestVersionRead(name string) func(t *testing.T, g *guarding) map[string]a
 
 func lengthenedSince(t *testing.T, g *guarding) {
 	t.Helper()
-	g.alice(t, http.MethodPost, "/api/v1/artifacts/"+g.record+"/edits",
+	g.alice(t, http.MethodPost, "/api/v2/artifacts/"+g.record+"/edits",
 		map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "A line since it was read."}}})
 	testserver.AwaitSettled(t, g.w.database, g.record)
 }
@@ -242,7 +242,7 @@ type guardedTextRead struct {
 
 func readsText(t *testing.T, g *guarding) guardedTextRead {
 	t.Helper()
-	return apitest.DecodeBody[guardedTextRead](t, g.alice(t, http.MethodGet, "/api/v1/artifacts/"+g.record+"/text", nil))
+	return apitest.DecodeBody[guardedTextRead](t, g.alice(t, http.MethodGet, "/api/v2/artifacts/"+g.record+"?include=text", nil))
 }
 
 func documentTokenRead(t *testing.T, g *guarding) map[string]any {
@@ -276,7 +276,9 @@ func blockTokensRead(t *testing.T, g *guarding) map[string]any {
 		ID    string `json:"id"`
 		Token string `json:"token"`
 	}
-	blocks := apitest.DecodeBody[[]guard](t, g.alice(t, http.MethodGet, "/api/v1/artifacts/"+g.record+"/blocks", nil))
+	blocks := apitest.DecodeBody[struct {
+		Blocks []guard `json:"blocks"`
+	}](t, g.alice(t, http.MethodGet, "/api/v2/artifacts/"+g.record+"?include=blocks", nil)).Blocks
 	if len(blocks) == 0 {
 		t.Fatalf("the document %s lists no block", g.record)
 	}
@@ -285,7 +287,7 @@ func blockTokensRead(t *testing.T, g *guarding) map[string]any {
 
 func editedSince(t *testing.T, g *guarding) {
 	t.Helper()
-	g.alice(t, http.MethodPost, "/api/v1/artifacts/"+g.record+"/edits",
+	g.alice(t, http.MethodPost, "/api/v2/artifacts/"+g.record+"/edits",
 		map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Its one passage.", "with": guardedSince}}})
 }
 

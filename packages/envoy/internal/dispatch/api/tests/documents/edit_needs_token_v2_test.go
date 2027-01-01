@@ -560,7 +560,7 @@ func TestARefusalForWantOfATokenOffersOnlyTokensThatLetTheBatchThrough(t *testin
 		}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact.ID
+			document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact.ID
 			edit := func(name string, precondition map[string]any, status int, code string) string {
 				t.Helper()
 				body := map[string]any{"ops": row.ops}

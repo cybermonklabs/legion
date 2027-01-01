@@ -963,7 +963,7 @@ func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *te
 				t.Fatalf("find the spec of %s: %v", issue, err)
 			}
 			apitest.RequireTaken(t, login+" reviews", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-				"/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, login), http.StatusCreated)
+				"/api/v2/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, login), http.StatusCreated)
 		}
 	}
 	rig.MakePrivate(t)

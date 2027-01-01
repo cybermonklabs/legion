@@ -139,7 +139,7 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount caller
 func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 	t.Parallel()
 	const (
-		edits, uploads, rebuilds = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/projects/{key}/artifacts", "POST /api/v1/artifacts/{id}/rebuild"
+		edits, uploads, rebuilds = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/projects/{key}/artifacts", "POST /api/v2/artifacts/{id}/rebuilds"
 		answers, asks            = "POST /api/v1/asks/{id}/answer", "PATCH /api/v1/asks/{id}"
 		moves, comments          = "POST /api/v2/issues/{key}/status-writes", "PUT /api/v2/comments/{id}/body"
 		controllers, retracts    = "PUT /api/v2/projects/{key}/controller", "POST /api/v1/results/{id}/retract"
@@ -307,7 +307,7 @@ func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]stri
 
 func TestTheListNamesTheOptionalPartsOfARequest(t *testing.T) {
 	t.Parallel()
-	const edits, comments, uploads = "POST /api/v1/artifacts/{id}/edits", "GET /api/v2/issues/{key}/comments", "POST /api/v1/projects/{key}/artifacts"
+	const edits, comments, uploads = "POST /api/v2/artifacts/{id}/edits", "GET /api/v2/issues/{key}/comments", "POST /api/v2/projects/{key}/artifacts"
 	optional := map[string][]string{}
 	for _, mount := range callerMounts(t) {
 		optional[mount.Name()] = sideBySideOptional(mount)

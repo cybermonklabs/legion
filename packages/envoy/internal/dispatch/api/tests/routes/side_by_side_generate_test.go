@@ -344,7 +344,7 @@ func noItemTarget(t *testing.T, w *callerWorld, mount callerMount, built callerB
 		named, artifact := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
 			"name": "narrow-" + uuid.NewString()[:8] + ".md", "content": "# Narrowed asks\n\nA document with an open question.\n",
 		}, "alice"))
-		opened := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]string{
+		opened := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/asks", map[string]string{
 			"question": "Which way does this document go?",
 		}, "alice")
 		if opened.Code != http.StatusCreated {
@@ -361,7 +361,7 @@ func noItemTarget(t *testing.T, w *callerWorld, mount callerMount, built callerB
 			t.Fatalf("create the narrowing document's issue: %d %s", created.Code, created.Body)
 		}
 		issue := apitest.DecodeBody[model.Issue](t, created)
-		apitest.UploadDocument(t, w.handler, "/api/v1/issues/"+issue.Key, "linked.md", "# Linked document\n\nThis document belongs to its issue.\n")
+		apitest.UploadDocument(t, w.handler, "/api/v2/issues/"+issue.Key, "linked.md", "# Linked document\n\nThis document belongs to its issue.\n")
 		w.privatize(t)
 		named := renamed(t, mount, built, func(values map[string]string) { values["key"] = project })
 		named.target.project = project

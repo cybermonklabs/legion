@@ -123,7 +123,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 	}
 	nodeless, both, received := remark("dave", "It has no node row."), remark("dave", "Written and received."), remark("bob", "Received.")
 	document := testserver.CreateProjectDocument(t, handler, "OTHER", "Charter", "# Charter\n\nA passage.\n")
-	written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "On a document."}, "dave")
+	written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{"body": "On a document."}, "dave")
 	if written.Code != http.StatusCreated {
 		t.Fatalf("dave's comment on a project document: status=%d body=%s", written.Code, written.Body.String())
 	}

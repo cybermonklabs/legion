@@ -38,7 +38,7 @@ func TestAnUploadThatWaitedFindsItsDocumentByTheNameItHasThen(t *testing.T) {
 			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
 			turnProject(t, process.handler, "TEST")
 			document := testserver.CreateProjectDocument(t, process.handler, "TEST", name, "alpha\n").ID
-			request := turnUpload("/api/v1/projects/TEST", name, "beta\n")
+			request := turnUpload("/api/v2/projects/TEST", name, "beta\n")
 			if test.token {
 				request.body.(map[string]any)["precondition"] = apitest.UploadBase(t, process.handler, document)
 			}

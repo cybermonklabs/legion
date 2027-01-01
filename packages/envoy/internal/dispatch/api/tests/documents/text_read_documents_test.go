@@ -462,7 +462,7 @@ func requireReservedLinkedBlock(t *testing.T, rig *testserver.LiveSocketRig, f *
 		"# Spec\n\n:::requirement{#kr1}\n"+kept+"\n:::\n")
 	spec, specKey := scopedIssueSpec(t, rig.Database, key)
 	block := specKey + "#kr1"
-	open := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+key, "open-decisions.md",
+	open := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+key, "open-decisions.md",
 		":::decision{#kd1 shaped=\"dispatch://"+key+"/spec#b-kr1\"}\nThe open decision.\n:::\n").Artifact.ID
 	testserver.AwaitSettled(t, rig.Database, spec, open)
 	apitest.SetScopedNodeVisibility(t, rig.Database, refs.BlockNodeKind, block, apitest.PrivateNodeAuthor(), graphstore.VisibilityAuthor)
