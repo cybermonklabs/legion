@@ -2,8 +2,8 @@
 # render, from this directory (test-rules.sh). README.md, "The rule tests", says what they give
 # and what TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot holds them to.
 #
-# Each group's input samples are the listener's, every 60 s, or the probe's, every 10 s, and every
-# evaluation is 30 s apart. A group that tests a rule of a count gives, in a promql_expr_test, the
+# Each group's input samples are the listener's, every 60 s, the probe's, every 10 s, or the read
+# service's, fan-out's or a Deployment's, every 30 s, and every evaluation is 30 s apart. A group that tests a rule of a count gives, in a promql_expr_test, the
 # value the rule compares with its threshold at the evaluation its alert_rule_test names, and every
 # alert that fires is listed at the evaluation it fires at and empty at each evaluation before it.
 # The input series carry the scrape's target labels (pod, instance), which every rule aggregates
@@ -2788,3 +2788,307 @@ tests:
               owner: catchup
               summary: For a minute the bucket envoy_session_records has had other settings than the declared ones, so the read service takes no list and answers for no mail.
       - {eval_time: 12m30s, alertname: envoy_catchup_store_settings, exp_alerts: []}
+
+  # Both replicas are gone from 1m on, and the alert fires 2 minutes later.
+  - name: 'envoy_fanout_away: no replica is ready'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="example-fanout",namespace="example"}'
+        values: '2x40'
+      - series: 'kube_deployment_status_replicas_available{deployment="example-fanout",namespace="example"}'
+        values: '2 2 0x38'
+    promql_expr_test:
+      - expr: 'sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{deployment="example-fanout"}'
+            value: 0
+      - expr: 'sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{deployment="example-fanout"}'
+            value: 2
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_away, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_fanout_away
+        exp_alerts:
+          - exp_labels: {deployment: example-fanout}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes no replica of fan-out has been ready, so no message of the log reaches a mailbox.
+      - eval_time: 10m
+        alertname: envoy_fanout_away
+        exp_alerts:
+          - exp_labels: {deployment: example-fanout}
+            exp_annotations:
+              owner: fanout
+              summary: For 2 minutes no replica of fan-out has been ready, so no message of the log reaches a mailbox.
+
+  - name: 'envoy_fanout_away: one of two replicas is ready'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="example-fanout",namespace="example"}'
+        values: '2x40'
+      - series: 'kube_deployment_status_replicas_available{deployment="example-fanout",namespace="example"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: 'sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{deployment="example-fanout"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 2m, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_fanout_away, exp_alerts: []}
+
+  - name: 'envoy_fanout_away: a Deployment that asks for no replica'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="example-fanout",namespace="example"}'
+        values: '0x40'
+      - series: 'kube_deployment_status_replicas_available{deployment="example-fanout",namespace="example"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{deployment="example-fanout"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 2m, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_away, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_fanout_away, exp_alerts: []}
+
+  # One replica is gone from 30s on. The alert that no replica is ready stays away.
+  - name: 'envoy_fanout_replicas_short: one of two replicas is missing'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="example-fanout",namespace="example"}'
+        values: '2x40'
+      - series: 'kube_deployment_status_replicas_available{deployment="example-fanout",namespace="example"}'
+        values: '2 1x39'
+    promql_expr_test:
+      - expr: 'sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"})'
+        eval_time: 10m30s
+        exp_samples:
+          - labels: '{deployment="example-fanout"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - eval_time: 10m30s
+        alertname: envoy_fanout_replicas_short
+        exp_alerts:
+          - exp_labels: {deployment: example-fanout}
+            exp_annotations:
+              owner: fanout
+              summary: For 10 minutes fan-out has had fewer ready replicas than its Deployment asks for.
+      - eval_time: 20m
+        alertname: envoy_fanout_replicas_short
+        exp_alerts:
+          - exp_labels: {deployment: example-fanout}
+            exp_annotations:
+              owner: fanout
+              summary: For 10 minutes fan-out has had fewer ready replicas than its Deployment asks for.
+
+  - name: 'envoy_fanout_replicas_short: a replica that gets a new node in time'
+    interval: 30s
+    input_series:
+      - series: 'kube_deployment_spec_replicas{deployment="example-fanout",namespace="example"}'
+        values: '2x40'
+      - series: 'kube_deployment_status_replicas_available{deployment="example-fanout",namespace="example"}'
+        values: '2 1x18 2x20'
+    promql_expr_test:
+      - expr: 'sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{deployment="example-fanout"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 9m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_fanout_replicas_short, exp_alerts: []}
+
+  - name: 'envoy_fanout_hub_refused: one replica meets a refused build'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_refused{login="fanout",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_hub_refused{login="fanout",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 1x19'
+    promql_expr_test:
+      - expr: 'max by (login) (envoy_fanout_hub_refused)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{login="fanout"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_hub_refused, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_hub_refused, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_hub_refused, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_hub_refused
+        exp_alerts:
+          - exp_labels: {login: fanout}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has refused the build of a NATS server, or could not read it, so it opens no new connection there.
+      - eval_time: 10m
+        alertname: envoy_fanout_hub_refused
+        exp_alerts:
+          - exp_labels: {login: fanout}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has refused the build of a NATS server, or could not read it, so it opens no new connection there.
+
+  - name: 'envoy_fanout_hub_refused: a refusal that the next try ends'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_refused{login="fanout",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1 0x18'
+    promql_expr_test:
+      - expr: 'max by (login) (envoy_fanout_hub_refused)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{login="fanout"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_fanout_hub_refused, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_hub_refused, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_hub_refused, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_hub_refused, exp_alerts: []}
+
+  - name: 'envoy_fanout_slice_untaken: no process can take slice 3'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_slice_untaken{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_slice_untaken{partition="3",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 1x19'
+    promql_expr_test:
+      - expr: 'max by (partition) (envoy_fanout_slice_untaken)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_slice_untaken, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_slice_untaken, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_slice_untaken, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_slice_untaken
+        exp_alerts:
+          - exp_labels: {partition: "3"}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
+      - eval_time: 10m
+        alertname: envoy_fanout_slice_untaken
+        exp_alerts:
+          - exp_labels: {partition: "3"}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
+
+  - name: 'envoy_fanout_slice_untaken: a slice that is taken within the minute'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_slice_untaken{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1 1 0x17'
+    promql_expr_test:
+      - expr: 'max by (partition) (envoy_fanout_slice_untaken)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_fanout_slice_untaken, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_slice_untaken, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_slice_untaken, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_slice_untaken, exp_alerts: []}
+
+  # Two processes lose slice 3 four times in two and a half minutes, for two reasons. The alert ends once
+  # the losses are 15 minutes old.
+  - name: 'envoy_fanout_ownership_lost: the claims on one slice end again and again'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1 1 1 2x56'
+      - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="no_owner",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 0 1 1 1 2x55'
+    promql_expr_test:
+      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 3
+      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 4
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - eval_time: 2m30s
+        alertname: envoy_fanout_ownership_lost
+        exp_alerts:
+          - exp_labels: {partition: "3"}
+            exp_annotations:
+              owner: fanout
+              summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
+      - eval_time: 15m
+        alertname: envoy_fanout_ownership_lost
+        exp_alerts:
+          - exp_labels: {partition: "3"}
+            exp_annotations:
+              owner: fanout
+              summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
+      - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+
+  - name: 'envoy_fanout_ownership_lost: a restart of three NATS servers'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 0 1 1 1 1 2 2 2 2 3x30'
+    promql_expr_test:
+      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 3
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
