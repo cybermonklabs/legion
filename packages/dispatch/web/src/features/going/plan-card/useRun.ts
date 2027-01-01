@@ -386,6 +386,18 @@ export interface RunRead {
   readonly run: ChangeRun | undefined;
 }
 
+function goneLocal(local: RunLocal): RunLocal {
+  return {
+    ...local,
+    answer: undefined,
+    blocks: [],
+    reply: undefined,
+    running: [],
+    steps: [],
+    writing: undefined,
+  };
+}
+
 export function useRunRead(id: string | undefined): RunRead {
   const read = useQuery({
     ...runQuery(id ?? ""),
@@ -783,18 +795,18 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       setReadKey(undefined);
       setReadFrom((count) => count + 1);
     },
-    local,
+    local: gone ? goneLocal(local) : local,
     lost,
     notKept: fits ? choices.notKept : NOTHING_LOST,
     patch: (change) => {
       if (id !== undefined) patchOf(id, change);
     },
-    plan,
+    plan: gone ? undefined : plan,
     pressedEarly: early !== undefined && early.key === planKey,
     readable,
     reading,
     reject,
-    reply: reply === local.answer ? undefined : reply,
+    reply: gone || reply === local.answer ? undefined : reply,
     reread,
     run,
     stop,

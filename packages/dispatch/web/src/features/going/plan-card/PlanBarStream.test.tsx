@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ASKED, flush, give, openBar, runOf, runView, startRun } from "./plan-bar-fixture";
@@ -144,6 +145,23 @@ test("a person who sees the sources again sees the whole answer again once the p
     expect(answers()).toEqual([VAULT]);
     expect(runView().textContent).toContain("Vault issues");
     expect(runView().textContent).not.toContain(HIDDEN);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run the person may no longer read leaves only the line that says so: no words, no table cell and no step", async () => {
+  const bar = openBar();
+  try {
+    await vaultAnswered(bar);
+    expect(runView().querySelectorAll("td").length).toBeGreaterThan(0);
+    bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
+    await bar.readAll();
+    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().querySelectorAll("td")).toHaveLength(0);
+    expect(answers()).toEqual([]);
+    expect(runView().textContent).not.toContain("VLT-1");
+    expect(runView().textContent).not.toContain("Read VLT-1");
   } finally {
     bar.restore();
   }
