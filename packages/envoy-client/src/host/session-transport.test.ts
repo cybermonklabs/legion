@@ -956,6 +956,37 @@ describe("a session that another one replaces", () => {
     expect(desk.steps).toEqual(["the relay starts", "the relay stops"]);
   });
 
+  test("a session that an ended process left is named before the token is asked for, with what its record says, and is not saved twice", async () => {
+    const before = new World(
+      named({ connectedAt: T0, list: list("alerts"), replaces: [{ session: "old-a", path: "relay" }] })
+    );
+    const world = new World();
+    world.earlier.set(SESSION, before);
+    const process = world.launch();
+    const setup = {
+      sessionId: NEXT,
+      mail: async () => process.setup(),
+      replacedBefore: async () => [SESSION, "old-a", "old-b"],
+    };
+    const desk = new Desk(world, setup);
+    await desk.start();
+    await desk.transport.named;
+    const replaces = [SESSION, "old-a", "old-b"];
+    expect(desk.requests).toEqual([{ paths: ["legacy", "native"], replaces }]);
+    const saved = (await desk.runtime.view()).native.replaced;
+    expect(saved).toMatchObject([
+      { session: SESSION, path: "native", connectedAt: T0 },
+      { session: "old-a", path: "relay" },
+      { session: "old-b", path: "relay", connectedAt: "not-known" },
+    ]);
+    await desk.transport.close();
+
+    const again = new Desk(world, setup);
+    await again.start();
+    expect((await again.runtime.view()).native.replaced).toEqual(saved);
+    await again.transport.close();
+  });
+
   test("a replaced session that Envoy has answered for is not named in the token request", async () => {
     const desk = await open(
       new World(

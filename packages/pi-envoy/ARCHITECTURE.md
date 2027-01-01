@@ -51,6 +51,7 @@ claude-envoy is the same design for Claude Code.
   Before a change of conversation the old session's way stops and its records are read once more.
   A heartbeat during the change can open the old session's way again, and then what that opening read stands for this read.
   A new conversation names the session that it replaces, which ends once the new one has its mail; a resumed one names none.
+  The conversation itself keeps that name from its first moment (`envoy-replaced-sessions`), since the program can die before the session's record has it, and the next start then finds the mail by it.
   A role stays with the session when the program ends, since the same session can come back for it.
   Mail of the session that a new conversation replaced, and mail of a topic that no subagent takes, shows in the conversation itself.
   A resumed conversation replaces none, so it puts mail for another session's own address off.
