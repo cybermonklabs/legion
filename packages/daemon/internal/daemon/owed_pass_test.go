@@ -784,6 +784,62 @@ func TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountRunsEndsItsFai
 	}
 }
 
+// TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountAppliesNamesTheOtherPass: the owed pass fails on count
+// 1, count 2 is owed, and while the try of count 2 runs, a rank read's pass pays count 1; then that try applies. The
+// failures on count 1 end with one line, and it names the rank read's pass, which paid count 1 first.
+func TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountAppliesNamesTheOtherPass(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		r.passed("admit.Recover", 0, 1)
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.owe(2)
+	r.appliedAt("the try of count 2, the rest after the first failure, which applies", first.at.Add(2*time.Second), last)
+	r.quiet()
+	r.unarmed("the timer once the try of count 2 paid it")
+	r.end()
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["failures"] != float64(1) || ended[0]["by"] != "another pass" {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one, naming the one failure and the rank read's pass that paid count 1 first: %s",
+			len(ended), owedPassRecoveredMsg, ended, r.logs.String())
+	}
+}
+
+// TestAnOwedPassRetriesAtItsBackoffThoughAnotherPassEndsAfterItsFailure: the owed pass fails, and 1 s later a pass of
+// another fact that pays nothing the owed pass failed on ends. The retry still comes the rest, 2 s, after the failure:
+// the wait after a failure is the rest doubled for each failure in a row before it, counted from the failure.
+func TestAnOwedPassRetriesAtItsBackoffThoughAnotherPassEndsAfterItsFailure(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.clock.Advance(time.Second)
+	other := r.passed("intake.ControllerTick", 0, 0)
+	r.appliedAt("the retry 2 s after the failure, though another pass ended 1 s after it", first.at.Add(2*time.Second), other)
+	r.quiet()
+	r.unarmed("the timer once the retry paid the count")
+	r.end()
+	if lines := linesOf(t, r.logs, owedPassRecoveredMsg); len(lines) != 1 || lines[0]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q, want one naming the owed pass: the other pass paid nothing it failed on: %s", len(lines), owedPassRecoveredMsg, r.logs.String())
+	}
+}
+
 func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"
