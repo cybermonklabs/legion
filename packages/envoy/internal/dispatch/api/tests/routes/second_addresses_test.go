@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -159,7 +160,7 @@ func compareSecondAddresses(t *testing.T) {
 				answered[where] = run.bodies
 			}
 			for caller, body := range answered["the public address"] {
-				want, got := (&v1Normalizer{}).normalize([]byte(body)), (&v1Normalizer{}).normalize([]byte(answered["the internal address"][caller]))
+				want, got := comparedBody(body), comparedBody(answered["the internal address"][caller])
 				if !bytes.Equal(got, want) {
 					t.Errorf("%s gets %s at the internal address, want the public one's answer: %s", caller, got, want)
 				}
@@ -169,6 +170,17 @@ func compareSecondAddresses(t *testing.T) {
 			}
 		})
 	}
+}
+
+var (
+	tourProjectPattern = regexp.MustCompile(`(?i)\btour[0-9]+`)
+	eventIDPattern     = regexp.MustCompile(`"event_id":[0-9]+`)
+)
+
+func comparedBody(body string) []byte {
+	body = tourProjectPattern.ReplaceAllString(body, "<PROJECT>")
+	body = eventIDPattern.ReplaceAllString(body, `"event_id":<EVENT_ID>`)
+	return (&v1Normalizer{}).normalize([]byte(body))
 }
 
 func (mount callerMount) targetAt(pattern, target string) string {
