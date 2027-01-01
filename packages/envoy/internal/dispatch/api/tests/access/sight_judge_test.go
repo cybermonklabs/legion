@@ -65,6 +65,8 @@ type sightJudge struct {
 	strict    bool
 	decided   []sightDecided
 	let       map[sightDecided]map[string]bool
+	// titles is whether the known file lists sightAgentTitleKind.
+	titles bool
 }
 
 func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
@@ -86,7 +88,14 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *
 		if len(held) != len(cells) || slices.Contains(held, "") {
 			t.Fatalf("%s:%d holds %d cells, want %s: %q", file, at+1, len(held), strings.Join(cells, ", "), line)
 		}
-		j.known[sightLeak{held[0], held[1], held[2]}] = true
+		switch {
+		case held[0] == "*" && world != sightWhilePrivate && held[1] == sightAgentTitleKind && held[2] == "*":
+			j.titles = true
+		case held[0] == "*":
+			t.Fatalf("%s:%d stands for no form that the walk knows, want %q: %q", file, at+1, "*\t"+sightAgentTitleKind+"\t*", line)
+		default:
+			j.known[sightLeak{held[0], held[1], held[2]}] = true
+		}
 	}
 	return j
 }
@@ -183,6 +192,9 @@ func (j *sightJudge) leak(route core.ApiRouteForTest, field, reader, evidence st
 			j.lets(one, reader)
 			return
 		}
+	}
+	if j.world.letsLimited(leak.route, leak.field, evidence) {
+		return
 	}
 	if held, found := j.found[leak]; !found || !strings.HasPrefix(held, "planted") && strings.HasPrefix(evidence, "planted") {
 		j.found[leak] = evidence
@@ -467,12 +479,41 @@ func (j *sightJudge) leaks() []string { return j.finds("LEAK", j.strict) }
 func (j *sightJudge) finds(word string, known bool) []string {
 	var finds []string
 	for leak, evidence := range j.found {
-		if known || !j.known[leak] {
+		if known || !j.known[leak] && !j.titled(leak, evidence) {
 			finds = append(finds, word+"\t"+leak.String()+"\t"+evidence)
 		}
 	}
 	slices.Sort(finds)
 	return finds
+}
+
+// titled says whether the known file lists the form of an agent's title and the row shows one.
+func (j *sightJudge) titled(leak sightLeak, evidence string) bool {
+	return j.titles && sightIsAgentTitle(leak.route, leak.field, evidence)
+}
+
+// titlesUnneeded names the form of an agent's title where the known file lists it, the member of
+// this part gets an agent's title, and no reader of the part gets one.
+func (j *sightJudge) titlesUnneeded() bool {
+	if !j.titles {
+		return false
+	}
+	for leak, evidence := range j.found {
+		if j.titled(leak, evidence) {
+			return false
+		}
+	}
+	for _, planted := range j.f.Planted {
+		if !sightAgentTitleWord(planted) {
+			continue
+		}
+		for _, held := range j.shown {
+			if held[planted.Word] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
@@ -524,5 +565,9 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 	if len(gone) > 0 && j.world == sightWhilePublic {
 		file, _ := j.world.knownFile()
 		j.t.Errorf("%s lists %d rows that are right now, so take them out:\n%s", file, len(gone), strings.Join(gone, "\n"))
+	}
+	if j.titlesUnneeded() {
+		file, _ := j.world.knownFile()
+		j.t.Errorf("%s lists %q, yet the member of this part gets an agent's title and none of its readers does, so take it out", file, sightAgentTitleKind)
 	}
 }
