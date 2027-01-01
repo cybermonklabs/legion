@@ -8,18 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// externalCheck is a check that the rules require from an App other than GitHub Actions, such as an
-// outside CI service.
+// externalCheck is a check that the rules require from any App, such as an outside CI service,
+// which the Actions run of a staging push does not post.
 const externalCheck = "external-ci"
 
-// requireExternalCheck makes the rules of the rig's snapshot require name from app, passed at every
-// member's head.
-func requireExternalCheck(r *stagingRig, name string, app int64) {
+// requireExternalCheck makes the rules of the rig's snapshot require name, passed at every member's
+// head.
+func requireExternalCheck(r *stagingRig, name string) {
 	s := &r.readiness.Snapshot
 	s.RequiredChecks = append(slices.Clone(s.RequiredChecks), name)
-	if app != 0 {
-		s.Rules.CheckApps[name] = []int64{app}
-	}
 	for i := range s.PullRequests {
 		pr := &s.PullRequests[i]
 		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), name)
@@ -56,20 +53,10 @@ func TestMergeBotARequiredCheckAbsentAtTheStagingCommitIsNoPass(t *testing.T) {
 	})
 	t.Run("absent_at_the_staging_commit", func(t *testing.T) {
 		r := newStagingRig(t)
-		requireExternalCheck(r, externalCheck, 99)
+		requireExternalCheck(r, externalCheck)
 		g := testThenLand(t, r, 3)
 		if s := r.first(t); s.Verdict == mergebot.StagingPassed || len(g.merges()) != 0 {
 			t.Fatalf("staging verdict %q, merges %v; want no pass and no merge while %s is absent at the staging commit", s.Verdict, g.merges(), externalCheck)
 		}
 	})
-}
-
-func TestDiagAbsentCheck(t *testing.T) {
-	for _, app := range []int64{99, 0} {
-		r := newStagingRig(t)
-		requireExternalCheck(r, externalCheck, app)
-		g := testThenLand(t, r, 3)
-		s := r.first(t)
-		t.Errorf("app %d: verdict %q pushes %d merges %v landing failure %q; logs: %s", app, s.Verdict, len(s.Pushes), g.merges(), landingFailure(t, r), r.logs.String())
-	}
 }
