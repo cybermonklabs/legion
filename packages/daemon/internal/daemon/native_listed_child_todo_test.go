@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1291,4 +1293,386 @@ func TestAListingCannotSpendARunningChildsTodo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func showListedProofRoot(r listedProofRig, seq int64) dispatch.IssueSummary {
+	listed := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
+		HandedOver: true, LastSeq: seq}
+	issue := listed.Issue()
+	issue.Project = "CAPTURE"
+	board := r.w.dispatch.(listedProofLog)
+	board.issues = map[string]dispatch.Issue{writeChild: issue}
+	r.snaps.snapshot.Parent = nil
+	r.snaps.at(seq, true)
+	return listed
+}
+
+func TestAClosedRootReadmitsFromItsListedTodoAcrossAHistoryGap(t *testing.T) {
+	t.Parallel()
+	move := func(seq int64, status string, changed ...string) json.RawMessage {
+		if len(changed) == 0 {
+			changed = []string{"status"}
+		}
+		return nativeStatusMove(writeChild, seq, dispatch.Actor{Kind: "user", ID: "a-person"}, status,
+			map[string]any{"rank": "B", "labels": []string{dispatch.LegionLabel}, "changed": changed})
+	}
+	closed := move(3, record.DoneStatus)
+	for _, tc := range []struct {
+		name       string
+		log        []json.RawMessage
+		last, todo int64
+	}{
+		{"whole: edit, todo", []json.RawMessage{closed, move(4, record.DoneStatus, "title"), move(5, "todo")}, 5, 5},
+		{"gap: -, todo", []json.RawMessage{closed, move(5, "todo")}, 5, 5},
+		{"whole: edit, in_progress, todo", []json.RawMessage{closed, move(4, record.DoneStatus, "title"), move(5, "in_progress"), move(6, "todo")}, 6, 6},
+		{"gap: -, in_progress, todo", []json.RawMessage{closed, move(5, "in_progress"), move(6, "todo")}, 6, 6},
+		{"gap: in_progress, -, todo", []json.RawMessage{closed, move(4, "in_progress"), move(6, "todo")}, 6, 6},
+		{"whole: in_progress, todo, edit, edit", []json.RawMessage{closed, move(4, "in_progress"), move(5, "todo"), move(6, "todo", "title"), move(7, "todo", "title")}, 7, 5},
+		{"gap: in_progress, todo, -, edit", []json.RawMessage{closed, move(4, "in_progress"), move(5, "todo"), move(7, "todo", "title")}, 7, 5},
+		{"gap: -, backlog, todo", []json.RawMessage{closed, move(5, "backlog"), move(6, "todo")}, 6, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := closedWriteChild()
+			root.Tree, root.Parent, root.DispatchStatus, root.LastDispatchSeq = writeChild, nil, record.DoneStatus, 3
+			root.ReadmittedSeq, root.ReadmittedGeneration, root.HandedOver = 2, root.Generation, true
+			r := newListedProofRig(t, tc.log, root)
+			summary := showListedProofRoot(r, tc.last)
+			idle := func() {
+				testwait.Eventually(t, "the issue worker is idle", func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return len(r.queue.issues) == 0
+				})
+			}
+			for pass := range 6 {
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("listing %d: %v", pass+1, err)
+				}
+				idle()
+				if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("listed-root-gap-%d", pass), intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatalf("admission after listing %d: %v", pass+1, err)
+				}
+				idle()
+				r.queue.retry(t.Context())
+				idle()
+			}
+			got := r.child()
+			if got.Generation != root.Generation+1 || got.ReadmittedSeq != tc.todo || got.StoppedBy != "" {
+				t.Fatalf("listed root after the person's todo: phase=%s generation=%d cursor=%d readmitted=%d stopped by %q; want generation %d readmitted at %d with no stop",
+					got.Phase, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq, got.StoppedBy, root.Generation+1, tc.todo)
+			}
+		})
+	}
+}
+
+type listedStatusReadOutage struct {
+	listedProofLog
+	unavailable atomic.Bool
+}
+
+func (d *listedStatusReadOutage) EventsPage(ctx context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if issue == writeChild && d.unavailable.Load() {
+		return dispatch.EventPage{}, &dispatch.TransientError{Err: errors.New("Dispatch event pages are temporarily unavailable")}
+	}
+	return d.listedProofLog.EventsPage(ctx, issue, after)
+}
+
+func TestAListedStatusReplayRetriesATransientEventPageRead(t *testing.T) {
+	t.Parallel()
+	move := func(seq int64, status string, changed string) json.RawMessage {
+		return nativeStatusMove(writeChild, seq, listedProofPerson, status,
+			map[string]any{"rank": "B", "labels": []string{dispatch.LegionLabel}, "changed": []string{changed}})
+	}
+	root := closedWriteChild()
+	root.Tree, root.Parent, root.DispatchStatus, root.LastDispatchSeq = writeChild, nil, record.DoneStatus, 3
+	root.ReadmittedSeq, root.ReadmittedGeneration, root.HandedOver = 2, root.Generation, true
+	events := []json.RawMessage{move(3, record.DoneStatus, "status"), move(4, record.DoneStatus, "title"),
+		move(5, "in_progress", "status"), move(6, "todo", "status")}
+	r := newListedProofRig(t, events, root)
+	listed := []dispatch.IssueSummary{showListedProofRoot(r, 6)}
+	dispatchLog := &listedStatusReadOutage{listedProofLog: r.w.dispatch.(listedProofLog)}
+	dispatchLog.unavailable.Store(true)
+	r.w.dispatch = dispatchLog
+	if err := r.w.reconcileTaskAdmission(t.Context(), listed, false); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the temporary failure to leave the ordered replay owed", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.retryReplays) == 1 && r.queue.retryReplays[0].ordered
+	})
+	if got := r.child(); got.Generation != root.Generation || slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("while event pages are unavailable the listed root changed: %+v", got)
+	}
+	dispatchLog.unavailable.Store(false)
+	r.queue.retry(t.Context())
+	testwait.Eventually(t, "the retried replay to finish", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		_, held := r.queue.statusReplayRelists[writeChild]
+		return !held && len(r.queue.issues) == 0
+	})
+	if err := r.w.reconcileTaskAdmission(t.Context(), listed, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.w.applyOwedAdmissionPass(t.Context(), "listed-root-retry", intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.child(); got.Generation != root.Generation+1 || got.ReadmittedSeq != 6 || got.StoppedBy != "" {
+		t.Fatalf("the retried todo did not re-admit the root once: %+v", got)
+	}
+}
+
+type listedLinkedRootBoard struct{ *xpBoard }
+
+func (b listedLinkedRootBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	issue, err := b.xpBoard.IssueRow(ctx, key)
+	if err == nil {
+		issue.Project, _, _ = strings.Cut(key, "-")
+	}
+	return issue, err
+}
+
+func (b listedLinkedRootBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	listed, err := b.ListIssues(ctx, project, nil)
+	return rankFromListing(project, returned, starting, holding, waiting, listed), err
+}
+
+func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
+	t.Parallel()
+	const parent = "LEGION-541"
+	const filler = "LEGION-543"
+	for _, verified := range []bool{false, true} {
+		for _, queued := range []bool{false, true} {
+			t.Run(fmt.Sprintf("verified=%t/queued=%t", verified, queued), func(t *testing.T) {
+				t.Parallel()
+				r := newXPRig(t, xpShape{})
+				board := listedLinkedRootBoard{r.board}
+				r.w.dispatch, r.queue.client = board, board
+				settle := func() {
+					for range 6 {
+						r.settle()
+						switch {
+						case r.w.owesIssueReconcile():
+							r.w.reconcileOwed(t.Context())
+						case r.queue.owesRetry():
+							r.queue.retry(t.Context())
+						default:
+							return
+						}
+					}
+					r.settle()
+				}
+				admit := func() {
+					r.pass()
+					drainFixtureRank(t, r.pool, r.w.admission, board, r.w.handlers...)
+					settle()
+				}
+				exec := func(query string, args ...any) {
+					t.Helper()
+					if _, err := r.pool.Exec(t.Context(), query, args...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.board.put(parent, "in_progress", "", true)
+				r.board.mu.Lock()
+				r.board.issues[xpRoot].parent = parent
+				r.board.mu.Unlock()
+				exec(`update issues set parent = $2, handout_seq = last_dispatch_seq where key = $1`, xpRoot, parent)
+				putOutboxIssue(t, r.pool, r.w.records, record.Issue{Key: parent, Tree: parent, Project: "LEGION", Title: parent,
+					Repo: gcRepo, DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1,
+					Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 1, HandedOver: true})
+				exec(`insert into slots (issue, index, admitted_at) values ($1, 1, now())`, parent)
+				exec(`update issues set handout_seq = last_dispatch_seq where key = $1`, parent)
+				if queued {
+					exec(`delete from slots where issue = $1`, xpRoot)
+					exec(`delete from claims where issue = $1`, xpRoot)
+					exec(`delete from issues where key = $1`, xpRoot)
+					putOutboxIssue(t, r.pool, r.w.records, record.Issue{Key: xpRoot, Tree: xpRoot, Parent: record.ParentOf(parent), Project: "LEGION", Title: xpRoot,
+						Repo: gcRepo, DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Admitted, Generation: 1,
+						Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 1, HandedOver: true})
+					putOutboxIssue(t, r.pool, r.w.records, record.Issue{Key: filler, Tree: filler, Project: "LEGION", Title: filler,
+						Repo: gcRepo, DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1,
+						Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1, HandedOver: true})
+					exec(`insert into slots (issue, index, admitted_at) values ($1, 0, now())`, filler)
+					exec(`update issues set handout_seq = last_dispatch_seq where key = $1`, filler)
+					r.board.put(filler, "in_progress", "", true)
+					r.board.setStatus(xpRoot, "todo")
+				}
+				if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					approved := 1
+					if err := r.w.records.PutGate(ctx, tx, record.DesignGate{Issue: parent, Step: record.DesignStepSpec,
+						ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+						return err
+					}
+					if err := openTreeTx(ctx, tx, "LEGION", parent); err != nil {
+						return err
+					}
+					if !queued {
+						return openTreeTx(ctx, tx, "LEGION", xpRoot)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				showRoot := func(status, kind string, actor dispatch.Actor, changed []string, details map[string]any) intake.IssueHint {
+					r.board.setStatus(xpRoot, status)
+					payload := map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo, "status": status,
+						"labels": []string{dispatch.LegionLabel}, "changed": changed, "parent": parent, "ancestors": []string{parent}}
+					for key, value := range details {
+						payload[key] = value
+					}
+					hint := r.board.store(xpRoot, kind, actor, payload)
+					hint.Lifecycle = kind == "issue.updated" && status == "todo"
+					return hint
+				}
+				closeActor := gcPerson
+				closeFields := map[string]any{"disposition": "ordinary", "request_id": nil}
+				if verified {
+					closeActor = dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(xpRoot)}
+					closeFields = map[string]any{"disposition": "verified", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}
+				}
+				closed := showRoot(record.DoneStatus, "issue.closed", closeActor, []string{"status", "closed_at"},
+					map[string]any{"closed_at": time.Now(), "close": closeFields})
+				r.read(closed)
+				settle()
+				admit()
+				before := r.issue()
+				if before.Phase != phase.Done || before.LastDispatchSeq != 2 || (before.ClosedOnChecksAt != nil) != verified {
+					t.Fatalf("premise: the root has not recorded its close at revision 2: %+v", before)
+				}
+				first := showRoot("todo", "issue.updated", gcPerson, []string{"status", "closed_at"}, map[string]any{"closed_at": nil})
+				r.board.setStatus(parent, "backlog")
+				park := r.board.store(parent, "issue.updated", gcPerson, map[string]any{"key": parent, "title": parent, "rank": "A", "resolved_repo": gcRepo,
+					"status": "backlog", "labels": []string{dispatch.LegionLabel}, "changed": []string{"status"}, "parent": nil, "ancestors": []string{}})
+				notice := r.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": parent, "by_seq": park.Revision, "cause": "backlog"})
+				progress := showRoot("in_progress", "issue.updated", gcPerson, []string{"status"}, nil)
+				last := showRoot("todo", "issue.updated", gcPerson, []string{"status"}, nil)
+				if first.Revision != 3 || notice.Revision != 4 || progress.Revision != 5 || last.Revision != 6 {
+					t.Fatalf("premise: root events occupy revisions %d, %d, %d and %d, want 3, 4, 5 and 6",
+						first.Revision, notice.Revision, progress.Revision, last.Revision)
+				}
+				r.read(first)
+				settle()
+				afterNotice := r.issue()
+				t.Logf("after delivering only todo 3: phase=%s generation=%d cursor=%d readmitted=%d stopped by %q",
+					afterNotice.Phase, afterNotice.Generation, afterNotice.LastDispatchSeq, afterNotice.ReadmittedSeq, afterNotice.StoppedBy)
+				if queued {
+					exec(`delete from slots where issue = $1`, filler)
+					exec(`delete from issues where key = $1`, filler)
+					r.board.setStatus(filler, record.DoneStatus)
+				}
+				rows, err := board.ListIssues(t.Context(), "LEGION", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.w.reconcileTaskAdmission(t.Context(), rows, false); err != nil {
+					t.Fatal(err)
+				}
+				settle()
+				admit()
+				admit()
+				got := r.issue()
+				if got.Generation != before.Generation+1 || got.ReadmittedSeq != 6 || got.StoppedBy != "" || !r.slotted() {
+					t.Fatalf("the linked root after the last todo was listed: phase=%s generation=%d cursor=%d readmitted=%d stopped by %q slotted=%t; want generation %d readmitted at 6 with a slot and no stop",
+						got.Phase, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq, got.StoppedBy, r.slotted(), before.Generation+1)
+				}
+			})
+		}
+	}
+}
+
+func TestAPersonCanParkARootThatAListingReadmittedAcrossAHistoryGap(t *testing.T) {
+	t.Parallel()
+	move := func(seq int64, status, changed string) json.RawMessage {
+		return nativeStatusMove(writeChild, seq, listedProofPerson, status,
+			map[string]any{"rank": "B", "labels": []string{dispatch.LegionLabel}, "changed": []string{changed}})
+	}
+	for _, gap := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gap %t", gap), func(t *testing.T) {
+			t.Parallel()
+			events := []json.RawMessage{move(3, record.DoneStatus, "status"), move(4, "in_progress", "status"), move(5, "todo", "status")}
+			if !gap {
+				events = append(events, move(6, "todo", "title"))
+			}
+			events = append(events, move(7, "todo", "title"), move(8, "backlog", "status"))
+			root := closedWriteChild()
+			root.Tree, root.Parent, root.DispatchStatus, root.LastDispatchSeq = writeChild, nil, record.DoneStatus, 3
+			root.ReadmittedSeq, root.ReadmittedGeneration, root.HandedOver = 2, root.Generation, true
+			r := newListedProofRig(t, events, root)
+			r.w.dispatch = listedParkGapBoard{listedProofLog: r.w.dispatch.(listedProofLog), snaps: r.snaps}
+			r.snaps.snapshot.Parent = nil
+			idle := func() {
+				testwait.Eventually(t, "the issue worker is idle", func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return len(r.queue.issues) == 0
+				})
+			}
+			show := func(status string, seq int64) dispatch.IssueSummary {
+				r.snaps.at(seq, true)
+				r.snaps.mu.Lock()
+				r.snaps.snapshot.Status = status
+				r.snaps.mu.Unlock()
+				return dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: status, Rank: "B",
+					HandedOver: true, LastSeq: seq}
+			}
+			list := func(summary dispatch.IssueSummary, pass int) {
+				t.Helper()
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("listing %s at %d: %v", summary.Status, summary.LastSeq, err)
+				}
+				idle()
+				if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("root-park-%s-%d", summary.Status, pass),
+					intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatalf("admission after listing %s: %v", summary.Status, err)
+				}
+				r.queue.retry(t.Context())
+				idle()
+			}
+			for pass := range 3 {
+				list(show("todo", 7), pass)
+			}
+			before := r.child()
+			if before.Generation != root.Generation+1 || before.Status != "todo" || before.StoppedBy != "" {
+				t.Fatalf("premise: the listed todo must readmit the root before the park: phase=%s generation=%d status=%s cursor=%d stopped by %q",
+					before.Phase, before.Generation, before.Status, before.LastDispatchSeq, before.StoppedBy)
+			}
+			var parkErr error
+			for pass := range 3 {
+				summary := show("backlog", 8)
+				done := make(chan error, 1)
+				if !r.queue.offer(t.Context(), nativeLifecycleHint(writeChild, 8), func(err error) { done <- err }) {
+					t.Fatal("the issue worker refused the park delivery")
+				}
+				parkErr = testwait.Receive(t, "the worker answers the park", done)
+				idle()
+				list(summary, pass)
+			}
+			got := r.child()
+			if parkErr != nil || got.Status != "backlog" || got.StoppedBy != writeChild || got.StopSeq != 8 ||
+				got.LastDispatchSeq != 8 || got.Generation != before.Generation {
+				t.Fatalf("the park at revision 8 must hold the readmitted root: phase=%s generation=%d status=%s cursor=%d stopped by %q at %d, worker answered %v",
+					got.Phase, got.Generation, got.Status, got.LastDispatchSeq, got.StoppedBy, got.StopSeq, parkErr)
+			}
+			t.Logf("generation %d went from %s to %s, cursor %d, stopped by %q at %d",
+				got.Generation, before.Status, got.Status, got.LastDispatchSeq, got.StoppedBy, got.StopSeq)
+		})
+	}
+}
+
+type listedParkGapBoard struct {
+	listedProofLog
+	snaps *listedProofSnapshots
+}
+
+func (b listedParkGapBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if key != writeChild {
+		return b.listedProofLog.IssueRow(ctx, key)
+	}
+	b.snaps.mu.Lock()
+	defer b.snaps.mu.Unlock()
+	return dispatch.Issue{Key: key, Project: "CAPTURE", Title: key, Status: b.snaps.snapshot.Status, Rank: "B",
+		Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: b.snaps.snapshot.Revision, ResolvedRepo: "acme/widgets"}, nil
 }

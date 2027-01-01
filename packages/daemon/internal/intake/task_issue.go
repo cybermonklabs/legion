@@ -140,12 +140,15 @@ func (p taskLifecyclePayload) changesPriority() bool {
 	})
 }
 
-// ListedTaskStatusReplay returns a history with multiple status moves, or a move after label
-// removal, when the worker can take a stop or a todo in it. Otherwise the listing decides the todo.
+// ListedTaskStatusReplay returns a complete history with multiple status moves, or a move after
+// label removal, when the worker can take a stop or a todo in it. An incomplete replay can write
+// an earlier todo before finding the gap, leaving later stops unable to pass that gap. In that
+// case the listing decides the todo.
 func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, through int64, child bool) ([]IssueHint, error) {
 	var hints []IssueHint
 	var moves int
 	var removedLabel, movedAfterRemoval, workerDecides bool
+	last, complete := after, true
 	for _, raw := range events {
 		var event dispatchEvent
 		if err := json.Unmarshal(raw, &event); err != nil {
@@ -157,6 +160,8 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 		if event.Seq <= after {
 			continue
 		}
+		complete = complete && event.Seq == last+1
+		last = event.Seq
 		switch event.Type {
 		case StopReachedEventType:
 			workerDecides = true
@@ -197,10 +202,72 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 		}
 		after = hint.Revision
 	}
-	if !workerDecides {
+	if !workerDecides || !complete || last != through {
 		return nil, nil
 	}
 	return hints, nil
+}
+
+// ListedTodoPassesParentStop checks that a linked root's earlier reopen was superseded by work
+// after its parent's stop. Other stops and membership changes still require ordered replay.
+func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, after, todo int64) (bool, error) {
+	var reopened, stopped, movedPastStop bool
+	next := after + 1
+	for _, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return false, err
+		}
+		if event.Seq <= after {
+			continue
+		}
+		if event.IssueKey != issue || event.Seq != next {
+			return false, nil
+		}
+		if event.Seq == todo {
+			return movedPastStop, nil
+		}
+		next++
+		switch event.Type {
+		case StopReachedEventType:
+			notice, err := decodeStopReached(event)
+			if err != nil {
+				return false, fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
+			}
+			if notice.(StopReached).By != parent || !reopened || stopped {
+				return false, nil
+			}
+			stopped = true
+		case "issue.closed":
+			return false, nil
+		case "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return false, err
+			}
+			if payload.LegionLabelChange != "" || slices.Contains(payload.Changed, "parent") || payload.explicitStop() {
+				return false, nil
+			}
+			if !statusChanged(event.Type, payload.Changed) {
+				continue
+			}
+			switch payload.Status {
+			case "todo":
+				if reopened || personOf(event.Actor.Actor) == "" || !slices.Contains(payload.Changed, "closed_at") {
+					return false, nil
+				}
+				reopened = true
+			case "in_progress":
+				if !stopped {
+					return false, nil
+				}
+				movedPastStop = true
+			default:
+				return false, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // ChildSessionTodo reports a child's own move to todo by a session other than the daemon.
