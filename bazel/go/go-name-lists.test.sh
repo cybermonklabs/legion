@@ -263,11 +263,10 @@ graph() {
     RULE_TEST="$service_runner" rule "$pkg:daemon_service_test" service_test - - "$pkg:daemon_service_test_inner" -test.run "$service_run"
     rule "$pkg:daemon_service_test_run" sh_test - manual "$pkg:daemon_service_test_inner"
     rule "$pkg:daemon_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$service_run"
-    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:guest,$pkg:daemon_timed_test_inner" \
-      900 '$(rootpath :daemon_timed_test_service)' '$(rootpath :daemon_timed_test_inner)' -test.run "$timed_run"
+    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner" \
+      900 '$(rootpath :daemon_timed_test_service)' -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
     rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$pkg:daemon_timed_test_inner"
-    rule "$pkg:guest" go_test_binary auto "ci-inner,manual" "$pkg:all_files"
     rule "$pkg:daemon_timed_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_tagged_service_test_run" rule "$pkg:daemon_tagged_service_test" service_test - - \
       "$pkg:daemon_tagged_service_test_inner" --tagged '$(rootpath //tools/tagged-tests)' \
@@ -283,6 +282,30 @@ run_check() {
   graph "$work/$1.jsonl"
   status=0
   out=$(BAZEL="$work/bazel" STUB_LOG="$work/$1.log" STUB_QUERY="$work/$1.jsonl" check_names 2>&1) || status=$?
+}
+
+problem_of() {
+  local found
+  found=$(grep -- "^$pkg:$1: " <<<"$out" || true)
+  if [ -n "$found" ] && [ "$(grep -c . <<<"$found")" = 1 ]; then
+    printf '%s\n' "$found"
+  fi
+}
+
+holds() {
+  local line=$1 field
+  shift
+  if [ -z "$line" ]; then
+    echo false
+    return
+  fi
+  for field in "$@"; do
+    if [[ $line != *"$field"* ]]; then
+      echo false
+      return
+    fi
+  done
+  echo true
 }
 
 if [[ $group == all || $group == query-graph ]]; then
@@ -1696,48 +1719,90 @@ extra="$(part daemon_bench_test auto '^$$')
 "
 run_check bench_none
 check "the control: exits 1 once the part gives no -test.bench" "$(is "$status" 1)"
-check "names the part, which runs nothing" \
-  "$(contains "$out" "^$pkg:daemon_bench_test: its -test.run ^\\\$ runs no test, and it gives no -test.bench or -test.fuzz, so it runs nothing")"
+check "names the part, which runs nothing" "$(holds "$(problem_of daemon_bench_test)" '-test.run ^$' -test.bench -test.fuzz)"
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
-echo "case: a fuzz target selects exactly one declared fuzz function"
+echo "case: a fuzz target fuzzes exactly one fuzz test its binary registers"
 defaults
-printf 'package daemon\n\nimport "testing"\n\nfunc FuzzReplay(f *testing.F) {}\nfunc FuzzOther(f *testing.F) {}\n' \
-  > "$root/$dir/fuzz_test.go"
-printf '//go:build fuzzextra\n\npackage daemon\n\nimport "testing"\n\nfunc FuzzTagged(f *testing.F) {}\n' \
-  > "$root/$dir/fuzz_tagged_test.go"
+other=packages/daemon/internal/other
+mkdir -p "$root/$other"
+fuzz_file() {
+  local header=$1 name
+  shift
+  printf '%b\nimport "testing"\n' "$header"
+  for name in "$@"; do
+    printf '\nfunc %s(f *testing.F) {\n\tf.Add([]byte("seed"))\n\tf.Fuzz(func(t *testing.T, data []byte) {})\n}\n' "$name"
+  done
+}
+{
+  fuzz_file 'package daemon\n' FuzzReplay FuzzOther FuzzTwice $'Fuzz\xc3\x89clair' Fuzzy
+  printf '\nfunc FuzzHelper() {}\n'
+} > "$root/$dir/fuzz_test.go"
+fuzz_file 'package daemon_test\n' FuzzTwice > "$root/$dir/fuzz_external_test.go"
+fuzz_file '//go:build fuzzextra\n\npackage daemon\n' FuzzTagged > "$root/$dir/fuzz_tagged_test.go"
+fuzz_file 'package daemon\n' FuzzElsewhere > "$root/$other/other_fuzz_test.go"
 sources="$pkg:fuzz_test.go,$pkg:fuzz_tagged_test.go"
 extra="$(part daemon_fuzz_missing_test auto '^$$')
 $(RULE_SRCS="$sources" part daemon_fuzz_wrong_test auto '^$$' -test.fuzz '^FuzzGone$$')
 $(RULE_SRCS="$sources" part daemon_fuzz_not_fuzz_test auto '^$$' -test.fuzz '^TestA$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_lower_test auto '^$$' -test.fuzz '^Fuzzy$$')
 $(RULE_SRCS="$sources" part daemon_fuzz_many_test auto '^$$' -test.fuzz '^Fuzz')
+$(RULE_SRCS="$sources" part daemon_fuzz_suffix_test auto '^$$' -test.fuzz '^FuzzReplay$$/seed')
 $(RULE_SRCS="$sources" part daemon_fuzz_skipped_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^FuzzReplay$$')
 $(RULE_SRCS="$pkg:daemon_test.go" part daemon_fuzz_source_test auto '^$$' -test.fuzz '^FuzzReplay$$')
 $(RULE_SRCS="$sources" part daemon_fuzz_tag_test auto '^$$' -test.fuzz '^FuzzTagged$$')
-$(RULE_SRCS="$sources" part daemon_fuzz_suffix_test auto '^$$' -test.fuzz '^FuzzReplay$$/[')
+$(RULE_SRCS="$sources" part daemon_fuzz_helper_test auto '^$$' -test.fuzz '^FuzzHelper$$')
+$(RULE_SRCS="$sources,$pkg:fuzz_external_test.go" part daemon_fuzz_twice_test auto '^$$' -test.fuzz '^FuzzTwice$$')
+$(RULE_SRCS="$pkg:fuzz_generated" part daemon_fuzz_generated_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(rule "$pkg:fuzz_generated" genrule - - -)
 $(RULE_SRCS="$sources" part daemon_fuzz_list_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.list=.)
+$(part daemon_list_test auto '^(TestA)$$' -test.list=.)
+$(part daemon_fuzz_seed_test auto '^(FuzzReplay)$$')
 "
 run_check fuzz_broken
-check "refuses a target with no active selector" "$(is "$status" 1)"
-check "names the target with no active selector" "$(contains "$out" "^$pkg:daemon_fuzz_missing_test: its -test.run")"
-for part in wrong not_fuzz many skipped source tag suffix list; do
-  check "refuses the $part fuzz selector" \
-    "$(contains "$out" "^$pkg:daemon_fuzz_${part}_test: its -test.fuzz .*must select exactly one")"
-done
-check "names the source and build-tag failures" \
-  "$(is "$(grep -c "not declared in the target's sources for its build tags" <<<"$out")" 3)"
-check "names the unsupported suffix" "$(contains "$out" 'without a suffix')"
-check "says listing does not run fuzz" "$(contains "$out" 'test.list lists names without running them')"
+check "exits 1" "$(is "$status" 1)"
+check "names the part with no selector and no fuzz test" \
+  "$(holds "$(problem_of daemon_fuzz_missing_test)" '-test.run ^$' -test.bench -test.fuzz)"
+check "names a fuzz test no source declares, by its count" \
+  "$(holds "$(problem_of daemon_fuzz_wrong_test)" '^FuzzGone$' 'registers 0 ')"
+check "names a test's name, which is no fuzz test's" "$(holds "$(problem_of daemon_fuzz_not_fuzz_test)" '^TestA$' 'TestA is no fuzz test')"
+check "names a lower-case rune after Fuzz" "$(holds "$(problem_of daemon_fuzz_lower_test)" '^Fuzzy$' 'Fuzzy is no fuzz test')"
+check "names a pattern that matches several fuzz tests" "$(holds "$(problem_of daemon_fuzz_many_test)" "'^Fuzz'" '^Name$')"
+check "names a level below the fuzz test" "$(holds "$(problem_of daemon_fuzz_suffix_test)" '^FuzzReplay$/seed' '^Name$')"
+check "names the skip that skips the fuzz test" \
+  "$(holds "$(problem_of daemon_fuzz_skipped_test)" "-test.skip '^FuzzReplay\$'" 'skips FuzzReplay')"
+check "names a fuzz test its srcs leave out" "$(holds "$(problem_of daemon_fuzz_source_test)" '^FuzzReplay$' 'registers 0 ')"
+check "names a fuzz test its gotags leave out" "$(holds "$(problem_of daemon_fuzz_tag_test)" '^FuzzTagged$' 'registers 0 ')"
+check "names a Fuzz function rules_go does not register" "$(holds "$(problem_of daemon_fuzz_helper_test)" '^FuzzHelper$' 'registers 0 ')"
+check "names a fuzz test the internal and external packages both register, with both files" \
+  "$(holds "$(problem_of daemon_fuzz_twice_test)" '^FuzzTwice$' 'registers 2 ' "$dir/fuzz_test.go" "$dir/fuzz_external_test.go")"
+check "names a srcs this check cannot read without a build" \
+  "$(holds "$(problem_of daemon_fuzz_generated_test)" '^FuzzReplay$' 'cannot read' "$pkg:fuzz_generated is a genrule")"
+check "names the listing fuzz part" "$(holds "$(problem_of daemon_fuzz_list_test)" "-test.list '.'")"
+check "names a listing part that runs tests" "$(holds "$(problem_of daemon_list_test)" "-test.list '.'")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 14)"
 extra="$(RULE_SRCS="$sources" part daemon_fuzz_part_test auto '^$$' -test.fuzz '^FuzzReplay$$')
 $(RULE_SRCS="$sources" RULE_GOTAGS=fuzzextra part daemon_fuzz_tagged_test auto '^$$' '-test.fuzz=^(FuzzTagged)$$' -test.list=)
-$(RULE_SRCS="$sources" part daemon_fuzz_mask_test auto '^$$' '-test.fuzz=^FuzzOther$$')
-$(part daemon_fuzz_seed_test auto '^(FuzzOther)$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_other_test auto '^$$' '-test.fuzz=^FuzzOther$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_skip_order_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^FuzzReplay$$/seed|^FuzzReplay$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_unicode_test auto '^$$' $'-test.fuzz=^Fuzz\xc3\x89clair$$')
+$(RULE_SRCS="$pkg:fuzz_sources" part daemon_fuzz_filegroup_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$pkg:fuzz_sources" filegroup - - -)
+$(RULE_SRCS="//$other:other_fuzz_test.go" part daemon_fuzz_elsewhere_test auto '^$$' -test.fuzz '^FuzzElsewhere$$')
+$(part daemon_fuzz_seed_test auto '^(FuzzOther|FuzzReplay)$$')
 "
 run_check fuzz_valid
-check "accepts a fuzz target and a seed replay" "$(is "$status" 0)"
-check "reports no problems" "$(is "$out" "")"
-rm "$root/$dir/"fuzz{,_tagged}_test.go
+check "accepts fuzz parts whose fuzz test the binary registers once, through a filegroup or another package's file too, and seed replays" \
+  "$(is "$status:$out" '0:')"
+extra="$(RULE_SRCS="$sources" part daemon_fuzz_bad_skip_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^FuzzReplay$$/[')
+"
+run_check fuzz_bad_skip
+check "refuses a skip with a level that is no regular expression, and does not raise" \
+  "$(is "$status:$(contains "$out" Traceback)" '1:false')"
+check "names the skip it cannot read" \
+  "$(holds "$(problem_of daemon_fuzz_bad_skip_test)" "-test.skip '^FuzzReplay\$/['" 'cannot read' "of the level '['")"
+rm -r "$root/$dir/"fuzz{,_external,_tagged}_test.go "${root:?}/$other"
 extra=
 
 echo "case: rule 1 fails naming a name of a part's -test.bench no benchmark of its package has"

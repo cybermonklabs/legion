@@ -20,11 +20,25 @@ refuses a test that two targets run:
    So is each name a package's test_groups.bzl can give a group (TEST_GROUPS, group_names): its
    last group, which the package's own `<dir>_test` runs by skipping the others, is in no target's
    `-test.run` or `-test.skip`, so the args alone never show a name of it that no test declares.
-   A `-test.run` of `^$` names no test and must give `-test.bench` or `-test.fuzz`. Each benchmark
-   alternative, up to its first `/` (top_levels), must match a declared benchmark. An active
-   `-test.fuzz` must name one fuzz function with exact anchors, in a source the target compiles,
-   without `-test.list` or a `-test.skip` that excludes it. Fuzz seed replays use `-test.run`, like
-   tests.
+   A `-test.run` of `^$` names no test: it is a benchmark part's (docs_bench_test), which runs
+   its package's benchmarks once and no test, or a fuzz part's, and it must give a `-test.bench`
+   or a `-test.fuzz`, since without one the target runs nothing. Each alternative of a target's
+   `-test.bench`, up to its first `/` (top_levels), must match a Benchmark its package declares,
+   as one of a `-test.run` must match a test (`.` matches each): go test runs no benchmark for a
+   name that matches none, and passes.
+   A `-test.fuzz` names one fuzz test, `^Name$` or `^(Name)$` with a name Go takes for one
+   (fuzz_name), that the target's `-test.skip` leaves running (skipped_selection) and that its
+   binary registers once (fuzz_problem): Go fuzzes nothing, and passes, where the pattern
+   matches no fuzz test, and fails without fuzzing where it matches two. Its binary registers what
+   rules_go's test main reads from the Go files its srcs name (GO_FUZZ_TEST), through each
+   filegroup (files_of), that go list compiles under its gotags and race setting
+   (compiled_sources), its internal and external test package alike. A fuzz target's srcs that
+   this check cannot read without a build, a generated file or a rule other than a filegroup, is
+   a problem of the target. The graph prints a select() in srcs as the files of all its branches,
+   with no sign of the select(), so they are all read as the target's files, a branch a build
+   leaves out too. A `-test.list` lists names and runs nothing, so no target gives one. Each level
+   of a selector, below a slash too, is one this check reads (unread_filter): Go exits before it
+   runs anything where a level is no regular expression.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part, whole and not by
    its subtests: that whole file is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
@@ -76,6 +90,7 @@ import re
 import stat
 import sys
 import tokenize
+import unicodedata
 import zlib
 from pathlib import Path
 from typing import NamedTuple
@@ -83,7 +98,7 @@ from typing import NamedTuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of, named_test_args  # noqa: E402
+from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of, named_test_args, path_of  # noqa: E402
 from go_build_tags import compiled, compiled_files  # noqa: E402
 
 
@@ -488,8 +503,13 @@ def declared_by_package(packages: set) -> tuple:
     return declared, benchmarks
 
 
-def built_test_files(builds: set) -> dict:
-    """Return compiled test source paths by package, build tags and race mode."""
+def built_tests(builds: set) -> dict:
+    """{(package, gotags, race): frozenset of test names} for each build of `builds`: the tests of the
+    package's _test.go files that `go list` lists under the build's gotags, and under the race tag too
+    for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a `//go:build !race`
+    file is no test of a race build, a test of a file of another tag is none of an untagged build, and
+    a test that a race file and a !race file both declare is one of each. The daemon Go Job
+    (scripts/e2e/lib/daemon-go-job-envoy.py) reads it; no rule here does."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -497,18 +517,15 @@ def built_test_files(builds: set) -> dict:
         dirs.setdefault(key, set()).add(Path(package))
     listed = {key: compiled(key[0], GOOS, GOARCH, list(key[1]), sorted(held), CGO_ENABLED="1")
               for key, held in dirs.items()}
-    files = {}
+    tests = {}
     for build in builds:
-        candidates = listed[listing[build]] if build in listing else set()
-        paths = (path.resolve() for path in Path(build[0]).glob("*_test.go"))
-        files[build] = {path for path in paths if str(path) in candidates}
-    return files
-
-
-def built_tests(builds: set) -> dict:
-    """Test names for each (package, gotags, race) build (rule 5)."""
-    return {build: frozenset(name for path in files for name in file_test_names(path)[0])
-            for build, files in built_test_files(builds).items()}
+        names = set()
+        for path in sorted(Path(build[0]).glob("*_test.go")) if build in listing else ():
+            resolved = str(path.resolve())
+            if resolved in listed[listing[build]]:
+                names.update(file_test_names(path)[0])
+        tests[build] = frozenset(names)
+    return tests
 
 
 TEST_GROUPS = "**/test_groups.bzl"
@@ -821,17 +838,11 @@ GO_TEST_KIND = re.compile(r"(?:(go|sh|service|timed_service)_test|go_test_binary
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
 
-def go_test_rules(saved=None, *, graph=None) -> dict:
-    """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
-    graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
-    where bazel/test-inventory.sh shares one), not from a query of its own:
+def go_test_rules(graph) -> dict:
+    """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND) of `graph`, the
+    graph the other graph checks read (bazel_patterns.RuleGraph.load), not a query of its own:
     kind("(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary rule",
     //packages/... + //tools/...)."""
-    if graph is None:
-        try:
-            graph = bazel_patterns.RuleGraph.load(saved)
-        except bazel_patterns.QueryFailed as error:
-            raise SystemExit(f"go_name_lists.py: {error}") from None
     return {name: {"name": name, "ruleClass": rule.kind, "attribute": list(rule.attrs.values())}
             for name, rule in graph.rules.items()
             if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule")}
@@ -839,8 +850,10 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 class GoTest(NamedTuple):
     """A public Go test run: its binary's package, effective arguments, race setting, wrapper
-    tag, gotags and sources. opt_in marks a by-hand entry point, and a target tagged ci-excluded: CI
-    runs neither. A tagged wrapper runs only the tests its tag adds."""
+    tag, gotags and sources, its srcs as the graph prints them. opt_in marks a by-hand entry point,
+    and a target tagged ci-excluded: CI runs neither. A tagged wrapper runs only the tests its tag
+    adds. files are the paths of the files its srcs name, through each filegroup (files_of), and
+    unread_files, where it is not None, says why this check cannot name them."""
 
     package: str
     args: list
@@ -849,6 +862,8 @@ class GoTest(NamedTuple):
     gotags: tuple
     sources: tuple = ()
     opt_in: bool = False
+    files: tuple = ()
+    unread_files: str | None = None
 
 
 def absolute(label: str, package: str) -> str:
@@ -860,6 +875,30 @@ def absolute(label: str, package: str) -> str:
         path, colon, name = label[2:].partition(":")
         return f"//{path}:{name if colon else path.rsplit('/', 1)[-1]}"
     return f"//{package}:{label.removeprefix(':')}"
+
+
+def files_of(graph, srcs, package: str) -> tuple:
+    """(the paths of the files that `srcs`, a srcs attribute of a rule of `package`, names, each once,
+    through each filegroup it holds, why this check cannot name them or None). A label of another
+    repository, a file a build generates and a rule that is no filegroup hold files this check cannot
+    read without a build, so the first of them it meets is the reason."""
+    found, walk, seen = set(), [absolute(label, package) for label in srcs], set()
+    while walk:
+        label = walk.pop()
+        if label in seen:
+            continue
+        seen.add(label)
+        rule = graph.rules.get(label)
+        if rule is not None and rule.kind == "filegroup":
+            owner = label[2:].partition(":")[0]
+            walk += [absolute(item, owner) for item in bazel_patterns.values(rule.attrs.get("srcs"))]
+        elif rule is not None:
+            return (), f"{label} is a {rule.kind}, whose files this check cannot read without a build"
+        elif label in graph.dependencies or path_of(label) is None:
+            return (), f"{label} is a file of another repository or one a build generates, which this check cannot read"
+        else:
+            found.add(Path(path_of(label)))
+    return tuple(sorted(found)), None
 
 
 def attributes_of(rule: dict) -> dict:
@@ -920,8 +959,14 @@ def go_tests(saved=None, *, graph=None) -> dict:
     service executable before those arguments. Internal service and runner tests are not
     independent targets.
     """
+    whole = graph is None
+    if whole:
+        try:
+            graph = bazel_patterns.RuleGraph.load(saved)
+        except bazel_patterns.QueryFailed as error:
+            raise SystemExit(f"go_name_lists.py: {error}") from None
     tests, inners, wrappers, services = {}, {}, [], []
-    internal, rules = set(), go_test_rules(saved, graph=graph)
+    internal, rules = set(), go_test_rules(graph)
     by_hand = {label for label, rule in rules.items()
                if rule.get("ruleClass") == "sh_binary"
                and "//bazel/go:by-hand.sh" in strings(attributes_of(rule), "srcs")}
@@ -949,10 +994,11 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if max(reserved, default=0) < TELEMETRY_MEMORY_MB:
                 problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
+            files, unread_files = files_of(graph, srcs, package)
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None,
                           bazel_patterns.built_gotags(strings(attributes, "gotags")),
-                          tuple(srcs))
+                          tuple(srcs), files=files, unread_files=unread_files)
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
             else:
@@ -1012,14 +1058,6 @@ def go_tests(saved=None, *, graph=None) -> dict:
         held = [item for item in data if item in inners]
         if not held:
             continue
-        # A service can carry a second Go binary to run inside a guest container.
-        # Only the host binary appears in the wrapper command.
-        if len(held) > 1:
-            selected = [absolute(match.group(1), package) for word in args
-                        if (match := LABEL_VARIABLE.fullmatch(word))
-                        and absolute(match.group(1), package) in held]
-            if len(selected) == 1:
-                held = selected
         if len(held) != 1:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
@@ -1057,7 +1095,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 tag = before[before.index("--tagged") + 2]
             args = named_test_args(before) + args
         tests[label] = inner._replace(args=args, tag=tag)
-    if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
+    if whole and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return {label: test._replace(opt_in=label in opt_in) for label, test in tests.items()}
 
@@ -1069,10 +1107,15 @@ def alternatives(pattern: str) -> list:
     return whole.group(1).split("|") if whole else [pattern]
 
 
+PATTERN_ERRORS = (re.error, OverflowError, RecursionError)
+
+
 def unread_filter(pattern: str) -> str | None:
     """Why this check cannot read a Go testing selector, or None where it can. Go takes a list whose group
     has a flag or a name (`^(?i:A|B)$`), which alternatives does not split, so a name of it that no test
-    has would pass; and forms that Python's re does not compile."""
+    has would pass; and forms that Python's re does not compile, at any level of the selector: Go
+    compiles each level below a slash too, and exits before it runs anything where one is no regular
+    expression."""
     for top in top_levels(pattern):
         if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
             return "a group with a flag or a name, whose names it does not look up one by one"
@@ -1081,8 +1124,14 @@ def unread_filter(pattern: str) -> str | None:
                 continue
             try:
                 re.compile(alternative)
-            except re.error as error:
+            except PATTERN_ERRORS as error:
                 return str(error) if alternative == pattern else f"{error} of {alternative!r}"
+    for _, *below in selector_levels(pattern):
+        for level in below:
+            try:
+                re.compile(level)
+            except PATTERN_ERRORS as error:
+                return f"{error} of the level {level!r}"
     return None
 
 
@@ -1334,32 +1383,86 @@ def model_go_tests() -> list:
     return tests
 
 
-FUZZ_NAME = r"Fuzz(?:[A-Z0-9_][A-Za-z0-9_]*)?"
-EXACT_FUZZ = re.compile(rf"\^(?:({FUZZ_NAME})|\(({FUZZ_NAME})\))\$")
+GO_FUZZ_TEST = re.compile(r"^func\s+(Fuzz\w*)\s*\(\s*(?:\w+\s+)?\*\s*\w+\s*\.\s*F\s*,?\s*\)[ \t]*(?:\{|$)", re.M)
+GO_IDENTIFIER = re.compile(r"[^\W\d]\w*")
 
 
-def test_build(test: GoTest) -> tuple:
-    return test.package, test.gotags, test.race
+@cache
+def registered_fuzz_tests(path: Path) -> tuple:
+    """The name of each fuzz test that rules_go's test main (go/tools/builders/generate_test_main.go)
+    registers from the Go file at `path`, once for each declaration: a top-level func whose name
+    starts with Fuzz, whose one parameter is a *<package>.F and that returns nothing, in the package
+    under test or in its _test package alike. Comments and strings hold none (go_code_only)."""
+    return tuple(GO_FUZZ_TEST.findall(go_code_only(path.read_text(errors="replace"))))
 
 
-def fuzz_problem(test: GoTest, fuzz: str, compiled_sources: set) -> str | None:
-    if flag_value(test.args, "-test.list"):
-        return "-test.list lists names without running them"
-    selector = EXACT_FUZZ.fullmatch(fuzz)
-    if not selector:
-        return "use ^FuzzName$ or ^(FuzzName)$ without a suffix"
-    name = selector[1] or selector[2]
-    if (skip := flag_value(test.args, "-test.skip")) and matched(skip, {name}):
-        return f"-test.skip excludes {name}"
-    for source in test.sources:
-        label = absolute(source, test.package)
-        if not label.startswith("//") or not label.endswith("_test.go"):
+def fuzz_name(pattern: str) -> str | None:
+    """The one name an exactly anchored selector takes, `^Name$`, `^(Name)$` or `^(?:Name)$`, read
+    literally (literal_pattern), or None for any other selector: a level below a slash, a second
+    alternative or a metacharacter can take more than one name."""
+    levels = selector_levels(pattern)
+    listed = alternatives(pattern)
+    if len(levels) != 1 or len(levels[0]) != 1 or len(listed) != 1:
+        return None
+    return literal_pattern(pattern if listed == [pattern] else f"^{listed[0]}$")
+
+
+def fuzz_test_name(name: str) -> bool:
+    """Whether Go takes `name` for the name of a fuzz test (cmd/go's isTest): a Go identifier that is
+    Fuzz alone, or Fuzz and a rune that is no lower-case letter of any script (Go's unicode.IsLower,
+    the category Ll), so Fuzzy is none."""
+    return (bool(GO_IDENTIFIER.fullmatch(name)) and name.startswith("Fuzz")
+            and (len(name) == 4 or unicodedata.category(name[4]) != "Ll"))
+
+
+def compiled_sources(tests: dict) -> dict:
+    """{label: the Go files of the test's files (GoTest.files) that go list compiles for linux/amd64
+    with CGO_ENABLED=1 under its gotags, and under the race tag too for a race build, or why this check
+    cannot tell} for each test of `tests`, a dict of GoTest by label. Each file is listed in its own
+    directory, so a file of another package counts where that directory compiles it, and one listing
+    serves the directories of a module under one tag set."""
+    found, held = {}, {}
+    for label, test in tests.items():
+        if test.unread_files is not None:
+            found[label] = test.unread_files
             continue
-        package, _, file = label[2:].partition(":")
-        path = (Path(package) / file).resolve()
-        if path in compiled_sources and name in file_test_names(path)[0]:
-            return None
-    return f"{name} is not declared in the target's sources for its build tags"
+        tags = tuple(sorted({*test.gotags, *(("race",) if test.race else ())}))
+        try:
+            held[label] = [(path, (module_of(path.parent), tags)) for path in test.files
+                           if path.suffix == ".go" and path.parent.is_dir()]
+        except ValueError as error:
+            found[label] = str(error)
+    dirs: dict = {}
+    for paths in held.values():
+        for path, key in paths:
+            dirs.setdefault(key, set()).add(path.parent)
+    listed = {key: compiled(key[0], GOOS, GOARCH, list(key[1]), sorted(parents), CGO_ENABLED="1")
+              for key, parents in dirs.items()}
+    for label, paths in held.items():
+        found[label] = frozenset(path for path, key in paths if str(path.resolve()) in listed[key])
+    return found
+
+
+def fuzz_problem(test: GoTest, fuzz: str, compiled_files) -> str | None:
+    """Why the nonempty -test.fuzz `fuzz` of `test` does not fuzz exactly one fuzz test, or None where it
+    does; `compiled_files` is what compiled_sources gives for the test. Go fuzzes the one fuzz test that
+    its binary registers and the pattern matches, unless its -test.skip skips it as Go reads the skip
+    (skipped_selection), and it fuzzes nothing, and passes, where the pattern matches none (testing's
+    runFuzzing)."""
+    name = fuzz_name(fuzz)
+    if name is None:
+        return "it is no exact name: give one name as ^Name$ or ^(Name)$, with no level below a slash"
+    if not fuzz_test_name(name):
+        return f"{name} is no fuzz test's name, which is Fuzz alone or Fuzz and a rune that is no lower-case letter"
+    skip = flag_value(test.args, "-test.skip")
+    if skipped_selection(name, (), skip):
+        return f"its -test.skip {skip!r} skips {name}"
+    if isinstance(compiled_files, str):
+        return f"this check cannot read the sources it compiles: {compiled_files}"
+    found = [path.as_posix() for path in sorted(compiled_files) for held in registered_fuzz_tests(path) if held == name]
+    if len(found) != 1:
+        return f"its binary registers {len(found)} fuzz tests named {name}" + (f", in {', '.join(found)}" if found else "")
+    return None
 
 
 def main() -> str | None:
@@ -1401,21 +1504,24 @@ def main() -> str | None:
         if any(flag_value(test.args, flag) is not None for flag in READ_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
-    fuzz_sources = built_test_files({test_build(test) for test in rules.values()
-                                    if flag_value(test.args, "-test.fuzz")})
+    fuzz_files = compiled_sources({label: test for label, test in rules.items() if flag_value(test.args, "-test.fuzz")})
     selections_of: dict = {}
 
     for label, test in sorted(rules.items()):
         package, args = test.package, test.args
+        if listing := flag_value(args, "-test.list"):
+            problems.append(f"{label}: its -test.list {listing!r} lists names and runs no test, benchmark or fuzz "
+                            "test: take it out of the target's args")
+            continue
         bench = flag_value(args, "-test.bench")
         for alternative in undeclared(bench, benchmarks[package]) if bench else ():
             problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
                             f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
                             "none: follow the rename, or take the name out of the list")
         fuzz = flag_value(args, "-test.fuzz")
-        if fuzz and (reason := fuzz_problem(rules[label], fuzz, fuzz_sources[test_build(rules[label])])):
-            problems.append(f"{label}: its -test.fuzz {fuzz!r} must select exactly one fuzz function "
-                            f"compiled into the target: {reason}")
+        if fuzz and (reason := fuzz_problem(test, fuzz, fuzz_files[label])):
+            problems.append(f"{label}: its -test.fuzz {fuzz!r} must select one fuzz test that its binary "
+                            f"registers: {reason}")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
