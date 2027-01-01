@@ -2489,8 +2489,9 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // gave it that number, when no column the candidate adds has that numbered name, and the subtest for a
 // column whose name holds /, for which the replay makes no skip of its own. It runs the subtest of a
 // column that a migration adds if not exists when the untouched test template already has that column,
-// and refuses as UNKNOWN when the untouched run read the columns of no template. Each expected subtest
-// name comes from go test. It runs no old catalog assertion.
+// or, for CREATE TABLE IF NOT EXISTS, that column's table, and refuses as UNKNOWN when the untouched
+// run read the columns of no template. Each expected subtest name comes from go test. It runs no old
+// catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2521,18 +2522,19 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		const held = "rollback probe TestOld/claims.new_field/"
 		return held + strings.Repeat("x", size-len(held)-len("\n"))
 	}
-	ifNotExists := addedColumns("alter table public.claims add column if not exists tree_left integer;")
+	const ifNotExists = "alter table public.claims add column if not exists tree_left integer;"
 	const noCatalog = "UNKNOWN: the replay read the columns of no test template on the untouched v49.0.0 schema, so it cannot tell which columns the candidate migrations add"
 	for _, tc := range []struct {
 		name string
 		// untouched and migrated are the store package's integer columns on each schema; refused names
 		// each column whose write the candidate-migrated schema refuses. catalog holds the columns of the
 		// untouched test template, untouched when nil, lines the lines that TestOldRead prints on the
-		// untouched schema, wantRefused each refusal that names no subtest, and wantLines lines that the
-		// output must hold.
+		// untouched schema, migration the SQL whose columns the replay takes in place of added,
+		// wantRefused each refusal that names no subtest, and wantLines lines that the output must hold.
 		untouched, migrated, refused []string
 		catalog                      []string
 		lines                        []string
+		migration                    string
 		added                        []string
 		wantFailed, wantUnknown      []int
 		wantRefused                  []string
@@ -2554,10 +2556,18 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			wantFailed: []int{0}},
 		{name: "a column that a migration adds if not exists, which the untouched schema already has, whose subtest runs on the candidate-migrated schema alone",
 			untouched: fields("claims.deaths"), catalog: fields("claims.deaths claims.tree_left"), migrated: fields("claims.deaths claims.tree_left"),
-			added: ifNotExists, wantUnknown: []int{1}},
+			migration: ifNotExists, wantUnknown: []int{1}},
 		{name: "a column that a migration adds if not exists, which the untouched schema lacks",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.tree_left"),
-			added: ifNotExists, wantNotRun: []string{"claims.tree_left"}},
+			migration: ifNotExists, wantNotRun: []string{"claims.tree_left"}},
+		{name: "a column of a CREATE TABLE IF NOT EXISTS of a table the untouched schema has, whose subtest runs on the candidate-migrated schema alone, beside a column that ADD COLUMN IF NOT EXISTS adds",
+			untouched: fields("claims.deaths"), catalog: fields("claims.deaths pending_task_deliveries.claim_token"),
+			migrated:  fields("claims.deaths pending_task_deliveries.probe_ine_ghost pending_task_deliveries.probe_ine_new"),
+			migration: "create table if not exists pending_task_deliveries (claim_token text primary key, probe_ine_ghost integer);\nalter table pending_task_deliveries add column if not exists probe_ine_new integer;",
+			wantUnknown: []int{1}, wantNotRun: []string{"pending_task_deliveries.probe_ine_new"}},
+		{name: "the columns of a CREATE TABLE IF NOT EXISTS of a table the untouched schema lacks",
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths goal_notes.due_at"),
+			migration: "create table if not exists goal_notes (id bigint primary key, due_at integer);", wantNotRun: []string{"goal_notes.due_at", "goal_notes.id"}},
 		{name: "a column the candidate adds when the untouched run read no template's columns",
 			untouched: fields("claims.deaths"), catalog: []string{}, migrated: fields("claims.deaths claims.tree_left"),
 			added: []string{"claims.tree_left"}, wantRefused: []string{noCatalog}, wantNotRun: []string{"claims.tree_left"}},
@@ -2660,7 +2670,11 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 				}
 			}
 			var out strings.Builder
-			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, tc.added)
+			added := tc.added
+			if tc.migration != "" {
+				added = addedColumns(tc.migration)
+			}
+			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, added)
 			var refusals []string
 			if err != nil {
 				// A refusal's own line starts at the margin; its diagnostic lines are indented, are result lines,
@@ -2761,6 +2775,7 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 
 // TestAddedColumnsNamesEachTableColumnANewMigrationAdds reads the columns that a migration adds, as
 // the names that an old test gives its subtests: <table>.<column>, whatever schema the statement names.
+// It gives the columns of a CREATE TABLE IF NOT EXISTS apart.
 func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2774,7 +2789,7 @@ func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
 			[]string{"claims.operator_tree", "claims.tree_left"}},
 		{"a schema-qualified table and IF NOT EXISTS", "alter table if exists public.claims add column if not exists tree_left boolean;",
 			[]string{"claims.tree_left"}},
-		{"a new table's columns and not its constraints", "create table if not exists public.goal_notes (id bigint primary key, body text not null, unique (id, body));",
+		{"a new table's columns and not its constraints", "create table public.goal_notes (id bigint primary key, body text not null, unique (id, body));",
 			[]string{"goal_notes.id", "goal_notes.body"}},
 		{"an attribute of a composite type", "alter type claim_state add attribute reason text;", nil},
 		{"statements that add no column",
