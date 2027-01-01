@@ -211,42 +211,43 @@ func handoffDoors() []handoffDoor {
 		}},
 		{"the controller's compact", func(r *handoffRow) (int, []byte) {
 			return r.d.request(http.MethodPost, "/legion/v1/claims/compact",
-				api.ClaimRequest{GrantID: r.controllerGrant(), Issue: r.issue, Role: string(claim.RoleArchitect)}, false)
+				api.ClaimRequest{GrantID: r.d.registerControllerGrant(), Issue: r.issue, Role: string(claim.RoleArchitect)}, false)
 		}},
 	}
 }
 
-func (r *handoffRow) controllerGrant() string {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/controller/secret",
+func (d *daemon) registerControllerGrant() string {
+	t := d.t
+	t.Helper()
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret",
 		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
 	if status != http.StatusOK {
-		r.t.Fatalf("the controller's secret = %d; body %s", status, body)
+		t.Fatalf("the controller's secret = %d; body %s", status, body)
 	}
 	var capability api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &capability); err != nil {
-		r.t.Fatalf("decode %s: %v", body, err)
+		t.Fatalf("decode %s: %v", body, err)
 	}
 	const session = "ses_controller"
-	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability.Secret, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
-		r.t.Fatalf("register the controller = %d; body %s", status, body)
+		t.Fatalf("register the controller = %d; body %s", status, body)
 	}
 	var registration api.ControllerRegisterResponse
 	if err := json.Unmarshal(body, &registration); err != nil {
-		r.t.Fatalf("decode %s: %v", body, err)
+		t.Fatalf("decode %s: %v", body, err)
 	}
-	status, body = r.d.request(http.MethodPost, "/legion/v1/grants",
+	status, body = d.request(http.MethodPost, "/legion/v1/grants",
 		api.GrantRequest{SessionID: session, Secret: registration.Secret}, false)
 	if status != http.StatusOK {
-		r.t.Fatalf("the controller's grant = %d; body %s", status, body)
+		t.Fatalf("the controller's grant = %d; body %s", status, body)
 	}
 	var granted api.GrantResponse
 	if err := json.Unmarshal(body, &granted); err != nil || granted.GrantID == "" {
-		r.t.Fatalf("decode the controller's grant %s: %v", body, err)
+		t.Fatalf("decode the controller's grant %s: %v", body, err)
 	}
 	return granted.GrantID
 }
