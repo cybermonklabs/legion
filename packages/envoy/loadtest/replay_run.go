@@ -134,19 +134,24 @@ type replayFuture struct {
 }
 
 type replayTurn struct {
-	prev <-chan struct{}
-	done chan struct{}
+	prevDoc, prevAsk <-chan struct{}
+	done             chan struct{}
 }
 
 func replayTurns(actions []*replayAction) map[*replayAction]*replayTurn {
 	turns := map[*replayAction]*replayTurn{}
-	last := map[string]chan struct{}{}
+	docs, asks := map[string]chan struct{}{}, map[string]chan struct{}{}
 	for _, a := range actions {
-		if !a.Write || a.Doc == "" {
+		if !a.Write || (a.Doc == "" && a.Ask == "") {
 			continue
 		}
-		t := &replayTurn{done: make(chan struct{}), prev: last[a.Doc]}
-		last[a.Doc] = t.done
+		t := &replayTurn{done: make(chan struct{})}
+		if a.Doc != "" {
+			t.prevDoc, docs[a.Doc] = docs[a.Doc], t.done
+		}
+		if a.Ask != "" {
+			t.prevAsk, asks[a.Ask] = asks[a.Ask], t.done
+		}
 		turns[a] = t
 	}
 	return turns
@@ -410,7 +415,7 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 	ac := &api{base: base, token: token, client: &http.Client{Transport: tr}}
 	var state replayActionState
 	ok := true
-	hasTurn := turn != nil
+	tracksDocument := turn != nil && act.Doc != ""
 	for _, stg := range act.Stages {
 		from := int64(0)
 		if turn != nil && takesTurn(stg) {
@@ -424,7 +429,7 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 				from = at.UnixNano()
 			}
 		}
-		if hasTurn && sendsWrite(stg) {
+		if tracksDocument && sendsWrite(stg) {
 			rr.mu.Lock()
 			rr.wrote[act.Doc] = true
 			rr.mu.Unlock()
@@ -485,24 +490,35 @@ func takesTurn(stg []*replayReq) bool {
 }
 
 func (rr *replayRun) awaitTurn(ctx context.Context, t *replayTurn) (waited, alive bool) {
-	if t.prev == nil {
+	started := time.Now()
+	waited, alive = awaitReplayWrite(ctx, t.prevDoc)
+	if waited {
+		rr.mu.Lock()
+		rr.docWaits = append(rr.docWaits, time.Since(started).Seconds())
+		rr.mu.Unlock()
+	}
+	if !alive {
+		return waited, false
+	}
+	askWaited, alive := awaitReplayWrite(ctx, t.prevAsk)
+	return waited || askWaited, alive
+}
+
+func awaitReplayWrite(ctx context.Context, previous <-chan struct{}) (waited, alive bool) {
+	if previous == nil {
 		return false, true
 	}
 	select {
-	case <-t.prev:
+	case <-previous:
 		return false, true
 	default:
 	}
-	t0 := time.Now()
 	select {
-	case <-t.prev:
-		alive = true
+	case <-previous:
+		return true, true
 	case <-ctx.Done():
+		return true, false
 	}
-	rr.mu.Lock()
-	rr.docWaits = append(rr.docWaits, time.Since(t0).Seconds())
-	rr.mu.Unlock()
-	return true, alive
 }
 
 type replayActionState struct {
