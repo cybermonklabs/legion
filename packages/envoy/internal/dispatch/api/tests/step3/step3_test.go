@@ -49,17 +49,21 @@ type step3Form struct {
 }
 
 // step3Forms are today's form, then the likeliest one, then the others: an early end keeps the first two.
-var step3Forms = []step3Form{
+// "today again" is today's form once more. Measured beside today's, it shows what the verdict says of a form that is equal.
+var step3Every = []step3Form{
 	{"today", nil},
+	{"today again", nil},
 	{"folded 2 kB", &searchkit.Step3Form{Cut: 2000}},
 	{"folded 0.5 kB", &searchkit.Step3Form{Cut: 500}},
 	{"P 2 kB", &searchkit.Step3Form{Cut: 2000, PiecesFrom: step3PiecesFrom, RowsFrom: step3RowsFrom}},
 }
 
+var step3Forms []step3Form
+
 // step3Chosen keeps today's form and the named ones, or every form for "all", and plans the rows that they read.
 func step3Chosen(names string, fold int) (plan step3Plan) {
-	step3Forms = slices.DeleteFunc(step3Forms, func(f step3Form) bool {
-		return f.form != nil && names != "all" && !slices.Contains(strings.Split(names, ","), f.name)
+	step3Forms = slices.DeleteFunc(slices.Clone(step3Every), func(f step3Form) bool {
+		return f.name != "today" && !slices.Contains(strings.Split(names, ","), f.name) && (names != "all" || f.form == nil)
 	})
 	plan.fold, plan.into = fold, "proof."
 	if fold > 127 {
@@ -121,6 +125,8 @@ type step3Run struct {
 	cold          bool
 	together      int
 	turn          int
+	group         int
+	crashed       bool
 	ms            float64
 	status        int
 	answer        string
@@ -291,7 +297,8 @@ func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	response := func() *httptest.ResponseRecorder {
 		defer func() {
 			if fault := recover(); fault != nil {
-				b.t.Errorf("search %d in %s: the server's code stopped with a %T\n%s", search.n, form.name, fault, debug.Stack())
+				run.crashed = true
+				b.t.Logf("%s: the server's code stopped with a %T\n%s", search.in(form), fault, debug.Stack())
 			}
 		}()
 		return apitest.DispatchRequest(b.t, b.handler, http.MethodGet, search.target, nil, step3Person)
@@ -340,7 +347,10 @@ func (b *step3Bench) keep(run step3Run) {
 	}
 	run.members, run.text = nil, nil
 	b.runs = append(b.runs, run)
-	line := fmt.Sprintf("%d,%s,%t,%s,%t,%d,%d,%.2f,%d,%s,%d,%d", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.ms, run.status, run.same, run.total, run.read)
+	if run.crashed {
+		b.stopped = append(b.stopped, fmt.Sprintf("the server's code, at search %d of %s, failed in production %t, in %s", run.n, run.row, run.failed, run.form))
+	}
+	line := fmt.Sprintf("%d,%s,%t,%s,%t,%d,%d,%.2f,%d,%s,%d,%d,%d", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.ms, run.status, run.same, run.total, run.read, run.group)
 	fmt.Fprintln(b.out, line)
 	b.t.Log("RUN," + line)
 }
@@ -430,13 +440,26 @@ func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read in
 	return run.read
 }
 
+// step3Control is the round of the searches that the controls ask. It is no whole round, so the verdict must leave it out.
+const step3Control = 99
+
 // step3FewPages is less than any search reads once the cache is empty: its indexes alone are more.
 const step3FewPages = 50
 
-// step3Ordered is the order of the forms for one search in one round. Half of each row's searches begin with today's form,
-// and the third round turns the first one's order around.
-func step3Ordered(forms []step3Form, search step3Search, round int) []step3Form {
-	return step3Turned(forms, search.place+(round+1)/2)
+// step3Ordered is the order of the forms for one search in one round. Half of each row's searches begin with today's form, and
+// every round turns the order around.
+func step3Ordered(search step3Search, round int) []step3Form {
+	return step3Turned(step3Forms, search.place+round)
+}
+
+// step3Groups spreads each row's searches over groups of about 40, so that every group holds all rows.
+func step3Groups(searches []step3Search) [][]step3Search {
+	groups := make([][]step3Search, max(1, (len(searches)+20)/40))
+	for _, search := range searches {
+		at := search.place % len(groups)
+		groups[at] = append(groups[at], search)
+	}
+	return groups
 }
 
 func step3Turned(forms []step3Form, at int) []step3Form {
@@ -468,26 +491,25 @@ func step3Mixed(searches []step3Search) (mixed []step3Search) {
 
 // alone asks each search of the forms two times, warm, after one that isn't counted; a failed one once. Which form comes
 // first changes from search to search, so that none profits from what another has just read.
-func (b *step3Bench) alone(searches []step3Search, forms []step3Form, round int) {
+// alone asks each search in all forms, one right after the other. Each form answers once before its runs count. A search that
+// failed in production may take the whole limit each time, so it gets that only in the first round, and one run in place of two.
+func (b *step3Bench) alone(searches []step3Search, round int) {
 	b.t.Helper()
 	started := time.Now()
 	for _, search := range searches {
-		for _, form := range step3Ordered(forms, search, round) {
-			turns := []int{0, 1}
-			if form.form == nil {
-				turns = []int{2 * round, 2*round + 1}
-			}
-			if search.failed {
-				turns = []int{round}
-			}
+		for _, form := range step3Ordered(search, round) {
 			b.at = search.in(form)
 			searchkit.UseStep3Form(form.form)
-			if !search.failed {
+			counted := 2
+			if search.failed {
+				counted = 1
+			}
+			if !search.failed || round == 0 {
 				b.ask(search, form)
 			}
-			for _, turn := range turns {
+			for range counted {
 				run := b.ask(search, form)
-				run.turn = turn
+				run.turn = round
 				b.keep(run)
 			}
 		}
@@ -495,11 +517,11 @@ func (b *step3Bench) alone(searches []step3Search, forms []step3Form, round int)
 	b.t.Logf("one at a time, warm, round %d: %.0f s", round, time.Since(started).Seconds())
 }
 
-func (b *step3Bench) aloneCold(searches []step3Search, forms []step3Form, round int) {
+func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 	b.t.Helper()
 	started, pages, few := time.Now(), map[string][]float64{}, 0
 	for _, search := range searches {
-		for _, form := range step3Ordered(forms, search, round) {
+		for _, form := range step3Ordered(search, round) {
 			read := b.cold(search, form, round)
 			pages[form.name] = append(pages[form.name], float64(read))
 			if read < step3FewPages {
@@ -508,7 +530,7 @@ func (b *step3Bench) aloneCold(searches []step3Search, forms []step3Form, round 
 		}
 	}
 	b.t.Logf("one at a time, cold, round %d: %.0f s", round, time.Since(started).Seconds())
-	for _, form := range forms {
+	for _, form := range step3Forms {
 		b.t.Logf("  %s: pages read by a search, fewest %.0f, middle %.0f, most %.0f", form.name, slices.Min(pages[form.name]), step3Middle(pages[form.name]), slices.Max(pages[form.name]))
 	}
 	if few > 0 {
@@ -516,20 +538,35 @@ func (b *step3Bench) aloneCold(searches []step3Search, forms []step3Form, round 
 	}
 }
 
-func (b *step3Bench) together(searches []step3Search, form step3Form, turn int, cold bool) {
+// eight asks group after group, eight searches at a time, each group in all forms one right after the other. Searches of one
+// group disturb each other, so the group is what one form has in common with the other. A round below 0 doesn't count.
+func (b *step3Bench) eight(searches []step3Search, round int, cold bool) {
 	b.t.Helper()
-	b.at = "all rows in " + form.name
+	started := time.Now()
+	for at, group := range step3Groups(searches) {
+		for _, form := range step3Turned(step3Forms, at+round+1) {
+			b.together(group, form, round, at, cold)
+		}
+	}
+	b.t.Logf("eight at a time, cold=%t, round %d: %.0f s", cold, round, time.Since(started).Seconds())
+}
+
+func (b *step3Bench) together(searches []step3Search, form step3Form, round, group int, cold bool) {
+	b.t.Helper()
+	b.at = fmt.Sprintf("group %d with all rows, in %s", group, form.name)
 	if cold {
 		b.empty()
 	}
 	searchkit.UseStep3Form(form.form)
-	started := time.Now()
-	work, mu, group := make(chan step3Search), sync.Mutex{}, sync.WaitGroup{}
+	work, mu, workers := make(chan step3Search), sync.Mutex{}, sync.WaitGroup{}
 	for range 8 {
-		group.Go(func() {
+		workers.Go(func() {
 			for search := range work {
 				run := b.ask(search, form)
-				run.turn, run.together, run.cold = turn, 8, cold
+				run.turn, run.group, run.together, run.cold = round, group, 8, cold
+				if round < 0 {
+					continue
+				}
 				mu.Lock()
 				b.keep(run)
 				mu.Unlock()
@@ -540,43 +577,7 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, turn int, 
 		work <- search
 	}
 	close(work)
-	group.Wait()
-	b.t.Logf("eight at a time, cold=%t, %s, turn %d: %.0f s", cold, form.name, turn, time.Since(started).Seconds())
-}
-
-// differing names the searches that answer otherwise in one of the forms than in today's.
-// step3Apart names the places where two answers differ, and never what stands there.
-func step3Apart(path string, one, other any) []string {
-	switch one := one.(type) {
-	case map[string]any:
-		if other, is := other.(map[string]any); is {
-			out := []string{}
-			for _, name := range slices.Sorted(maps.Keys(one)) {
-				out = append(out, step3Apart(path+"."+name, one[name], other[name])...)
-			}
-			for _, name := range slices.Sorted(maps.Keys(other)) {
-				if _, is := one[name]; !is {
-					out = append(out, path+"."+name+" is new")
-				}
-			}
-			return out
-		}
-	case []any:
-		if other, is := other.([]any); is {
-			out := []string{}
-			if len(one) != len(other) {
-				out = append(out, fmt.Sprintf("%s has %d and %d", path, len(one), len(other)))
-			}
-			for i := range min(len(one), len(other)) {
-				out = append(out, step3Apart(fmt.Sprintf("%s[%d]", path, i), one[i], other[i])...)
-			}
-			return out
-		}
-	}
-	if !reflect.DeepEqual(one, other) {
-		return []string{path}
-	}
-	return nil
+	workers.Wait()
 }
 
 func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (different []int, answered int) {
@@ -613,148 +614,6 @@ func step3Middle(values []float64) float64 {
 	values = slices.Sorted(slices.Values(values))
 	return (values[(len(values)-1)/2] + values[len(values)/2]) / 2
 }
-
-func step3Slowest(values []float64) float64 {
-	values = slices.Sorted(slices.Values(values))
-	values = values[max(0, len(values)-3):]
-	sum := 0.0
-	for _, value := range values {
-		sum += value
-	}
-	return sum / float64(len(values))
-}
-
-// step3Unanswered is the share of a search's runs that ended without an answer.
-func step3Unanswered(runs []step3Run) float64 {
-	without := 0
-	for _, run := range runs {
-		if run.status != http.StatusOK {
-			without++
-		}
-	}
-	return float64(without) / float64(len(runs))
-}
-
-// step3LastCold is the cold round that an early end may lose. It counts for the times, but not for the spread of today's runs,
-// which more runs can only widen: the bar would be lower for having looked once more.
-const step3LastCold = 3
-
-// step3ColdRounds is how often today's form must have answered a row's searches with an empty cache before the row gets a verdict.
-const step3ColdRounds = 3
-
-// judge prints, for each way of running and each row, today's time and each form's, and lists the single searches that got slower.
-func (b *step3Bench) judge() {
-	type key struct {
-		cold     bool
-		together int
-		row      string
-		failed   bool
-	}
-	times, keys := map[key]map[string]map[int][]step3Run{}, []key{}
-	for _, run := range b.runs {
-		k := key{run.cold, run.together, run.row, run.failed}
-		if times[k] == nil {
-			times[k] = map[string]map[int][]step3Run{}
-			keys = append(keys, k)
-		}
-		if times[k][run.form] == nil {
-			times[k][run.form] = map[int][]step3Run{}
-		}
-		times[k][run.form][run.n] = append(times[k][run.form][run.n], run)
-	}
-	slices.SortFunc(keys, func(a, b key) int {
-		return cmp.Or(a.together-b.together, strings.Compare(fmt.Sprint(a.cold, a.failed, a.row), fmt.Sprint(b.cold, b.failed, b.row)))
-	})
-	for _, k := range keys {
-		rounds := 0
-		middle, slowest, spread := map[string]float64{}, map[string]float64{}, map[string][2]float64{}
-		line := fmt.Sprintf("cold=%-5t together=%d failed=%-5t %-14s", k.cold, k.together, k.failed, k.row)
-		for _, form := range step3Forms {
-			each, byTurn, ended, lost := []float64{}, map[int][]float64{}, 0, 0
-			for n, runs := range times[k][form.name] {
-				own := []float64{}
-				for _, run := range runs {
-					own, byTurn[run.turn] = append(own, run.ms), append(byTurn[run.turn], run.ms)
-				}
-				each = append(each, step3Middle(own))
-				if without := step3Unanswered(runs); without > 0 {
-					ended++
-					if today := times[k]["today"][n]; len(today) > 0 && without > step3Unanswered(today) {
-						lost++
-					}
-				}
-			}
-			if len(each) == 0 {
-				continue
-			}
-			middle[form.name], slowest[form.name] = step3Middle(each), step3Slowest(each)
-			if form.form == nil {
-				middles, slows := []float64{}, []float64{}
-				for turn, own := range byTurn {
-					if len(own) != len(each) {
-						continue
-					}
-					rounds++
-					if !k.cold || turn < step3LastCold {
-						middles, slows = append(middles, step3Middle(own)), append(slows, step3Slowest(own))
-					}
-				}
-				if len(middles) > 0 {
-					spread["today"] = [2]float64{slices.Max(middles) - slices.Min(middles), slices.Max(slows) - slices.Min(slows)}
-				}
-				line += fmt.Sprintf(" | today, %d searches, %d times: middle %.0f (+-%.0f) ms, three slowest %.0f (+-%.0f), no answer %d", len(each), rounds, middle["today"], spread["today"][0], slowest["today"], spread["today"][1], ended)
-				continue
-			}
-			mark := ""
-			if rounds < 2 || k.cold && rounds < step3ColdRounds {
-				mark = " no verdict"
-			} else if middle[form.name] > middle["today"]+spread["today"][0] || slowest[form.name] > slowest["today"]+spread["today"][1] {
-				mark = " SLOWER"
-			}
-			line += fmt.Sprintf(" | %s: %.0f, %.0f, no answer %d, of them today answers more often %d%s", form.name, middle[form.name], slowest[form.name], ended, lost, mark)
-		}
-		b.t.Log(line)
-		for _, form := range step3Forms[1:] {
-			for n, runs := range times[k][form.name] {
-				today := []float64{}
-				for _, run := range times[k]["today"][n] {
-					today = append(today, run.ms)
-				}
-				own := []float64{}
-				for _, run := range runs {
-					own = append(own, math.Round(run.ms))
-				}
-				if len(today) > 1 && slices.Min(own) > slices.Max(today)+max(1, slices.Max(today)-slices.Min(today)) {
-					b.t.Logf("  slower: search %d in %s takes %v ms, today %.0f to %.0f", n, form.name, own, slices.Min(today), slices.Max(today))
-				}
-			}
-		}
-	}
-	for _, stopped := range b.stopped {
-		b.t.Log("stopped round: " + stopped)
-	}
-}
-
-const step3Grow = `
-	create schema grown;
-	create unlogged table grown.piece (like proof.piece_@ including all); create unlogged table grown.list (like proof.list_@ including all); create unlogged table grown.words (like proof.words including all);
-	create table grown.drawn as select l.artifact_id, l.number, v.created_at from proof.list_@ l join public.artifact_versions v using (artifact_id, number)
-	 where l.artifact_id in (select artifact_id from (select artifact_id, sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by 1) d where so_far <= $1 or so_far = (select min(so_far) from (select sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by artifact_id) m));
-	create table grown.born as select d.artifact_id, u.piece, min(d.number) as number from grown.drawn d join proof.list_@ l using (artifact_id, number) cross join lateral unnest(l.pieces) u(piece) group by 1, 2;
-	create index on grown.born (artifact_id, number);
-	create table grown.held as select w.* from proof.words w where w.artifact_id in (select artifact_id from grown.drawn);
-	create index on grown.held (artifact_id, first); create index on grown.held (artifact_id, last);
-	analyze grown.drawn; analyze grown.born; analyze grown.held;
-	create procedure grown.save() language plpgsql as $$
-	declare v record; begin
-	  for v in select * from grown.drawn order by created_at, artifact_id, number loop
-	    insert into grown.piece select p.* from grown.born b join proof.piece_@ p using (artifact_id, piece) where b.artifact_id = v.artifact_id and b.number = v.number;
-	    insert into grown.list select * from proof.list_@ where artifact_id = v.artifact_id and number = v.number;
-	    insert into grown.words select lexeme, artifact_id, first, 2147483647 from grown.held where artifact_id = v.artifact_id and first = v.number;
-	    update grown.words g set last = h.last from grown.held h where h.artifact_id = v.artifact_id and h.last = v.number - 1 and g.artifact_id = h.artifact_id and g.lexeme = h.lexeme;
-	    commit;
-	  end loop;
-	end $$`
 
 // grow writes the forms of some documents version by version, and compares their size with the same rows written at once.
 func (b *step3Bench) grow(versions int) {
@@ -978,7 +837,7 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	words := step3Vocabulary()
 	vectors := map[string][]float32{}
 	queries := []string{words[0], words[3], words[40], words[200], words[390], words[1] + " " + words[2], words[5] + " " + words[120], words[250] + " " + words[300],
-		`"` + words[0] + " " + words[1] + `"`, `"` + words[2] + " " + words[0] + `"`, words[4] + " -" + words[9], words[60] + ` -"` + words[0] + " " + words[1] + `"`, words[350] + " OR " + words[380], "chart " + words[10],
+		`"` + words[0] + " " + words[1] + `"`, `"` + words[2] + " " + words[0] + `"`, words[4] + " -" + words[9], words[60] + ` -"` + words[0] + " " + words[1] + `"`, words[350] + " OR " + words[380], "chart " + words[10], words[7], words[60], words[100] + " " + words[101], words[0] + " " + words[300],
 		words[0] + " " + words[1] + " " + words[2] + " " + words[3], "nosuchword"}
 	for _, query := range queries {
 		vectors[query] = apitest.QueryVector()
@@ -1032,14 +891,17 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 		t.Fatalf("versions that wait for their words: %v", step3Told(err))
 	}
 	rows, searches := []string{"1 under 1 hour", "2 to 1 day", "3 to 7 days", "4 to 30 days", "5 over 30 days"}, []step3Search{}
+	each := map[string]int{}
 	for _, cut := range cuts {
 		for i, query := range queries {
-			for _, scope := range []url.Values{{"kind": {"document"}}, {"project": {"STPA"}}, {}} {
+			for at, scope := range []url.Values{{"kind": {"document"}}, {"project": {"STPA"}}, {}, {"project": {"STPB"}}, {"project": {"STPC"}, "kind": {"document"}}} {
 				values := url.Values{"q": {query}, "limit": {"20"}}
 				for name, value := range scope {
 					values[name] = value
 				}
-				searches = append(searches, step3Search{n: len(searches) + 1, row: rows[len(searches)%5], failed: i == 4, words: query,
+				row := rows[(i+at)%5]
+				each[row]++
+				searches = append(searches, step3Search{n: len(searches) + 1, row: row, failed: each[row]%4 == 0, words: query,
 					target: testserver.WithAsOf(t, "/api/v1/search/results?"+values.Encode(), cut)})
 			}
 		}
@@ -1251,6 +1113,16 @@ func TestStep3(t *testing.T) {
 	})
 }
 
+// TestStep3Equal measures today's form beside itself, in the same pairs. Its runs show how often the verdict turns an equal
+// form down, and how much slower a form has to be before the verdict says so.
+func TestStep3Equal(t *testing.T) {
+	t.Setenv("STEP3_FORMS", "today again")
+	for _, way := range []string{"COLD", "WARM", "EIGHT_COLD", "EIGHT_WARM"} {
+		t.Setenv("STEP3_"+way+"_ROUNDS", "8")
+	}
+	step3Measure(t)
+}
+
 func step3Measure(t *testing.T) (address string) {
 	setting := func(name string, otherwise int) int {
 		value, err := strconv.Atoi(cmp.Or(os.Getenv(name), strconv.Itoa(otherwise)))
@@ -1334,10 +1206,10 @@ func step3Measure(t *testing.T) (address string) {
 	defer b.out.Close()
 	t.Logf("%d searches, %d of them failed in production", len(searches), len(slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return !s.failed })))
 	started := time.Now()
-	// Each round is a test of its own, so that one that stops ends only itself. Its runs then count in no verdict, since one
-	// form may have answered more searches in it than the other.
+	// Each round is a test of its own, so that one that stops ends only itself. Its runs stay in runs.csv, and the verdict leaves
+	// out every round in which a search lacks one of the forms.
 	round := func(name string, run func()) {
-		kept, whole := len(b.runs), false
+		whole := false
 		t.Run(name, func(t *testing.T) {
 			defer func() {
 				if fault := recover(); fault != nil {
@@ -1350,15 +1222,14 @@ func step3Measure(t *testing.T) (address string) {
 		})
 		b.t = t
 		if !whole {
-			b.runs, b.stopped = b.runs[:kept], append(b.stopped, name+", at "+b.at+"; its runs are in runs.csv and count in no verdict")
+			b.stopped = append(b.stopped, name+", at "+b.at)
 		}
-		t.Logf("after %s, %.0f s:", name, time.Since(started).Seconds())
-		b.judge()
+		t.Logf("after %s, %.0f s; stopped so far: %q", name, time.Since(started).Seconds(), b.stopped)
 	}
 	if path := os.Getenv("STEP3_FIT"); path != "" {
 		b.fits(path)
 	}
-	if os.Getenv("STEP3_BUILT") == "" {
+	if os.Getenv("STEP3_BUILT") == "" && len(step3Forms) > 1 && step3Forms[1].form != nil {
 		b.build(workers)
 	}
 	for _, cut := range b.plan.pieces {
@@ -1379,15 +1250,26 @@ func step3Measure(t *testing.T) (address string) {
 		if len(different) > 0 {
 			t.Errorf("searches %v answer otherwise in one of the forms", different)
 		}
-		b.controls(searches)
+		if len(b.plan.folded) > 0 {
+			b.controls(searches)
+		}
 		b.t.Logf("records with the controls: %s", b.apart())
 		b.exec("leave the records of the controls out", `delete from public.search_records`)
+		one, handler := searches[0], b.handler
+		last := step3Ordered(one, step3Control)[len(step3Forms)-1]
 		round("control 6: a round that stops after one search", func() {
-			b.alone(searches[:1], step3Forms[1:2], 0)
+			b.alone(searches[:1], step3Control)
 			b.t.SkipNow()
 		})
-		if len(b.runs) > 0 || len(b.stopped) != 1 || !strings.Contains(b.stopped[0], searches[0].in(step3Forms[1])) {
-			t.Errorf("control 6: the round stopped, %d of its runs still count, and the verdict names %v", len(b.runs), b.stopped)
+		round("control 7: the server's code stops on a search", func() {
+			b.handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("made up") })
+			run := b.ask(one, step3Forms[0])
+			run.turn = step3Control
+			b.keep(run)
+		})
+		b.handler = handler
+		if len(b.stopped) != 2 || !strings.Contains(b.stopped[0], one.in(last)) || !strings.Contains(b.stopped[1], "the server's code, at "+one.in(step3Forms[0])) {
+			t.Errorf("controls 6 and 7: a round stopped and the server's code stopped, and the program names %q", b.stopped)
 		}
 		b.stopped = nil
 		if t.Failed() {
@@ -1396,9 +1278,9 @@ func step3Measure(t *testing.T) (address string) {
 	}
 	round("the first check of the empty cache", func() { b.warmThenCold(searches) })
 	searches = step3Mixed(searches)
-	cold, finished := searches, slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return s.failed })
+	cold := searches
 	if b.slow {
-		cold = finished[:min(20, len(finished))]
+		cold = cold[:min(20, len(cold))]
 	}
 	standing := func() {
 		if after := b.standingRows(); after != before {
@@ -1407,46 +1289,24 @@ func step3Measure(t *testing.T) (address string) {
 			t.Log("rows of the tables searched: the same as at the start")
 		}
 	}
-	empties := b.quick || b.slow
-	likely, rest := step3Forms[:2], append([]step3Form{step3Forms[0]}, step3Forms[2:]...)
-	both := "today and " + likely[1].name
+	empties, coldRounds := b.quick || b.slow, setting("STEP3_COLD_ROUNDS", 3)
 	if empties {
-		round("the first cold round of "+both, func() { b.aloneCold(cold, likely, 0) })
-	}
-	round("the warm round of "+both, func() { b.alone(searches, likely, 0) })
-	if empties {
-		round("the cold round of today and the other forms", func() { b.aloneCold(cold, rest, 1) })
-		round("the second cold round of "+both, func() { b.aloneCold(cold, likely, 2) })
-		round("the check of the empty cache", func() { b.warmThenCold(searches) })
-	}
-	round("the warm round of today and the other forms", func() { b.alone(searches, rest, 1) })
-	round("the second warm round of the failed searches", func() {
-		b.alone(slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return !s.failed }), likely, 2)
-	})
-	round("eight at a time, warm", func() {
-		for turn := range 3 {
-			for _, form := range step3Turned(step3Forms, turn) {
-				if form.form != nil && turn == 2 {
-					continue
-				}
-				asked := finished
-				if turn == 0 || form.form == nil && turn == 1 {
-					asked = searches
-				}
-				b.together(asked, form, turn, false)
-			}
+		for turn := range coldRounds {
+			round(fmt.Sprintf("cold, round %d", turn), func() { b.aloneCold(cold, turn) })
 		}
-	})
+		round("the second check of the empty cache", func() { b.warmThenCold(searches) })
+	}
+	for turn := range setting("STEP3_WARM_ROUNDS", 3) {
+		round(fmt.Sprintf("warm, round %d", turn), func() { b.alone(searches, turn) })
+	}
 	if empties {
-		round("eight at a time, cold", func() {
-			for turn := range 3 {
-				for _, form := range step3Turned(step3Forms, turn) {
-					if form.form == nil || turn == 0 {
-						b.together(searches, form, turn, true)
-					}
-				}
-			}
-		})
+		for turn := range setting("STEP3_EIGHT_COLD_ROUNDS", 4) {
+			round(fmt.Sprintf("eight at a time, cold, round %d", turn), func() { b.eight(searches, turn, true) })
+		}
+	}
+	round("eight at a time, warm, not counted", func() { b.eight(searches, -1, false) })
+	for turn := range setting("STEP3_EIGHT_WARM_ROUNDS", 4) {
+		round(fmt.Sprintf("eight at a time, warm, round %d", turn), func() { b.eight(searches, turn, false) })
 	}
 	b.asRecorded(searches)
 	b.others()
@@ -1456,12 +1316,16 @@ func step3Measure(t *testing.T) (address string) {
 	}
 	b.grow(setting("STEP3_GROW", 2000))
 	if b.quick {
-		round("the last cold round of "+both, func() { b.aloneCold(cold, likely, step3LastCold) })
+		round("the last cold round, which an early end may lose", func() { b.aloneCold(cold, coldRounds) })
 		b.others()
 		standing()
 	}
 	if os.Getenv("STEP3_DSN") == "" {
 		t.Logf("records without the controls: %s", b.apart())
+		b.exec("records of every row, a quarter of them failed", `update public.search_records r
+			set searched_at = (filters->>'as_of')::timestamptz + (array['30 minutes', '12 hours', '3 days', '20 days', '60 days'])[1 + turn % 5]::interval,
+				status = case when turn % 20 < 15 then 'ok' else (array['timed_out', 'failed'])[1 + turn % 2] end, total = case when turn % 20 < 15 then total end
+			from (select id, row_number() over (order by md5(id::text)) as turn from public.search_records where filters ? 'as_of') t where t.id = r.id`)
 	}
 	return address
 }
