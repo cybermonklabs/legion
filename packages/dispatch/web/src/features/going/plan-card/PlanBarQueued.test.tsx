@@ -84,6 +84,21 @@ test("the waiting words revise the plan the run ends with", async () => {
   }
 });
 
+test("words typed in the box while the waiting words wait stay there when the waiting words go out", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await typeWords(bar, "and DEMO-17");
+    await showPlan(bar, changePlan(threeRows));
+    await flush();
+    expect(started(bar)[1]?.words).toBe("and DEMO-16 too");
+    expect(box().value).toBe("and DEMO-17");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("the waiting words are the next turn when the run ends with an answer", async () => {
   const bar = openBar();
   try {

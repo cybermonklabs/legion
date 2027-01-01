@@ -1231,7 +1231,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       key,
       level: levelAsked ?? level,
       line,
-      mode: modeAsked ?? mode.sent,
+      mode: from?.key === key ? from.mode : (modeAsked ?? mode.sent),
       moved: false,
       said: said ?? [words],
       typed,
@@ -1449,7 +1449,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       });
       return;
     }
-    setDraft("");
+    if (!atWork) setDraft("");
     const place = waited?.place ?? (input.followsPage === true ? input.place : shown.place);
     if (phase === "working" && !gone && !stopOwed(shown.id) && !runIsGone(shown.id)) {
       const { ticket } = shown;
