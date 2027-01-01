@@ -38,6 +38,8 @@ func countDisplayTreeBuild() {}
 
 func beforeInlineReadBack(string, inlineReader) {}
 
+func (*renderer) writesTextForTest(*Node, *inlinePosition, string, escapeContext) bool { return false }
+
 type readingHooks struct{}
 
 func (*readingHooks) searchesWhole() bool { return false }

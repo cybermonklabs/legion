@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch writes a document's Markdown in less time and with less memory. The Markdown is the same to the byte, so no stored document changes.
+
+  Measured on one machine, before and after:
+
+  - 1 MB of prose: 34 ms, now 23 ms, with 24% less memory allocated
+  - 1 MB of prose with many links and much bold text: 89 ms, now 74 ms, with 14% less memory
+  - a table of 4 columns and 100 KB: 3.7 ms, now 2.1 ms, with 57% less memory
+  - a plan of 1 MB with about 4,400 links: 29 ms, now 19 ms, with 44% less memory
+time: 2027-01-01T20:53:51Z
+custom:
+  Issue: documents-render-faster

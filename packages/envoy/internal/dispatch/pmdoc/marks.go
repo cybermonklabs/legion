@@ -567,6 +567,9 @@ func visibleMarks(marks []Mark) []Mark {
 	if len(out) == 0 {
 		return nil
 	}
+	if len(out) == 1 {
+		return slices.Clip(out)
+	}
 	if kept {
 		out = slices.Clone(out)
 	}
