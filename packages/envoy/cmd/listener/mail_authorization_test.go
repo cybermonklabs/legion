@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -369,9 +368,13 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	t.Parallel()
 	for _, unopened := range []bool{false, true} {
 		for _, asked := range []struct {
-			name            string
-			explicit, blind bool
-		}{{name: "explicit=false"}, {name: "explicit=true", explicit: true}, {name: "explicit=true/unread-list", explicit: true, blind: true}} {
+			name                         string
+			explicit, blind, entryUnread bool
+		}{
+			{name: "explicit=false"}, {name: "explicit=true", explicit: true},
+			{name: "explicit=true/unread-list", explicit: true, blind: true},
+			{name: "explicit=true/unread-list/unread-entry", explicit: true, blind: true, entryUnread: true},
+		} {
 			t.Run(fmt.Sprintf("unopened=%t/%s", unopened, asked.name), func(t *testing.T) {
 				t.Parallel()
 				rig := newPrivateRig(t)
@@ -381,6 +384,13 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 					mailAuthorizationKnownStore(t, rig, knownStoreGone)
 				} else {
 					mailAuthorizationKnownStore(t, rig, knownStoreUnanswered)
+				}
+				if asked.entryUnread {
+					entries := &knownLeaderReads{}
+					entries.openBucket(t, rig.url, bus.SessionBucket)
+					(&accessCase{private: rig, rig: rig.edgeRig}).reopenSessions(t, entries.wrap)
+					rig.rebuildRoutes()
+					entries.arm(privOwner, func(context.Context, int) error { return errors.New("session leader read failed") }, nil)
 				}
 				before := mailAuthorizationState(t, rig, privOwner)
 				filters := mailAuthorizationFilters(t, rig, privOwner)
@@ -394,15 +404,23 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				rig.deps.registry.RecordRenewalFailures(privOwner, errors.New("a renewal that failed before"), []string{privRole}, nil)
 				recorded, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour)
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
-				requireStatus(t, answer, http.StatusServiceUnavailable, "cleanup with unread registration authority")
-				if asked.blind {
-					requirePrivateListOutage(t, answer, "a registration while neither the list nor the known record can be read")
+				want, retry := http.StatusServiceUnavailable, "1"
+				if !asked.entryUnread && (unopened || asked.blind) {
+					want, retry = http.StatusForbidden, ""
+				}
+				requireStatus(t, answer, want, "cleanup with unread registration authority")
+				if asked.entryUnread {
+					requirePrivateListOutage(t, answer, "cleanup with neither the list nor the entry read")
+					lines := linesIn(rig.harness.logs.String(), "listener could read neither which projects are private nor who may register the session", map[string]any{"level": "WARN"})
+					if len(lines) != 1 || !unopened && !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "known leader read failed") || !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "session leader read failed") {
+						t.Errorf("the outage logged %v, want one line that names both failed reads", lines)
+					}
 				}
 				if after, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour); !reflect.DeepEqual(after, recorded) {
 					t.Errorf("the unread record permitted a new renewal failure of %s: before %+v, after %+v", privRole, recorded, after)
 				}
-				if answer.Header().Get("Retry-After") != "1" {
-					t.Errorf("the unread authority answer has Retry-After %q", answer.Header().Get("Retry-After"))
+				if got := answer.Header().Get("Retry-After"); got != retry {
+					t.Errorf("the unread authority answer %d has Retry-After %q, want %q", answer.Code, got, retry)
 				}
 				if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 					t.Errorf("the unread record permitted mutation: before %+v, after %+v", before, after)
@@ -550,12 +568,8 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 func TestAnUnknownReplyQuoteWaitsForTheOriginalProjectCheck(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	payload := comment("PUB-1", "public reply")
-	payload.ReplyBlock = &model.ReplyBlock{
-		Node: "comment/11111111-1111-4111-8111-111111111111#quoted", BlockID: "quoted",
-		Text: "private quote", Quote: new("private quote"),
-	}
-	data := routed(t, issueEvent("PUB", "comment.created", payload), contracts.LegacyAgentSubject(privOwner), "")
+	data := dispatchEventFrame(t, "PUB", "comment.created", json.RawMessage(
+		`{"id":"c-1","body":"public reply","reply_block":{"node":"comment/11111111-1111-4111-8111-111111111111#quoted","block_id":"quoted","text":"private quote","quote":"private quote"}}`), contracts.LegacyAgentSubject(privOwner), "")
 	if strings.Contains(string(data), "reply_block_projects") {
 		t.Fatal("the legacy reply unexpectedly names its quote's projects")
 	}
@@ -690,9 +704,7 @@ func TestALostProjectsRecordWaitsWhileTheKnownStoreIsClosedAndIsNeverDelivered(t
 	}
 	awaitAcked(t, rig.consumers, sessionID, marker.seq)
 	rig.noneThroughMarker(t, standIn, sessionID)
-	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-		t.Fatalf("dropped records = %d, want the one that waited", got)
-	}
+	rig.awaitWithheld(t, withheldPrivateProject, 1, "the record that waited")
 }
 
 func TestAKnownStoreGoneForGoodRefusesALosingRegistrationOnlyUntilTheEntryEnds(t *testing.T) {

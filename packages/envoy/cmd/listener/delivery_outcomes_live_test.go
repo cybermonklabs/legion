@@ -499,6 +499,27 @@ func (p *outcomesProof) keptUnacknowledged(t *testing.T, role, text, answer stri
 	return stored
 }
 
+func keptRoleCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var copies []contracts.Envelope
+	for seq := uint64(1); ; {
+		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			return copies
+		}
+		if err != nil {
+			t.Fatalf("read role %s's kept lane after %d: %v", role, seq, err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &item); err != nil {
+			t.Fatalf("decode role %s's kept copy at %d: %v", role, stored.Sequence, err)
+		}
+		copies = append(copies, item)
+		seq = stored.Sequence + 1
+	}
+}
+
 func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 	t.Helper()
 	p.beat.drop(id)

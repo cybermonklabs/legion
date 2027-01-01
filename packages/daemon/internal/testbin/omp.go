@@ -24,6 +24,10 @@ type OMPFrame struct {
 		Provider string `json:"provider"`
 		Model    string `json:"model"`
 	} `json:"message"`
+	Rules []struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	} `json:"rules"`
 }
 
 func WriteOMPProfile(t *testing.T, home, models, config string) string {

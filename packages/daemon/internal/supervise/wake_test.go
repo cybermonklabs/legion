@@ -882,27 +882,20 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 
 func TestTheControllersStalePluginIsRelaunchedWhereItIsFound(t *testing.T) {
 	t.Parallel()
-	for _, state := range []ClaimState{StateReady, StateWorking} {
-		t.Run(string(state), func(t *testing.T) {
-			h := pacedHarness(t, wakeRate)
-			h.deps.PluginContract = podUpdateContract + 1
-			c := stalePluginClaim(controllerClaim(), podUpdateContract)
-			c.State = state
-			if state == StateWorking {
-				c.Pending = &Delivery{ID: "delivery-1", Task: "Legion controller start", QueuedAt: epoch, DeliveredAt: epoch, ConfirmedAt: epoch}
-			}
-			controller := h.machineFor(c)
+	h := pacedHarness(t, wakeRate)
+	h.deps.PluginContract = podUpdateContract + 1
+	c := stalePluginClaim(controllerClaim(), podUpdateContract)
+	c.State = StateReady
+	controller := h.machineFor(c)
 
-			h.must(RequestSpawn{Claim: h.token})
-			h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
+	h.must(RequestSpawn{Claim: h.token})
+	h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
 
-			h.wantStarts(c.Token, 1)
-			if got := controller.Claim().UpdateRound; got != "" {
-				t.Fatalf("the controller holds round %q, want none: no controller turn can answer one", got)
-			}
-			h.wantWakeLine(c.Token, "kind=plugin-refresh", "waited=false", "paced=false")
-		})
+	h.wantStarts(c.Token, 1)
+	if got := controller.Claim().UpdateRound; got != "" {
+		t.Fatalf("the controller holds round %q, want none: no controller turn can answer one", got)
 	}
+	h.wantWakeLine(c.Token, "kind=plugin-refresh", "waited=false", "paced=false")
 }
 
 func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {

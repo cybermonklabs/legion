@@ -75,10 +75,7 @@ func TestAFaultPathIsASourceFileThatTheTieAtPlantedOnCovers(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			wide, err := NewTie(append(slices.Clone(checkStateTie), "packages/envoy/cmd/sender/*"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			wide := Tie{Paths: append(slices.Clone(checkStateTie), "packages/envoy/cmd/sender/*"), Known: true}
 			for i, subject := range []string{"c1", "c2"} {
 				s := newCheckCase(t)
 				s.commit("c2", "c1", "docs/x.md")

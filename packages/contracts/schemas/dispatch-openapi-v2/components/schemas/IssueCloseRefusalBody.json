@@ -17,13 +17,9 @@
         "CLOSE_CHECK_FAILED",
         "CLOSE_CHECK_PENDING",
         "CLOSE_DEFECT_OPEN",
-        "CLOSE_ASK_OPEN",
-        null
+        "CLOSE_ASK_OPEN"
       ],
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "error": {
       "type": "string"
@@ -38,8 +34,6 @@
     },
     "outcome": {
       "enum": [
-        "closed",
-        "already_closed",
         "refused"
       ],
       "type": "string"

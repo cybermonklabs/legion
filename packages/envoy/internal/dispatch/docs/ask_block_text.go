@@ -168,6 +168,9 @@ func (s *Service) SetAskBlockText(
 		if err := ledger.flushThrough(ctx, ledger.tx, artifactID, write.point); err != nil {
 			return AskBlockText{}, fmt.Errorf("store pending edits to the unchanged decision: %w", err)
 		}
+		if err := s.refuseFailedRoom(artifactID, write.state); err != nil {
+			return AskBlockText{}, err
+		}
 	}
 	return *stored, nil
 }
@@ -303,7 +306,7 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 }
 
 func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+	doc, err := pmdoc.ParseFragmentHolding(question, false, budget, nil)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}
@@ -344,11 +347,16 @@ func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 }
 
 func refuseDroppedInlines(before, after *pmdoc.Node) error {
-	pictures, links := inlineTargets(before)
-	keptPictures, keptLinks := inlineTargets(after)
+	pictures, linked, links := inlineTargets(before)
+	keptPictures, keptLinked, keptLinks := inlineTargets(after)
 	for _, picture := range pictures {
 		if !slices.Contains(keptPictures, picture) {
 			return &ErrAskBlockUnrepresentable{Field: "question", Reason: fmt.Sprintf("it drops the picture %q", picture)}
+		}
+	}
+	for _, held := range linked {
+		if !slices.Contains(keptLinked, held) {
+			return &ErrAskBlockUnrepresentable{Field: "question", Reason: fmt.Sprintf("it drops or changes the link %q or its title on the picture %q", held.link, held.picture)}
 		}
 	}
 	for _, link := range links {
@@ -359,12 +367,17 @@ func refuseDroppedInlines(before, after *pmdoc.Node) error {
 	return nil
 }
 
-func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
+type linkedPicture struct{ picture, link, title string }
+
+func inlineTargets(block *pmdoc.Node) (pictures []string, linked []linkedPicture, links []string) {
 	var walk func(node *pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "image" {
 			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
 			pictures = append(pictures, attrs.Src.Value())
+			if link := attrs.Link.Or(""); link != "" {
+				linked = append(linked, linkedPicture{picture: attrs.Src.Value(), link: link, title: attrs.LinkTitle.Or("")})
+			}
 		}
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
@@ -382,18 +395,19 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 			walk(child)
 		}
 	}
-	return pictures, links
+	return pictures, linked, links
 }
 
 func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: nodes})
+	body := &pmdoc.Node{Type: "doc", Children: nodes}
+	markdown, err := renderTree(body)
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return nil, "", err
 	}
 	if err != nil {
 		return nil, "the text cannot be written as document markdown: " + err.Error(), nil
 	}
-	doc, err := pmdoc.ParseFragment(markdown, false, budget)
+	doc, err := pmdoc.ParseFragmentHolding(markdown, false, budget, body)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, "", err
 	}
@@ -438,13 +452,6 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-func decidedWording(ask asks.Ask) func(*pmdoc.Node) bool {
-	return func(node *pmdoc.Node) bool {
-		changed, err := writeDecidedWording(node, ask)
-		return err == nil && changed
-	}
-}
-
 func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	current, err := parseAskBlock(node)
 	if err != nil {
@@ -458,6 +465,10 @@ func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return writeDecidedChildren(node, children, decided)
+}
+
+func writeDecidedChildren(node *pmdoc.Node, children []*pmdoc.Node, decided model.AskEditPrevious) (bool, error) {
 	written := attributesOf(node)
 	written.Children = children
 	view := pmdoc.AskOf(written)

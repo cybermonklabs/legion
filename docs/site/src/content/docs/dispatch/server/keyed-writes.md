@@ -16,9 +16,33 @@ The same key while the first request still runs answers `409 KEY_IN_FLIGHT` with
 A key belongs to the login that sent it (for a delegated session, a service or a CI job, to that sender), and Dispatch keeps it for 24 hours (`IdempotencyKeyTTL`).
 See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
+While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
+A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+So does a write of marks for each item and each reply of an agent that it names and, from an agent or a personal token, for an agent that it marks.
+A repeated write of marks is asked all that a first one is asked about what it names, whether its kept answer is a success or a refusal.
+A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
+An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+One's own marks must pass the rule above first, whoever repeats them.
+The same holds for a stored refusal of a write whose path names no item.
+Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
+Dispatch knows the first sender by its session or by its personal token.
+A repeated mark of a question answers `404` once its sender no longer sees the question.
+The repeat of a stopped command run reads the run anew.
+The repeat of a started command run answers `404 GOING_RUN_NOT_FOUND` once its sender may no longer read the run, as a read of it does.
+The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
+It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
+Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
+Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
+The kept refusal of a result or a carry, and the kept answer of each dry run of one, gives them its status with the code `ANSWER_NOT_KEPT`, because it can tell that a hidden parent has such a check.
+A kept `404` keeps its words for everybody.
+A kept refusal of a change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list.
+A limited member never sees every project, so these rules hold for them while no project is private too.
+A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
+
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
-A repeat of a failed sync of a project's architecture sources, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A repeat of a failed sync of a project's architecture sources whose answer is not stored, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A sync that names a source the project does not have keeps its `404 SOURCE_NOT_FOUND`, as any other write keeps a 4xx.
 One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
 A repeat under that key receives the refusal again and never writes the handoff after a later settle.
 
@@ -34,11 +58,13 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/artifacts/{id}/comments`
 
-They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`).
+They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`, less the title and the reason of a session that its sender no longer sees).
 The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
-A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
+A repeat after a lost answer is that replay too, and not `409 KEY_COMMITTED`.
+There is one exception, for a broadcast or a message to a session while any project is private.
+Dispatch stores who sent the first request only with its answer, so after a lost answer a personal token gets `409 KEY_COMMITTED` for its own broadcast or message, and so does any other agent of the person.
 
-A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
+A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
 
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
@@ -71,6 +97,14 @@ A repeat of a write whose route declares `HidesRow`, each one a change of a comm
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
+
+A keyed `/api/v2` refusal is stored as its `code`, its `error` and its other members under `application/json`, with no `type`, `title`, `status` or `detail`, because an earlier build replays the stored columns verbatim.
+A replay through this build rebuilds the problem through the one writer, so, where visibility and recipients are unchanged, it answers the first problem's bytes; the 1 MiB limit and whether the answer is kept still judge the live bytes.
+Beside the plain refusal, the key keeps a private header with the problem's code name and title.
+That header holds no text of an error, and no answer carries it to a client.
+A stored refusal whose private header or plain body is malformed is a fault of the store: its repeat answers `500 INTERNAL`, never a guess at the problem.
+A refusal stored as a whole problem under `application/problem+json`, with no private header, stays readable: its repeat answers that problem as it was stored.
+A plain refusal with no private header, as an earlier build stored it, is repeated on `/api/v2` as a problem.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
@@ -105,14 +139,19 @@ An id used again after that starts a new invocation, which cannot reach the step
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
 Each has the state that the read gives it.
 The list is never cut.
+The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
+A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
-Where the steps would take the refusal past that size, which takes several thousand of them, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+Where the repeat comes without the reason, it reads the steps again, so it can name a step that has landed since.
+Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+A refusal that is larger than that by itself is not kept, and its repeat with `ANSWER_NOT_KEPT` reads the steps again too: it also names its own step where that step's write committed.
 Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.
-The route asks for that point with `beforeOutsideWrite`, before the outside change.
+The route asks for that point with `core.BeforeOutsideWrite`, before the outside change.
 A stored success removes the point.
 A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
 So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision or a stop that succeeded.
-The route calls `outsideWriteMayStand` before each such refusal.
+The route calls `core.OutsideWriteMayStand` before each such refusal.
 A step whose process died, or that the broker did not answer, keeps its point: it may have landed.
 While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.
 Where that answer is a refusal, the step reads as `answered` with the refusal's status, and a later refusal still names it.

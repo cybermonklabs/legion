@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -54,7 +55,7 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // at most. So one statement creates the row where there is none and answers whether a row that
 // stood owes a request, and only that opens a transaction and waits for the row's lock
 // (writeStaleRequest), whose write asks again, since two requests can both read an old row. That
-// transaction is no part of the request's own change (store.WithoutBeforeCommit), so the limit on the
+// transaction is no part of the request's own change (store.AsideFromRequest), so the limit on the
 // request's waits for its turn stays in force. The create can wait only for another transaction that
 // creates the same person or for a lock on the table, as a migration takes. It does work of its own,
 // so it keeps the role's default bound.
@@ -89,7 +90,7 @@ func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
 }
 
 func (s *PgPeopleStore) writeStaleRequest(ctx context.Context, email string) error {
-	return s.writeRow(store.WithoutBeforeCommit(ctx), email, lockStaleRequestRow, `
+	return s.writeRow(store.AsideFromRequest(ctx), email, lockStaleRequestRow, `
 		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email)
 }
 
@@ -117,10 +118,6 @@ func (s *PgPeopleStore) writeRow(ctx context.Context, email string, lock func(co
 	})
 }
 
-// retirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text, so a
-// sign-in that replaces it (SignIn or SignInSubject) never forgets one the pool still accepts.
-// When the pool does not revoke it, this logs that at ERROR, naming the person to sign out at the
-// pool since no later boot will see the token, and proceeds.
 func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email string) error {
 	var stored *string
 	err := s.pool.QueryRow(ctx, `select refresh_token from people where email = $1`, email).Scan(&stored)
@@ -129,8 +126,10 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	}
 	if stored != nil && !strings.HasPrefix(*stored, sealedRefreshTokenPrefix) {
 		switch err := s.retire(ctx, email, *stored); {
+		case store.EndedByClient(ctx, err):
+			return err
 		case errors.Is(err, errNotRevoked):
-			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", "email", email, "error", err)
+			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		case err != nil:
 			return err
 		}
