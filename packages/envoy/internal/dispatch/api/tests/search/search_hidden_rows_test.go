@@ -1275,6 +1275,12 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
 			apitest.DrainSearchItems(t, t.Context(), w.database)
 		})
+		if index == 0 && t.Name() == "TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute" {
+			apitest.AccessWrite(t, walk.fixture.database, "make PRIV public in the fixture", func(tx pgx.Tx) error {
+				_, _, err := access.SetVisibility(t.Context(), tx, walk.fixture.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+		}
 		drained = currentXid(t, walk.fixture.database)
 		walk.read(t, step.name+", after the search items worker takes it", walk.reads, false)
 		if index == 0 {
