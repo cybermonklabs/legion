@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -18,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The start of an architect's next step waits while the agent holds a task that it has not taken. These tests hold what
@@ -54,16 +57,23 @@ func newWaitingStepRig(t *testing.T) *waitingStepRig {
 	return r
 }
 
-// step raises the next step of the root, as a person's answer to its ask does. Its start is queued unless a stop holds.
+// step raises the next step of the root, as a person's answer to its ask does. Its start is queued unless a stop holds,
+// which the engine reads from the claims.
 func (r *waitingStepRig) step(ask string) {
 	r.t.Helper()
+	claims, err := r.sup.deps.Store.(*store.Store).PodRecordsOf("LEGION")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Pods: claims}, quietLogger(), workflowtest.Core)
 	at := time.Now().UTC()
 	r.inTx(func(tx pgx.Tx) error {
 		root, err := r.records.Issue(r.ctx, tx, r.root)
 		if err != nil {
 			return err
 		}
-		return r.engine.ResumeAwaitedRoot(r.ctx, tx, *root, record.Awaiting{Ask: ask, AnsweredBy: record.AnsweredByAsk, AnsweredAt: &at})
+		return engine.ResumeAwaitedRoot(r.ctx, tx, *root, record.Awaiting{Ask: ask, AnsweredBy: record.AnsweredByAsk, AnsweredAt: &at})
 	})
 }
 
