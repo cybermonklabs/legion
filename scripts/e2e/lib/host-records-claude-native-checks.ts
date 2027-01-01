@@ -49,9 +49,9 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
   // The stand-in model can hold a turn for a whole move.
   host.environment = { ...host.environment, API_TIMEOUT_MS: "3600000" };
   let now = host;
-  let cleared: Host | undefined;
+  const clears: Host[] = [];
   const requests = (words: string): number => model.requests.filter(({ input }) => JSON.stringify(input.messages).includes(words)).length;
-  const of = (session: string): Host => (session === host.id ? host : (cleared ?? now));
+  const of = (session: string): Host => (session === host.id ? host : (clears.find(({ id }) => id === session) ?? clears.at(-1) ?? now));
   const transcriptOf = (session: string): Promise<string> => (session === host.id ? host.stored("transcript") : of(session).stored("transcript").catch(() => ""));
   const prompt = async (words: string): Promise<void> => {
     const before = jsonl(await transcriptOf(now.id)).length;
@@ -109,11 +109,12 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
       await Bun.sleep(TAKES_IT_MS);
       await until("the terminal to hold the /clear behind the turn", isOnTheScreen, 20_000);
       goesOn();
-      const session = await sessionNamedAtTheClear(host.dir);
+      const session = await sessionNamedAtTheClear(host.dir, clears.map(({ id }) => id));
       const answeredAfterMs = Date.now() - clearedAt;
       const registeredAt = await registersForThePodOf(rig.realServices!, host, session);
-      cleared = scenarios.host(join(host.dir, "after-clear"), true, session, undefined, host.root);
+      const cleared = scenarios.host(join(host.dir, clears.length === 0 ? "after-clear" : `after-clear-${clears.length + 1}`), true, session, undefined, host.root);
       cleared.pluginData = host.pluginData;
+      clears.push(cleared);
       now = cleared;
       return { session, clearedAt, registeredAt, answeredAfterMs };
     },
@@ -130,7 +131,7 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
     log: () => "",
     capture: async (label) => {
       await host.capture(label);
-      if (cleared !== undefined) writeFileSync(join(host.dir, `${label}-transcript-of-the-new-conversation.jsonl`), await cleared.stored("transcript").catch(() => ""), { mode: 0o600 });
+      for (const [place, each] of clears.entries()) writeFileSync(join(host.dir, `${label}-transcript-of-the-new-conversation${place === 0 ? "" : `-${place + 1}`}.jsonl`), await each.stored("transcript").catch(() => ""), { mode: 0o600 });
     },
   };
 }
@@ -141,4 +142,4 @@ export const claudeOriginOnNative = (scenarios: Scenarios, dir: string): Promise
 export const claudeMovesThereAndBack = (scenarios: Scenarios, dir: string): Promise<void> => movesThereAndBack(claudeNative(scenarios, dir));
 export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<void> => losesAProject(claudeNative(scenarios, dir));
 export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain });
-export const claudeQuietCards = (isKilled: boolean) => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), isKilled);
+export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);

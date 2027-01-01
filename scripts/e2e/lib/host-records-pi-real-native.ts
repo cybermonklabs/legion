@@ -727,10 +727,10 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
 const RECORDS_SILENT_MS = 12_000;
 
 /**
- * The session's saved records answer no read for 12 seconds, and in that time the person starts a new conversation. One message waits unread
+ * The session's saved records answer no read for 12 seconds, or until Oh My Pi gives its plugin up after 30 seconds, and in that time the person starts a new conversation. One message waits unread
  * behind a running turn. The program lives, the waiting message shows once, and the new conversation gets its own message once.
  */
-export async function piClearsWhileItsRecordsAreSilent(scenarios: PiScenarios, dir: string): Promise<void> {
+export const piClearsWhileItsRecordsAreSilent = (isLong: boolean) => async (scenarios: PiScenarios, dir: string): Promise<void> => {
   servicesOf(scenarios);
   const { relay, model, door } = scenarios;
   const host = scenarios.pi(dir);
@@ -760,7 +760,15 @@ export async function piClearsWhileItsRecordsAreSilent(scenarios: PiScenarios, d
     const clearing = clearsAndRegisters(scenarios, host, [host.id], 0);
     clearing.catch(() => undefined);
     await Bun.sleep(RECORDS_SILENT_MS);
-    const lives = await attempt(host.state());
+    // A question to the program waits until the plugin's handler has ended or has run out of its time, so a short silence asks the system alone.
+    const isThere = (): boolean => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    const lives = isLong ? await attempt(host.state()) : { answer: { pid: isThere() ? pid : null } };
     const asked = (await events()).slice(from).filter(({ operation }) => operation === "read");
     silent = { ms: Date.now() - silentFrom, readsAsked: asked.map(({ at, binding }) => ({ afterMs: at - silentFrom, session: binding?.sessionId ?? null })), lives: "answer" in lives ? lives.answer.pid === pid : String(lives.error).slice(0, 400) };
     record(join(host.dir, "silent.jsonl"), { at: Date.now(), ...silent });
@@ -808,7 +816,7 @@ export async function piClearsWhileItsRecordsAreSilent(scenarios: PiScenarios, d
   assert(found.readByTheModel > 0, "No agent read the message that was unread at the /clear");
   assert.deepEqual(counts[own], [0, 1, 0], "The new conversation's message does not show once there");
   assert.deepEqual(counts[last], [0, 0, 1], "The next conversation's message does not show once there");
-}
+};
 
 const REGISTERED_AFTER_MS = [0, 5_000, 120_000];
 const FIRST_MAIL_MAX_MS = 240_000;

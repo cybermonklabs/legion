@@ -44,6 +44,7 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
   const { rig, relay, model, door } = scenarios;
   const host = scenarios.pi(dir, environment === undefined ? undefined : { environment });
   let now = host.id;
+  const earlier: string[] = [];
   const log = (): string => host.programLog().slice(-3_000);
   const journalOf = (session: string): Promise<string> => (session === host.id ? host.journal() : host.journal(session).catch(() => ""));
   const prompt = async (words: string): Promise<void> => {
@@ -90,7 +91,8 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
       return release;
     },
     clear: async () => {
-      const { session, clearedAt, registered, answered } = await clearsAndRegisters(scenarios, host, [now], 0);
+      const { session, clearedAt, registered, answered } = await clearsAndRegisters(scenarios, host, [...earlier, now], 0);
+      earlier.push(now);
       now = session;
       return { session, clearedAt, registeredAt: await registered, answeredAfterMs: await answered };
     },
@@ -121,4 +123,4 @@ export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<v
 export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir, UNHURRIED));
 export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, UNHURRIED));
 export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => stopsOnNative(piNative(scenarios, dir, UNHURRIED), { movesBack, sendsAgain });
-export const piQuietCards = (isKilled: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => quietCardsOnNative(piNative(scenarios, dir, UNHURRIED), isKilled);
+export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: PiScenarios, dir: string): Promise<void> => quietCardsOnNative(piNative(scenarios, dir, UNHURRIED), then);

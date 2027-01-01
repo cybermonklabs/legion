@@ -1311,7 +1311,8 @@ export class CodexScenarios {
           break;
         case "follows/native-quiet-cards":
         case "follows/native-quiet-cards-after-a-kill":
-          await codexQuietCards(this, dir, schedule.name.endsWith("-after-a-kill"));
+        case "follows/native-quiet-cards-at-a-clear":
+          await codexQuietCards(this, dir, schedule.name.endsWith("-after-a-kill") ? "dies" : schedule.name.endsWith("-at-a-clear") ? "clears" : "goes-on");
           break;
         case "follows/native-loses-a-project":
           await codexLosesAProject(this, dir);

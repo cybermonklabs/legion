@@ -93,6 +93,7 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
       const answeredAfterMs = Date.now() - clearedAt;
       return { session, clearedAt, registeredAt: await registers(), answeredAfterMs };
     },
+    tellsNoTurn: true,
     resumeLeft: async () => {
       host.thread = first;
       await host.resume(false);
@@ -111,4 +112,4 @@ export const codexEndsWithUnreadMail = (scenarios: CodexScenarios, dir: string):
 export const codexOriginOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => originOnNative(codexNative(scenarios, dir));
 export const codexMovesThereAndBack = (scenarios: CodexScenarios, dir: string): Promise<void> => movesThereAndBack(codexNative(scenarios, dir));
 export const codexLosesAProject = (scenarios: CodexScenarios, dir: string): Promise<void> => losesAProject(codexNative(scenarios, dir));
-export const codexQuietCards = (scenarios: CodexScenarios, dir: string, isKilled: boolean): Promise<void> => quietCardsOnNative(codexNative(scenarios, dir), isKilled);
+export const codexQuietCards = (scenarios: CodexScenarios, dir: string, then: "goes-on" | "dies" | "clears"): Promise<void> => quietCardsOnNative(codexNative(scenarios, dir), then);

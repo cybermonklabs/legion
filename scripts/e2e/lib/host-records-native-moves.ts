@@ -107,10 +107,11 @@ async function liveView(session: NativeSession, side: "relay" | "native", path: 
   try {
     await until(`Dispatch's page to hear the program on ${path}`, () => (page.text().includes('"responding":true') || framesOn(isOnNative).length > 0 ? true : undefined), 90_000, seen);
     goesOn = await session.heldTurn();
-    await until(`Dispatch's page to show a running turn on ${path}`, () => (page.text().includes('"running":true') ? true : undefined), 90_000, seen);
+    if (session.tellsNoTurn !== true) await until(`Dispatch's page to show a running turn on ${path}`, () => (page.text().includes('"running":true') ? true : undefined), 90_000, seen);
     const before = page.text().length;
     goesOn();
-    await until(`Dispatch's page to show the end of the turn on ${path}`, () => (page.text().slice(before).includes('"running":false') ? true : undefined), 90_000, seen);
+    if (session.tellsNoTurn !== true) await until(`Dispatch's page to show the end of the turn on ${path}`, () => (page.text().slice(before).includes('"running":false') ? true : undefined), 90_000, seen);
+    else await until(`Dispatch's page to show the answer of the turn on ${path}`, () => (page.text().includes(SAID_BY_THE_MODEL) ? true : undefined), 90_000, seen);
     const words = marker("a-person-asks-before-the-page");
     const asked = page.text().length;
     await session.prompt(words);
@@ -136,12 +137,15 @@ async function comesByTheRelay(session: NativeSession, words: string): Promise<v
   assert.equal(copies ?? 0, 0, `A mailbox of native also holds ${words}`);
 }
 
-/** The session's own mailbox alone brings the message. */
+/** The session's own mailbox, or the one of its role, alone brings the message. */
 async function comesByTheMailbox(session: NativeSession, words: string): Promise<void> {
   const afterMs = await shows(session, words, AFTER_A_MOVE_MS);
-  const copies = (await (await storesOf(session)).copies(words)).length;
+  const stores = await storesOf(session);
+  const own = (await stores.copies(words)).length;
+  const ofTheRole = (await stores.entries("ENVOY_MAILBOXES", words, "notifications.envoy.mailbox.role.")).length;
+  const copies = own + ofTheRole;
   const frames = relayFrames(session, [session.id()], [words]);
-  note(session, "native-mailbox-arrival", { words, afterMs, copies, relayFrames: frames });
+  note(session, "native-mailbox-arrival", { words, afterMs, copies, ofTheRole, relayFrames: frames });
   assert(copies > 0 && frames === 0, `The mailbox alone did not bring ${words}: ${copies} copies and ${frames} frames of the relay`);
 }
 
@@ -228,7 +232,8 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
 export async function losesAProject(session: NativeSession): Promise<void> {
   const services = servicesOf(session);
   const { relay } = session;
-  if (!(process.env.HOST_RECORDS_AGENT_PROJECTS ?? "").split(",").includes("PRIV")) throw new Refusal("This case needs HOST_RECORDS_AGENT_PROJECTS=NAT,PRIV");
+  // The broker gives the pods of one account one project. They have the private one first, and a public one after the operator's change.
+  if (process.env.HOST_RECORDS_AGENT_PROJECTS !== "PRIV") throw new Refusal("This case needs HOST_RECORDS_AGENT_PROJECTS=PRIV");
   await session.begin();
   const project = await losesProject(session, services);
   const open = await follows(session);
@@ -311,10 +316,11 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     goesOn = await session.heldTurn();
     const { turnId } = (await relay.heldTurn({ id: session.id(), launchedAt: turnFrom })).frame;
     const words = marker("the-person-stops-it");
-    /** A line that says that the person took the message back quotes it, and is no showing of it. */
-    const shown = async (): Promise<number> => (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words) && !/^\s*The person withdrew /.test(card)).length;
-    const quoted = async (): Promise<number> => (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words) && /^\s*The person withdrew /.test(card)).length;
-    const seen = async (): Promise<{ readonly rows: number; readonly asked: number; readonly quoted: number }> => ({ rows: await shown(), asked: session.requests(words), quoted: await quoted() });
+    /** The attempt that each row shows: a card names it, and the person's own words without a card are the first one. */
+    const seen = async (): Promise<{ readonly rows: number; readonly ofAttempts: readonly number[]; readonly asked: number }> => {
+      const cards = (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words));
+      return { rows: cards.length, ofAttempts: cards.map((card) => Number(/^ *attempt: (\d+)$/m.exec(card)?.[1] ?? 1)), asked: session.requests(words) };
+    };
     const waitsStill = async (when: string): Promise<void> => {
       const now = await seen();
       if (now.rows + now.asked > 0) throw new Refusal(`The person's message does not wait ${when}: ${JSON.stringify(now)}`);
@@ -346,6 +352,7 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
       await Bun.sleep(REACHES_MS);
     }
     const before = { ...(await seen()), ...(await attemptsOf(session, id)) };
+    if (before.ofAttempts.includes(1)) throw new Refusal(`The first attempt shows before the Stop, so the Stop has nothing to take back: ${JSON.stringify(before).slice(0, 900)}`);
     const stopped = await relay.interrupt(session.id(), turnId);
     goesOn();
     note(session, "native-stop", { how, before, stopped });
@@ -370,14 +377,17 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     assert.deepEqual([found.first, found.late], [1, 1], "Another message does not show once");
     const said = [...atTheEnd.attempts.map(({ error }) => String(error ?? "")), ...atTheEnd.replies].join("\n");
     assert(!/could not (be )?save/i.test(said), `The person reads that the withdrawal was not saved: ${said}`);
-    assert(atTheEnd.rows <= 2, `The message shows ${atTheEnd.rows} times`);
+    const told = [String(atTheEnd.attempts.find(({ attempt }) => attempt === 1)?.error ?? ""), ...atTheEnd.replies].join("\n");
+    assert(!atTheEnd.ofAttempts.includes(1), `The attempt that waited at the Stop shows after it: ${JSON.stringify(atTheEnd.ofAttempts)}`);
+    assert(atTheEnd.rows <= 1, `The message shows ${atTheEnd.rows} times`);
     if (isNamed) {
       assert.equal(atTheEnd.rows, 0, "The Stop names a message as taken back that the conversation shows");
-      assert(atTheEnd.asked === 0 || atTheEnd.quoted > 0, "The Stop names a message as taken back that a request to the model holds");
+      assert.equal(atTheEnd.asked, 0, "The Stop names a message as taken back that a request to the model holds");
       assert.equal(atTheEnd.attempts.at(-1)?.isWithdrawn, true, `Dispatch does not say that the newest attempt was taken back: ${JSON.stringify(atTheEnd.attempts)}`);
+      assert(!/not known/i.test(said), `The person reads of an unknown outcome beside a message that was taken back: ${said}`);
     } else {
-      assert(how.sendsAgain, "The Stop does not name the message that waited, although it was sent once");
-      assert(atTheEnd.rows > 0 || said.trim() !== "", "The Stop does not name the message, the agent never got it, and the person is not told");
+      assert(how.sendsAgain, `The Stop does not name the message that waited, although it was sent once: ${said}`);
+      assert(/withdrew this attempt|not known/i.test(told), `The Stop does not name the message, and the person is not told what became of the first attempt: ${JSON.stringify(atTheEnd.attempts)}`);
     }
   } finally {
     goesOn();

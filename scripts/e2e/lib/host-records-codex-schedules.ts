@@ -141,6 +141,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "follows", name: "native-loses-a-project", placement: ["local"] },
   { host: "codex", case: "follows", name: "native-quiet-cards", placement: ["local"] },
   { host: "codex", case: "follows", name: "native-quiet-cards-after-a-kill", placement: ["local"] },
+  { host: "codex", case: "follows", name: "native-quiet-cards-at-a-clear", placement: ["local"] },
   { host: "codex", case: "follows", name: "asked-while-a-person-ends", placement: ["local"] },
   { host: "codex", case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
   { host: "codex", case: "follows", name: "unsubscribed-in-the-other-spelling", placement: ["local"] },

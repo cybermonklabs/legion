@@ -1191,7 +1191,7 @@ export class Scenarios {
       await this.inOwnSessions(() => claudePacedOnNative(this, dir));
       return;
     }
-    const onNative = { "native-gaps": claudeGapsOnNative, "native-ends-unread": claudeEndsWithUnreadMail, "native-origin": claudeOriginOnNative, "native-there-and-back": claudeMovesThereAndBack, "native-loses-a-project": claudeLosesAProject, "native-stop-after-the-way-back": claudeStopsOnNative(true, false), "native-stop-after-a-second-send": claudeStopsOnNative(false, true), "native-stop-after-both": claudeStopsOnNative(true, true), "native-quiet-cards": claudeQuietCards(false), "native-quiet-cards-after-a-kill": claudeQuietCards(true) }[schedule.name as string];
+    const onNative = { "native-gaps": claudeGapsOnNative, "native-ends-unread": claudeEndsWithUnreadMail, "native-origin": claudeOriginOnNative, "native-there-and-back": claudeMovesThereAndBack, "native-loses-a-project": claudeLosesAProject, "native-stop-after-the-way-back": claudeStopsOnNative(true, false), "native-stop-after-a-second-send": claudeStopsOnNative(false, true), "native-stop-after-both": claudeStopsOnNative(true, true), "native-quiet-cards": claudeQuietCards("goes-on"), "native-quiet-cards-after-a-kill": claudeQuietCards("dies"), "native-quiet-cards-at-a-clear": claudeQuietCards("clears") }[schedule.name as string];
     if (onNative !== undefined) {
       await this.inOwnSessions(() => onNative(this, dir));
       return;

@@ -3900,10 +3900,10 @@ async function serverComes(host: Host): Promise<NewServer | null> {
 }
 
 /** The session that Claude Code's own word names as the one after a `/clear`. */
-export async function sessionNamedAtTheClear(dir: string): Promise<string> {
+export async function sessionNamedAtTheClear(dir: string, known: readonly string[] = []): Promise<string> {
   for (const end = Date.now() + HEARS_MS; Date.now() < end; await Bun.sleep(50)) {
     const named = jsonl(readFileSync(join(dir, SWITCHES), "utf8")).find(
-      ({ hook_event_name, source }) => hook_event_name === "SessionStart" && source === "clear"
+      ({ hook_event_name, source, session_id }) => hook_event_name === "SessionStart" && source === "clear" && !known.includes(session_id as string)
     );
     if (named !== undefined) return named.session_id as string;
   }

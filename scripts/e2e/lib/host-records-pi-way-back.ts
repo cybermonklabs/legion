@@ -103,7 +103,7 @@ async function byTheRelayAlone(scenarios: PiScenarios, host: PiHost, stores: Sto
 }
 
 async function rowsOf(scenarios: PiScenarios, host: PiHost, all: readonly string[]): Promise<Record<string, number>> {
-  return Object.fromEntries(await Promise.all(all.map(async (words) => [words, (await scenarios.rows(host, words)).flatMap((row) => JSON.stringify(row).split("envoy:\\n")).filter((card) => card.includes(words)).length] as const)));
+  return Object.fromEntries(await Promise.all(all.map(async (words) => [words, (await scenarios.rows(host, words)).flatMap((row) => JSON.stringify(row.content ?? row.message?.content ?? "").split("envoy:\\n")).filter((card) => card.includes(words)).length] as const)));
 }
 
 /**

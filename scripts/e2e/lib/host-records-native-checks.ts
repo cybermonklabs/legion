@@ -35,6 +35,8 @@ export interface NativeSession {
   readonly stopInOrder: () => Promise<Json>;
   /** A turn that the model holds open, and how it goes on. */
   readonly heldTurn: () => Promise<() => void>;
+  /** Codex can't be stopped from Dispatch, and its live view tells of no running turn. */
+  readonly tellsNoTurn?: boolean;
   /** The person ends the conversation and opens a new one, in the turn that `goesOn` lets go on. */
   readonly clear: (goesOn: () => void) => Promise<ClearedConversation>;
   /** On a host that runs the clear only as the turn ends, the old conversation can take the message in that moment. */
@@ -212,9 +214,9 @@ export async function gapsOnNative(session: NativeSession, another: () => Native
   console.log(`native-expired ${JSON.stringify({ places, loggedAt, left, younger, confirmedBefore })}`);
   if (left.copies + left.logged > 0 || younger.copies !== 1 || younger.logged !== 1) throw new Refusal(`Not the older message alone expired: ${JSON.stringify({ left, younger })}`);
 
+  const before = lossesIn(A_LOSS, await told(session)).length;
   await session.resume();
   const from = Date.now();
-  const before = afterAPlainStop.notices.length;
   const isTold = async (): Promise<number | undefined> => (lossesIn(A_LOSS, await told(session)).length > before ? Date.now() - from : undefined);
   const byItselfMs = await until("the notice of missing mail", isTold, TELLS_BY_ITSELF_MS, session.log).catch(() => null);
   let noticedAfterMs = byItselfMs;
