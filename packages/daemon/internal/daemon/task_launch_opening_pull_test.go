@@ -205,6 +205,21 @@ func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
 
 func TestPlannedCheckLaunchUsesDispatchsConfirmedRenamedPull(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, role, roleType string
+		attests              []string
+	}{
+		{name: "reviewer", role: "reviewer", roleType: "review"},
+		{name: "repository role with attests", role: "audit", attests: []string{"build"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPlannedLaunchUsesRenamedPull(t, tc.role, tc.roleType, tc.attests)
+		})
+	}
+}
+
+func checkPlannedLaunchUsesRenamedPull(t *testing.T, role, roleType string, attests []string) {
+	t.Helper()
 	const original, renamed = "acme/widgets", "acme/widgets-renamed"
 	const head, replacementHead = "afc27ea4919b09d87d4eded8c9fd40ff2636f666", "a3e5818e9fa4d820128340a09f6fee2ad93594d8"
 	ctx := t.Context()
@@ -224,7 +239,7 @@ func TestPlannedCheckLaunchUsesDispatchsConfirmedRenamedPull(t *testing.T) {
 		repositoryID:               102, pullID: 785, repository: renamed, revision: head,
 	}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
-	check := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Type: "review", Repository: original, PullRequest: 41}
+	check := dispatch.WorkflowTask{ID: "review", Role: role, Type: roleType, Attests: attests, Repository: original, PullRequest: 41}
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Plan: &dispatch.WorkflowPlan{ID: "selected", Source: "default", Tasks: []dispatch.WorkflowTask{check}},
@@ -235,7 +250,7 @@ func TestPlannedCheckLaunchUsesDispatchsConfirmedRenamedPull(t *testing.T) {
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", PlanID: "selected",
 			TeamRun: take.TeamRun, Definition: check, Current: true}},
 	}
-	slot := dispatch.WorkflowTaskSlot{Key: "review", Role: "reviewer", TeamRun: take.TeamRun,
+	slot := dispatch.WorkflowTaskSlot{Key: "review", Role: role, TeamRun: take.TeamRun,
 		Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)

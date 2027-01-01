@@ -1938,8 +1938,8 @@ func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunc
 func taskHasPlannedPullCheck(attempt dispatch.WorkflowAttempt) bool {
 	task := attempt.Definition
 	return attempt.PreparedPlacement == nil && task.PullRequest > 0 && task.Type != "production" &&
-		(task.Role == "tester" || task.Role == "reviewer" || task.Role == "acceptance" ||
-			task.Type == "testing" || task.Type == "review" || task.Type == "reviewing")
+		!legacyProductionTask(attempt.TaskKey) && (task.Role == "tester" || task.Role == "reviewer" ||
+		task.Role == "acceptance" || task.Type == "testing" || task.Type == "reviewing" || len(task.Attests) > 0)
 }
 
 func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
