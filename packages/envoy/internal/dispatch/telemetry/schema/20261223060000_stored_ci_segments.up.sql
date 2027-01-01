@@ -139,7 +139,7 @@ SELECT project, issue_key, repo, number, g.head_sha AS head_sha, job_id, best.1 
     if(best.2 = 0, NULL, toNullable(best.2)) AS run_attempt,
     best.3 AS name, best.4 AS status, best.5 AS conclusion,
     best.6 AS queued_at, best.7 AS started_at, best.8 AS completed_at,
-    toUInt8(ifNull(m.marker_order > (best.10, best.9) OR m.unknown_at > best.9, false)) AS superseded,
+    toUInt8(ifNull(m.marker_order.1 > best.10 OR m.unknown_at > best.9, false)) AS superseded,
     toUInt8(NOT did_not_run AND (best.4 != 'completed' OR best.8 IS NULL)) AS is_open,
     -- GitHub gives a job cancelled in the queue, or failed before a runner took
     -- it, a start time equal to its creation time; only the absent runner shows
