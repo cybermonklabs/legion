@@ -275,7 +275,6 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 		for index, name := range slices.Sorted(maps.Keys(documents)) {
 			doc := documents[name]
 			t.Run(name, func(t *testing.T) {
-				t.Parallel()
 				listed, err := TableRows(doc)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
