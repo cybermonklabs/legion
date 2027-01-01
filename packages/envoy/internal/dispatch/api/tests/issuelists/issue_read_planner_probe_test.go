@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -281,10 +282,40 @@ func probeIssuePrepared(t *testing.T, database *store.Store, cut asof.Cut, name,
 				t.Fatal(err)
 			}
 			id := issueProbeQueryID(t, database, arm.sql)
+			runSQL := arm.sql
+			explainSQL := "explain (analyze, buffers, verbose, format json) " + arm.sql
+			explainArgs := args
+			if arm.mode == pgx.QueryExecModeCacheStatement {
+				const preparedName = "issue_read_probe_generic"
+				description, err := conn.Conn().Prepare(ctx, preparedName, arm.sql)
+				if err != nil {
+					t.Fatalf("prepare %s: %v", name, err)
+				}
+				if len(description.ParamOIDs) != len(args) {
+					t.Fatalf("prepare %s: %d parameter types for %d arguments", name, len(description.ParamOIDs), len(args))
+				}
+				runSQL = preparedName
+				parameters := make([]string, len(args))
+				explainArgs = []any{pgx.QueryExecModeSimpleProtocol}
+				for i, arg := range args {
+					parameters[i] = fmt.Sprintf("$%d", i+1)
+					text, err := conn.Conn().TypeMap().Encode(description.ParamOIDs[i], pgtype.TextFormatCode, arg, nil)
+					if err != nil {
+						t.Fatalf("encode %s argument %d: %v", name, i+1, err)
+					}
+					var value any
+					if text != nil {
+						value = string(text)
+					}
+					explainArgs = append(explainArgs, value)
+				}
+				explainSQL = "explain (analyze, buffers, verbose, format json) execute " +
+					pgx.Identifier{preparedName}.Sanitize() + "(" + strings.Join(parameters, ", ") + ")"
+			}
 			for repeat := range 4 {
 				before := issueProbeStats(t, database)[id]
 				start := time.Now()
-				data := issueProbeQuery(t, tx, arm.sql, arm.mode, args)
+				data := issueProbeQuery(t, tx, runSQL, arm.mode, args)
 				elapsed := time.Since(start)
 				after := issueProbeStats(t, database)[id]
 				wantPlans := int64(1)
@@ -303,10 +334,11 @@ func probeIssuePrepared(t *testing.T, database *store.Store, cut asof.Cut, name,
 					name, arm.name, repeat+1, elapsed, after.plan-before.plan, after.exec-before.exec, after.blocks-before.blocks, wantPlans)
 			}
 			var explained []byte
-			if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, format json) "+arm.sql, args...).Scan(&explained); err != nil {
+			if err := tx.QueryRow(ctx, explainSQL, explainArgs...).Scan(&explained); err != nil {
 				t.Fatalf("explain %s %s: %v", name, arm.name, err)
 			}
-			out := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), fmt.Sprintf("issue-plan-%s-%s.json", strings.ReplaceAll(name, " ", "-"), arm.name))
+			file := fmt.Sprintf("%s-issue-plan-%s-%s.json", t.Name(), strings.ReplaceAll(name, " ", "-"), arm.name)
+			out := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), file)
 			if err := os.WriteFile(out, explained, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -318,13 +350,13 @@ func probeIssuePrepared(t *testing.T, database *store.Store, cut asof.Cut, name,
 				constantEarly := strings.ReplaceAll(sql, constant, early.Literal())
 				wantEarly := issueProbeQuery(t, tx, constantEarly, pgx.QueryExecModeCacheDescribe, args)
 				before := issueProbeStats(t, database)[id]
-				gotEarly := issueProbeQuery(t, tx, arm.sql, arm.mode, args)
+				gotEarly := issueProbeQuery(t, tx, runSQL, arm.mode, args)
 				after := issueProbeStats(t, database)[id]
 				if string(gotEarly) != string(wantEarly) || after.calls-before.calls != 1 || after.plans != before.plans {
 					t.Fatalf("%s: reused plan did not read the earlier cut", name)
 				}
-				if name == "issue row" && string(wantEarly) == string(want) {
-					t.Fatal("earlier cut returned the same issue row")
+				if (name == "issue row" || t.Name() == "TestIssueReadPlannerWithPopulatedHistoryProbe") && string(wantEarly) == string(want) {
+					t.Fatalf("earlier cut returned the same rows for %s", name)
 				}
 				t.Logf("plan replay %s reused the plan at a different cut; row-set differs=%t", name, string(wantEarly) != string(want))
 			}

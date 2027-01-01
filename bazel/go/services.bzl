@@ -67,6 +67,16 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_pg_stat": struct(
+        label = "//bazel/postgres:server_pg_stat",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+        },
+        data = [],
+    ),
     "postgres_dispatch_cold_start": struct(
         label = "//bazel/postgres:server_dispatch_cold_start",
         env = {
