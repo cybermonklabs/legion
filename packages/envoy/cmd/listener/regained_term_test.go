@@ -361,7 +361,10 @@ func TestAPodsFirstTermCountsTheMoveFromThePodBeforeAndNotAnOlderMark(t *testing
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	first.receiver.Stop(ctx)
-	bind := r.requireBind(t, 1, r.awaitBind(t, nil), bindBranchNone, r.unbound(t), bindReadConsumerInfo)
+	taken := r.awaitBind(t, nil)
+	lingered := r.unbound(t)
+	lingered.PushBound = true
+	bind := r.requireBind(t, 1, taken, bindBranchHolder, lingered, bindReadConsumerInfo)
 	start := awaitRelayRecords(t, r.lines, relayEventStart, map[string]any{"session_id": sessionID, "bind_id": bind["bind_id"]}, 1)[0]
 	requireGainStart(t, start, bind["bind_id"], nil, true)
 	requireCounts(t, next.met, outcomeCounts{moveSeries(moveBinding): 1, moveSeries(moveMachine): 0})

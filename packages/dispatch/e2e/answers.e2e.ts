@@ -221,7 +221,10 @@ test("Change answer leaves loose focus alone after the reader's later control go
   try {
     await observer.setViewportSize({ height: 900, width: 1440 });
     await openAnswered(observer, other.id);
-    await expect(answerEntries(observer, other.id)).toHaveCount(1);
+    await expect(
+      answerCard(observer, other.id).locator('[data-ask-result="answered"]')
+    ).toContainText("Hold");
+    await expect(answerEntries(observer, other.id)).toHaveCount(0);
     await observer.mouse.move(0, 0);
     await observer.getByRole("searchbox", { name: "Search asks" }).focus();
     await page.bringToFront();
@@ -360,10 +363,13 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
       await expect(row).toContainText(question);
     }
     await selectRow(page, changed.id);
-    await expect(answerEntries(page, changed.id, "answer")).toContainText("Ship");
-    await expect(answerEntries(page, changed.id, "answer")).toContainText("Freeze after the run.");
+    const result = (id: string) => answerCard(page, id).locator('[data-ask-result="answered"]');
+    await expect(result(changed.id)).toContainText("Ship");
+    await expect(result(changed.id)).toContainText("Freeze after the run.");
+    await expect(answerEntries(page, changed.id)).toHaveCount(0);
     await selectRow(page, anchored.id);
-    await expect(answerEntries(page, anchored.id, "answer")).toContainText("Ship");
+    await expect(result(anchored.id)).toContainText("Ship");
+    await expect(answerEntries(page, anchored.id)).toHaveCount(0);
     await selectRow(page, replied.id);
     await expect(answerEntries(page, replied.id, "reply")).toContainText("Replied:");
     await expect(answerEntries(page, replied.id, "reply")).toContainText("Does nightly count?");
@@ -411,7 +417,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(entries.nth(0)).toContainText("Hold");
     await expect(entries.nth(0)).not.toContainText("Changed since");
     await expect(entries.nth(1)).toContainText("Changed since");
-    await expect(card).toContainText("Answered by alice");
+    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You answered");
     await expect(card.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
       "Hold"
     );
