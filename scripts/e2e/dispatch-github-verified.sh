@@ -441,6 +441,14 @@ static_dispatch() {
   CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" ./cmd/dispatch
 }
 
+static_cipher_fake() {
+  if [ -d ./cmd/cipher-fake ]; then
+    static_build "$1/" ./cmd/cipher-fake
+  else
+    echo "this commit holds no ./cmd/cipher-fake: none is built"
+  fi
+}
+
 verified_binaries() {
   set -euo pipefail
   local stamp
@@ -448,6 +456,7 @@ verified_binaries() {
   mkdir -p "$dgv_verified_dir"
   static_dispatch "$dgv_verified_dir/"
   static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer
+  static_cipher_fake "$dgv_verified_dir"
   static_server_build "$dgv_verified_dir/" ./internal/testnats/cmd/natsd
   CGO_ENABLED=0 go test -c -tags testhooks "${stamp[@]}" -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
@@ -486,6 +495,7 @@ static_binaries() {
   mkdir -p "$dgv_static_dir"
   static_dispatch "$dgv_static_dir/"
   static_build "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+  static_cipher_fake "$dgv_static_dir"
   static_server_build "$dgv_static_dir/" ./internal/testnats/cmd/natsd
   static_build "$dgv_static_dir/broker" ./cmd/cipherd
   (cd "$dgv_static_dir" && sha256sum ./*)
