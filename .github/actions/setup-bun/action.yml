@@ -3,7 +3,10 @@ description: >-
   Install the Bun version in .bun-version and refuse a binary that does not match its pinned digest.
 
   Keep the previous `oven/bun` entries while any pin refers to them.
-  When raising Bun, update .bun-version, every Bun image pin and the three bun-* tool rows together.
+  When raising Bun, update .bun-version, every Bun image pin and the three bun-* tool rows together,
+  and expect //bazel/casecap:bun_flag_probe_test and //bazel/casecap:bun_timeouts_test to run
+  again, since both read .bun-version: where one fails, the new Bun reads a flag otherwise than
+  the flag tables of bazel/casecap/bun_timeouts.py say, so move that flag to the table that fits.
 
   Bun has a second source, because oven-sh/setup-bun reads one: the npm package upstream
   publishes the same binary in, which needs no copy of ours and which every job already reaches
