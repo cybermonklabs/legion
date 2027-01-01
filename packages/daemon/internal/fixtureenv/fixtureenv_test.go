@@ -37,12 +37,6 @@ const deadlineScript = "bazel/sh/deadline.sh"
 
 const allowancePastTheDeadline = 10 * time.Second
 
-// guardMargin widens the guard of TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet, because
-// testwait.Run sets -test.timeout again after TestMain records it, and rules_go can cut it once more
-// then. The guard counts the recorded timeout from the time that TestMain reads before flag.Parse. That
-// count is safe because the target passes -test.timeout, so flag.Parse sets the flag after that read;
-// without that argument, rules_go's test main sets the flag from TEST_TIMEOUT before TestMain runs, and
-// the margin covers only 100 ms of the time from that set to the read.
 const guardMargin = 100 * time.Millisecond
 
 func deadlineExports(t *testing.T) []string {
@@ -102,6 +96,13 @@ func TestGuardKeepsTheVariablesOfTheRunsDeadlineThatDeadlineShExports(t *testing
 	fixtureenv.RequireGuarded(t)
 }
 
+// TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet stops when the -test.timeout that TestMain
+// records ends no later than allowancePastTheDeadline plus guardMargin past LEGION_DEADLINE_END,
+// counted from the time that TestMain reads before flag.Parse. guardMargin is in that sum because
+// testwait.Run sets -test.timeout again after TestMain records it, and rules_go can cut it once more
+// then. That count is safe because the target passes -test.timeout, so flag.Parse sets the flag after
+// that read; without that argument, rules_go's test main sets the flag from TEST_TIMEOUT before
+// TestMain runs, and the margin covers only 100 ms of the time from that set to the read.
 func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TEST_SRCDIR") == "" {
