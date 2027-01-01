@@ -1989,10 +1989,10 @@ The checks that compare a hub with the declared stores do not see it:
   The table never held this store, so `check` reports no difference for it, `apply` leaves it as it is, and `list` does not name it.
 
 - The layout steps placed it in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
-  They place it nowhere now, so neither step moves it.
-  It stays in the account that holds it when the step is applied, and the operator's user gets no row to move it.
+  They place it nowhere now.
+  On a hub with a layout step it stays in the account that holds it, and the operator's user gets no row for it.
 
-So in a hold, four logins of the operator lose the rows that moved the store:
+So in a hold, four logins of the operator lose their rows for the store:
 
 - The user `service` on a hub with no layout step, and `operator-notifications` at the containment cut, can take no snapshot of it.
 
