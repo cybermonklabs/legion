@@ -245,6 +245,25 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 				apitest.WithFields(editedPlan(g.member(t, "artifact_id")), map[string]any{"version": 2, "previous_version": 1}))
 		},
 	}},
+	"passes_over_version": {{
+		at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
+		ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			t.Helper()
+			selectPlan(t, g, uuid.NewString(), apitest.WithFields(ownedPlan(planDocument(t, g, 1)), map[string]any{"version": 1}))
+			return g.selects(t, uuid.NewString(), map[string]any{"source": "default", "generation": 1, "plan_group": "default",
+				"tasks": []map[string]any{apitest.JoinedTask()}})
+		}),
+		read: func(t *testing.T, g *guarding) map[string]any {
+			t.Helper()
+			return map[string]any{"passes_over_version": *readsOwnedPlan(t, g).Version}
+		},
+		later: func(t *testing.T, g *guarding) {
+			t.Helper()
+			plan := readsOwnedPlan(t, g)
+			revisePlanDocument(t, g, plan.Document, 2)
+			selectPlan(t, g, plan.ID, apitest.WithFields(ownedPlan(plan.Document), map[string]any{"version": 2}))
+		},
+	}},
 	"generation": {
 		{
 			at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",

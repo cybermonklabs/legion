@@ -204,11 +204,13 @@ func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
 		deploys + ": generation":     "DEPLOY_NOT_NEWEST",
 		deploysV1 + ": generation":   "DEPLOY_NOT_NEWEST",
 	}, map[string]standing{
-		plans + ": generation":    {"source", "owner"},
-		plansV1 + ": generation":  {"source", "owner"},
-		plans + ": version":       {"version", "3"},
-		plansV1 + ": version":     {"version", "3"},
-		prepared + ": generation": {"reason", "plan_mismatch"},
+		plans + ": generation":            {"source", "owner"},
+		plansV1 + ": generation":          {"source", "owner"},
+		plans + ": passes_over_version":   {"source", "owner"},
+		plansV1 + ": passes_over_version": {"source", "owner"},
+		plans + ": version":               {"version", "3"},
+		plansV1 + ": version":             {"version", "3"},
+		prepared + ": generation":         {"reason", "plan_mismatch"},
 	})
 }
 

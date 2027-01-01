@@ -106,8 +106,10 @@ func importedPlan(t *testing.T, g *guarding) callerSend {
 }
 
 type guardedPlanRead struct {
-	Generation int64 `json:"generation"`
-	Version    *int  `json:"version"`
+	ID         string `json:"id"`
+	Document   string `json:"artifact_id"`
+	Generation int64  `json:"generation"`
+	Version    *int   `json:"version"`
 }
 
 func readsPlan(t *testing.T, g *guarding) guardedPlanRead {
@@ -119,6 +121,15 @@ func readsPlan(t *testing.T, g *guarding) guardedPlanRead {
 		t.Fatalf("the issue %s has no plan selected: %+v", g.record, plan)
 	}
 	return *plan
+}
+
+func readsOwnedPlan(t *testing.T, g *guarding) guardedPlanRead {
+	t.Helper()
+	plan := readsPlan(t, g)
+	if plan.Document == "" || plan.Version == nil {
+		t.Fatalf("the plan selected on %s is no version of a document: %+v", g.record, plan)
+	}
+	return plan
 }
 
 func planGenerationRead(t *testing.T, g *guarding) map[string]any {
