@@ -107,6 +107,13 @@ type UnpushedWork struct {
 }
 
 type LaunchTotals struct {
-	Generation uint64
-	Totals     shimwire.Totals
+	Generation  uint64
+	Totals      shimwire.Totals
+	StableSince time.Time
+	ObservedAt  time.Time
+}
+
+// Covers reports whether the stream proved the totals unchanged from at to the reply.
+func (t LaunchTotals) Covers(at time.Time) bool {
+	return !t.StableSince.IsZero() && !at.Before(t.StableSince) && !at.After(t.ObservedAt)
 }

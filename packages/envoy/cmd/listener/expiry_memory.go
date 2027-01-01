@@ -391,7 +391,7 @@ func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yie
 // answers a question about the consumer only once its search for that message has ended, so one that is asked now holds
 // the message back. A session with no waiting mail counts as started after one cycle.
 func (m *sessionRelays) expiryStarting(sessionID string) bool {
-	if m.delivery.inFlight(sessionID) != nil {
+	if _, creating := m.expiryCreating(sessionID); creating {
 		return true
 	}
 	if started, relayed := m.expiryStarted(sessionID); relayed {
@@ -399,6 +399,26 @@ func (m *sessionRelays) expiryStarting(sessionID string) bool {
 	}
 	entry, state := m.sessions.Lookup(sessionID)
 	return m.owned.Load() && state == session.Live && entry.MachineID == m.machineID
+}
+
+// expiryCreating is the start of the create of sessionID's consumer that this listener waits for, or that brought no
+// answer. The second counts for a live session only: nobody reads the consumer of a session that ended, so its create can
+// stay under way for ever. Neither counts once the session's record names a consumer that came after the one that the
+// create replaces: the session reads from that one, which another call made, and its place there can be before start.
+func (m *sessionRelays) expiryCreating(sessionID string) (start bus.SessionConsumerStart, creating bool) {
+	if m.delivery == nil {
+		return bus.SessionConsumerStart{}, false
+	}
+	entry, state := m.sessions.Lookup(sessionID)
+	entry = m.delivery.ofStay(sessionID, entry)
+	start, creating = m.delivery.startInFlight(sessionID)
+	if !creating && state == session.Live {
+		start, creating = m.delivery.consumers.StartUnderWay(sessionID)
+	}
+	if entry.ConsumerCreatedAt.After(start.PriorCreated) {
+		return bus.SessionConsumerStart{}, false
+	}
+	return m.delivery.toldStart(sessionID, start, entry.PromisedStart()), creating
 }
 
 func (m *sessionRelays) expiryStarted(sessionID string) (started, relayed bool) {

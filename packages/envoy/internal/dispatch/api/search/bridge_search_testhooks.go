@@ -44,6 +44,8 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
+var WarmSearchPagesForTest = warmSearchPages
+
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
 }
@@ -51,8 +53,6 @@ func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) se
 const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
 
 const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
-
-var FillPacingPauseForTest = FillPacing.Pause
 
 var ParseSearchKindsForTest = parseSearchKinds
 
@@ -76,8 +76,6 @@ const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
-type SearchFiltersV2ForTest = searchFiltersV2
-
 const SearchItemsDrainedForTest = searchItemsDrained
 
 var SearchItemsWorkerForTest = searchItemsWorker
@@ -94,26 +92,20 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
 var SweepSearchRecordsForTest = SweepSearchRecords
 
-const (
-	SearchDegradedMetricForTest     = searchDegradedMetric
-	SearchPipelineVersionHexForTest = searchPipelineVersionHex
-)
+const SearchDegradedMetricForTest = searchDegradedMetric
+
+var VersionWordsLoopForTest = versionWordsLoop
 
 type SearchRecordReadForTest = searchRecordRead
 
-type SearchTermStatsSkipForTest = searchTermStatsSkip
-
 var (
-	RefreshEverySearchTermStatsForTest = refreshEverySearchTermStats
-	RegisterSearchDegradedForTest      = RegisterSearchDegraded
+	RegisterSearchDegradedForTest = RegisterSearchDegraded
 
 	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
 )
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var SearchTermItemsSQLForTest = searchTermItemsSQL
 
 const SearchTermModeFullForTest = SearchTermModeFull
 

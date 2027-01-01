@@ -1,6 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
-
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
@@ -12,11 +12,11 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
 import {
   buildIssueTree,
   type DocumentBlocks,

@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: core.ProjectPathSessionForAPI,
-	Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI},
-	Sight:  core.SightPathForAPI,
+	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: routing.ProjectPathSession,
+	Caller: routing.Caller{Kind: routing.CallerOwnSession},
+	Sight:  routing.SightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
 		"its bytes): ref_key agent/<session_id>/<slug>, addressed " +
 		"dispatch://agent/<session_id>/artifact/<slug>. It holds files and images only: a markdown document " +
@@ -35,13 +36,12 @@ var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +
 		"session_id's shape; every read of a conversation's files answers a restricted member 403 " +
 		"RESTRICTED_MEMBER.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).uploadAgentArtifact(arg0, arg1)
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadAgentArtifact, Replay: Of(s).ReplayUpload(Of(s).ReplayedUploadV1), KeepsAnswer: true}.On(s)
 	},
-	Replay:     UploadReplayV1,
 	BodyLimit:  core.UploadBodyLimit,
 	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
-	WriteClass: core.ScopeSessionForAPI,
+	WriteClass: routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: ArtifactUploadResponse{},
 		Request: JsonAgentArtifactUpload{}, Multipart: true,

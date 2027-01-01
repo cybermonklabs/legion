@@ -43,7 +43,7 @@ const (
 
 var (
 	contradictedLaunch = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"}
-	staleLaunch        = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_STALE"}
+	staleLaunch        = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
 	unknownLaunch      = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND"}
 	launchNotHeld      = &dispatch.Error{Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND"}
 )
@@ -393,16 +393,27 @@ func TestACheckOfAHiddenReportStartsAtItsCommitOnceTheReportCanBeRead(t *testing
 
 func TestALaunchWithoutAReadableHeadWaitsForAPacedRead(t *testing.T) {
 	t.Parallel()
-	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, nil)
-	p.deliverSettled()
-	p.waiting(1, "names no commit of acme/widgets#41")
-	p.nextPacedRead(0)
-	p.waiting(2, "names no commit of acme/widgets#41")
-	p.dispatch.change(func() {
-		p.dispatch.snapshot.PullRequests = openPullAt(pacedLaunchNextHead)
-	})
-	p.nextPacedRead(0)
-	p.started(pacedLaunchNextHead)
+	identified := openPullAt("")
+	identified[0].RepositoryID, identified[0].PullID = 102, 785
+	for name, pulls := range map[string][]dispatch.WorkflowPull{
+		"Dispatch has not read the pull request":         nil,
+		"Dispatch knows the pull request but not a head": identified,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
+				func(s *dispatch.WorkflowSnapshot) { s.PullRequests = pulls })
+			p.deliverSettled()
+			p.waiting(1, "names no commit of acme/widgets#41")
+			p.nextPacedRead(0)
+			p.waiting(2, "names no commit of acme/widgets#41")
+			p.dispatch.change(func() {
+				p.dispatch.snapshot.PullRequests = openPullAt(pacedLaunchNextHead)
+			})
+			p.nextPacedRead(0)
+			p.started(pacedLaunchNextHead)
+		})
+	}
 }
 
 func TestAPreparedLaunchWhosePullMovedWaitsForItsPreparedCommit(t *testing.T) {
@@ -681,14 +692,20 @@ func (p *importedStart) told(worker supervise.Claim) {
 
 func (p *pacedLaunchRig) restartFrom(stored supervise.Claim) {
 	p.t.Helper()
-	p.sup.stop()
-	restarted := newSupervisor(p.ctx, p.st, "legion", "LEGION", p.t.TempDir(), quietLogger())
-	restarted.deps = p.sup.deps
-	p.t.Cleanup(restarted.stop)
-	if _, err := restarted.restore(p.ctx, []supervise.Claim{stored}); err != nil {
-		p.t.Fatal(err)
+	p.restart(p.st, p.w, stored)
+}
+
+// restart ends the supervisor and starts another, which restores the stored claim, as a new daemon does.
+func (r *issueRig) restart(st *store.Store, w *workflowRuntime, stored supervise.Claim) {
+	r.t.Helper()
+	r.sup.stop()
+	restarted := newSupervisor(r.ctx, st, "legion", "LEGION", r.t.TempDir(), quietLogger())
+	restarted.deps = r.sup.deps
+	r.t.Cleanup(restarted.stop)
+	if _, err := restarted.restore(r.ctx, []supervise.Claim{stored}); err != nil {
+		r.t.Fatal(err)
 	}
-	p.sup, p.w.outbox = restarted, &outbox{supervisor: restarted}
+	r.sup, w.outbox = restarted, &outbox{supervisor: restarted}
 }
 
 func (p *importedStart) restart() {

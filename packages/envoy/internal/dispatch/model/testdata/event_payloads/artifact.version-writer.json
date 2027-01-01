@@ -14,9 +14,7 @@
           "act": {
             "token_id": "33333333-3333-4333-8333-333333333333",
             "token_name": "review-agent",
-            "scopes": [
-              "person"
-            ],
+            "scopes": ["person"],
             "agent": "command-bar",
             "run": "run-example"
           },
@@ -48,8 +46,6 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ]
+    "references_changed_truncated_kinds": ["block"]
   }
 }

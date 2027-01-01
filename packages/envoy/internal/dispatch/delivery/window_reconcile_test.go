@@ -111,6 +111,8 @@ type windowTestGitHub struct {
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
 	rulesRefused         bool
+	readinessRulesFail   bool
+	readinessPageRefused bool
 	readinessReviewNode  map[string]any
 	readinessClassic     bool
 	readinessClassicGone bool
@@ -143,6 +145,7 @@ type windowTestGitHub struct {
 	reviewsPastBound     bool
 	reviewPages          int
 	reviewPageHead       string
+	reviewsRefused       bool
 	requestID            string
 	initialReads         map[int]int
 }
@@ -166,7 +169,7 @@ func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ..
 		path = append(path, field)
 	}
 	refusal := g.refusal(path...)
-	if field != "reviewDecision" {
+	if field != "reviewDecision" && field != "stack" {
 		return nil, refusal
 	}
 	refused := maps.Clone(pull)
@@ -323,6 +326,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
+			state.reviewPages++
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
+			return
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
@@ -383,6 +390,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
 			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
+			if state.readinessPageRefused {
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
+				return
+			}
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
@@ -462,11 +473,16 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
-		rules, refused := state.readinessBranchRules, state.rulesRefused
+		rules, refused, fail := state.readinessBranchRules, state.rulesRefused, state.readinessRulesFail
 		state.mu.Unlock()
 		if refused {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			mustEncode(t, w, map[string]any{"message": "the rules read was refused"})
+			return
+		}
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
 			return
 		}
 		if branch != "main" && ruleTime == nil {
@@ -807,6 +823,7 @@ func TestWindowReconcileReadsAStackItsEventsMissed(t *testing.T) {
 		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			seedPublicWindowRead(t, t.Context(), r.pool, "acme/widgets")
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 9, "branch-8")
 			stacked := windowTestPull(9, "branch-8")
@@ -1001,6 +1018,7 @@ func TestAnIncompleteStackMarksOnlyItsStackUnread(t *testing.T) {
 func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	seedPublicWindowRead(t, t.Context(), r.pool, "acme/widgets")
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{windowTestPull(11, "main")}
 	fake.rest[11] = map[string]any{
@@ -1035,6 +1053,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	const repo = "acme/WIDGETS"
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
 	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
+	seedPublicWindowRead(t, t.Context(), r.pool, repo)
 	fake.spelling = "acme/widgets"
 	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true

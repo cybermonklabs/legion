@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -61,9 +62,13 @@ type mailbox struct {
 	stands     spot
 	reach      uint64
 	more       bool
+	isBelow    bool
 	until      time.Time
 	pastGaps   bool
 	sentMost   uint64
+
+	came           [2]uint64
+	nothingMissing time.Time
 }
 
 func newMailbox(session string) *mailbox {
@@ -82,7 +87,7 @@ func (m *mailbox) moved(store string) bool {
 	m.enters(store)
 	m.connected()
 	m.stands, m.reach, m.sentMost = spot{}, 0, 0
-	m.more, m.until = false, time.Time{}
+	m.more, m.isBelow, m.until = false, false, time.Time{}
 	return true
 }
 
@@ -98,7 +103,7 @@ func (m *mailbox) again() {
 	}
 }
 
-func (m *mailbox) rests() bool { return m.more || !m.until.IsZero() }
+func (m *mailbox) rests() bool { return m.more || m.isBelow || !m.until.IsZero() }
 
 func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, isHeld func(string) bool) fate {
 	if m.store == "" {
@@ -106,15 +111,14 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 	}
 	if c.store != m.store {
 		m.otherStore = true
-		if !c.isGap {
-			m.isTold(c.id, c.store, c.spot, read)
-		}
+		m.hearsOf(c.id, c.store, c.spot, read)
 		return dropped
 	}
-	fits := m.reading == readingStands && !m.rests() && !c.isGap && c.before == m.number.Seq && c.Seq > m.number.Seq &&
+	fits := m.reading == readingStands && !m.more && m.until.IsZero() && !c.isGap && c.before == m.number.Seq && c.Seq > m.number.Seq &&
 		c.list.logID == first.logID && c.list.seq >= first.seq
 	if fits && free {
 		isNew := m.isNew(c.id, isHeld)
+		m.hearsOf(c.id, c.store, c.spot, read)
 		m.shows(c.id, c.spot, read)
 		m.number = c.spot
 		if isNew {
@@ -123,9 +127,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 		return alreadyKnown
 	}
 	m.hears(c.Seq)
-	if !c.isGap {
-		m.isTold(c.id, m.store, c.spot, read)
-	}
+	m.hearsOf(c.id, c.store, c.spot, read)
 	return dropped
 }
 
@@ -134,27 +136,40 @@ func (m *mailbox) isShort(p native.SessionMailPage, asked uint64) bool {
 	return named && through.Seq < asked && !p.More && p.RetryAfterMs == 0
 }
 
-func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read, asked uint64, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
+func pageFault(session string, p native.SessionMailPage, after *uint64, isFurther bool) error {
+	through, named := p.Through[session]
+	switch {
+	case isFurther:
+	case !named && !p.More && p.RetryAfterMs == 0:
+		return errNoMailbox
+	case p.More && (after == nil && !named || after != nil && through.Seq <= *after):
+		return errNoProgress
+	}
+	return nil
+}
+
+func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read, asked uint64, isFurther bool, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
+	if err := pageFault(m.session, p, after, isFurther); err != nil {
+		return nil, err
+	}
 	through, named := p.Through[m.session]
 	more := p.More || m.isShort(p, asked)
-	switch {
-	case !named && !p.More && p.RetryAfterMs == 0:
-		return nil, errNoMailbox
-	case p.More && (after == nil && !named || after != nil && through.Seq <= *after):
-		return nil, errNoProgress
-	}
 	isNext := func(c native.SessionMailCopy) bool { return c.Session == m.session && (after == nil || c.Seq > *after) }
 	m.moved(p.MailboxID)
 	m.log = p.LogID
 	if named && after == nil {
-		m.reading, m.number = readingStands, through
+		m.reading, m.number, m.began = readingStands, through, read
 		m.standsBelow(p)
 	}
-	if through.Seq > m.number.Seq {
+	if through.Seq > m.number.Seq || through.Seq == m.number.Seq && m.isNewer(through, m.number) {
 		m.number = through
 	}
 	if named {
-		m.passes(through.Seq, read, isHeld)
+		from := uint64(0)
+		if after != nil {
+			from = *after
+		}
+		m.passes(from, through.Seq, read, isHeld)
 		m.pastGaps = after != nil && (m.pastGaps || through.Seq > *after) || !more && p.RetryAfterMs == 0 ||
 			slices.ContainsFunc(p.Copies, isNext)
 	}
@@ -168,9 +183,14 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		if m.isNew(c.MessageID, isHeld) && !slices.ContainsFunc(fresh, func(f native.SessionMailCopy) bool { return f.MessageID == c.MessageID }) {
 			fresh = append(fresh, c)
 		}
+		m.othersAt(c.MessageID, m.store, c.Seq, func(other string, old *messageCopy) {
+			isTaken := old.heardWith < read
+			old.isDoubted = old.isDoubted || isTaken
+			old.isOthers = old.isOthers || isTaken && !isHeld(other)
+		})
 		m.shows(c.MessageID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
 	}
-	m.more, m.until = more, until
+	m.more, m.isBelow, m.until = p.More, more && !p.More, until
 	if named && m.reach <= m.number.Seq {
 		m.reach = 0
 	}
@@ -186,10 +206,20 @@ func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64, read ui
 		if c.Session != m.session {
 			continue
 		}
+		at := spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}
 		if isPresent {
 			m.hears(c.Seq)
 		}
-		m.isTold(c.MessageID, p.MailboxID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
+		m.hearsOf(c.MessageID, p.MailboxID, at, read)
+	}
+	m.gapsAreDropped(p, read)
+}
+
+func (m *mailbox) gapsAreDropped(p native.SessionMailPage, read uint64) {
+	for _, g := range p.Gaps {
+		if g.Session == m.session && g.MailboxID == p.MailboxID && g.LastLost != 0 {
+			m.hearsOf(withoutID, p.MailboxID, spot{Seq: g.LastLost}, read)
+		}
 	}
 }
 
@@ -206,6 +236,13 @@ func (m *mailbox) standsBelow(p native.SessionMailPage) {
 	}
 }
 
+func (m *mailbox) takesStand(place spot) {
+	if m.shown != 0 && m.shown <= place.Seq {
+		place = m.placeBelow(m.shown)
+	}
+	m.stands = place
+}
+
 func (m *mailbox) place() (at spot, moves bool) {
 	at = m.placeWithin(m.number)
 	return at, at.Seq > m.stands.Seq
@@ -213,6 +250,32 @@ func (m *mailbox) place() (at spot, moves bool) {
 
 func (m *mailbox) isWithin(at spot) bool {
 	return m.reading != noReading && at.Seq <= m.number.Seq && (at == m.number || m.hasPlace(at))
+}
+
+func (m *mailbox) awaitsPage() bool {
+	if isMore := m.reading != readingStands || m.rests() || m.reach > m.number.Seq; !isMore {
+		return false
+	}
+	unread := uint64(math.MaxUint64)
+	for id, k := range m.known {
+		if seq := k.numberIn(m.store); id != withoutID && k.end == endNone && seq != 0 {
+			unread = min(unread, seq)
+		}
+	}
+	for _, k := range m.known {
+		isOpen := k.lowest(func(c messageCopy) bool { return c.store == m.store && c.Seq > m.stands.Seq }) != 0
+		if k.end == endNone || k.isHandedOver || k.end != endRefusing && !isOpen && k.numberIn(m.store) != 0 {
+			continue
+		}
+		next := k.lowest(func(c messageCopy) bool { return c.store == m.store && c.Seq > m.number.Seq })
+		if next == 0 && k.lowest(func(c messageCopy) bool { return c.store == m.store && !c.isOthers }) == 0 {
+			next = m.number.Seq + 1
+		}
+		if m.reading == readingAgain || next != 0 && (k.end == endRefusing || next < unread) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *mailbox) ownPlace() spot {

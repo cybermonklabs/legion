@@ -13,7 +13,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { kindLabel, searchResultKind } from "../search/search-model";
+import { kindLabel } from "../search/search-model";
 import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
 
 function useRelatedItems(project: string, title: string) {
@@ -46,6 +46,7 @@ export function RelatedItems({ project, title }: { project: string; title: strin
   } else if (failed) {
     body = (
       <QueryError
+        error={query.error}
         message="Could not check for related items."
         onRetry={() => query.refetch()}
         retrying={query.isFetching}
@@ -107,11 +108,6 @@ function RelatedForm({
   );
 }
 
-function itemKindLabel(kind: string): string {
-  const known = searchResultKind(kind);
-  return known === undefined ? kind : kindLabel(known);
-}
-
 const STANDING_CLASS = "min-w-0 [overflow-wrap:anywhere]";
 
 function ownerStanding(owner: SearchOwner): ReactNode {
@@ -146,7 +142,7 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
         <span
           className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
         >
-          {itemKindLabel(item.kind)}
+          {kindLabel(item.kind)}
         </span>
         {ownerStanding(owner)}
       </div>

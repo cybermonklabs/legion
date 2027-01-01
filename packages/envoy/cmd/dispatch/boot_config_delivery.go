@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -32,12 +31,12 @@ type deliveryBootConfig struct {
 	MergeBotMainFailureDocument    string
 	MergeBotGroupSizes             mergebot.GroupSizes
 	MergeBotStacks                 mergebot.Stacks
+	MergeBotProfiles               brokertokens.MergeBotProfiles
 	MergeBotBroker                 brokertokens.Config
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
-	IntakeTakeDeadline             clock.Deadline
 	DeliveryReconcileInterval      time.Duration
 	ParentPullRequestReadEvery     time.Duration
 }
@@ -101,6 +100,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 			}
 		}
 	}
+	if mergeWindowReposValid {
+		boot.MergeBotProfiles, err = mergeBotProfiles(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotProfilesWithoutRepos(env)
+	}
+	problems.invalid(mergeBotProfilesSetting, err)
 	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
 	} else {

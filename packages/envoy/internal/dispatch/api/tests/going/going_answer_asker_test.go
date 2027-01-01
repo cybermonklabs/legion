@@ -49,9 +49,12 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
 	stranger := w.mintToken(t, w.outsider, "the outsider's token that lists the private project, which they never were in", apitest.PrivateTestProject)
-	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger)
-	agent, tokens := w.agents[0], w.tokens()
+	daemon := w.daemonOf(t, "the private project's daemon, whose person never was in it", apitest.UnlistedPerson, apitest.PrivateTestProject)
 	const hidden, public = apitest.PrivateTestProject, apitest.BrokerTestProject
+	losesOne, loseOne := w.agentThatCanLoseProjects(t, "the agent whose token loses one of its two projects", slices.Sorted(slices.Values([]string{hidden, public})))
+	losesAll, loseAll := w.agentThatCanLoseProjects(t, "the agent whose token loses its only project", []string{hidden})
+	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger, losesOne, losesAll, daemon)
+	agent, tokens := w.agents[0], w.tokens()
 	only := func(callers ...goingCaller) []goingCaller { return callers }
 
 	questions := []struct {
@@ -74,7 +77,11 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 		{name: "with the private project's token, of the public project", asker: w.hidden, project: public, before: tokens, after: only(w.hidden), left: only(w.hidden)},
 		{name: "with a token that doesn't see its project", asker: w.open, project: hidden, before: tokens},
 		{name: "with an agent, of every project", asker: agent, before: only(agent), after: only(agent)},
+		{name: "with an agent that loses one of its two projects, of every project", asker: losesOne, before: only(losesOne), after: only(losesOne)},
+		{name: "with an agent that loses its only project, of every project", asker: losesAll, before: only(losesAll), after: only(losesAll)},
 		{name: "with an agent, of the private project", asker: agent, project: hidden, before: only(agent), after: only(agent)},
+		{name: "with the private project's daemon, of every project", asker: daemon, before: only(daemon), after: only(daemon), left: only(daemon)},
+		{name: "with the private project's daemon, of the private project", asker: daemon, project: hidden, before: only(daemon), after: only(daemon), left: only(daemon)},
 		{name: "at the sign-in, stored without its asker", asker: w.member, unnamed: true, before: only(w.member), after: only(w.member), left: only(w.member)},
 		{name: "with a token, stored without its asker", asker: w.hidden, unnamed: true, before: tokens},
 		{name: "with an agent, stored without its asker", asker: agent, unnamed: true, before: only(agent), after: only(agent)},
@@ -125,6 +132,8 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	w.rig.MakePrivate(t)
 	walk("once a project is private", true, func(at int) []goingCaller { return questions[at].after })
 	w.takeTheMemberOff(t)
+	loseOne(public)
+	loseAll()
 	walk("once the member left the project", true, func(at int) []goingCaller { return questions[at].left })
 }
 
@@ -234,5 +243,22 @@ func TestAnOpenStreamOfAnAnswerEndsOnceItsReaderMayNotReadIt(t *testing.T) {
 	}
 	if sent := another.Text(); strings.Contains(sent, privateWords) || strings.Contains(sent, "event: end") {
 		t.Errorf("a token that did not ask is sent %q after a project turned private, want nothing more", sent)
+	}
+}
+
+func TestAnOpenStreamOfAnAnswerEndsOnceALimitedMemberLeftItsProject(t *testing.T) {
+	t.Parallel()
+	goOn := make(chan struct{})
+	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: pausingAnswerer{goOn}})
+	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, apitest.ListedPerson, "restricted", apitest.BrokerTestProject)
+	asked := w.member.send(t, w.rig.Handler, http.MethodPost, goingQuestions, map[string]any{"words": "What is due?", "project": apitest.PrivateTestProject})
+	apitest.RequireTaken(t, "ask", asked, http.StatusCreated)
+	stream, ended := w.stream(t, w.member, questionPath(apitest.DecodeBody[struct{ ID string }](t, asked).ID)+"/stream")
+	apitest.WaitUntil(t, "the first frame", func() bool { return strings.Contains(stream.Text(), "While every project is public") })
+	w.takeTheMemberOff(t)
+	close(goOn)
+	testwait.Receive(t, "the end of the stream", ended)
+	if sent := stream.Text(); strings.Contains(sent, privateWords) || strings.Contains(sent, "event: end") {
+		t.Errorf("a limited member who left the question's project is sent %q, want nothing more", sent)
 	}
 }

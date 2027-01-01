@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+    "description": "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not, unless it proves that session, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
     "operationId": "putApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -119,7 +119,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+    "description": "Unfollow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not, unless it proves that session, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
     "operationId": "deleteApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

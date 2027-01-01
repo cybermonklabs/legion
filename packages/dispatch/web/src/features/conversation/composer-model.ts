@@ -1,3 +1,4 @@
+import type { BlockQuoteRange } from "@legion/proof-editor/display";
 import type { QueryKey } from "@tanstack/react-query";
 
 import type { Actor, DeliveryCapability, DisplayTree } from "../../api/types";
@@ -8,6 +9,35 @@ export type ComposerOwner =
   | { readonly kind: "issue"; readonly issueKey: string }
   | { readonly kind: "artifact"; readonly artifactId: string; readonly project: string }
   | { readonly kind: "session"; readonly sessionId: string };
+
+export function issueComposerKey(issueKey: string, outline: boolean): QueryKey {
+  return [outline ? "issue-composer" : "conversation-composer", issueKey];
+}
+
+const DOCUMENT_COMMENT = "document-comment";
+
+export function issueDocumentCommentKey(issueKey: string, outline: boolean): QueryKey {
+  return [...issueComposerKey(issueKey, outline), DOCUMENT_COMMENT];
+}
+
+export const issueDocumentQuoteNavigation = { documentQuote: true } as const;
+
+export function opensIssueDocumentQuote(state: unknown): boolean {
+  return (
+    state !== null &&
+    typeof state === "object" &&
+    "documentQuote" in state &&
+    state.documentQuote === true
+  );
+}
+
+export function isIssueDocumentCommentKey(key: QueryKey | undefined): boolean {
+  return (
+    key?.length === 3 &&
+    key[2] === DOCUMENT_COMMENT &&
+    (key[0] === "conversation-composer" || key[0] === "issue-composer")
+  );
+}
 
 export function commentListKey(owner: Exclude<ComposerOwner, { kind: "session" }>): QueryKey {
   return owner.kind === "issue"
@@ -21,27 +51,78 @@ export type ComposerAnchor =
   | {
       readonly apart?: never;
       readonly artifact: string;
+      readonly block_range?: never;
       readonly mark_id: string;
       readonly occurrence?: never;
       readonly placement?: RecordMarkPlacement;
       readonly quote: string;
+      readonly source_snapshot?: never;
     }
   | {
       readonly apart: true;
       readonly artifact: string;
+      readonly block_range?: never;
       readonly mark_id: string;
       readonly occurrence?: never;
       readonly placement?: never;
       readonly quote: string;
+      readonly source_snapshot?: never;
     }
   | {
       readonly apart?: never;
       readonly artifact: string;
+      readonly block_range?: never;
       readonly mark_id?: never;
       readonly occurrence: number;
       readonly placement?: never;
       readonly quote: string;
+      readonly source_snapshot?: never;
+    }
+  | {
+      readonly apart?: never;
+      readonly artifact: string;
+      readonly block_range: BlockQuoteRange;
+      readonly mark_id?: never;
+      readonly occurrence?: never;
+      readonly placement?: never;
+      readonly quote: string;
+      readonly source_snapshot?: never;
+    }
+  | {
+      readonly apart?: never;
+      readonly artifact: string;
+      readonly block_range?: never;
+      readonly mark_id?: never;
+      readonly occurrence?: never;
+      readonly placement?: never;
+      readonly quote: string;
+      readonly source_snapshot: string;
     };
+
+function anchorIdentity(anchor: ComposerAnchor): readonly (string | number | undefined)[] {
+  if (anchor.mark_id !== undefined) return [anchor.artifact, anchor.mark_id];
+  const range = anchor.block_range;
+  return [
+    anchor.artifact,
+    anchor.occurrence,
+    range?.block_id,
+    range?.from,
+    range?.to,
+    anchor.source_snapshot,
+    anchor.quote,
+  ];
+}
+
+export function composerAnchorKey(anchor: ComposerAnchor): string {
+  return JSON.stringify(anchorIdentity(anchor));
+}
+
+export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const first = anchorIdentity(a);
+  const second = anchorIdentity(b);
+  return first.length === second.length && first.every((value, index) => value === second[index]);
+}
 
 export function markAnchor(
   artifact: string,

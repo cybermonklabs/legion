@@ -506,6 +506,7 @@ type recipientPublisher struct {
 func (p *recipientPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 func (p *recipientPublisher) Connected() bool                                  { return true }
 func (p *recipientPublisher) ConnectionChanged() <-chan struct{}               { return p.changed }
+func (*recipientPublisher) AcknowledgedAt(<-chan error) time.Time              { return time.Time{} }
 func (p *recipientPublisher) Probe(time.Duration) error                        { return nil }
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
@@ -540,7 +541,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {
 		var pending int
-		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from events where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
+		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
 			t.Fatal(err)
 		}
 		return pending, pending == 0
@@ -679,7 +680,8 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !slices.Contains(f.subjects, base+".comment.created") || slices.Contains(f.subjects, base+".marker") {
+	project := contracts.DispatchIssueSubject("RECIP", f.issue, "")
+	if !slices.Contains(f.subjects, project+"comment.created") || slices.Contains(f.subjects, project+"marker") {
 		t.Fatalf("ListInterests subjects = %v", f.subjects)
 	}
 }
@@ -760,6 +762,7 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 	named("bob", map[string]any{"status": "todo", "reason": "The work waits."})
 }
 
+// Unmarked events use the current route on replay, not the route at commit.
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -768,6 +771,9 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	body := map[string]any{"body": "One idempotent write."}
 	firstResponse := f.request(t, http.MethodPost, path, body, false, key, false)
 	first := audienceOf(t, firstResponse)
+	for _, id := range first.EventIDs {
+		storetest.ForgetRecipients(t, f.db, id)
+	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
@@ -795,16 +801,20 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	}
 }
 
+// Unmarked events use publish-time routing, so the write's answer is not a publication receipt.
 func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Route can move."}, false, uuid.NewString(), false))
+	for _, id := range answer.EventIDs {
+		storetest.ForgetRecipients(t, f.db, id)
+	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
 	f.comparePublication(t, answer, false)
 	var subjects []string
-	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from events where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
+	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(subjects, "notifications.agent.changed") {
@@ -981,6 +991,25 @@ func TestWriteRecipientsOmitParticipantsWhoLostProjectAccess(t *testing.T) {
 	}
 	if !answer.Known || !slices.Equal(named, []string{alice}) {
 		t.Errorf("Inbox recipients of the reply on the private project: %v (known=%t), want only %s", named, answer.Known, alice)
+	}
+}
+
+func TestAReplyNamesNoPersonWhoOnlySnoozed(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	storetest.LetThreadRowsLackAPart(t, f.db)
+	path := "/api/v1/issues/" + f.issue + "/comments"
+	joined := f.write(t, path, map[string]any{"body": "Is the delivery on time?"}, false)["id"].(string)
+	if response := f.request(t, http.MethodPost, path, map[string]any{"body": "It is.", "reply_to": joined}, false, uuid.NewString(), false, "bob"); response.Code != http.StatusCreated {
+		t.Fatalf("bob's reply: %d %s", response.Code, response.Body.String())
+	}
+	storetest.PlantSnoozeAlone(t, f.db, "bob", "comment", f.comment)
+	for root, want := range map[string]bool{joined: true, f.comment: false} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, path, map[string]any{"body": "It left today.", "reply_to": root}, false, uuid.NewString(), false))
+		named := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" && item.ID == "bob" })
+		if !answer.Known || named != want {
+			t.Errorf("alice's reply names bob: %t (known=%t), want %t, where bob wrote in the thread: %#v", named, answer.Known, want, answer.Items)
+		}
 	}
 }
 

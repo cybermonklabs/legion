@@ -19,10 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-func (s *Server) agentFrame(ctx context.Context, frame []byte, session, project string, anyPrivate bool) ([]byte, error) {
+func (s *Server) agentFrame(
+	ctx context.Context, frame []byte, session, project string, anyPrivate bool, protected access.ProtectedProjects,
+) ([]byte, error) {
 	frame, err := s.sessionAudienceFrame(ctx, frame, session)
-	if err != nil || !anyPrivate {
-		return frame, err
+	if err != nil {
+		return nil, err
+	}
+	if frame, err = core.WithProtectedProjects(frame, protected); err != nil {
+		return nil, err
+	}
+	if !anyPrivate {
+		return frame, nil
 	}
 	agents, err := contracts.FindDispatchAgents(frame)
 	if err != nil {

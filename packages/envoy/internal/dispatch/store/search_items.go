@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -79,19 +80,23 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
+var searchDocumentNameEndings = []string{"md", "markdown"}
+
 // SearchDocumentNameWords reads a search's words as SearchNameOfDocument stores a document's name,
-// for the ending that nearly every document has: each word, between white space and quotes and
-// without the punctuation at its end, loses an ending `.md` or `.markdown`. Every other ending
-// stays, so `go.mod` and `package.json` keep their meaning.
+// for the endings of searchDocumentNameEndings: each word, between white space and quotes and
+// without the punctuation at its end, loses such an ending where documentNameExtension reads it as
+// the ending of the word together with the word before it, so `Quokka .md` loses its `.md` as
+// `Quokka.md` does. Every other ending stays, so `go.mod` and `package.json` keep their meaning.
 func SearchDocumentNameWords(text string) string {
 	words := strings.FieldsFunc(text, func(r rune) bool { return r == '"' || unicode.IsSpace(r) })
 	for i, word := range words {
 		word = strings.TrimRightFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		for _, ending := range []string{".md", ".markdown"} {
-			cut := len(word) - len(ending)
-			if cut > 0 && strings.EqualFold(word[cut:], ending) && SearchNameWords(word[:cut]) != "" {
-				words[i] = word[:cut]
-			}
+		before := ""
+		if i > 0 {
+			before = words[i-1] + " "
+		}
+		if stem, extension := documentNameExtension(before + word); slices.Contains(searchDocumentNameEndings, extension) {
+			words[i] = stem[len(before):]
 		}
 	}
 	return SearchNameWords(strings.Join(words, " "))
@@ -116,19 +121,19 @@ func SearchDocumentHeadIn(text, nodeID string) string {
 	                  from (select search_text(split_part(` + nodeID + `, '/', -1)) as slug offset 0) named offset 0) cut)`
 }
 
+// SearchDocumentNameStemSQL is the SQL of the text name without an ending of
+// searchDocumentNameEndings, in any case, and of name itself where it has none.
+func SearchDocumentNameStemSQL(name string) string {
+	return `regexp_replace(` + name + `, '\.(` + strings.Join(searchDocumentNameEndings, "|") + `)$', '', 'i')`
+}
+
 type searchItemSource struct {
-	// selected is the select list and the from clause, with no where.
-	// filter is the predicate every row of the source meets, "" where the joins alone decide.
-	// key is the source's primary key, which the worker reads by, and keyType the type its values
-	// compare as: text for an issue's key, uuid for the others.
 	kind         string
 	selected     string
 	filter       string
 	key, keyType string
 	fileText     bool
-	// nameParts makes the name from the two parts the statement answers; nil is the empty name
-	// of a comment, an ask and a message.
-	nameParts func(first, second string) string
+	nameParts    func(first, second string) string
 
 	byIDsQuery string
 }
@@ -369,19 +374,14 @@ const BM25CountsFillBatchTarget = 250 * time.Millisecond
 const bm25CountsFillProgressEvery = 30 * time.Second
 
 type bm25CountsFillBatchResult struct {
-	// written is the rows the batch inserted or changed.
-	// finished is the pass recorded done, and newKind the cursor moved to the start of the next
-	// kind, whose items no batch of the pass has read.
 	written           int64
 	finished, newKind bool
-	// held is how long the batch held the shared lock on the store's clock (clk), from the moment
-	// it had it to its commit: the time a worker batch that came meanwhile waited behind it.
-	held time.Duration
+	held              time.Duration
 }
 
 // ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
 // table or function a statement uses missing, on the three statements that pass through
-// ProgressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// ProgressRowGone, and the fill then stops for good (api's ProgressRowGone). They are the read of
 // done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
 // search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
 // and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from

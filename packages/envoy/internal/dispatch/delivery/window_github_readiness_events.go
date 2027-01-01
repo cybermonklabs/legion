@@ -407,8 +407,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		sha = p["head_sha"]
 		if number > 0 && sha != "" {
-			if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
-				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
+			if _, err := tx.Exec(ctx, windowFactsInsert, source.repo, number, sha); err != nil {
 				return err
 			}
 		}
@@ -688,7 +687,7 @@ func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo
 		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
 		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
 		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", err, "github_readiness_review")
+			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", windowReadFailure{err}, "github_readiness_review")
 			continue
 		}
 		n := data.Node

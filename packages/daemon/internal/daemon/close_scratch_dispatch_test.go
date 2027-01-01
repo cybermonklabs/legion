@@ -2,20 +2,27 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -56,6 +63,172 @@ func scratchCloses(t *testing.T, baseURL string) *closeAsks {
 		t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
 	}
 	return &closeAsks{ask: daemonDispatchClient(cfg, transport, "").RequestClose}
+}
+
+func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const project, repository = "LEGION", "acme/widgets"
+	const pending = "CLOSE_CHECK_PENDING"
+
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, board.base, "legion")
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
+	fixture := &personHandoverRig{t: t, baseURL: board.base}
+	checkBlock := func(id string) string {
+		return ":::check{#" + id + " when=\"after_merge\"}\nVerify " + id + " on the protected merge.\n:::\n"
+	}
+	const firstCheck = "merge-smoke"
+	verification := fixture.uploadDocument(issue, "verification.md", checkBlock(firstCheck))
+	fixture.approve(verification)
+	addCheck := func(id string) {
+		t.Helper()
+		fixture.editDocument(verification, map[string]string{"op": "insert", "after": "end", "markdown": checkBlock(id)})
+		fixture.approve(verification)
+	}
+
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	live := newRealServiceRigFor(t, project, nil, string(token))
+	session, epoch := live.claims(t, string(token))
+	conn := live.daemon(t, tokenAccount, true)
+	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive || holder.Epoch != epoch {
+		t.Fatalf("the architect's live role holder = %+v, %v, want %s with epoch %d", holder, err, session, epoch)
+	}
+
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	pool, records := st.Pool(), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: issue, Project: project, Tree: issue, Title: issue, Repo: repository, GitHubRepo: repository, DefaultBranch: "main",
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U",
+	})
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	closes := scratchCloses(t, board.base)
+	runner := &outbox{
+		pool: pool, records: records, project: "legion", dispatchProject: project, supervisor: sup, notices: publisher,
+		log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+	}
+	work := &workflowRuntime{
+		pool: pool, bootStore: st, records: records, dispatch: client, projectID: "legion", dispatchProject: project,
+		log: quietLogger(), requestClose: closes.request,
+	}
+	work.outboxWake.Store(runner)
+	held := native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}
+	var after uint64
+
+	receive := func(t *testing.T, label string) []record.Notice {
+		t.Helper()
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("deliver %s: %v", label, err)
+		}
+		barrier := "after " + label
+		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "close-notice-"+label); err != nil || sent.Holder != session {
+			t.Fatalf("send barrier to %s after %s: %+v, %v", session, label, sent, err)
+		}
+		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: held, After: after})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := native.DecodeRoleCatchupAnswer(live.calls(t, session, native.RoleCallVerbCatchup, request))
+		if err != nil || page.Result != native.RoleCatchupResultPage || page.More || page.GapAt != 0 {
+			t.Fatalf("read %s's role mailbox after %s: %+v, %v", session, label, page, err)
+		}
+		var notices []record.Notice
+		for i, copy := range page.Copies {
+			var envelope idleRigEnvelope
+			if err := json.Unmarshal([]byte(copy.Body), &envelope); err != nil {
+				t.Fatalf("decode a message to %s: %v", session, err)
+			}
+			if envelope.PayloadSummary == barrier {
+				if i != len(page.Copies)-1 {
+					t.Fatalf("session %s received messages after the barrier for %s: %+v", session, label, page.Copies[i+1:])
+				}
+				after = page.Next
+				return notices
+			}
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(envelope.Payload), &notice); err != nil || notice.Kind != "close-refused" {
+				t.Fatalf("session %s received payload %s, want a close-refused notice: %v", session, envelope.Payload, err)
+			}
+			notices = append(notices, notice)
+		}
+		t.Fatalf("session %s did not receive the barrier after %s: %+v", session, label, page)
+		return nil
+	}
+
+	var revision int64
+	var checks []dispatch.WorkflowCheck
+	for _, tc := range []struct {
+		name, check, snapshotState string
+		add, edit, wantsNotice     bool
+	}{
+		{name: "first-close", check: firstCheck, snapshotState: "unknown", wantsNotice: true},
+		{name: "repeat-cause", check: firstCheck, snapshotState: "unknown", edit: true},
+		{name: "changed-cause", check: "merge-api", snapshotState: "unknown", add: true, wantsNotice: true},
+		{name: "snapshot-passed", check: "merge-storage", snapshotState: "yes", add: true, wantsNotice: true},
+		{name: "snapshot-absent", check: "merge-metrics", add: true, wantsNotice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.add {
+				addCheck(tc.check)
+			}
+			if tc.edit {
+				fixture.comment(issue, "An unrelated comment changes the issue revision.")
+			}
+			before, err := client.ReadCloseState(ctx, issue)
+			if err != nil || before.State != "open" || before.Revision <= revision {
+				t.Fatalf("before %s: Dispatch close state %+v, %v, want open at a revision after %d", tc.name, before, err, revision)
+			}
+			revision = before.Revision
+			snapshot := settledTaskSnapshot(project, issue)
+			snapshot.Revision = revision
+			if tc.snapshotState != "" {
+				if tc.wantsNotice {
+					checks = append(checks, dispatch.WorkflowCheck{ID: tc.check})
+				}
+				for i := range checks {
+					checks[i].State = tc.snapshotState
+				}
+				snapshot.Checks = []dispatch.WorkflowCheckSet{{Repository: repository, Current: true, Checks: checks}}
+			}
+			beforeRequests := len(closes.answers)
+			if err := work.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
+				t.Fatalf("reconcile the settled task snapshot: %v", err)
+			}
+			if got := closes.answers[beforeRequests:]; !slices.Equal(got, []string{pending}) {
+				t.Fatalf("Dispatch close answers = %q, want one %s", got, pending)
+			}
+			after, err := client.ReadCloseState(ctx, issue)
+			if err != nil || after.State != "open" {
+				t.Fatalf("after %s: Dispatch close state %+v, %v, want open", tc.name, after, err)
+			}
+			notices := receive(t, tc.name)
+			if !tc.wantsNotice {
+				if len(notices) != 0 {
+					t.Fatalf("session %s received %d repeat notices, want zero: %+v", session, len(notices), notices)
+				}
+				return
+			}
+			if len(notices) != 1 {
+				t.Fatalf("session %s received %d close-refused notices, want one: %+v", session, len(notices), notices)
+			}
+			notice := notices[0]
+			if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, pending) || !strings.Contains(notice.Reason, tc.check) {
+				t.Fatalf("session %s received %+v, want the architect's refusal naming %s", session, notice, tc.check)
+			}
+			if !strings.Contains(notice.Reason, "run the check and record its result yourself") ||
+				!strings.Contains(notice.Reason, "add a task with role design that waits for delivery, runs the check and records its result") {
+				t.Errorf("session %s received %q, want both remedies: the architect runs and records the check or assigns a design task to do both", session, notice.Reason)
+			}
+		})
+	}
 }
 
 func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
@@ -172,6 +345,77 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 	}
 }
 
+func TestAnAutomaticRootCloseCannotFollowAReopenBeforeReadmission(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const project = "LEGION"
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, board.base, "legion")
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	before, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: issue, Tree: issue, Project: project, Title: issue, HandedOver: true, Status: before.Status, DispatchStatus: before.Status,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Phase: phase.Verifying, Generation: 1, LastDispatchSeq: before.Revision, Rank: "U",
+	})
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CloseDelivered(ctx, tx, issue, before.Status)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := statusRowsOf(t, pool, issue); rows != 1 {
+		t.Fatalf("the review of revision %d queued %d status rows, want one automatic close", before.Revision, rows)
+	}
+	var payload []byte
+	if err := pool.QueryRow(ctx, `select payload from outbox where issue = $1 and kind = $2`, issue, record.OutboxKindDispatchStatus).Scan(&payload); err != nil {
+		t.Fatalf("read the waiting automatic close: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	keys := slices.Sorted(maps.Keys(fields))
+	if want := []string{"closeGeneration", "kind", "observedStatus", "status"}; !slices.Equal(keys, want) {
+		t.Fatalf("the waiting close wrote keys %q, want the close keys read by 51.0.0: %q", keys, want)
+	}
+	t.Logf("the waiting close wrote only keys read by 51.0.0: %q", keys)
+	closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
+	if err != nil || closed.Outcome != closedOutcome {
+		t.Fatalf("Dispatch did not verify the competing close: %+v, %v", closed, err)
+	}
+	setDispatchStatus(t, board.base, issue, "todo")
+	reopened, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil || reopened.Status != "todo" || reopened.Revision <= closed.Revision {
+		t.Fatalf("Dispatch did not reopen the issue: %+v, %v", reopened, err)
+	}
+	work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: project, log: quietLogger()}
+	work.taskIssues = &taskIssueQueue{client: client}
+	if waiting, err := work.reopenedRootCloseWaits(ctx, reopened); err != nil || !waiting {
+		t.Fatalf("with the close and reopen both still in Dispatch history, the close guard = %t, %v; want a hold", waiting, err)
+	}
+	closes := scratchCloses(t, board.base)
+	runner := &outbox{dispatchProject: project, pool: pool, records: records, dispatch: client,
+		requestClose: closes.request, closeState: client.ReadCloseState, checkAutomaticClose: work.readAutomaticCloseWait, now: time.Now, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	reread := false
+	runner.wakeFoldTasks = func(string) { reread = true }
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the automatic close queued before the reopen: %v", err)
+	}
+	if reread || len(closes.answers) != 0 || statusRowsOf(t, pool, issue) != 0 ||
+		dispatchStatusOf(t, board.base, board.token, issue) != "todo" {
+		t.Fatalf("the automatic close over the obsolete revision did not finish quietly: reread %t, Dispatch answers %q", reread, closes.answers)
+	}
+	t.Logf("the automatic close of revision %d asked nothing over the person's todo at revision %d", before.Revision, reopened.Revision)
+}
+
 // A close whose first attempt failed is retried later; once a person has reopened the issue in
 // between, the retry finds the close stale and asks Dispatch nothing over the reopen.
 func TestACloseWhoseAttemptFailedAsksNothingOverAReopen(t *testing.T) {
@@ -266,9 +510,9 @@ func recordScratchProtectedMerges(t *testing.T, database string, merges ...scrat
 			if _, err := tx.Exec(ctx, `insert into pull_request_heads
 				(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at,
 				attribution_complete, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
-				pull_repository_id, pull_request_id)
+				pull_repository_id, pull_request_id, verified_repository_pull_repository_id, verified_repository_pull_request_id)
 				values ('acme/widgets', $1, $2, $3, 'main', 'merged', $4, now(), now(), $5, now(), true,
-				        'acme/widgets', $2, now(), $6, $7)`,
+				        'acme/widgets', $2, now(), $6, $7, $6, $7)`,
 				number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
 				return fmt.Errorf("record the merge of %s: %w", work.issue, err)
 			}

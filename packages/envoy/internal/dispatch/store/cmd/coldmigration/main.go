@@ -67,8 +67,8 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	serverURL := flags.String("database-url", "", "the URL of the Postgres server to make the empty database on (required)")
 	record := flags.String("calibrate", "", "the file to write a calibration's record to: measure the figures a bound is set from, on two empty databases, in place of a migration against the bound in force")
 	commit := flags.String("commit", "", "the commit that this binary was built from, which the record names (required with --calibrate)")
-	job := flags.String("job", "", "the URL of the CI job that runs the calibration, which the record names (required with --calibrate)")
-	runner := flags.String("runner", "", "the class of the CI runner that the job runs on, which the record names (required with --calibrate)")
+	job := flags.String("job", "", "the job or run that takes the calibration, which the record names (required with --calibrate)")
+	runner := flags.String("runner", "", "the class of the machines that the calibration runs on, which the record names (required with --calibrate)")
 	if err := flags.Parse(args); err != nil {
 		return exitUnmeasured
 	}
@@ -128,7 +128,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	within, lines := verdict(migrationCount(set), blocks, inForce.Figure(12), inForce.Bound())
+	within, lines := verdict(migrationCount(set), blocks, inForce.Figure(calibration.Mark), inForce.Bound())
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
@@ -143,8 +143,8 @@ func migrationCount(set []pgmigrate.Migration) int {
 }
 
 func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {
-	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; a new baseline is due at %d, the 12 s figure, and the bound is %d",
-		migrations, blocks, due, bound)
+	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; a new baseline is due at %d, the %d s figure, and the bound is %d",
+		migrations, blocks, due, calibration.Mark, bound)
 	if blocks <= bound {
 		return true, [2]string{measured, "cold migration: ok"}
 	}

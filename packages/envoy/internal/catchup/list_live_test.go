@@ -285,6 +285,7 @@ func theLogRefuses(t *testing.T) {
 	full := h.session("ses_d")
 	base = &full.signIn(ownTopic).SessionListBase
 	h.fanoutReads("ses_d")
+	waiting := h.holds("ses_d")
 	limit := func(messages int64) {
 		t.Helper()
 		h.changes(bus.Stream, func(config *jetstream.StreamConfig) {
@@ -295,6 +296,8 @@ func theLogRefuses(t *testing.T) {
 	full.waits(follows(base, otherTopic))
 	require.Equal(t, base.ListSeq, *full.stands().ListSeq, "the list before stays in force")
 	h.requireNamesTheLast("ses_d")
+	require.Equal(t, []uint64{waiting.Seq}, numbersOf(full.mail(nil)), "waiting mail still comes")
+	require.Equal(t, waiting, full.confirms(full.upTo(waiting))["ses_d"], "and its receipt counts")
 	held := network.Withhold(native.SessionListPrefix+"ses_d", "")
 	late := full.send(follows(base, otherTopic), fullScope)
 	testwait.Receive(t, "the first writer to stand still", held.Held())
@@ -419,6 +422,46 @@ func TestAListAboveTheLimit(t *testing.T) {
 		})
 	}
 	t.Run("names that a list cannot hold", aListNamesWhatItCannotHold)
+}
+
+func TestARunningReplicaHearsThatAProjectBecamePrivateBesideHangingSignIns(t *testing.T) {
+	const session, signsIn, signIns = "ses_a", "ses_in", 120
+	h := startMailHub(t, everyone)
+	h.private()
+	network := testnats.StartProxy(t, h.store.URLs()[0])
+	r := h.run(runsAs{url: network.URL(), oneClock: true})
+	l := h.login(everyone)
+	program := l.of(session)
+	require.Equal(t, []string{ownTopic, publicTopic}, program.signIn(ownTopic, publicTopic).Topics)
+	held := network.Withhold(valueRead+recordsStream, "list."+signsIn)
+	var hanging []<-chan []byte
+	for i := range signIns {
+		_, answered := l.of(fmt.Sprint(signsIn, i)).sends(startOn(nil), fullScope)
+		hanging = append(hanging, answered)
+	}
+	testwait.Until(t, "each sign-in to wait for its first read", func() (int, bool) { return held.Count(), held.Count() == signIns })
+
+	h.private("BETA")
+	written := time.Now()
+	for range 3 {
+		r.clock.Advance(time.Second)
+	}
+	takenOff := testwait.Until(t, "a heartbeat to say that the topic is taken off", func() (map[string][]string, bool) {
+		got := program.comesToStand(r).TakenOff
+		return got, len(got) != 0
+	})
+	took, hang := time.Since(written), 0
+	for _, answered := range hanging {
+		if len(answered) == 0 {
+			hang++
+		}
+	}
+	t.Logf("the topic was taken off %s after the key was stored, while %d of %d sign-ins hung", took, hang, signIns)
+	require.Equal(t, map[string][]string{native.SessionTopicReasonPrivateProject: {publicTopic}}, takenOff)
+	held.Release()
+	for _, answered := range hanging {
+		testwait.Receive(t, "the answer to a sign-in", answered)
+	}
 }
 
 func aListNamesWhatItCannotHold(t *testing.T) {

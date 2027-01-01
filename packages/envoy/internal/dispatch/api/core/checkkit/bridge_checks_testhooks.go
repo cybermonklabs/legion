@@ -204,9 +204,11 @@ const PlainPunctuationForTest = PlainPunctuation
 
 var PlainWordForTest = plainWord
 
-const ResultsReadConcurrencyForTest = resultsReadConcurrency
+const CommitPullReadConcurrencyForTest = commitPullReadConcurrency
 
 var SubjectStateForTest = SubjectState
+
+var VerifiedCIRecordForTest = verifiedCIRecord
 
 func PreparedCloseChecksForTest(ctx context.Context, q core.Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
 	return ProjectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)

@@ -679,7 +679,6 @@ export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
 export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-page-waiting-text";
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
-export const pageAvatar = "bg-page-ink text-page-paper";
 export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 export const pageRowBorder = "border-page-line";
@@ -940,10 +939,6 @@ export const referencePillBorder = "border-reference-line";
 export const newDividerLine = "bg-callout-info-line";
 
 export const progressBarFill = "bg-focus";
-
-export const switchOnBg = "bg-switch-on";
-export const switchOffBg = "bg-line-strong";
-export const switchThumbBg = "bg-on-accent";
 
 export const answerChart = {
   bar: "fill-focus",

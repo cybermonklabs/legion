@@ -21,6 +21,8 @@ import (
 // What the tests of checks alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AwaitsManualResultsForTest = awaitsManualResults
+
 func CheckStateAtDeferredForTest(v *checkStateAt) bool { return v.deferred }
 
 func CheckStateAtFailedCIRunIDsForTest(v *checkStateAt) []int64 { return v.failedCIRunIDs }
@@ -63,8 +65,6 @@ func CheckStatesSettlerLeasesForTest(v *checkStatesSettler) duty.Leases { return
 var CheckStatesSettlerOwedIssuesForTest = (*checkStatesSettler).owedIssues
 
 func CheckStatesSettlerPoolForTest(v *checkStatesSettler) *store.Pool { return v.pool }
-
-var CheckStatesSettlerReadBacklogForTest = (*checkStatesSettler).readBacklog
 
 func CheckStatesSettlerRefusedForTest(v *checkStatesSettler) *refusedIssues { return &v.refused }
 
@@ -113,7 +113,8 @@ func NewCheckStatePRRowForTest(f CheckStatePRRowFieldsForTest) *checkStatePRRow 
 }
 
 func NewCheckStatesSettlerForTest2(f CheckStatesSettlerFieldsForTest) *checkStatesSettler {
-	return &checkStatesSettler{ciRecords: f.CiRecords, dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool, stagedCI: f.StagedCI}
+	return &checkStatesSettler{ciRecords: f.CiRecords, dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool, stagedCI: f.StagedCI,
+		workflowContext: core.Deps{}.WorkflowContext}
 }
 
 func NewPrExpiryForTest(f PrExpiryFieldsForTest) *prExpiry {

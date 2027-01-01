@@ -376,3 +376,57 @@ func TestALockHeldGatedRequestGivesItsMarkerReadConnLockWait(t *testing.T) {
 		t.Errorf("the gated request answered unsent and %d request(s) reached the responder's subject", reached)
 	}
 }
+
+func TestACreateWhosePublishMayStillGoOutStaysOpen(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		large bool
+		at    []string
+	}{
+		{name: "left behind in its write", large: true, at: []string{".PublishMsg(", "poll.(*FD).Write("}},
+		{name: "made, and its flush ended early", at: []string{".FlushWithContext("}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, hold := heldHandshakeClient(t)
+			conn := client.Connection()
+			subject, _, counted := answeringSubject(t, "left-create")
+			type ownRequest struct{}
+			freezes := func(requestCtx context.Context) {
+				if requestCtx.Value(ownRequest{}) != nil {
+					hold.Freeze()
+				}
+			}
+			client.beforeConfirmedPublish.Store(&freezes)
+			ctx, cancel := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
+			defer cancel()
+			request := &nats.Msg{Subject: subject}
+			if row.large {
+				stalled := hold.FreezeWrite(t, conn)
+				stalled.Thaw()
+				if err, _ := stalled.Ended(t); err != nil {
+					t.Fatalf("the publishes that shrank the send buffer ended with %v", err)
+				}
+				request.Data = make([]byte, conn.MaxPayload())
+			}
+			create := &SentCreate{}
+			create.Sends()
+			call := startHeldCall(func() error {
+				_, err := client.request(ctx, request, false, 0)
+				create.Answers(nil, err)
+				return err
+			})
+			awaitLeftIn(t, call, row.at...)
+			cancel()
+			err := testwait.Receive(t, "the create to answer once its caller cancels it", call.answer)
+			if !errors.Is(err, context.Canceled) || neverServed(err) || !create.Open() {
+				t.Errorf("the create answered %v, never served: %t, open: %t, want its caller's cancel, false and true: its publish can still go out", err, neverServed(err), create.Open())
+			}
+			hold.Restore()
+			if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {
+				t.Errorf("the publish did not go out once the connection took it: %v", err)
+			}
+		})
+	}
+}

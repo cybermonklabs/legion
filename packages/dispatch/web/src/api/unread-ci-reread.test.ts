@@ -1,15 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
+import type { CheckBlock, IssueCheckResults } from "@legion/contracts";
 import { QueryObserver, type QueryObserverOptions } from "@tanstack/react-query";
-
 import { appQueryClient, inABrowser } from "../__tests__/app-query-client";
 import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
 import { check } from "../features/issue-page/verification-filter/verification-fixtures";
-import { EVENT_FRESH } from "../features/refs/reference-target";
+import { EVENT_FRESH } from "../features/refs/reference-queries";
 import { ApiError, api } from "./client";
 import { checkHistoryQuery, issueResultsQuery, standingResultsQuery } from "./queries";
 import type { DispatchQueryClient } from "./query-client";
-import type { CheckBlock, IssueCheckResults } from "./types";
 
 const KEY = "CORE-1";
 const MINUTE_MS = 60_000;

@@ -39,6 +39,72 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
+func TestCIWaitReturnsUnavailableWhenListenerStops(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "ci-wait-shutdown")
+	listener.waitHealthy(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const subject = "notifications.github.example.repo.pr.42.checks"
+	const path = "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha=1234567890abcdef1234567890abcdef12345678&timeout=1m"
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, listenerOrigin(listener.port)+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	type answer struct {
+		status int
+		body   string
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			answered <- answer{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		answered <- answer{status: response.StatusCode, body: string(body), err: err}
+	}()
+	consumer := testwait.Until(t, "the HTTP wait to have a pending JetStream pull", func() (string, bool) {
+		select {
+		case got := <-answered:
+			t.Fatalf("HTTP wait answered before shutdown: %+v\n%s", got, listener.Output.String())
+		default:
+		}
+		for info := range js.ConsumersInfo(bus.Stream, natsgo.Context(ctx)) {
+			if info.Config.FilterSubject == subject && info.NumWaiting > 0 {
+				return info.Name, true
+			}
+		}
+		return "", false
+	})
+
+	listener.Terminate(t)
+	got := testwait.Receive(t, "the pending HTTP response after SIGTERM", answered)
+	listener.WaitExit(t, "SIGTERM")
+	output := listener.Output.String()
+	if got.err != nil || got.status != http.StatusServiceUnavailable || strings.TrimSpace(got.body) != `{"code":"listener_stopping","error":"check subscription unavailable"}` {
+		t.Errorf("HTTP wait after SIGTERM returned %+v, want HTTP 503 listener_stopping with check subscription unavailable\n%s", got, output)
+	}
+	if strings.Contains(output, "http shutdown error") || !strings.Contains(output, "envoy-listener shutdown complete") {
+		t.Errorf("listener did not finish HTTP shutdown within its grace period:\n%s", output)
+	}
+	if _, err := js.ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Errorf("JetStream consumer %s after shutdown: got %v, want consumer not found", consumer, err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()
@@ -1193,7 +1259,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 		t.Fatalf("failed to create session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil)
 	get := func(sessionID string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
@@ -1221,7 +1287,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_delete_target": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_delete_target", nil)
 	rec := httptest.NewRecorder()
@@ -1240,7 +1306,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_nonexistent", nil)
 	rec := httptest.NewRecorder()
@@ -1254,7 +1320,7 @@ func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 func TestAdminInterestsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1358,7 +1424,7 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
 	beat := heartbeat(t, sessions, live)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil))
 	wantLastSeen(t, "GET /v1/interests/", list[live], beat)
 	wantLastSeen(t, "GET /v1/interests/"+live, single[live], beat)
 	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[unknown], "GET /v1/interests/" + unknown: single[unknown]} {
@@ -1381,7 +1447,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	}
 	registryClock.Advance(stagedAhead + time.Millisecond)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
@@ -2918,7 +2984,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		clock:                 held,
-		forwardRole:           startRoleForward(client, clock.Real()),
+		forwardRole:           startRoleForward(client, clock.Real(), servesEachRole),
 		registry:              registry,
 		sessions:              sessions,
 		machineID:             "test-machine",
@@ -3307,6 +3373,38 @@ func TestHealthzConsumerLag(t *testing.T) {
 		}
 		if after.NumAckPending != observation.ackPending || after.NumPending != observation.pending {
 			t.Fatalf("%s: after /healthz the route's durable holds %d awaiting acknowledgement and %d pending, want %s", observation.name, after.NumAckPending, after.NumPending, want)
+		}
+	}
+}
+
+func TestHealthzLeavesOutTheLagWhileTheServerCounts(t *testing.T) {
+	const machine, counted = "healthz-lag-counting", "answers.counted"
+	natsURI := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, natsURI, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.ListenerDurable(machine))
+	rig := startReceiverRigOnHeldLeaseClock(t, relay.URL(), machine, "pod-a", func(context.Context, *natsgo.Msg) {}, testReceiveTiming(), productionLeaseConfig())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	var state atomic.Pointer[listenerDeps]
+	state.Store(openHealthzDeps(t, rig.client, rig.receiver))
+	handler := healthzHandler(&state, nil, nil, nil)
+	testnats.CountOn(t, testnats.Connect(t, natsURI), counted, relay.Subject())
+	for _, counting := range []bool{true, false} {
+		relay.Arm(0)
+		if counting {
+			relay.Misdirect(0, 1<<10, counted)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("/healthz answered %d %q, not a JSON object: %v", recorder.Code, recorder.Body.String(), err)
+		}
+		if recorder.Code != http.StatusOK || body["status"] != "healthy" {
+			t.Fatalf("/healthz with the server counting %t = %d %v, want 200 healthy", counting, recorder.Code, body)
+		}
+		for _, field := range []string{"num_ack_pending", "num_pending"} {
+			if value, present := body[field]; present == counting {
+				t.Errorf("/healthz with the server counting %t has %s = %v, present %t; want the field only once the server has counted", counting, field, value, present)
+			}
 		}
 	}
 }

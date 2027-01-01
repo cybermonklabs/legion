@@ -63,7 +63,7 @@ func versionFacts(ctx context.Context, tx pgx.Tx, artifact string, number int, v
 }
 
 func indexTypedAlone(ctx context.Context, tx pgx.Tx, artifact string, number int, at time.Time, facts TypedFacts) (graphstore.Uncaused, error) {
-	index, err := ReadBlockIndex(ctx, tx, artifact)
+	index, err := ReadTypedIndex(ctx, tx, artifact)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
@@ -586,5 +586,278 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 				t.Errorf("the removed decision's node states %v, want no tie of the typed kinds", ties)
 			}
 		})
+	}
+}
+
+func TestATypedIndexPlansAndCompletesAsTheWholeIndexDoes(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	document := newParentDocument(t, database, "WHOLE", "notes")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	spec := "dispatch://" + document.issue + "/artifact/notes#b-r1"
+	decision := func(id string) string {
+		return ":::decision{#" + id + " shaped=\"" + spec + "\"}\nWe chose " + id + ".\n:::\n\n"
+	}
+	rest := ":::requirement{#r1}\nA requirement.\n:::\n\nSee dispatch://" + document.issue + ".\n\n"
+	before := renderTypedVersion(t, rest+decision("d1")+decision("d2"))
+	first := document.writeVersion(t, 1, before.markdown, alice)
+	indexWhole(t, database, document, 1, before, first)
+	after := renderTypedVersion(t, rest+decision("d1")+decision("d3"))
+	second := document.writeVersion(t, 2, after.markdown, alice)
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plans: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	facts, err := versionFacts(ctx, tx, document.artifact, 2, after, writerSources(tx, document.artifact, alice))
+	if err != nil {
+		t.Fatalf("read the facts of version 2: %v", err)
+	}
+	plan := func(index BlockIndex, err error) DecisionIndexing {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("read the index: %v", err)
+		}
+		planned, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 2, second.at, facts, graphstore.Uncaused{})
+		if err != nil {
+			t.Fatalf("plan the typed blocks of version 2: %v", err)
+		}
+		return planned
+	}
+	stated := func(planned DecisionIndexing) []graphstore.UncausedTuple {
+		tuples := slices.Clone(planned.Stated().Tuples)
+		slices.SortFunc(tuples, func(a, b graphstore.UncausedTuple) int {
+			return cmp.Or(cmp.Compare(a.FromID, b.FromID), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ToID, b.ToID))
+		})
+		return tuples
+	}
+	typed := plan(ReadTypedIndex(ctx, tx, document.artifact))
+	whole := plan(ReadBlockIndex(ctx, tx, document.artifact))
+
+	if got, want := stated(typed), stated(whole); !reflect.DeepEqual(got, want) {
+		t.Errorf("a plan over the typed index states\n%+v\nwant what a plan over the whole index states\n%+v", got, want)
+	}
+	if got, want := typed.Stated().Nodes, whole.Stated().Nodes; !reflect.DeepEqual(got, want) {
+		t.Errorf("a plan over the typed index writes the nodes\n%+v\nwant those of a plan over the whole index\n%+v", got, want)
+	}
+	if !slices.ContainsFunc(typed.Stated().Nodes, func(node graphstore.Node) bool {
+		return node.ID == document.address("d2") && node.State == graphstore.StateGone
+	}) {
+		t.Errorf("the plan states the nodes %+v, want the removed decision gone", typed.Stated().Nodes)
+	}
+	completed, err := typed.Held().Whole(ctx, tx, document.artifact)
+	if err != nil {
+		t.Fatalf("complete the typed index: %v", err)
+	}
+	if want := whole.Held(); !reflect.DeepEqual(completed, want) {
+		t.Errorf("the completed index holds\n%+v\nwant what the plan over the whole index holds\n%+v", completed, want)
+	}
+}
+
+func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	document := newParentDocument(t, database, "HOLD", "notes")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	decisions := []struct {
+		id                 string
+		row, link, current bool
+		unlinked           bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, unlinked: true}}
+	var markdown strings.Builder
+	for _, decision := range decisions[:4] {
+		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
+	}
+	markdown.WriteString("::::decision{#d5}\nWe chose d5.\n\n:::reading{#g5}\nThe agent reads it as d5.\n:::\n::::\n\n")
+	placed := renderTypedVersion(t, markdown.String())
+	first := document.writeVersion(t, 1, placed.markdown, alice)
+	indexWhole(t, database, document, 1, placed, first)
+	document.inTransaction(t, "take the facts that place the decisions", func(ctx context.Context, tx pgx.Tx) error {
+		for _, decision := range decisions {
+			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link || decision.unlinked} {
+				if keeps {
+					continue
+				}
+				taken, err := tx.Exec(ctx, `delete from `+table+` where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id)
+				if err != nil {
+					return err
+				}
+				if taken.RowsAffected() == 0 {
+					return fmt.Errorf("%s held no row of %s", table, decision.id)
+				}
+			}
+			if decision.current {
+				continue
+			}
+			retraction := parentTuple(document.address(decision.id), "artifact", document.refKey, first.at, alice, false).Tuple
+			if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{retraction}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n"
+	second := document.writeVersion(t, 2, paragraphs, alice)
+	retyped, err := pmdoc.Parse(paragraphs)
+	if err != nil {
+		t.Fatalf("parse the paragraphs: %v", err)
+	}
+	for position, decision := range decisions {
+		retyped.Children[position].SetID(decision.id)
+	}
+	for _, test := range []struct {
+		name    string
+		version typedVersion
+		want    func(supertag string) string
+	}{
+		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: func(supertag string) string { return graphstore.StateGone + " " + supertag }},
+		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: func(string) string { return graphstore.StateLive + " " + BlockSupertag }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the plan: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			facts, err := versionFacts(ctx, tx, document.artifact, 2, test.version, writerSources(tx, document.artifact, alice))
+			if err != nil {
+				t.Fatalf("read the facts: %v", err)
+			}
+			index, err := ReadTypedIndex(ctx, tx, document.artifact)
+			if err != nil {
+				t.Fatalf("read the index: %v", err)
+			}
+			plan, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 2, second.at, facts, graphstore.Uncaused{})
+			if err != nil {
+				t.Fatalf("plan the typed blocks: %v", err)
+			}
+			got := map[string]string{}
+			for _, node := range plan.Stated().Nodes {
+				if node.Kind == BlockNodeKind {
+					got[node.ID] = node.State + " " + node.Supertag
+				}
+			}
+			want := map[string]string{document.address("g5"): test.want(ReadingSupertag)}
+			for _, id := range []string{"d1", "d3", "d4", "d5"} {
+				want[document.address(id)] = test.want(DecisionSupertag)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, the decision d5 alone places g5, and one fact places each of the others", got, want)
+			}
+		})
+	}
+}
+
+func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	facts := func(tx pgx.Tx, document parentDocument, number int, version typedVersion) (TypedFacts, error) {
+		return versionFacts(ctx, tx, document.artifact, number, version, writerSources(tx, document.artifact, alice))
+	}
+	left := func(name string, index func(document parentDocument, deferred, whole typedVersion, second, third versionRecord)) []string {
+		t.Helper()
+		document := newParentDocument(t, database, name, "notes")
+		spec := "dispatch://" + document.issue + "/artifact/notes#b-r1"
+		version := func(rest string, decisions ...string) typedVersion {
+			var markdown strings.Builder
+			markdown.WriteString(":::requirement{#r1}\nA requirement.\n:::\n\n" + rest + "\n\n")
+			for _, id := range decisions {
+				fmt.Fprintf(&markdown, ":::decision{#%s shaped=%q}\nWe chose %s.\n:::\n\n", id, spec, id)
+			}
+			return renderTypedVersion(t, markdown.String())
+		}
+		before, deferred, whole := version("Before.", "d1", "d2"), version("Deferred.", "d1", "d3"), version("Whole.", "d1", "d3")
+		indexWhole(t, database, document, 1, before, document.writeVersion(t, 1, before.markdown, alice))
+		second := document.writeVersion(t, 2, deferred.markdown, alice)
+		third := document.writeVersion(t, 3, whole.markdown, alice)
+		index(document, deferred, whole, second, third)
+
+		document.requireParentsProjected(t, "version 3")
+		if rows := len(document.projectedParents(t)); rows != len(whole.blocks) {
+			t.Errorf("%s: the index holds %d blocks, want the %d of version 3", name, rows, len(whole.blocks))
+		}
+		found := typedRowsOf(t, database.Pool, document.artifact)
+		for _, tuple := range document.tuplesAfter(t, database.Pool, 0) {
+			for _, id := range []string{"d1", "d2", "d3"} {
+				if tuple.FromKind == BlockNodeKind && tuple.FromID == document.address(id) && slices.Contains(append([]string{graphstore.TuplePartOf}, typedKinds...), tuple.Kind) {
+					found = append(found, fmt.Sprintf("%s %s %s %s: %t", tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.Asserted))
+				}
+			}
+		}
+		for position := range found {
+			found[position] = strings.ReplaceAll(found[position], document.refKey, "notes")
+		}
+		slices.Sort(found)
+		return found
+	}
+
+	apart := left("APART", func(document parentDocument, deferred, whole typedVersion, second, third versionRecord) {
+		commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+			read, err := facts(tx, document, 2, deferred)
+			if err != nil {
+				return graphstore.Uncaused{}, err
+			}
+			return indexTypedAlone(ctx, tx, document.artifact, 2, second.at, read)
+		}, second.event)
+		indexWhole(t, database, document, 3, whole, third)
+	})
+	together := left("ONCE", func(document parentDocument, deferred, whole typedVersion, second, third versionRecord) {
+		document.inTransaction(t, "index both versions", func(ctx context.Context, tx pgx.Tx) error {
+			read, err := facts(tx, document, 2, deferred)
+			if err != nil {
+				return err
+			}
+			index, err := ReadTypedIndex(ctx, tx, document.artifact)
+			if err != nil {
+				return err
+			}
+			typed, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 2, second.at, read, graphstore.Uncaused{})
+			if err != nil {
+				return err
+			}
+			if index, err = typed.Held().Whole(ctx, tx, document.artifact); err != nil {
+				return err
+			}
+			if read, err = facts(tx, document, 3, whole); err != nil {
+				return err
+			}
+			record, err := ReadIndexedVersion(ctx, tx, document.artifact, 3)
+			if err != nil {
+				return err
+			}
+			var now time.Time
+			if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+				return err
+			}
+			indexing, err := PlanBlocks(ctx, tx, versions.HeadForm, index, BlockIndexMarkingRule, now, VersionBlocks{
+				ArtifactID: document.artifact, Record: record, Number: 3, At: third.at,
+				Markdown: whole.markdown, Blocks: whole.blocks, Located: whole.located, Pointers: whole.pointers, Typed: read,
+			})
+			if err != nil {
+				return err
+			}
+			if !indexing.Won() {
+				return fmt.Errorf("version 3 lost the revision fence")
+			}
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				if err := typed.Queue(b); err != nil {
+					return err
+				}
+				graphstore.QueueCaused(b, typed.Stated(), second.event)
+				indexing.Queue(b)
+				graphstore.QueueCaused(b, indexing.Stated(), third.event)
+				return nil
+			})
+		})
+	})
+	if !slices.Equal(together, apart) {
+		t.Errorf("a typed plan and a whole index in one transaction leave the typed rows and statements\n%s\nwant what they leave in two\n%s",
+			strings.Join(together, "\n"), strings.Join(apart, "\n"))
 	}
 }

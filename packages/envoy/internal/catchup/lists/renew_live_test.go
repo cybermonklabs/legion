@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -20,6 +21,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
+
+func as(seen Attendance) Seen {
+	return func(context.Context, string) (Attendance, error) { return seen, nil }
+}
 
 func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	t.Parallel()
@@ -32,15 +37,15 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	require.NoError(t, err)
 
 	r.clock.Advance(6*time.Hour - 5*time.Minute)
-	seen := Attendance{Present: true, Replaced: true}
-	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen)
+	seen := as(Attendance{Present: true})
+	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen, true)
 	require.NoError(t, err)
-	require.False(t, renewed)
+	require.Empty(t, renewed)
 	require.Len(t, r.entries("ses_a"), 1)
 	r.clock.Advance(10 * time.Minute)
-	renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen)
+	renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen, true)
 	require.NoError(t, err)
-	require.True(t, renewed)
+	require.Equal(t, Outcome{Did: Renewed, LogTook: true}, renewed)
 
 	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: position(first), BaseWrite: first.Newest.WriteID})
 	require.NoError(t, err)
@@ -61,18 +66,17 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	require.Empty(t, gaps)
 	kept, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
 	require.NoError(t, err)
-	require.Greater(t, kept.Value.Seq, replacedAt.Value.Seq)
-	require.Equal(t, names, kept.Value.Data)
+	require.Equal(t, replacedAt.Value, kept.Value, "names that are not a day old")
 	_, did, _ := r.heard.take()
 	require.Contains(t, did, Renewed)
 
 	t.Run("a stop at the record leaves the list on its way", func(t *testing.T) {
 		r.clock.Advance(7 * time.Hour)
 		stopped := r.losing(recordsSubject+"session.ses_a", 0)
-		took, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen)
+		renewal, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen, true)
 		requireAgain(t, err)
 		require.NotErrorIs(t, err, ErrLogTakesNothing)
-		require.True(t, took)
+		require.Equal(t, Outcome{LogTook: true}, renewal)
 		at, _, _ := r.recordOf("ses_a")
 		require.Equal(t, after.Value, at.Value)
 		names, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
@@ -84,12 +88,12 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 		require.Greater(t, again.Newest.Number, got.Newest.Number)
 		require.Equal(t, first.Newest.Number, again.Newest.FirstNumber)
 	})
-	t.Run("a stop after the record leaves the names for the next renewal", func(t *testing.T) {
-		r.clock.Advance(7 * time.Hour)
+	t.Run("names that cannot be written wait for the next renewal, and the list does not", func(t *testing.T) {
+		r.clock.Advance(11 * time.Hour)
 		stopped := r.losing(recordsSubject+"replaced.ses_a", 0)
-		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen)
+		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen, true)
 		requireAgain(t, err)
-		require.True(t, renewed)
+		require.Equal(t, Outcome{Did: Renewed, LogTook: true}, renewed)
 		at, _, _ := r.recordOf("ses_a")
 		require.Greater(t, at.Value.Seq, after.Value.Seq)
 		require.Equal(t, after.Value.Data, at.Value.Data)
@@ -98,9 +102,9 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 		require.Equal(t, kept.Value, names.Value)
 
 		r.clock.Advance(7 * time.Hour)
-		renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen)
+		renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen, true)
 		require.NoError(t, err)
-		require.True(t, renewed)
+		require.Equal(t, Outcome{Did: Renewed, LogTook: true}, renewed)
 		names, _, err = r.store.ReadReplaced(r.ctx(), "ses_a")
 		require.NoError(t, err)
 		require.Greater(t, names.Value.Seq, kept.Value.Seq)
@@ -120,14 +124,14 @@ func TestARenewalFinishesAnEntryThatIsBeingWritten(t *testing.T) {
 			_, copied := r.copyOf(session)
 			require.NotNil(t, copied.Writing)
 
-			took, err := r.Renew(r.ctx(), r.store, session, seen)
+			got, err := r.Renew(r.ctx(), r.store, session, as(seen), false)
 			requireAgain(t, err)
-			require.False(t, took)
+			require.False(t, got.LogTook)
 			require.Len(t, r.entries(session), 1, "its writer has 5 seconds")
 			r.clock.Advance(WriterHas)
-			took, err = r.Renew(r.ctx(), r.store, session, seen)
+			got, err = r.Renew(r.ctx(), r.store, session, as(seen), false)
 			require.NoError(t, err)
-			require.True(t, took)
+			require.True(t, got.LogTook)
 			entries := r.entries(session)
 			require.Len(t, entries, 2)
 			require.Equal(t, copied.Writing.Write, entries[1].Write)
@@ -156,6 +160,7 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		{"the log does not tell its state at the write", "ses_at", logState, 2, true},
 		{"the log does not answer the write", "ses_write", native.SessionListPrefix + "ses_write", 0, true},
 		{"the log does not give a number", "ses_number", logNumber, 0, true},
+		{"the log does not give the last entry of a list that is unfinished under the earlier log", "ses_unfinished", logNumber, 0, true},
 		{"fan-out does not give its part of the identity", "ses_loss", "$JS.API.STREAM.MSG.GET.KV_" + native.FanoutBucket, 2, false},
 		{"the store of the copies does not answer", "ses_copy", "$JS.API.STREAM.MSG.GET.KV_" + topology.SessionRecordsBucket, 0, false},
 	}
@@ -178,9 +183,9 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 	t.Run("a full log", func(t *testing.T) {
 		r.limit(int64(r.last()))
 		defer r.limit(-1)
-		took, err := r.Renew(r.ctx(), r.store, "ses_full", here)
+		got, err := r.Renew(r.ctx(), r.store, "ses_full", as(here), false)
 		require.ErrorIs(t, err, ErrLogTakesNothing)
-		require.False(t, took)
+		require.False(t, got.LogTook)
 	})
 	t.Run("an entry that is too large for the log", func(t *testing.T) {
 		narrow := r.log
@@ -188,11 +193,11 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		_, err := r.js.UpdateStream(&narrow)
 		require.NoError(t, err)
 		defer r.limit(-1)
-		took, err := r.Renew(r.ctx(), r.store, "ses_large", here)
+		got, err := r.Renew(r.ctx(), r.store, "ses_large", as(here), false)
 		requireAgain(t, err)
 		require.ErrorContains(t, err, "nobody can say whether the log took the list")
 		require.NotErrorIs(t, err, ErrLogTakesNothing)
-		require.False(t, took)
+		require.False(t, got.LogTook)
 	})
 	t.Run("a list that does not fit into its copy", func(t *testing.T) {
 		at, copied := r.copyOf("ses_wide")
@@ -200,30 +205,36 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		require.NoError(t, err)
 		copied.Fields["later"] = json.RawMessage(`"` + strings.Repeat("x", 258_048-len(body)-64) + `"`)
 		r.rewrites(at, copied)
-		took, err := r.Renew(r.ctx(), r.store, "ses_wide", here)
+		got, err := r.Renew(r.ctx(), r.store, "ses_wide", as(here), false)
 		require.ErrorIs(t, err, stores.ErrRecordTooLarge)
 		require.NotErrorIs(t, err, ErrLogTakesNothing)
-		require.False(t, took)
+		require.False(t, got.LogTook)
 	})
 	t.Run("a copy that nobody can read", func(t *testing.T) {
 		r.put(recordsSubject+"list.ses_unread", []byte(`{"v":2}`))
-		took, err := r.Renew(r.ctx(), r.store, "ses_unread", here)
+		got, err := r.Renew(r.ctx(), r.store, "ses_unread", as(here), false)
 		requireAgain(t, err)
 		require.NotErrorIs(t, err, ErrLogTakesNothing)
-		require.False(t, took)
+		require.False(t, got.LogTook)
 	})
 	t.Run("another entry at the number", func(t *testing.T) {
 		at, copied := r.copyOf("ses_overtaken")
 		newer := r.stores("ses_overtaken", "two")
 		r.rewrites(at, copied)
-		took, err := r.Renew(r.ctx(), r.store, "ses_overtaken", here)
+		got, err := r.Renew(r.ctx(), r.store, "ses_overtaken", as(here), false)
 		require.ErrorIs(t, err, ErrChanged)
 		require.NotErrorIs(t, err, ErrLogTakesNothing)
-		require.False(t, took)
+		require.False(t, got.LogTook)
 		require.Len(t, r.entries("ses_overtaken"), 2)
 		_, copied = r.copyOf("ses_overtaken")
 		require.Equal(t, newer.Newest.Number, copied.Newest.Seq)
 	})
+	standing, unfinished := r.copyOf("ses_unfinished")
+	unfinished.Writing = &stores.WritingList{
+		LogID: "log-before." + hex32("a1"), Write: hex32("e1"), Count: unfinished.Newest.Count + 1, After: unfinished.Newest.Seq,
+		WriteBefore: unfinished.Newest.Write, Why: string(Change), Above: unfinished.Newest.Seq, Since: 1, List: unfinished.Newest.List,
+	}
+	r.rewrites(standing, unfinished)
 	type told struct {
 		took bool
 		err  error
@@ -233,8 +244,8 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		cut, ctx, answer := r.losing(row.subject, row.pass), r.short(), make(chan told, 1)
 		answers[i] = answer
 		go func() {
-			took, err := cut.Renew(ctx, cut.store, row.session, here)
-			answer <- told{took, err}
+			got, err := cut.Renew(ctx, cut.store, row.session, as(here), false)
+			answer <- told{got.LogTook, err}
 		}()
 	}
 	for i, row := range silences {
@@ -251,41 +262,119 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 	}
 }
 
-func TestTheReplacedNamesLiveAsLongAsTheList(t *testing.T) {
+func TestTheReplacedNamesAreWrittenOnceADay(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	written := func() stores.Record {
+	r.livesByItsClock()
+	const names = `{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`
+	number := func(session string) uint64 {
 		t.Helper()
-		at, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
+		at, _, err := r.store.ReadReplaced(r.ctx(), session)
 		require.NoError(t, err)
-		return at
+		require.JSONEq(t, names, string(at.Value.Data))
+		return at.Value.Seq
 	}
-	r.put(recordsSubject+"replaced.ses_a", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
-	names := written()
-	r.clock.Set(names.Value.StoredAt.Add(time.Minute))
-	r.stores("ses_a", "one")
-	passes := func(seen Attendance) {
-		t.Helper()
-		renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen)
-		require.NoError(t, err)
-		require.False(t, renewed)
-		require.Len(t, r.entries("ses_a"), 1)
+	type step struct {
+		after    time.Duration
+		here     bool
+		replaced bool
+		wrote    bool
+		what     string
 	}
-	here := Attendance{Present: true, Replaced: true}
+	for _, row := range []struct {
+		session string
+		older   time.Duration
+		ends    bool
+		steps   []step
+	}{
+		{"ses_list", 23*time.Hour + 30*time.Minute, false, []step{
+			{20 * time.Minute, true, true, false, "not a day old, and older than the list"},
+			{20 * time.Minute, true, false, false, "no pass has found them"},
+			{0, true, true, true, "a day old, with a list that changes too often to be renewed"},
+			{23*time.Hour + 50*time.Minute, false, true, false, "not a day old, and the session is gone"},
+			{20 * time.Minute, false, true, true, "a day old, and younger than the list of a session that is gone"},
+		}},
+		{"ses_end", 5 * time.Hour, true, []step{
+			{18*time.Hour + 50*time.Minute, false, true, false, "not a day old, and older than the end"},
+			{20 * time.Minute, false, true, true, "a day old, and older than the end"},
+			{23*time.Hour + 50*time.Minute, false, true, false, "not a day old, and younger than the end"},
+			{20 * time.Minute, false, true, true, "a day old, and younger than the end"},
+		}},
+	} {
+		t.Run(row.session, func(t *testing.T) {
+			r.put(recordsSubject+"replaced."+row.session, []byte(names))
+			r.passes(row.older)
+			r.stores(row.session, "one")
+			if row.ends {
+				at, err := r.Settle(r.ctx(), r.store, row.session, Ask{AllSlices: true})
+				require.NoError(t, err)
+				_, err = r.Write(r.ctx(), r.store, at, Next{List: ownEnd(), Kind: "session_end", Why: Change})
+				require.NoError(t, err)
+			}
+			entries, left := len(r.entries(row.session)), r.clock.Now()
+			for _, step := range row.steps {
+				seen := Attendance{Last: left}
+				if step.here {
+					seen = Attendance{Present: true}
+				}
+				before := number(row.session)
+				r.passes(step.after)
+				got, err := r.Renew(r.ctx(), r.store, row.session, as(seen), step.replaced)
+				require.NoError(t, err)
+				require.Equal(t, step.wrote, got.Did == NamesKept, step.what)
+				require.Equal(t, step.wrote, number(row.session) > before, step.what)
+				require.Len(t, r.entries(row.session), entries, "the last entry is not renewed")
+			}
+		})
+	}
+}
 
-	r.clock.Set(names.Value.StoredAt.Add(6*time.Hour - time.Millisecond))
-	passes(here)
-	require.Equal(t, names.Value, written().Value, "names that are not 6 hours old")
-	r.clock.Set(names.Value.StoredAt.Add(6 * time.Hour))
-	passes(Attendance{Present: true})
-	require.Equal(t, names.Value, written().Value, "names that no pass has found")
-	passes(here)
-	kept := written()
-	require.Greater(t, kept.Value.Seq, names.Value.Seq, "the names end before a list that changes too often to be renewed")
-	require.Equal(t, names.Value.Data, kept.Value.Data)
-	r.clock.Advance(12 * time.Hour)
-	passes(Attendance{Last: names.Value.StoredAt, Replaced: true})
-	require.Equal(t, kept.Value, written().Value, "names that outlive the list of a session that is gone")
+func TestTheReplacedNamesOutliveAnEntryThatCannotBeRenewed(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, row := range []struct {
+		name, session, stream string
+		breaks                func(session string)
+	}{
+		{"fan-out's values give no answer", "ses_a", "KV_" + native.FanoutBucket, func(string) {}},
+		{"the copy of the list is not readable", "ses_b", "unused", func(session string) { r.put(recordsSubject+"list."+session, []byte(`{"v":2}`)) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r.stores(row.session, "one")
+			r.replaces(row.session, "ses_x")
+			before, _, err := r.store.ReadReplaced(r.ctx(), row.session)
+			require.NoError(t, err)
+			row.breaks(row.session)
+			r.clock.Advance(25 * time.Hour)
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+row.stream)
+			stopped := r.replica(relay.URL())
+			relay.Arm(1000)
+
+			ctx, cancel := clock.WithShownTimeout(r.clock, r.ctx(), 10*time.Second)
+			defer cancel()
+			type renewal struct {
+				Outcome
+				err error
+			}
+			renewals := make(chan renewal, 1)
+			go func() {
+				got, err := stopped.Renew(ctx, stopped.store, row.session, as(Attendance{Present: true}), true)
+				renewals <- renewal{got, err}
+			}()
+			testwait.Until(t, "the renewal, or a read without an answer", func() (int, bool) {
+				return relay.Sent(), relay.Sent() != 0 || len(renewals) != 0
+			})
+			r.clock.Advance(10 * time.Second)
+			got := testwait.Receive(t, "the renewal", renewals)
+			requireAgain(t, got.err)
+			require.Equal(t, Outcome{Did: NamesKept}, got.Outcome)
+			after, _, err := r.store.ReadReplaced(r.ctx(), row.session)
+			require.NoError(t, err)
+			require.Greater(t, after.Value.Seq, before.Value.Seq)
+			require.Equal(t, before.Value.Data, after.Value.Data)
+			require.Len(t, r.entries(row.session), 1)
+		})
+	}
 }
 
 func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
@@ -294,9 +383,9 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 	gone := Attendance{Last: r.clock.Now().Add(-time.Hour)}
 	renews := func(session string, seen Attendance) bool {
 		t.Helper()
-		renewed, err := r.Renew(r.ctx(), r.store, session, seen)
+		renewed, err := r.Renew(r.ctx(), r.store, session, as(seen), false)
 		require.NoError(t, err)
-		return renewed
+		return renewed.Did == Renewed
 	}
 	for _, session := range []string{"ses_a", "ses_b", "ses_c", "ses_d"} {
 		at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
@@ -330,7 +419,10 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 func TestAFailedTryLeavesTheListAsOldAsItWas(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	renews := func(session string, seen Attendance) (bool, error) { return r.Renew(r.ctx(), r.store, session, seen) }
+	renews := func(session string, seen Attendance) (bool, error) {
+		got, err := r.Renew(r.ctx(), r.store, session, as(seen), false)
+		return got.LogTook, err
+	}
 	refuses := func(session string, seen Attendance) {
 		t.Helper()
 		r.limit(int64(r.last()))
@@ -409,7 +501,7 @@ func TestAnOldListThatCouldNotBeRenewedIsCounted(t *testing.T) {
 		t.Helper()
 		r.limit(int64(r.last()))
 		defer r.limit(-1)
-		_, err := r.Renew(r.ctx(), r.store, session, seen)
+		_, err := r.Renew(r.ctx(), r.store, session, as(seen), false)
 		require.ErrorContains(t, err, "maximum messages exceeded")
 		return counts(r.service)
 	}
@@ -421,7 +513,7 @@ func TestAnOldListThatCouldNotBeRenewedIsCounted(t *testing.T) {
 		defer stop()
 		ended := make(chan error, 1)
 		go func() {
-			_, err := cut.Renew(ctx, cut.store, session, here)
+			_, err := cut.Renew(ctx, cut.store, session, as(here), false)
 			ended <- err
 		}()
 		testwait.Until(t, "the list to be on its way", func() (*stores.WritingList, bool) {
@@ -449,18 +541,18 @@ func TestAnOldListThatCouldNotBeRenewedIsCounted(t *testing.T) {
 			for range 2 {
 				require.Equal(t, row.want, refused(t, row.session, row.seen))
 			}
-			renewed, err := r.Renew(r.ctx(), r.store, row.session, row.seen)
+			renewed, err := r.Renew(r.ctx(), r.store, row.session, as(row.seen), false)
 			require.NoError(t, err)
-			require.True(t, renewed)
+			require.True(t, renewed.LogTook)
 			r.clock.Advance(47 * time.Hour)
 			require.Empty(t, refused(t, row.session, here), "the log has taken the list again")
 		})
 	}
 	t.Run("a log that takes the list", func(t *testing.T) {
 		ages("ses_back", 50*time.Hour)
-		renewed, err := r.Renew(r.ctx(), r.store, "ses_back", here)
+		renewed, err := r.Renew(r.ctx(), r.store, "ses_back", as(here), false)
 		require.NoError(t, err)
-		require.True(t, renewed)
+		require.True(t, renewed.LogTook)
 		require.Empty(t, counts(r.service))
 	})
 	t.Run("the open writing of a list that nobody needs", func(t *testing.T) {
@@ -477,7 +569,7 @@ func TestAnOldListThatCouldNotBeRenewedIsCounted(t *testing.T) {
 		requireAgain(t, err)
 		_, copied := r.copyOf("ses_open")
 		require.Equal(t, r.clock.Now().UnixMilli(), *copied.Writing.TakenUp)
-		_, err = r.Renew(r.ctx(), r.store, "ses_open", here)
+		_, err = r.Renew(r.ctx(), r.store, "ses_open", as(here), false)
 		require.ErrorIs(t, err, ErrBeingWritten)
 		require.Empty(t, counts(r.service))
 		r.clock.Advance(WriterHas)
@@ -486,16 +578,16 @@ func TestAnOldListThatCouldNotBeRenewedIsCounted(t *testing.T) {
 	t.Run("a log that does not even tell its state", func(t *testing.T) {
 		ages("ses_silent", 49*time.Hour)
 		silent := r.losing("$JS.API.STREAM.INFO."+bus.Stream, 0)
-		_, err := silent.Renew(r.short(), silent.store, "ses_silent", here)
+		_, err := silent.Renew(r.short(), silent.store, "ses_silent", as(here), false)
 		requireAgain(t, err)
 		require.Equal(t, []Case{ListOld}, counts(silent))
 	})
 	t.Run("a log that takes the list before its record fails", func(t *testing.T) {
 		ages("ses_unnoted", 49*time.Hour)
 		cut := r.losing(recordsSubject+"session.ses_unnoted", 0)
-		took, err := cut.Renew(r.short(), cut.store, "ses_unnoted", here)
+		got, err := cut.Renew(r.short(), cut.store, "ses_unnoted", as(here), false)
 		requireAgain(t, err)
-		require.True(t, took)
+		require.True(t, got.LogTook)
 		require.Empty(t, counts(cut))
 	})
 	for _, row := range []struct {
@@ -527,7 +619,7 @@ func TestAnOldListThatCouldNotBeRenewedIsCounted(t *testing.T) {
 			defer stop()
 			ended := make(chan error, 1)
 			go func() {
-				_, err := slow.Renew(ctx, slow.store, row.session, here)
+				_, err := slow.Renew(ctx, slow.store, row.session, as(here), false)
 				ended <- err
 			}()
 			testwait.Until(t, "the renewal to be held", func() (int, bool) { n := relay.Sent(); return n, n == 1 })

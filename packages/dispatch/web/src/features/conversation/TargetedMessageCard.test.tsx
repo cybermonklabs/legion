@@ -340,10 +340,14 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
   );
   const view = render(card({ attempts }));
   try {
-    expect(screen.getByText(/^Failed: /).textContent).toBe("Failed: The session refused the turn");
+    expect(
+      screen.getByText(
+        "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+      )
+    ).toBeVisible();
     expect(screen.queryByText(/not yet confirmed in its conversation/)).not.toBeInTheDocument();
     expect(screen.queryByText(/won't deliver it twice/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/The session answered with an error/)).not.toBeInTheDocument();
+    expect(screen.queryByText(answeredWithErrorGuidance("card"))).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();

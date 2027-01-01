@@ -555,14 +555,24 @@ func (s *schedule) testLane(m Model, depth string, runs func(string) bool) {
 		return
 	}
 	faults := m.TestStageFaults(depth)
-	reruns := make([]time.Duration, 1+len(m.Quint.Tests))
-	reruns[0] = FaultPatchBound
-	for i := 1; i < len(reruns); i++ {
-		reruns[i] = checker.Timeout
-	}
 	tested := s.countdown(len(files), func() {
 		p := s.newPool(1, len(faults))
-		for range faults {
+		for _, f := range faults {
+			reruns := []time.Duration{FaultPatchBound}
+			for _, file := range files {
+				if !slices.ContainsFunc(m.Quint.Tests, func(t string) bool { return filepath.Join(m.Dir, t) == file }) {
+					continue
+				}
+				if m.root != "" {
+					if source, err := ReadSource(filepath.Join(m.root, file)); err == nil {
+						declared := QuintRuns(source)
+						if !slices.ContainsFunc(f.Tests, func(t string) bool { return declared[t] }) {
+							continue
+						}
+					}
+				}
+				reruns = append(reruns, checker.Timeout)
+			}
 			p.add(func(done func()) { s.series(reruns, done) })
 		}
 	})

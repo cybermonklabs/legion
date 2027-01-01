@@ -686,6 +686,54 @@ func TestMailCore_LO2_ARunningProgramTakesInTheListOfAnotherLog(t *testing.T) {
 	}
 }
 
+func TestMailCore_RC4_NoReceiptPassesAGapThatOnlyADroppedPageHasNamed(t *testing.T) {
+	t.Parallel()
+	const at = 41
+	for name, run := range map[string]struct {
+		log   string
+		drops func(w *coreCase)
+	}{
+		"the list is lost": {logOne, func(w *coreCase) {
+			w.follows(topicC)
+			w.recovers()
+		}},
+		"the log is another one": {logTwo, func(w *coreCase) {
+			w.c.beats(followBeat{list: listNumber{logTwo, 4}, answers: w.c.list.answers, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: at - 1}, w.now)
+			w.pump()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCoreAt(t, at-1)
+			w.c.box.readWanted = true
+			w.pump()
+			run.drops(w)
+			g := caseGap(1)
+			g.LastLost = at
+			w.page(coreGapPage(at, g))
+			stored := coreList(native.SessionListStatusStored, 110)
+			stored.List.LogID = run.log
+			w.answer(stored)
+			w.persist()
+			w.page(pageOf(at - 1))
+			l, whole := coreLive(at, w.c.box.first)
+			l.before = at - 1
+			w.c.live(l, whole, w.now)
+			w.pump()
+			w.handles(nameOf(at))
+			if last := w.receipts[len(w.receipts)-1]; last.Places[me].Seq >= at {
+				t.Fatalf("the receipt %+v goes, and no page has gone over the number of the gap", last)
+			}
+			w.confirmReceipt()
+			w.page(coreGapPage(at, g))
+			w.handles(gapKey(g.GapID))
+			if last := w.receipts[len(w.receipts)-1]; last.Places[me].Seq != at {
+				t.Fatalf("the last receipt is %+v, want %d after a page has gone over it", last, at)
+			}
+		})
+	}
+}
+
 func TestMailCore_HB12_TheSignInForTheNamesKeepsTheReading(t *testing.T) {
 	t.Parallel()
 	w := signedCore(t)

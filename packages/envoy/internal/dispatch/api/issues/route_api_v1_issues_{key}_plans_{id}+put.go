@@ -6,15 +6,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:     http.MethodPut,
 	Pattern:    "/api/v1/issues/{key}/plans/{id}",
-	Caller:     core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"},
-	Sight:      core.SightPathForAPI,
-	OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
+	Caller:     routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
+	Sight:      routing.SightPath,
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 	Description: "Write the plan for one generation of the issue. " +
 		"The source is owner, with artifact_id and version, or default, with neither. " +
 		"In a positional plan, each task of the tasks array has a unique id and steps (role or role:key, with + between joined steps). " +
@@ -54,13 +56,13 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A null previous_version counts as absent. " +
 		planSourceDefaultText +
 		"When Dispatch stores the plan, a plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putIssuePlan(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putIssuePlan(arg0, arg1)
 	},
 	GoingExempt: goingWriteLegionRecord,
 	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/plans/{id}"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+	WriteClass:  routing.ScopeProject,
+	ID:          &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.PlanRecord{}, Request: core.PlanRecordInput{},
 	},

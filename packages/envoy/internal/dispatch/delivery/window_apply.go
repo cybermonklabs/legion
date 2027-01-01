@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,6 +58,9 @@ const windowRepairOwedAgain = `on conflict (repo, number) do update set
 	reason = case when not merge_window_repairs.read_owed and merge_window_repairs.reason = 'mergeable' then excluded.reason
 		else merge_window_repairs.reason end,
 	read_owed = true`
+
+const windowRepairOwed = `insert into merge_window_repairs (repo, number, reason, owed_at, read_owed)
+	values ($1, $2, $3, clock_timestamp(), true) ` + windowRepairOwedAgain
 
 type streamSeqKey struct{}
 
@@ -184,7 +186,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if err != nil {
 			return malformed(err)
 		}
-		p = windowPullRequestFields(event)
+		p = windowPullRequestFields(event, payload)
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {
@@ -301,7 +303,7 @@ func windowTime(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]string {
+func windowPullRequestFields(event githubbody.PullRequestEvent, payload map[string]string) map[string]string {
 	pr := event.PullRequest
 	number := pr.Number
 	if number == 0 {
@@ -319,6 +321,17 @@ func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]strin
 	}
 	if pr.Head.Repo != nil {
 		p["head_repo"] = pr.Head.Repo.FullName
+	}
+	flatAt := envelopeTime(payload["updated_at"])
+	sameEvent := flatAt == nil && pr.UpdatedAt == nil ||
+		flatAt != nil && pr.UpdatedAt != nil && flatAt.Equal(*pr.UpdatedAt)
+	if payload["kind"] == "pr" && strings.EqualFold(payload["repo"], repo) && payload["number"] == p["number"] &&
+		payload["head_sha"] == p["head_sha"] && strings.EqualFold(payload["head_repo"], p["head_repo"]) && sameEvent {
+		p["pull_repository_id"], p["pull_request_id"] = payload["pull_repository_id"], payload["pull_request_id"]
+		p["updated_at"] = payload["updated_at"]
+		if pr.Head.Repo == nil {
+			p["head_repo_deleted"] = payload["head_repo_deleted"]
+		}
 	}
 	if pr.Stack != nil && pr.Stack.Number > 0 {
 		p["stack_number"] = strconv.FormatInt(pr.Stack.Number, 10)
@@ -459,8 +472,8 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log 
 	default:
 		err = applyWindowSourceTx(ctx, pool, runs, source, queueAt)
 	}
-	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
-		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushMoveUncertain(source.p), err: err}
+	if branch, moved, uncertain := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
+		return &windowBaseMoveOwed{ref: branch, uncertain: uncertain, pushedAt: windowPushTime(source.p["pushed_at"], receivedAt(ctx)), err: err}
 	}
 	return err
 }
@@ -468,6 +481,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log 
 type windowBaseMoveOwed struct {
 	ref       string
 	uncertain bool
+	pushedAt  *time.Time
 	err       error
 }
 
@@ -557,16 +571,7 @@ func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, er
 	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
 		return false, nil
 	}
-	err = tx.QueryRow(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false
-		returning true`,
-		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState)).Scan(new(bool))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	return holdWindowFacts(ctx, tx, e.repo, number, e.p["sha"], false)
 }
 
 func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created bool) error {
@@ -595,9 +600,7 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 }
 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
-	_, err := db.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
-		`+windowRepairOwedAgain, repo, number, reason)
+	_, err := db.Exec(ctx, windowRepairOwed, repo, number, reason)
 	return err
 }
 
@@ -636,6 +639,9 @@ func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, num
 	if claimed, err := claimEffect(ctx, tx, effectMergeWindow); err != nil || !claimed {
 		return err == nil, err
 	}
+	newest := func(owed, parked string) string {
+		return `case when ` + owed + ` = '-infinity' or ` + parked + ` = '-infinity' then '-infinity'::timestamptz else greatest(` + owed + `, ` + parked + `) end`
+	}
 	for _, repo := range repos {
 		if number > 0 && reason != windowRepairMalformed {
 			err = oweWindowRepair(ctx, tx, repo, number, reason)
@@ -647,9 +653,16 @@ func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, num
 		}
 		if move != nil {
 			if _, err := tx.Exec(ctx, `
-				insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain) values ($1, $2, clock_timestamp(), $3)
-				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain`,
-				repo, move.ref, move.uncertain); err != nil {
+				insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain, uncertain_pushed_at, rewrite_pushed_at, pushed_owed_at)
+				select $1, $2, parked_at, $3::boolean, case when $3 then pushed end, case when not $3 then pushed end, parked_at
+				from (select clock_timestamp() as parked_at, coalesce($4::timestamptz, '-infinity') as pushed) clock
+				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain,
+					uncertain_pushed_at = `+newest(`(case when owed.pushed_owed_at = owed.owed_at then owed.uncertain_pushed_at
+						when owed.uncertain then '-infinity'::timestamptz end)`, "excluded.uncertain_pushed_at")+`,
+					rewrite_pushed_at = `+newest(`(case when owed.pushed_owed_at = owed.owed_at then owed.rewrite_pushed_at
+						when not owed.uncertain then '-infinity'::timestamptz end)`, "excluded.rewrite_pushed_at")+`,
+					pushed_owed_at = excluded.owed_at`,
+				repo, move.ref, move.uncertain, move.pushedAt); err != nil {
 				return false, err
 			}
 		}

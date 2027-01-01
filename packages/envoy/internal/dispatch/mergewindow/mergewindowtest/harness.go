@@ -572,8 +572,9 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 }
 
 // CIRecords is the harness's fake of Dispatch's CI record (cievents.HeadsReader). A head has no
-// record until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that
-// record. Each run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// record until Failed, Running, Queued, Lacks or Add gives it one; Absent and Refuse can override
+// that record. Each run Failed, Running, Queued and Lacks give is GitHub Actions', in one check
+// suite.
 type CIRecords struct {
 	mu       sync.Mutex
 	heads    map[string]cievents.Head
@@ -605,6 +606,12 @@ func (c *CIRecords) Failed(head string, names ...string) {
 // a record present again. Every other check the record holds passed, as Failed leaves them.
 func (c *CIRecords) Running(head string, names ...string) {
 	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunInProgress, "" })
+}
+
+// Queued gives head's record the checks names queued, each a run that has not started, a record
+// present again. Every other check the record holds passed, as Failed leaves them.
+func (c *CIRecords) Queued(head string, names ...string) {
+	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunQueued, "" })
 }
 
 // Lacks gives head's record no run of the checks names, a record present again that holds a
@@ -1098,6 +1105,14 @@ func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 // event that names no head repository leaves it unknown to Dispatch, never to GitHub.
 func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.t.Helper()
+	h.OpenOnGitHub(n, issue, head, headRef, baseRef, headRepo)
+	h.Deliver(h.pr(n, "opened"))
+	h.ReadGitHub(n)
+}
+
+// OpenOnGitHub gives the fake GitHub and later deliveries a pull request, leaving its opening
+// for the caller to record. OpenFrom also writes the opening through intake.
+func (h *Harness) OpenOnGitHub(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.mu.Lock()
 	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue, headRepo: headRepo}
 	h.mu.Unlock()
@@ -1105,8 +1120,6 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 		p.Head, p.HeadRef, p.BaseRef, p.Cross = head, headRef, baseRef, headRepo != Repo
 		p.ReviewDecision, p.Mergeable = "REVIEW_REQUIRED", mergewindow.MergeableYes
 	})
-	h.Deliver(h.pr(n, "opened"))
-	h.ReadGitHub(n)
 }
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
@@ -1133,6 +1146,14 @@ func (h *Harness) PushUnread(n int, head string) bool {
 	h.GitHub.update(n, func(p *Pull) { queued, p.Head, p.Queued = p.Queued, head, false })
 	h.Deliver(h.pr(n, "synchronize"))
 	return queued
+}
+
+// JournalPush writes the journal's row of a push of pull request n to head at at, and delivers
+// nothing.
+func (h *Harness) JournalPush(n int, head string, at time.Time) {
+	h.t.Helper()
+	h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ($1, $2, $3, 'push', 'github', $3, $4, clock_timestamp())`, Repo, n, head, at)
 }
 
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
@@ -1461,7 +1482,7 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	if _, err := h.reconcile().Sweep(h.t.Context(), false); err != nil {
+	if _, err := h.reconcile().Sweep(h.t.Context()); err != nil {
 		return err
 	}
 	h.ReadGitHubSweep()

@@ -94,6 +94,7 @@ func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.
 	publish(t, "daemon-"+apitest.OtherControllerProject, statusOnly, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
 	publish(t, daemon, map[string]any{"session": nil, "status_session": session, "revision": 0}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 	publish(t, daemon, map[string]any{"session": session, "status_session": other, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	publish(t, daemon, map[string]any{"session": nil, "status_session": " " + session, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 	reopen(t, "controller", false)
 
 	publish(t, daemon, statusOnly, http.StatusOK, "")
@@ -276,7 +277,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 
 	parent := rig.Issue(t, project, "Parent already at zero", map[string]any{"priority": 0})
 	publishRoles := func(key string) {
-		answer := rig.Send(t, "daemon-"+project, http.MethodPut, "/api/v1/issues/"+key+"/role-holders", map[string]any{
+		answer := rig.Send(t, "daemon-"+project, http.MethodPut, "/api/v2/issues/"+key+"/role-holder-set", map[string]any{
 			"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "phase-worker-session"}, {Role: "architect", Session: "architect-session"}},
 		})
 		apitest.RequireTaken(t, "publish fixture issue roles", answer, http.StatusOK)
@@ -355,8 +356,8 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		published := rig.Publish(t, apitest.PrivateTestProject, new("private-controller-session"), 1)
 		apitest.RequireTaken(t, "publish own private controller", published, http.StatusOK)
 		privatePath := apitest.ControllerAPIPath(apitest.PrivateTestProject)
-		read := rig.Send(t, "controller", http.MethodGet, privatePath, nil)
-		apitest.RequireRefused(t, read, http.StatusNotFound, apicode.ProjectNotFound.V1Name())
+		read := rig.Send(t, "controller", http.MethodGet, apitest.ControllerReadPath(apitest.PrivateTestProject), nil)
+		apitest.RequireRefused(t, read, http.StatusNotFound, apicode.ProjectNotFound.Name())
 		clear := rig.Send(t, "controller", http.MethodPut, privatePath, map[string]any{"session": nil})
 		apitest.RequireRefused(t, clear, http.StatusForbidden, apicode.ProjectScope.V1Name())
 		want := apitest.DecodeBody[apitest.ControllerAPIRecord](t, published)
@@ -489,7 +490,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	}
 	readController := func(t *testing.T) apitest.ControllerAPIRecord {
 		t.Helper()
-		read := rig.AsPerson(t, http.MethodGet, path, nil)
+		read := rig.AsPerson(t, http.MethodGet, apitest.ControllerReadPath(project), nil)
 		apitest.RequireTaken(t, "read controller of "+project, read, http.StatusOK)
 		return apitest.ControllerAPIRecord(apitest.DecodeBody[legionwire.ProjectControllerRecord](t, read))
 	}

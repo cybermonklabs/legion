@@ -520,6 +520,32 @@ test("an agent card sends a plain message in the mode the session takes", async 
   }
 });
 
+test("an agent card of a session known by its record alone, with no capabilities, lists every delivery mode", async () => {
+  const user = userEvent.setup();
+  const recorded: Agent = {
+    ...agents[1],
+    capabilities: [],
+    from_record: true,
+    session_id: "recorded-session",
+    state: "unresponsive",
+    title: "Recorded",
+  };
+  const page = renderAgents({ listedAgents: [...agents, recorded] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const shown = card(region, "Recorded");
+    await expand(user, shown, "Recorded");
+    for (const mode of ["Aside", "BTW", "Send"]) {
+      expect(within(shown).getAllByText(mode).length).toBeGreaterThan(0);
+    }
+    expect(within(shown).queryByText("Takes no messages")).not.toBeInTheDocument();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("an agent card lists only the delivery modes the session takes", async () => {
   const user = userEvent.setup();
   const unknown = {
@@ -2029,7 +2055,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    `Failed: ${RECEIPT_TIMEOUT_CAUSE}`,
+    `Accepted as a turn of the live conversation. The attempt failed: ${RECEIPT_TIMEOUT_CAUSE}`,
     0,
   ],
   [
@@ -2047,7 +2073,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Failed: The session refused the turn",
+    "The session answered: The session refused the turn",
     0,
   ],
   [
@@ -3617,6 +3643,28 @@ test("a restored send names a selected session it leaves out by the reason an ed
   expect(composedBroadcast(composition, currentList([planner, reviewer])).key).toBe("refused-key");
 });
 
+test("a selected session that the listener knows by its record alone is left out only for a mode that its record lists and lacks", () => {
+  const [, reviewer] = agents;
+  const plan = (session: Agent) =>
+    broadcastPlan(new Set([session.session_id]), currentList([session]), "btw");
+  const bare: Agent = { ...reviewer, capabilities: [], state: "unresponsive" };
+  const recorded: Agent = { ...bare, from_record: true };
+  const sent = { excluded: [], recipients: [reviewer.session_id], unchecked: [] };
+  const leftOut = (session: Agent) => ({
+    excluded: [
+      { agent: session, reason: "does not advertise BTW", sessionID: reviewer.session_id },
+    ],
+    recipients: [],
+    unchecked: [],
+  });
+
+  expect(plan(recorded)).toEqual(sent);
+  expect(plan({ ...recorded, capabilities: null })).toEqual(sent);
+  const asides: Agent = { ...recorded, capabilities: ["aside"] };
+  expect(plan(asides)).toEqual(leftOut(asides));
+  expect(plan(bare)).toEqual(leftOut(bare));
+});
+
 test("a selected session missing from an agent list that is not current is unknown and still sent to, never excluded as gone", () => {
   const [planner, reviewer] = agents;
   const selected = new Set([planner.session_id, reviewer.session_id]);
@@ -4298,9 +4346,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
     expect(
       within(region).queryByRole("button", { name: "Clear selection" })
     ).not.toBeInTheDocument();
-    await waitFor(() =>
-      expect(within(region).getByRole("button", { name: "Filter" })).toHaveFocus()
-    );
+    await waitFor(() => expect(within(region).getByRole("button", { name: "View" })).toHaveFocus());
     expect(search).not.toHaveFocus();
   } finally {
     page.view.unmount();

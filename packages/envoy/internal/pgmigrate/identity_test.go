@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -321,4 +323,291 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 			t.Fatalf("CheckVersions = %+v, %v; want a refusal naming the null current_schema()", check, err)
 		}
 	})
+}
+
+const judgedTable = "versions_judged"
+
+func judgedSet() []Migration {
+	set := make([]Migration, 5)
+	for i := range set {
+		version := i + 1
+		set[i] = Migration{Version: version, Name: fmt.Sprintf("%04d_judged.up.sql", version), Checksum: sha256Hex(fmt.Sprintf("create table judged_%d (id int)", version))}
+	}
+	return set
+}
+
+func openJudgedTable(t *testing.T, ctx context.Context) (run, other *pgx.Conn, set []Migration) {
+	t.Helper()
+	url := testpg.URL(t)
+	run, other, set = connect(t, ctx, url), connect(t, ctx, url), judgedSet()
+	if _, err := run.Exec(ctx, "create table "+judgedTable+" (version bigint primary key, applied_at timestamptz not null default now(), "+IdentityColumns+")"); err != nil {
+		t.Fatalf("create %s: %v", judgedTable, err)
+	}
+	for _, migration := range set[:2] {
+		if err := Record(ctx, run, judgedTable, migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return run, other, set
+}
+
+func applyJudged(t *testing.T, ctx context.Context, q versionTable, set []Migration, migration Migration, judged *Judged) []Fix {
+	t.Helper()
+	applied, fixes, err := RecheckRecordedSince(ctx, q, judgedTable, set, migration, judged)
+	if err != nil || applied {
+		t.Fatalf("recheck %s before it is applied = %v, %v; want it unrecorded and no refusal", migration.Name, applied, err)
+	}
+	if err := Record(ctx, q, judgedTable, migration); err != nil {
+		t.Fatal(err)
+	}
+	judged.Recorded(migration)
+	return fixes
+}
+
+type wholeReads struct {
+	*pgx.Conn
+	reads int
+}
+
+func (w *wholeReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.HasPrefix(sql, "select version, name, checksum, applied_checksum from "+pgx.Identifier{judgedTable}.Sanitize()) {
+		w.reads++
+	}
+	return w.Conn.Query(ctx, sql, args...)
+}
+
+// TestRecheckRecordedSinceJudgesEveryRowAgainWhenAnotherSessionChangedTheTable is the guarantee a
+// run that frees its key between migrations keeps (RecheckRecorded): a version another
+// session records, or a recorded row it rewrites, between two of the run's migrations is judged
+// before the next one applies, also where the table holds as many rows, up to the same version, as
+// the run last judged.
+func TestRecheckRecordedSinceJudgesEveryRowAgainWhenAnotherSessionChangedTheTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	other := Identity{Name: "0005_other.up.sql", Checksum: strings.Repeat("0", 64)}
+	for name, tc := range map[string]struct {
+		change  string
+		refusal string
+		fixed   bool
+	}{
+		"control: nothing changed": {},
+		"another session records a version under another file": {
+			change:  "insert into " + judgedTable + " (version, name, checksum) values (5, '" + other.Name + "', '" + other.Checksum + "')",
+			refusal: "version 5 is recorded as " + other.String(),
+		},
+		"another session renames a recorded version in place": {
+			change:  "update " + judgedTable + " set name = '0001_other.up.sql' where version = 1",
+			refusal: "version 1 is recorded as 0001_other.up.sql",
+		},
+		"another session records another text under a recorded version in place": {
+			change:  "update " + judgedTable + " set applied_checksum = repeat('f', 64) where version = 2",
+			refusal: "the text applied under it has sha256 " + strings.Repeat("f", 64),
+		},
+		"another session records a version with no identity": {
+			change: "insert into " + judgedTable + " (version) values (5)",
+			fixed:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run, otherSession, set := openJudgedTable(t, ctx)
+			judged := &Judged{}
+			applyJudged(t, ctx, run, set, set[2], judged)
+			if tc.change != "" {
+				if _, err := otherSession.Exec(ctx, tc.change); err != nil {
+					t.Fatalf("%s: %v", tc.change, err)
+				}
+			}
+			applied, fixes, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[3], judged)
+			switch {
+			case tc.refusal != "":
+				if !IsRefusal(err) || !strings.Contains(err.Error(), tc.refusal) {
+					t.Errorf("the recheck of %s = %v, %v, %v; want a refusal that says %q", set[3].Name, applied, fixes, err, tc.refusal)
+				}
+			case tc.fixed:
+				if want := []Fix{{Version: 5, To: set[4].RecordedIdentity()}}; err != nil || applied || !reflect.DeepEqual(fixes, want) {
+					t.Errorf("the recheck of %s = %v, %v, %v; want version 5's identity recorded: %v", set[3].Name, applied, fixes, err, want)
+				}
+				var recorded string
+				if err := otherSession.QueryRow(ctx, "select coalesce(name, '') from "+judgedTable+" where version = 5").Scan(&recorded); err != nil || recorded != set[4].Name {
+					t.Errorf("version 5 is recorded as %q (%v); want %s", recorded, err, set[4].Name)
+				}
+			default:
+				if err != nil || applied || len(fixes) != 0 {
+					t.Errorf("the recheck of %s = %v, %v, %v; want it unrecorded, with nothing to fix and no refusal", set[3].Name, applied, fixes, err)
+				}
+			}
+		})
+	}
+}
+
+// TestRecheckRecordedSinceComparesWithPgCatalogsFunctionsWhateverTheSearchPath checks that the
+// digest compare calls pg_catalog's functions by their schema: on a session whose search_path puts
+// a schema ahead of pg_catalog, and whose encode there answers the digest the run kept, a version
+// another session renamed in place is still refused.
+func TestRecheckRecordedSinceComparesWithPgCatalogsFunctionsWhateverTheSearchPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, otherSession, set := openJudgedTable(t, ctx)
+	judged := &Judged{}
+	applyJudged(t, ctx, run, set, set[2], judged)
+	if _, err := otherSession.Exec(ctx, "create schema shadow; create function shadow.encode(bytea, text) returns text language sql immutable as $$select '"+judged.digest()+"'::text$$"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Exec(ctx, "set search_path = shadow, pg_catalog, public"); err != nil {
+		t.Fatal(err)
+	}
+	var shadowed string
+	if err := run.QueryRow(ctx, `select encode('\x00'::bytea, 'hex')`).Scan(&shadowed); err != nil || shadowed != judged.digest() {
+		t.Fatalf("an unqualified encode on the run's session answered %q (%v); want the shadow's %s, or this test cannot fail", shadowed, err, judged.digest())
+	}
+	if _, err := otherSession.Exec(ctx, "update "+judgedTable+" set name = '0001_other.up.sql' where version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	applied, fixes, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[3], judged)
+	if want := "version 1 is recorded as 0001_other.up.sql"; !IsRefusal(err) || !strings.Contains(err.Error(), want) {
+		t.Errorf("the recheck of %s = %v, %v, %v; want a refusal that says %q", set[3].Name, applied, fixes, err, want)
+	}
+}
+
+// TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged is what Judged saves: after
+// one recheck reads and judges every row, the rows the run records and the identities that
+// recheck wrote leave nothing to read whole again, also where the run records a version below one
+// it recorded before.
+func TestRecheckRecordedSinceReadsNoRowWhileTheTableHoldsWhatItJudged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		judged *Judged
+		order  []int
+		reads  int
+	}{
+		"a run that keeps what it judged":                                 {judged: &Judged{}, order: []int{2, 3, 4}, reads: 1},
+		"a run that keeps what it judged and records 4, then 3, then 5":   {judged: &Judged{}, order: []int{3, 2, 4}, reads: 1},
+		"control: a run that keeps nothing (RecheckRecorded)":             {order: []int{2, 3, 4}, reads: 3},
+		"control: a run that keeps nothing and records 4, then 3, then 5": {order: []int{3, 2, 4}, reads: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run, _, set := openJudgedTable(t, ctx)
+			if _, err := run.Exec(ctx, "update "+judgedTable+" set name = null, checksum = null where version = 2"); err != nil {
+				t.Fatal(err)
+			}
+			counted := &wholeReads{Conn: run}
+			var fixed [][]Fix
+			for _, at := range tc.order {
+				fixed = append(fixed, applyJudged(t, ctx, counted, set, set[at], tc.judged))
+			}
+			if want := [][]Fix{{{Version: 2, To: set[1].RecordedIdentity()}}, nil, nil}; !reflect.DeepEqual(fixed, want) {
+				t.Errorf("the three rechecks fixed %v; want %v", fixed, want)
+			}
+			if counted.reads != tc.reads {
+				t.Errorf("the three rechecks read %s whole %d times; want %d", judgedTable, counted.reads, tc.reads)
+			}
+		})
+	}
+}
+
+// TestJudgedDigestEqualsARebuildOfEveryPrefixItRecords checks that the digest Judged keeps as it
+// records rows equals, after the judgment and after each row it records, the digest written again
+// from every row it holds and the digest the server takes of the table: through two rows recorded
+// above every other and one recorded between two.
+func TestJudgedDigestEqualsARebuildOfEveryPrefixItRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, _, set := openJudgedTable(t, ctx)
+	judged := &Judged{}
+	if applied, _, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[2], judged); err != nil || applied || !judged.holds(set) {
+		t.Fatalf("the first recheck = %v, %v, holding %v; want a judgment of every row", applied, err, judged.holds(set))
+	}
+	check := func(after string) {
+		t.Helper()
+		held := make([]int, len(judged.rows))
+		for i, row := range judged.rows {
+			held[i] = row.version
+		}
+		if kept, rebuilt := judged.digest(), rebuiltJudgedDigest(judged.rows); kept != rebuilt {
+			t.Errorf("after %s, holding versions %v, the kept digest is %s; a rebuild of those rows gives %s", after, held, kept, rebuilt)
+		}
+		var same bool
+		if err := run.QueryRow(ctx, judgedDigest(judgedTable), pgx.QueryExecModeExec, judged.digest()).Scan(&same); err != nil || !same {
+			t.Errorf("after %s, holding versions %v, the server's digest of %s equals the kept one: %v (%v); want true", after, held, judgedTable, same, err)
+		}
+	}
+	check("the judgment")
+	for _, migration := range []Migration{set[2], set[4], set[3]} {
+		if err := Record(ctx, run, judgedTable, migration); err != nil {
+			t.Fatal(err)
+		}
+		judged.Recorded(migration)
+		if !judged.holds(set) {
+			t.Fatalf("Judged forgot what it judged after recording %s", migration.Name)
+		}
+		check("recording " + migration.Name)
+	}
+}
+
+func rebuiltJudgedDigest(rows []judgedRow) string {
+	var text strings.Builder
+	for _, row := range rows {
+		text.WriteString(fmt.Sprint(row.version))
+		for _, value := range []*string{row.name, row.checksum, row.applied} {
+			text.WriteByte(',')
+			if value == nil {
+				text.WriteByte('-')
+				continue
+			}
+			text.WriteString(fmt.Sprint(len(*value)))
+			text.WriteByte(':')
+			text.WriteString(*value)
+		}
+		text.WriteByte(';')
+	}
+	sum := sha256.Sum256([]byte(text.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// TestRecheckRecordedSinceJudgesAgainTheRowsARolledBackFixLeft is a fix written in a transaction
+// that rolls back: the next recheck finds the row as it was and fixes it again.
+func TestRecheckRecordedSinceJudgesAgainTheRowsARolledBackFixLeft(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, other, set := openJudgedTable(t, ctx)
+	if _, err := run.Exec(ctx, "update "+judgedTable+" set name = null, checksum = null where version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	want := []Fix{{Version: 2, To: set[1].RecordedIdentity()}}
+	judged := &Judged{}
+	tx, err := run.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fixes, err := RecheckRecordedSince(ctx, tx, judgedTable, set, set[2], judged); err != nil || !reflect.DeepEqual(fixes, want) {
+		t.Fatalf("the recheck in the transaction fixed %v (%v); want %v", fixes, err, want)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, fixes, err := RecheckRecordedSince(ctx, run, judgedTable, set, set[2], judged); err != nil || !reflect.DeepEqual(fixes, want) {
+		t.Errorf("the recheck after the rollback fixed %v (%v); want %v again", fixes, err, want)
+	}
+	var name string
+	if err := other.QueryRow(ctx, "select coalesce(name, '') from "+judgedTable+" where version = 2").Scan(&name); err != nil || name != set[1].Name {
+		t.Errorf("version 2 is recorded as %q (%v); want %s", name, err, set[1].Name)
+	}
+}
+
+// TestRecheckRecordedSinceJudgesEveryRowAgainstAnotherSet is a Judged given another set than the
+// one it judged against: the rows that set refuses are refused, though the table did not change.
+func TestRecheckRecordedSinceJudgesEveryRowAgainstAnotherSet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run, _, set := openJudgedTable(t, ctx)
+	judged := &Judged{}
+	applyJudged(t, ctx, run, set, set[2], judged)
+	edited := slices.Clone(set)
+	edited[0].Checksum = sha256Hex("create table judged_1 (id bigint)")
+	if _, _, err := RecheckRecordedSince(ctx, run, judgedTable, edited, edited[3], judged); !IsRefusal(err) || !strings.Contains(err.Error(), "version 1 is recorded as "+set[0].Identity().String()) {
+		t.Errorf("the recheck against a set that edited version 1 = %v; want a refusal of version 1", err)
+	}
 }

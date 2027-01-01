@@ -64,6 +64,17 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	if _, err := OpenRecord(filepath.Join(out, recordName), replay); err == nil || !strings.Contains(err.Error(), "this build's smoke is") {
 		t.Fatalf("a record of a load that this build makes otherwise: %v, want a refusal", err)
 	}
+
+	if rec.Result.Arrangement, err = fanouttest.ArrangementOf("busiest-15m-one-set"); err != nil {
+		t.Fatal(err)
+	}
+	rec.Result.Arrangement.JudgeQuiet = false
+	if err := rec.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	if back, err := OpenRecord(filepath.Join(out, recordName), stagedMessage(t, 3*time.Hour+31*time.Minute)); err != nil || !back.Result.Arrangement.JudgeQuiet {
+		t.Fatalf("a record whose load is judged by its quiet copies: %+v, %v; want them judged again", back, err)
+	}
 }
 
 func TestTheSummaryAndTheResultNameTheMailOfASessionThatEndedBeforeTheLoad(t *testing.T) {
@@ -147,6 +158,9 @@ func TestAShortPlayNeverPassesAndShowsNoLateCopy(t *testing.T) {
 	}
 	if !strings.HasPrefix(summary, "SHORT PLAY of 5s: NO TRIAL AND NO RUN.") || !strings.Contains(summary, "copies: 16 owed, 16 stored, 0 missing") {
 		t.Errorf("the summary does not open as a short play's, or lacks its copies:\n%s", summary)
+	}
+	if strings.Contains(summary, "the record lacks when") {
+		t.Errorf("the summary of a whole record says that times are missing:\n%s", summary)
 	}
 	if !strings.Contains(summary, "requests without an answer: 0 waits") {
 		t.Errorf("the summary does not say how often the replica waited for an answer:\n%s", summary)

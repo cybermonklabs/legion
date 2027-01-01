@@ -21,9 +21,15 @@ afterEach(async () => {
 const ISSUE = "notifications.dispatch.issue.CORE-2"
 const ISSUE_WIDE = `${ISSUE}.>`
 const ISSUE_TOPICS = [ISSUE, ISSUE_WIDE]
+const OTHER_ISSUE = "notifications.dispatch.issue.CORE.CORE-2"
+const OTHER_WIDE = `${OTHER_ISSUE}.>`
 const OF_A = "notifications.team.of-a"
 const OF_B = "notifications.team.of-b"
-const REMOVAL = { eventId: "dispatch-7", topics: ISSUE_TOPICS, state: "taken-out" } as const
+const REMOVAL = {
+  eventId: "dispatch-7",
+  topics: [ISSUE, OTHER_ISSUE, ISSUE_WIDE, OTHER_WIDE],
+  state: "taken-out",
+} as const
 
 const at = (seq: number) => ({ resume: { stream_id: "stream-1", seq }, follows: {} })
 
@@ -209,8 +215,13 @@ test("the list of a terminal that another one was ahead of with an unsubscribe b
 })
 
 test.each([
-  ["noted stays, though the claiming one lacks the name", [], [ISSUE], [ISSUE_WIDE]],
-  ["dropped goes, though the claiming one still has the name", [ISSUE], [], ISSUE_TOPICS],
+  ["noted stays, though the claiming one lacks the name", [], [ISSUE], [ISSUE_WIDE, OTHER_WIDE]],
+  [
+    "dropped goes, though the claiming one still has the name",
+    [ISSUE],
+    [],
+    [...ISSUE_TOPICS, OTHER_ISSUE, OTHER_WIDE],
+  ],
 ] as const)("a topic whose own name another terminal %s", async (_, names, namesSince, topics) => {
   const { first, terminal, close } = await terminals(ISSUE_TOPICS, names)
   try {

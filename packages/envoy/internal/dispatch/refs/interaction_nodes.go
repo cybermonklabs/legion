@@ -22,7 +22,7 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
-// run's own uuid and written by the going POST (api's recordGoingRequest). A run stands under no
+// run's own uuid and written by the going POST (api's RecordGoingRequest). A run stands under no
 // issue and on no node, so it answers no IssueKey and no Parent, and a route of
 // `/issues/{key}/nodes/{id}/…` finds none under any issue; its Project is the project it was asked
 // under, none for a run asked of every project. Its text is the words of the question, which its
@@ -42,7 +42,7 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // run a person asked, the changed_by_run of every node a run changed - carries the run's excerpt
 // and no frames, since a run holds as many frames as its answer wrote and a read of edges has no
 // paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
-// readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
+// readable for one hour; then the sweep states its node gone (api's SweepGoingRequests), and every
 // read here answers it as absent.
 func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(read.who)}
@@ -103,22 +103,21 @@ func interactionFramesFor(viewer func() string) string {
 // (graphstore.FrameTuple), in the order of their sequence, each value the text
 // graphstore.FrameValueSQL wrote, decoded with its numbers kept as written. They are read through
 // the run's own predicate over its row, as the loader reads the run, so a reader the run is not
-// answered to reads none of them. The stream reads the same frames from going_events, their
-// projection (`GET /api/v2/going-requests/{id}/stream`, under the same whole-credential test). Once
-// a project is private, a personal token reads them only of a run that it asked itself: the
-// credential test takes every personal token of a person for one.
+// answered to reads none of them. The stream reads the same frames
+// (`GET /api/v2/going-requests/{id}/stream`, under the same whole-credential test). Once a project
+// is private, a personal token reads them only of a run that it asked itself: the credential test
+// takes every personal token of a person for one.
 //
 // A run's saved answer can quote an input without citing it. A deleted post or a source
 // the current viewer cannot read therefore withdraws every frame, using the stream's
 // stored ending sequence or its next sequence without writing a new frame.
 // Source access, deletion, ending and frame payload are read in one statement snapshot.
 //
-// A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). A process of
-// the release before removes that row an hour after the run was asked, and leaves the node live.
-// Its stream answers 404 GOING_REQUEST_NOT_FOUND for it. Its going_request_posts rows went with the
-// row, so no verdict on its posts can be read (graphstore.RunWithdrawnSQL). None of the frames it
-// stored, which may quote a deleted post, is answered. Its node stays live until this build's
-// sweep reads it as rowless (api's goingRowlessRuns) and states it gone.
+// A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). Its
+// going_request_posts rows went with the row, so no verdict on its posts can be read
+// (graphstore.RunWithdrawnSQL). None of the frames it stored, which may quote a deleted post, is
+// answered. A node that is still live without its row is stated gone by the sweep (api's
+// goRunsPastTheHour).
 func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]model.GraphFrame, error) {
 	argument, err := readerAccess(who)
 	if err != nil {
@@ -132,7 +131,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 		framesOf = heldInteractionFramesOf()
 	}
 	asked := ""
-	if mark := access.TokenMark(who); mark != nil && who.Viewer.AnyPrivate {
+	if mark := access.TokenMark(who); mark != nil && !access.SeesEveryRow(*who.Viewer) {
 		args = append(args, *mark)
 		asked = ` and exists (select 1 from going_requests asked where asked.id = run.id and asked.asked_by = $` + strconv.Itoa(len(args)) + `)`
 	}

@@ -165,6 +165,7 @@ const FOCUSABLE = [
   "Undo",
   "Erase",
   "Past changes",
+  "Move #1 Telescope",
   "Digest",
 ];
 
@@ -344,6 +345,18 @@ test.describe("with a touch screen", () => {
     ]);
   });
 
+  test("a compact button 4 px under a box that scrolls is named as pressed over it", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    await page.locator('[data-case="under-a-scroll-box"]').evaluate((column: HTMLElement) => {
+      column.style.rowGap = "4px";
+    });
+    expect(await targetsKeepOff(page)).toContain(
+      "Stop: its press area lies over a scroll box beside it"
+    );
+  });
+
   test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
     page,
   }) => {
@@ -521,7 +534,7 @@ test.describe("with a touch screen", () => {
     });
   }
 
-  test("text links and a disclosure button each hold a 44 px target of their own", async ({
+  test("text links, a disclosure button and a drag handle each hold a 44 px target of their own", async ({
     page,
   }) => {
     await open(page, 1440);
@@ -1083,6 +1096,7 @@ for (const scheme of SCHEMES) {
     await open(page, 1440, scheme);
     const count = page.locator('[data-row="labels"]').getByText(/^\d+$/).nth(1);
     await expect(count).toBeVisible();
+    expect((await count.boundingBox())?.height, "the height of the count's box").toBe(20);
     expect(
       await renderedContrast(count, "text"),
       `attention Count text contrast in ${scheme}`

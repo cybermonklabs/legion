@@ -20,12 +20,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead ends the daemon's token while
@@ -48,6 +49,7 @@ import (
 //
 // Control: a recheck whose refusal is written as the handler's own names the first step.
 func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		revoke         bool
@@ -62,6 +64,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 		{name: "revoked_review_credential_of_a_deposed_daemon", revoke: true, review: true, raised: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const selectedHead = apitest.TaskWorkflowHead
 			const pinnedHead = apitest.LifecycleNextHead
 			f := testserver.NewTaskWorkflowRig(t)
@@ -133,7 +136,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			owner := store.IssueOwner(f.Issue.Key)
 			var introspections atomic.Int32
 			var recheckArmed atomic.Bool
-			verifier := newVerifier(&http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			verifier := newVerifier(&http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == ciphertoken.IntrospectPath {
 					introspections.Add(1)
 					if recheckArmed.Load() {
@@ -214,7 +217,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 					}
 					heldGitHub(w, r)
 				})
-				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					t.Errorf("unexpected conflict worker request %s %s", r.Method, r.URL.Path)
 					return nil, errors.New("unexpected conflict worker request")
 				})})
@@ -310,8 +313,9 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				t.Fatalf("cached credentials named session %q, projects %v and daemon scope %t (error %v), want %s with daemon scope for %s",
 					cached.Session, cached.Projects, cached.LegionStatus, err, daemonSession, project)
 			}
-			if calls := introspections.Load(); calls != 1 {
-				t.Fatalf("broker introspections before releasing GitHub = %d, want one for admission", calls)
+			const beforeTheRecheck = 2
+			if calls := introspections.Load(); calls != beforeTheRecheck {
+				t.Fatalf("broker introspections before releasing GitHub = %d, want one for admission and one for who holds the session, which the rig's own daemon proved for another person", calls)
 			}
 
 			recheckArmed.Store(true)
@@ -363,8 +367,8 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 						launches, head, repositoryID, selectedHead, wantRepositoryID)
 				}
 			}
-			if calls := introspections.Load(); calls != 2 {
-				t.Errorf("broker introspections after GitHub answered = %d, want one for admission and one fresh check", calls)
+			if calls := introspections.Load(); calls != beforeTheRecheck+1 {
+				t.Errorf("broker introspections after GitHub answered = %d, want one fresh check more than the %d before it", calls, beforeTheRecheck)
 			}
 			if reads := githubReads.Load(); reads != 1 {
 				t.Errorf("GitHub reads of %s = %d, want one", githubPath, reads)
@@ -423,7 +427,7 @@ func mintLaunchAuthorityDaemon(t *testing.T, broker *ciphertest.Rig, brokerURL s
 func revokeLaunchAuthorityToken(t *testing.T, ctx context.Context, brokerURL, accountToken, presented string) {
 	t.Helper()
 	form := url.Values{
-		"client_id":       {oauthwire.ExchangeClientID},
+		"client_id":       {cipheroauth.ExchangeClientID},
 		"token_type_hint": {"access_token"},
 		"token":           {presented},
 	}

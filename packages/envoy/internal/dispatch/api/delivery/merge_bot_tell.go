@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *apiMoveCore.Server }
+type MergeBotTeller struct{ s *core.Server }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -68,7 +67,8 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 				return err
 			}
 			if !inserted {
-				return tx.Rollback(ctx)
+				_ = tx.Rollback(ctx)
+				return nil
 			}
 			told = true
 			if quiet {
@@ -143,6 +143,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause"
 	case mergebot.LeftLayerBelow:
 		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
+	case mergebot.LeftCheckNotProven:
+		reason = "the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -174,6 +176,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
+	case mergebot.LeftCheckNotProven:
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "The merge bot holds this head until it changes.\nCheck:\n"
 	case mergebot.LeftOwnFailure:
 		if left.Run > 0 || left.BuildPush > 0 {
 			body += mergeBotTellRunLine(left)

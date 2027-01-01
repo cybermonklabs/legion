@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"strings"
 	"unicode/utf8"
 
@@ -39,7 +38,9 @@ func linkTextAddresses(parent ast.Node, source []byte) {
 		}
 		if !opaque && node.FirstChild() != nil {
 			run = textRuns(node, source, false, run, linkRun)
-			run = textRuns(node, source, true, run, keepAddressesWhole)
+			if holdsAutolink(node) {
+				run = textRuns(node, source, true, run, keepAddressesWhole)
+			}
 			node = node.FirstChild()
 			continue
 		}
@@ -51,6 +52,15 @@ func linkTextAddresses(parent ast.Node, source []byte) {
 		}
 		node = node.NextSibling()
 	}
+}
+
+func holdsAutolink(container ast.Node) bool {
+	for child := container.FirstChild(); child != nil; child = child.NextSibling() {
+		if _, isLink := child.(*ast.AutoLink); isLink {
+			return true
+		}
+	}
+	return false
 }
 
 func textRuns(container ast.Node, source []byte, links bool, run []ast.Node, each func(run []ast.Node, source []byte)) []ast.Node {
@@ -159,12 +169,21 @@ func rawValue(node ast.Node, source []byte) []byte {
 }
 
 func mayHoldAddress(raw []byte) bool {
-	if bytes.ContainsAny(raw, "@:&") {
-		return true
-	}
-	for at := range len(raw) - 2 {
-		if raw[at]|0x20 == 'w' && raw[at+1]|0x20 == 'w' && raw[at+2]|0x20 == 'w' {
+	for at, c := range raw {
+		if !addressBytes[c] {
+			continue
+		}
+		switch c {
+		case '@', '&':
 			return true
+		case ':':
+			if at+1 == len(raw) || raw[at+1] == '/' || raw[at+1] == '\\' {
+				return true
+			}
+		case 'w', 'W':
+			if at+2 < len(raw) && raw[at+1]|0x20 == 'w' && raw[at+2]|0x20 == 'w' {
+				return true
+			}
 		}
 	}
 	return false
