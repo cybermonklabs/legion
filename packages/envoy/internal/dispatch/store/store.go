@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -126,8 +127,10 @@ type openOptions struct {
 	locking             pgmigrate.Locking
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
+	acquireWaits        *metrics.Histogram
 	decorators          []Decorator
 	identity            uuid.UUID
+	systemPart          bool
 	hooks               openHooks
 }
 
@@ -168,6 +171,13 @@ func WithIdentity(identity uuid.UUID) OpenOption {
 	return func(o *openOptions) { o.identity = identity }
 }
 
+// WithSystemPart opens the owner's pool with its part of the shared pool alone (Pool.SharedParts). A
+// process that opens a request pool beside it (OpenRequestStore) passes it, so that the two hold
+// together what the shared pool alone holds elsewhere.
+func WithSystemPart() OpenOption {
+	return func(o *openOptions) { o.systemPart = true }
+}
+
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	config, err := ReadConfig(databaseURL, opts...)
 	if err != nil {
@@ -200,6 +210,10 @@ func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error)
 		return nil, err
 	}
 	config.MaxConns = int32(sizes[sharedPool])
+	if options.systemPart {
+		_, system := divideShared(options.roles, sizes[sharedPool])
+		config.MaxConns = int32(system)
+	}
 	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
 		if _, own := declared[connLifetimeJitterParam]; !own {
@@ -241,7 +255,8 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
+	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits}
+	config.ConnConfig.Tracer = tracing.named(poolTable[sharedPool].Name)
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
 	baseAppName := config.ConnConfig.RuntimeParams["application_name"]
@@ -260,6 +275,7 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	wrapped.roles, wrapped.poolSizes = options.roles, sizes
 	wrapped.baseAppName, wrapped.identity = baseAppName, options.identity
 	wrapped.onPgError, wrapped.idleSessionEnded, wrapped.cancels = onPgError, options.idleSessionEnded, cancels
+	wrapped.tracing = tracing
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
 			wrapped.Close()

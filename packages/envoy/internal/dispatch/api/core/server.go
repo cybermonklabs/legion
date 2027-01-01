@@ -104,7 +104,16 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 type Deps struct {
 	ProcessRoles roles.Set
 
-	Store    *store.Store
+	// Store runs its statements as the tables' owner, whom no row policy holds.
+	Store *store.Store
+	// System is the same store as Store, for the server's own work: what it reads and writes for no
+	// single caller stays there.
+	System *store.Store
+	// Requests runs a caller's statement on the request pool, and takes the caller from the statement's
+	// context (store.WithViewer). The row policies hold that statement where row security is on or a
+	// person is limited, and it runs as the tables' owner in every other state. Requests is System where
+	// the process opened no request pool.
+	Requests *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
@@ -436,7 +445,25 @@ type Queryer interface {
 // reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
 // the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
+	return store.WithoutAttempt(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
+}
+
+// GoDetached starts work that goes on after ctx's request, and ends the request's attempts (GoReserved). It
+// reports false, and runs nothing, once a stop began.
+func (s *Server) GoDetached(ctx context.Context, work func()) bool {
+	worker, admitted := s.Detached.Reserve()
+	if !admitted {
+		return false
+	}
+	GoReserved(ctx, worker, work)
+	return true
+}
+
+// GoReserved starts work on worker's place, and ends the attempts of ctx's request: work goes on after them,
+// so a further run would start it again.
+func GoReserved(ctx context.Context, worker *duty.Reservation, work func()) {
+	store.AttemptFrom(ctx).RecordDurable("work that outlives the request started")
+	worker.Go(work)
 }
 
 func OnContextEnd(ctx context.Context, callback func()) func() {
@@ -455,15 +482,20 @@ func OnContextEnd(ctx context.Context, callback func()) func() {
 	}
 }
 
-// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
-// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
-func (s *Server) GoReadWorker(work func()) bool {
+// GoReadWorker runs work on ReadWork, which a shutdown joins. No new attempt of ctx's request follows one
+// that ends while work still runs. ReadWorkers counts it too, for the tests that wait for the read workers
+// alone: ReadWork also holds work that lasts as long as the server. It reports false, and runs nothing, once
+// a stop began.
+func (s *Server) GoReadWorker(ctx context.Context, work func()) bool {
+	ended := store.RoomAttemptFrom(ctx).StartRead()
 	s.ReadWorkers.Begin(1)
 	if !s.ReadWork.Go(func() {
 		defer s.ReadWorkers.Done()
+		defer ended()
 		work()
 	}) {
 		s.ReadWorkers.Done()
+		ended()
 		return false
 	}
 	return true
@@ -1013,15 +1045,16 @@ func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model
 }
 
 func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string, session string) error {
-	if refused, ok := q.(RefusedQueryer); ok && refused.Authority != nil {
-		q = refused.Authority
-	}
 	if person == nil {
 		return nil
 	}
 	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
 	if login == "" || named == "" {
 		return nil
+	}
+	if NamesDaemonSession(named) {
+		return Errorf(apicode.ActorSessionMismatch,
+			"the session this request names is a Legion daemon's, which no person's token may name as its own; GET /api/v1/whoami names the person this request's credential acts for")
 	}
 	defer AuthTimeOf(ctx).Span()()
 	another, err := access.SessionOfAnotherPerson(ctx, q, named, login)
@@ -1033,6 +1066,13 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 			"the session this request names acts for another person, whose credential proved it; GET /api/v1/whoami names the person this request's credential acts for")
 	}
 	return nil
+}
+
+// NamesDaemonSession is whether session is a Legion daemon's. Its name holds the key of a project
+// that the caller may not see, so a route asks it before it asks whether the caller sees the session:
+// every such name gets one answer, whether or not its project or its daemon exists.
+func NamesDaemonSession(session string) bool {
+	return strings.HasPrefix(strings.TrimSpace(session), LegionDaemonSessionPrefix)
 }
 
 func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor, session string) error {
@@ -1781,7 +1821,11 @@ func (s *Server) AppendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // stores nothing, and loses no tree by it: such an event carries a text its own write already
 // stored.
 func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
-	s.PublishUnnamed(ctx, committed...)
+	s.PublishAt(ctx, time.Time{}, committed...)
+}
+
+func (s *Server) PublishAt(ctx context.Context, at time.Time, committed ...model.Event) {
+	s.publishUnnamedAt(ctx, at, committed)
 	events.ObserveCommitted(ctx, committed...)
 }
 
@@ -1789,16 +1833,18 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 // lists neither their ids nor whom they reach. A reply publishes so the receipt of the attempt it
 // answers, since its answer names whom the reply itself reaches.
 func (s *Server) PublishUnnamed(ctx context.Context, committed ...model.Event) {
-	for _, event := range committed {
-		s.Deps.Events.Publish(event)
-	}
+	s.publishUnnamedAt(ctx, time.Time{}, committed)
+}
+
+func (s *Server) publishUnnamedAt(ctx context.Context, at time.Time, committed []model.Event) {
+	s.Deps.Events.PublishAt(at, committed...)
 	s.StoreEventDisplayTrees(ctx, committed)
 }
 
 // PublishFirst has ledger publish the events of a write before the write gives its owner back
 // (docs.Ledger.AfterPublish).
 func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written ...*model.Event) {
-	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
+	ledger.AfterPublish(func() { s.PublishAt(ctx, ledger.CommittedAt(), AppendedEvents(written...)...) })
 }
 
 // clock is the clock the server's timers run on and the write of a deploy and every route that judges

@@ -218,6 +218,8 @@ type SearchParametersForTest = SearchParameters
 
 func SearchParametersListsForTest(v *SearchParameters) *SearchKeywordLists { return &v.lists }
 
+func SearchParametersLiveMeanForTest(v *SearchParameters) *bool { return &v.liveMean }
+
 func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
 func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.Kinds }

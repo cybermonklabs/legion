@@ -678,7 +678,9 @@ test.describe("issue page", () => {
       const page = await context.newPage();
       await page.setViewportSize({ width: 1280, height: 400 });
       await openIssue(page, issue.key, "Scrolled under the dialog");
-      const opener = page.getByTestId("issue-header").getByRole("button", { name: "Pin issue" });
+      const opener = page
+        .getByTestId("issue-header")
+        .getByRole("button", { includeHidden: true, name: "Pin issue" });
       await opener.focus();
 
       await page.keyboard.press("c");

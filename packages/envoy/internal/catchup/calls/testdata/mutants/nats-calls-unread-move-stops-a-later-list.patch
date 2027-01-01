@@ -1,6 +1,6 @@
-# nats-calls-unread-move-stops-a-later-list: a record of the move that cannot be read stops each list and not only the first one.
+# nats-calls-unread-move-stops-a-later-list: a record of the move that cannot be read stops each list, also the sign-in with the word of its move.
 # package: ./internal/catchup/calls/
-# must fail: TestOnlyTheFirstListNeedsTheRecordOfTheMove
+# must fail: TestAStartWithoutTheWordOfItsMoveNeedsTheRecord
 --- a/packages/envoy/internal/catchup/calls/move.go
 +++ b/packages/envoy/internal/catchup/calls/move.go
 @@ -41,7 +41,7 @@

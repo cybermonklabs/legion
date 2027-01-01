@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -37,6 +38,11 @@ func awaitFirstConnectGate() {
 func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
 	previous := firstConnectGate.Swap(&gate)
 	return func() { firstConnectGate.Store(previous) }
+}
+
+// RenewLoginForTest renews the login of r's connection now, as its keeper does (natscred.Renew).
+func (r *Rooms) RenewLoginForTest(ctx context.Context) bool {
+	return natscred.Renew(ctx, r.client.Connection())
 }
 
 func (c *Client) AwaitingConnectionForTest() bool { return c.awaitingFirstConnection() }
@@ -188,7 +194,7 @@ func (f clockedFuture) Ok() <-chan *nats.PubAck { return f.ok }
 
 func (f clockedFuture) Err() <-chan error { return f.failed }
 
-func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
+func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, time.Time, error)) (StoredAck, time.Time, error) {
 	if c.acknowledgesOnTheWall() {
 		return acknowledged(future)
 	}
