@@ -54,7 +54,7 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string), after ...func(r *rig, line int)) (*rig, *viewer) {
 	t.Helper()
 	r := newRig(t)
-	r.agent.Steering, r.agent.Commands = true, []string{"compact"}
+	r.agent.Steering, r.agent.Commands, r.agent.Local = true, []string{"compact", "context", "usage"}, []string{"context", "usage"}
 	r.launch()
 	r.turn("m-0", "Hello.").next()
 	pass(time.Second)
@@ -340,6 +340,72 @@ func TestACompactionAfterAStopStartsNothing(t *testing.T) {
 				if got := r.prompts()[before:]; len(got) != 1 || !strings.HasPrefix(got[0], "/compact") {
 					t.Fatalf("with a compaction after the stop the launcher sent %q", got)
 				}
+			})
+		})
+	}
+}
+
+// A command that Claude Code answers itself, such as /usage, asks the model nothing. So after a stop it is no reason to start
+// what was stopped: no turn for a message that the model has not read, and no word about a job that a death took. The launcher
+// sends the command, and nothing else until the next message.
+func TestACommandWithoutTheModelAfterAStopStartsNothing(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join("testdata", "claude-code-stops")
+	seen, _ := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+	unseen, _ := filepath.Glob(filepath.Join(directory, "not-seen", "*.jsonl"))
+	if len(seen) == 0 || len(unseen) == 0 {
+		t.Fatalf("%d recorded files, and %d of orders that nobody has seen", len(seen), len(unseen))
+	}
+	for _, file := range append(seen, unseen...) {
+		name := strings.TrimSuffix(strings.TrimPrefix(file, directory+string(filepath.Separator)), ".jsonl")
+		for _, dies := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the launcher dies first: %v", name, dies), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					lines := readRecorded(t, name)
+					r, v := play(t, lines, byAPerson)
+					pass(time.Minute)
+					if dies {
+						r.comesBack(r.leaves(len(lines)))
+						pass(time.Minute)
+						v = r.view("write")
+					}
+					before := len(r.prompts())
+					v.prompt("m-command", "/usage")
+					pass(time.Minute)
+					if got := r.prompts()[before:]; len(got) != 1 || got[0] != "/usage" {
+						t.Fatalf("after the stop a person typed /usage, and the program got %q", got)
+					}
+					r.worksOn()
+				})
+			})
+		}
+	}
+}
+
+// A message that comes into a command that Claude Code answers itself runs after the command, with a request to the model of its
+// own. The adapter then gives the text of its result once more, and that is no work: the turn ends with the idle that follows, and
+// the next message gets its turn.
+func TestAMessageIntoACommandWithoutTheModelEndsWithIt(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"/context", "/usage"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Commands, r.agent.Local = true, []string{"compact", "context", "usage"}, []string{"context", "usage"}
+				r.launch()
+				r.turn("m-0", "Hello.").next()
+				pass(time.Second)
+				v := r.view("write")
+				v.prompt("m-1", command)
+				pass(15 * time.Millisecond)
+				v.steer("m-2", "Say GULL.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				if open := r.running(); open != "" {
+					t.Fatalf("the command and the message in it have ended, and the turn %s is still open", open)
+				}
+				r.worksOn()
 			})
 		})
 	}
