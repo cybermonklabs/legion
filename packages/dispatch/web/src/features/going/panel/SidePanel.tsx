@@ -1,4 +1,4 @@
-import { Button, IconButton } from "@legion/design/ui";
+import { Button, COMPACT_SECONDARY, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type CSSProperties,
@@ -14,13 +14,7 @@ import { whoAmIQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import { textPrimaryOnSurface } from "../../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  secondaryButtonCompact,
-  textMutedOnSurface,
-} from "../../../theme/shell-classes";
+import { borderDefault, card, dangerText, textMutedOnSurface } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { BarBox, BoxFoot } from "../../search/BarBox";
 import { HISTORY_PATH } from "../history/history-route";
@@ -251,7 +245,7 @@ function PanelBody({
           {title}
         </h2>
         <Link
-          className={`inline-flex items-center no-underline ${secondaryButtonCompact}`}
+          className={`inline-flex items-center no-underline ${COMPACT_SECONDARY}`}
           onClick={() => {
             if (covers) closePanel();
           }}
