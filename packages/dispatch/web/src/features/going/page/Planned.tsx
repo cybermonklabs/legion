@@ -4,11 +4,9 @@ import { badgeMed, diffAddedText, selectedCardBorder } from "../../../theme/clas
 import { textMutedOnSurface } from "../../../theme/shell-classes";
 import { ChangeLine, Chip, DocumentChange, Parts, Spinner } from "../plan-card/plan-parts";
 import { type RowView, rowView } from "../plan-card/plan-rows";
-import type { ChangePlan, PlanRow } from "../plan-card/run-api";
+import type { PlanRow } from "../plan-card/run-api";
 import { drewRows, type PagePlan, usePagePlan } from "./page-plan";
 import { drawnRows, rowPlace } from "./plan-places";
-
-const NO_EDITS = {};
 
 const NO_ROWS: readonly PlanRow[] = [];
 
@@ -48,13 +46,16 @@ function useDrawn(rows: readonly PlanRow[]): void {
 function rowsHere(
   page: PagePlan | undefined,
   takes: (row: PlanRow) => boolean
-): { readonly plan: ChangePlan | undefined; readonly rows: readonly PlanRow[] } {
-  if (page === undefined) return { plan: undefined, rows: NO_ROWS };
-  return { plan: page.plan, rows: drawnRows(page.plan, page.ticks).filter(takes) };
+): readonly PlanRow[] {
+  return page === undefined ? NO_ROWS : drawnRows(page.plan, page.ticks).filter(takes);
 }
 
-function ChangesOf({ plan, row }: { readonly plan: ChangePlan; readonly row: PlanRow }): ReactNode {
-  const view = rowView(row, plan, NO_EDITS);
+function viewOf(row: PlanRow, page: PagePlan): RowView {
+  return rowView(row, page.plan, page.edits, page.values);
+}
+
+function ChangesOf({ page, row }: { readonly page: PagePlan; readonly row: PlanRow }): ReactNode {
+  const view = viewOf(row, page);
   const lines = view.changes.length === 0 ? [undefined] : view.changes;
   return (
     <span
@@ -73,14 +74,8 @@ function ChangesOf({ plan, row }: { readonly plan: ChangePlan; readonly row: Pla
   );
 }
 
-function NewIssueOf({
-  plan,
-  row,
-}: {
-  readonly plan: ChangePlan;
-  readonly row: PlanRow;
-}): ReactNode {
-  const view: RowView = rowView(row, plan, NO_EDITS);
+function NewIssueOf({ page, row }: { readonly page: PagePlan; readonly row: PlanRow }): ReactNode {
+  const view = viewOf(row, page);
   const title = view.newIssue?.title;
   return (
     <span
@@ -128,21 +123,21 @@ export function PlannedChanges({
 }): ReactNode {
   const page = usePagePlan();
   const drawing = useContext(Drawing);
-  const { plan, rows } = rowsHere(drawing ? page : undefined, (row) => {
+  const rows = rowsHere(drawing ? page : undefined, (row) => {
     const place = rowPlace(row);
     if (place === undefined) return false;
     if (place.kind === "item") return place.item === item;
     return newIssues && place.kind === "new" && place.under === item;
   });
   useDrawn(rows);
-  if (plan === undefined || rows.length === 0) return null;
+  if (page === undefined || rows.length === 0) return null;
   return (
     <Drawn testId="going-planned">
       {rows.map((row) =>
         row.class === "create_plain" ? (
-          <NewIssueOf key={row.row} plan={plan} row={row} />
+          <NewIssueOf key={row.row} page={page} row={row} />
         ) : (
-          <ChangesOf key={row.row} plan={plan} row={row} />
+          <ChangesOf key={row.row} page={page} row={row} />
         )
       )}
     </Drawn>
@@ -158,18 +153,18 @@ export function PlannedNewIssues({
 }): ReactNode {
   const page = usePagePlan();
   const drawing = useContext(Drawing);
-  const { plan, rows } = rowsHere(drawing ? page : undefined, (row) => {
+  const rows = rowsHere(drawing ? page : undefined, (row) => {
     const place = rowPlace(row);
     if (place === undefined) return false;
     if (place.kind === "project") return project !== undefined && place.project === project;
     return place.kind === "new" && parent !== undefined && place.under === parent;
   });
   useDrawn(rows);
-  if (plan === undefined || rows.length === 0) return null;
+  if (page === undefined || rows.length === 0) return null;
   return (
     <Drawn testId="going-planned-project">
       {rows.map((row) => (
-        <NewIssueOf key={row.row} plan={plan} row={row} />
+        <NewIssueOf key={row.row} page={page} row={row} />
       ))}
     </Drawn>
   );
@@ -178,12 +173,12 @@ export function PlannedNewIssues({
 export function PlannedDocument({ artifact }: { readonly artifact: string }): ReactNode {
   const page = usePagePlan();
   const drawing = useContext(Drawing);
-  const { plan, rows } = rowsHere(drawing ? page : undefined, (row) => {
+  const rows = rowsHere(drawing ? page : undefined, (row) => {
     const place = rowPlace(row);
     return place !== undefined && place.kind === "document" && place.artifact === artifact;
   });
   useDrawn(rows);
-  if (plan === undefined || rows.length === 0) return null;
+  if (page === undefined || rows.length === 0) return null;
   return (
     <div
       className={`flex flex-col gap-2 rounded-lg border border-dashed p-3 text-sm ${selectedCardBorder}`}
@@ -191,7 +186,7 @@ export function PlannedDocument({ artifact }: { readonly artifact: string }): Re
     >
       <span className="text-xs font-semibold">Planned</span>
       {rows.map((row) => {
-        const view = rowView(row, plan, NO_EDITS);
+        const view = viewOf(row, page);
         return (
           <div className="flex min-w-0 flex-col gap-1" data-plan-row={row.row} key={row.row}>
             <span className="flex flex-wrap items-baseline gap-2">

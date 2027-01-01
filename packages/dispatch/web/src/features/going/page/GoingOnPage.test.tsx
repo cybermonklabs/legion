@@ -9,7 +9,7 @@ import { ApiError, api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
-import { changePlan, changeRun, issueCall, planRow } from "../plan-card/plan-fixture";
+import { changePlan, changeRun, fieldRow, issueCall, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { keepChoices, keepRun, keptRuns, resetKeptRun } from "../plan-card/run-store";
@@ -373,6 +373,40 @@ test("Approve on the page bar writes the review the card writes", async () => {
   expect(write?.method).toBe("PUT");
   expect(write?.path).toBe("/api/v2/going-runs/run-1/plan-review");
   expect(write?.body).toMatchObject({ decision: "approve", plan: 1 });
+});
+
+test("a value edited in the card is the value the page draws, and Approve on the page sends it with the edited call values", async () => {
+  const plan = changePlan([fieldRow(0, { priority: 1 }), { ...issueCall, row: 1 }]);
+  act(() => {
+    keepChoices("run-1", {
+      edits: { 0: { priority: "0" } },
+      notKept: [],
+      on: choicePlan(plan),
+      ticks: {},
+      values: { 1: { priority: "3" } },
+    });
+  });
+  open = showPage({ barOpen: true, draws: "DEMO-15", run: changeRun({ plan }) });
+  const drawn = await waitFor(() => screen.getByTestId("going-planned"));
+  expect(drawn).toHaveTextContent("P0");
+  expect(drawn).not.toHaveTextContent("P1");
+  open.closeBar();
+  const button = await waitFor(() => screen.getByRole("button", { name: /Approve/u }));
+  await waitFor(() => {
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+  expect(screen.getByTestId("going-planned")).toHaveTextContent("P0");
+  await userEvent.setup().click(button);
+  await waitFor(() => {
+    expect(open?.sent.length ?? 0).toBeGreaterThan(0);
+  });
+  expect(open.sent[0]?.body).toMatchObject({
+    decision: "approve",
+    rows: [
+      { row: 0, tick: true, values: { priority: 0 } },
+      { row: 1, tick: true, values: { priority: 3 } },
+    ],
+  });
 });
 
 test("the chip opens its own run, not the list of kept runs", async () => {

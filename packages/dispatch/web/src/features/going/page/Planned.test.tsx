@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { callRow, changePlan, planRow } from "../plan-card/plan-fixture";
+import type { ValueEdits } from "../plan-card/call-values";
+import type { RowEdits } from "../plan-card/plan-edits";
+import { callRow, changePlan, fieldRow, newIssueCall, planRow } from "../plan-card/plan-fixture";
 import type { Ticks } from "../plan-card/plan-review";
 import type { ChangePlan } from "../plan-card/run-api";
 import { PlanDrawingPage, PlannedChanges, PlannedDocument, PlannedNewIssues } from "./Planned";
@@ -14,9 +16,13 @@ afterEach(() => {
   });
 });
 
-function showPlan(plan: ChangePlan, ticks: Ticks = {}): void {
+function showPlan(
+  plan: ChangePlan,
+  ticks: Ticks = {},
+  { edits = {}, values = {} }: { readonly edits?: RowEdits; readonly values?: ValueEdits } = {}
+): void {
   act(() => {
-    setPagePlan({ plan, runId: plan.run, ticks });
+    setPagePlan({ edits, plan, runId: plan.run, ticks, values });
   });
 }
 
@@ -35,6 +41,26 @@ test("a page that shows the issue draws the value now and the new value", () => 
   expect(here).toHaveTextContent("Priority");
   expect(here).toHaveTextContent("No priority");
   expect(here).toHaveTextContent("P1");
+});
+
+test("a value the person edited in the card is the value the page draws", () => {
+  showPlan(changePlan([fieldRow(0, { priority: 1 })]), {}, { edits: { 0: { priority: "0" } } });
+  drawn(<PlannedChanges item="DEMO-15" />);
+  const here = screen.getByTestId("going-planned");
+  expect(here).toHaveTextContent("P0");
+  expect(here).not.toHaveTextContent("P1");
+});
+
+test("a new issue's title the person edited in the card is the title the page draws", () => {
+  showPlan(
+    changePlan([newIssueCall(0, { title: "Parse footnotes" })]),
+    {},
+    { values: { 0: { title: "Parse the endnotes" } } }
+  );
+  drawn(<PlannedNewIssues project="DEMO" />);
+  const here = screen.getByTestId("going-planned-new");
+  expect(here).toHaveTextContent("Parse the endnotes");
+  expect(here).not.toHaveTextContent("Parse footnotes");
 });
 
 test("each change drawn on the page has a dashed outline that says Planned", () => {
