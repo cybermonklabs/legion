@@ -117,7 +117,7 @@ var refusalForms = sync.OnceValue(func() []*regexp.Regexp {
 	return forms
 })
 
-func brokersRefusal(text string) (prints, known bool) {
+func refusalPrints(text string) bool {
 	for _, form := range refusalForms() {
 		slots := form.FindStringSubmatch(text)
 		if slots == nil {
@@ -126,13 +126,12 @@ func brokersRefusal(text string) (prints, known bool) {
 		for _, value := range slots[1:] {
 			names := strings.Split(value, orSession)
 			if slices.ContainsFunc(names, valueHoldsToken) {
-				itsWordsDecide := len(names) > 1 || plainNames.MatchString(value)
-				return false, !itsWordsDecide
+				return (len(names) > 1 || plainNames.MatchString(value)) && plainWords(text)
 			}
 		}
-		return true, true
+		return true
 	}
-	return false, false
+	return plainWords(text)
 }
 
 var plainNames = regexp.MustCompile(`^[a-z0-9/_-]+(?:,[a-z0-9/_-]+)+$`)
