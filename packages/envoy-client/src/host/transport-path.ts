@@ -70,7 +70,7 @@ export function tokenPathRequest(input: {
   readonly replaced: readonly TokenReplacement[];
 }): TokenPathRequest {
   const paths: TokenPathRequest["paths"] =
-    "unavailable" in nativeServers(input.capabilities, input.servers)
+    nativeUnavailable(input.capabilities) !== undefined
       ? ["legacy"]
       : ["legacy", "native"];
   if (input.firstConnectionStands) return { paths };

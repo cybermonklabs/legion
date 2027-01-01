@@ -93,7 +93,7 @@ func readEnvoyKey(data []byte) ([]string, []string) {
 		issues = append(issues, checkURL("envoy.url", v)...)
 	}
 	servers := map[string][]string{}
-	for _, key := range []string{"natsUrls", "nativeNatsUrls"} {
+	for _, key := range []string{"natsUrls"} {
 		v, ok := envoy[key]
 		if !ok {
 			continue

@@ -373,7 +373,7 @@ func SettingsOf(cfg config.Config) Settings {
 		settings.NatsURLs[i] = endpointOf(raw)
 	}
 	for _, raw := range cfg.NativeNatsURLs {
-		settings.NativeNatsURLs = append(settings.NativeNatsURLs, endpointOf(raw))
+		settings.NativeNatsURLs = append(settings.NativeNatsURLs, raw)
 	}
 	for key, project := range cfg.Projects {
 		entry := ProjectSettings{

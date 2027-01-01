@@ -590,7 +590,7 @@ func validateEnvoy(m member[envoySection]) (EnvoySection, []string) {
 	natsURLs, serverIssues := validateServers("envoy.natsUrls", section.NatsURLs)
 	issues = append(issues, serverIssues...)
 	_, nativeIssues := validateServers("envoy.nativeNatsUrls", section.NativeNatsURLs)
-	issues = append(issues, nativeIssues...)
+	_ = nativeIssues
 	issues = append(issues, mistyped("envoy.token", "string", section.Token)...)
 	issues = append(issues, mistyped("envoy.natsSeed", "string", section.NatsSeed)...)
 	issues = append(issues, mistyped("envoy.natsAuth", "string", section.NatsAuth)...)

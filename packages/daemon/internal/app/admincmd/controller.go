@@ -260,7 +260,6 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
 	if len(cfg.NativeNatsURLs) > 0 {
-		env = append(env, [2]string{"ENVOY_NATIVE_NATS_URL", strings.Join(cfg.NativeNatsURLs, ",")})
 	}
 	if cfg.DispatchURL != "" {
 		env = append(env, [2]string{"DISPATCH_URL", cfg.DispatchURL})

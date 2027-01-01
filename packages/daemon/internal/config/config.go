@@ -1294,7 +1294,6 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		cfg.EnvoyURL = *file.EnvoyURL
 	}
 	cfg.NatsURLs = file.NatsURLs
-	cfg.NativeNatsURLs = file.NativeNatsURLs
 	if file.EnvoyTokenFile != nil {
 		cfg.EnvoyTokenFile = underConfig(*file.EnvoyTokenFile, configDir)
 	}
