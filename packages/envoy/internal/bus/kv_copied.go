@@ -6,24 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
-	"sync"
-	"weak"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
 )
-
-var fixtureConns sync.Map
-
-func CreateCopiedBucketsOn(conn *nats.Conn) {
-	key := weak.Make(conn)
-	if _, marked := fixtureConns.LoadOrStore(key, struct{}{}); !marked {
-		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { fixtureConns.Delete(key) }, key)
-	}
-}
 
 var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
 
@@ -84,7 +72,10 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		}
 		config, err := servedStreamConfig(answer.Data)
 		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
-		return config, err
+		if err != nil {
+			return jetstream.StreamConfig{}, err
+		}
+		return config, RefuseOtherStream(stream, config.Name)
 	})
 }
 

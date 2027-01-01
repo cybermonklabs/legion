@@ -10,7 +10,7 @@ import { storedReading } from "../../decision-card/stored-reading";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
 import type { TextSource } from "../../refs/text-references";
 import { askIdOf } from "../decisions-filter/decisions-parts";
-import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
+import { drawnLine, firstLineOf, firstSentenceOf } from "../first-line";
 import { firstBlockWordsRaw, isStatement, lineWordsRaw, type TreeNode } from "../issue-tree";
 import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
@@ -157,12 +157,6 @@ export function specDecidedBy({
     runKey = head?.key;
   }
   return { groups, others: rows.filter((row) => !isStatement(row)) };
-}
-
-export function firstSentenceOf(text: string): string {
-  const whole = text.replace(/\s+/gu, " ").trim();
-  const length = firstSentenceLength(whole);
-  return length === undefined ? whole : whole.slice(0, length);
 }
 
 function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {

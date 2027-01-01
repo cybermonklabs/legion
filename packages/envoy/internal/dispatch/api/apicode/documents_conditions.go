@@ -47,9 +47,10 @@ var (
 	// and not the document-delete capability, to a document whose count of deletes is above 0: the
 	// page cannot see the delete, so its text can predate it.
 	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
-	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
-	// the document's, from a caller that is no earlier page: the document was deleted after the
-	// caller read it, so the write can carry text the delete took away.
+	// DeletedSinceRead is a write of a document's content made at a count of deletes below the
+	// document's, from a caller that is no earlier page: the document was deleted after the caller
+	// read it, so the write can carry text the delete took away. A count above the document's is
+	// DeleteCountAboveDocument.
 	DeletedSinceRead = Condition{"document deleted since its read"}
 	// NoSettledVersion is a review, an approval request or a spec-form read of a document that has
 	// no settled version yet.
@@ -114,6 +115,9 @@ var (
 	// PreconditionMalformed is a precondition: one naming blocks
 	// on an upload, or one on an upload stored as a file.
 	PreconditionMalformed = Condition{"precondition malformed"}
+	// UploadVersionMissing is an upload that replaces a document Dispatch can read and names no
+	// version of it: it sends no precondition.
+	UploadVersionMissing = Condition{"upload version missing"}
 )
 
 var (
@@ -142,6 +146,7 @@ var (
 	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
 	// issue the write is on, or the stored anchor of a comment whose document has no row left.
 	AnchorDocumentMissing = Condition{"anchor document missing"}
+	AnchorBlockChanged    = Condition{"anchor block range no longer holds its quote"}
 )
 
 var (

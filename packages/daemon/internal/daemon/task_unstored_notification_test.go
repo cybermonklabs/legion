@@ -86,8 +86,20 @@ func (r failedCloseIssueRead) Issue(context.Context, pgx.Tx, string) (*record.Is
 }
 
 func requireMissingEventKeepsCloseReadFailure(t *testing.T) {
+	checkMissingEventKeepsCloseReadFailure(t, intake.IssueHint{
+		Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, Lifecycle: true,
+	})
+}
+
+func TestParentMoveOfADoneIssueKeepsTheCloseReadFailure(t *testing.T) {
+	t.Parallel()
+	checkMissingEventKeepsCloseReadFailure(t, intake.IssueHint{
+		Issue: "LEGION-7", Kind: "issue.updated", Event: 7005, Revision: 5, ParentChanged: true,
+	})
+}
+
+func checkMissingEventKeepsCloseReadFailure(t *testing.T, hint intake.IssueHint) {
 	const project, issue = "LEGION", "LEGION-7"
-	hint := intake.IssueHint{Issue: issue, Kind: "issue.updated", Event: 7005, Revision: 5, Lifecycle: true}
 	closeReadErr := errors.New("could not read the issue for the committed close")
 	board := &countedEventBoard{}
 	client := laggingWorkflowClient{snapshot: dispatch.WorkflowSnapshot{

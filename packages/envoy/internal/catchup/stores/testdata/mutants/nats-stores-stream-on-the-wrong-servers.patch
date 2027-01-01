@@ -1,0 +1,14 @@
+# nats-stores-stream-on-the-wrong-servers: fan-out's rows are asked for on the servers of the log, which do not have them.
+# package: ./internal/catchup/
+# must fail: TestEachCallAndEachDutyReachesTheServersOfItsStreams
+--- a/packages/envoy/internal/catchup/stores/conns.go
++++ b/packages/envoy/internal/catchup/stores/conns.go
+@@ -26,7 +26,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if side == topology.NativeServers {
++	if side == topology.NativeServers && stream != "KV_envoy_fanout" {
+ 		return c.Native, nil
+ 	}
+ 	return c.Log, nil

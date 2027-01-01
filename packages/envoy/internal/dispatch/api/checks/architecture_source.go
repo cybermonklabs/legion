@@ -9,11 +9,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +40,7 @@ func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -54,7 +57,7 @@ func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -105,7 +108,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+	if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -132,7 +135,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginSourceWrite(r.Context(), key, owner+"/"+name)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -169,6 +172,16 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	}
 	s.Publish(r.Context(), event)
 	core.WriteJSON(w, http.StatusOK, source)
+}
+
+func (s *Server) beginSourceWrite(ctx context.Context, project, repo string) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
+		_, err := store.LockRows(ctx, tx, `select 1 from architecture_sources where project_key = $1 and repo = $2 for update`, project, repo)
+		return err
+	})
 }
 
 func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
@@ -224,7 +237,7 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginSourceWrite(r.Context(), key, repo)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -346,5 +359,5 @@ func sourceNotFoundError(key, repo string) *apicode.Refused {
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	return core.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
+	return checkkit.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }

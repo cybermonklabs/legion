@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -182,25 +184,13 @@ func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, 
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *postingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *postingDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *postingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
 func (d *postingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
-func (d *postingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *postingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
 func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -270,21 +260,13 @@ func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error)
 	return dispatch.Approval{}, nil
 }
 func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *laneBoard) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *laneBoard) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *laneBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
-func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error             { return nil }
-func (d *laneBoard) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }
-func (d *laneBoard) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
+func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
@@ -551,25 +533,51 @@ func TestAWorkerStartRunsOnItsLaneWithoutASweep(t *testing.T) {
 	}
 }
 
+type nextDueClockStep struct {
+	projectRecords
+	advance func()
+	once    sync.Once
+}
+
+func (r *nextDueClockStep) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []record.OutboxKind, now time.Time) (time.Time, bool, error) {
+	at, found, err := r.projectRecords.NextDue(ctx, tx, issue, kinds, now)
+	if err == nil && found {
+		r.once.Do(r.advance)
+	}
+	return at, found, err
+}
+
 func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	const lookupTime = time.Microsecond
+	runner.records = &nextDueClockStep{
+		projectRecords: wakingRecords(runner),
+		advance:        func() { clock.advance(lookupTime) },
+	}
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, wakingRecords(runner), "later", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due in an hour"}, clock.Now().Add(time.Hour)))
-	testwait.Eventually(t, "the lane armed its wait for the hour", func() bool {
-		live, total := clock.armed(time.Hour)
-		return live == 1 && total == 1
+	remaining := time.Hour - lookupTime
+	shifted := false
+	testwait.Eventually(t, "the lane armed its wait for the stored deadline", func() bool {
+		_, late := clock.armed(time.Hour)
+		shifted = late != 0
+		live, total := clock.armed(remaining)
+		return shifted || live == 1 && total == 1
 	})
+	if shifted {
+		t.Fatal("reading the deadline moved the lane's timer past the stored time")
+	}
 	if posts, left := client.postsTo("LEGION-208"), outboxRows(t, pool); posts != 0 || left != 1 {
 		t.Fatalf("before the hour: %d posts with %d rows left, want none and the row waiting", posts, left)
 	}
 
-	clock.advance(time.Hour)
-	if fired := clock.fire(time.Hour); fired != 1 {
+	clock.advance(remaining)
+	if fired := clock.fire(remaining); fired != 1 {
 		t.Fatalf("hour timers fired = %d, want the lane's", fired)
 	}
 	testwait.Eventually(t, "the row ran at its hour", func() bool {
@@ -578,6 +586,31 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	if _, sweeps := clock.armed(outboxLease); sweeps != 1 {
 		t.Fatalf("sweep timers armed = %d, want the one Run armed at boot and never fired", sweeps)
 	}
+}
+
+func TestTheDaemonsOutboxRunsARowItsClockStampedWhenThatClockRunsADayAhead(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ahead := &leftClock{}
+	ahead.advance(24 * time.Hour)
+	client := &postingDispatch{}
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: ahead.Now}
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runner.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the outbox's Run to return", done)
+	})
+
+	commitRows(t, pool, wakingRecords(runner), "ahead", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "due by the daemon's clock"}, ahead.Now()))
+	testwait.Eventually(t, "the row due by the daemon's clock, a day ahead of the wall clock, was posted", func() bool {
+		return client.postsTo("LEGION-208") == 1 && outboxRowsOf(t, pool, "LEGION-208") == 0
+	})
 }
 
 func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
@@ -1072,7 +1105,10 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 	}
 }
 
-func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock(t *testing.T) {
+// TestTheDaemonsOutboxListsCorePointsOnItsClockAndNoticesOnWallTimeWhenItsClockRunsBehind
+// uses a daemon clock behind wall time. Core points always use the daemon clock, while
+// other lanes use the later of the two clocks.
+func TestTheDaemonsOutboxListsCorePointsOnItsClockAndNoticesOnWallTimeWhenItsClockRunsBehind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -1110,7 +1146,7 @@ func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWa
 		return rows
 	}
 	if rows := due(record.LaneOf(record.OutboxKindNotice)); len(rows) != 1 || rows[0].ID != noticeID {
-		t.Fatalf("the notice lane lists %+v, want the notice %d written due at the database's now(): the lane reads the wall clock", rows, noticeID)
+		t.Fatalf("the notice lane lists %+v, want the notice %d due at the database's now(): the daemon's clock is behind wall time", rows, noticeID)
 	}
 	rows := due(record.LaneCorePoint)
 	if len(rows) != 1 {

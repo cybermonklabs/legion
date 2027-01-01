@@ -135,3 +135,35 @@ func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
 		})
 	}
 }
+
+// --stored-questions writes no seed data set, so it refuses an explicit --application-name, also
+// an empty one, by the flag's name alone.
+func TestRunStoredQuestionsRefusesAnExplicitApplicationName(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"hidden-identity", ""} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--stored-questions", "--application-name=" + value}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 ||
+			stderr.String() != "dispatch-seed: --application-name cannot be used with --stored-questions\n" {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// The seed writes the waiting texts among its last tables. Without this refusal it filled the tables before them first.
+func TestRunRefusesASchemaWithoutTheEmbeddingQueueBeforeWritingARow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, err := database.Pool.Exec(t.Context(), `drop table embedding_queue cascade`)
+	seedRequire(t, err)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 1 {
+		t.Errorf("run on a schema without embedding_queue = %d, want 1; stderr %q", code, stderr.String())
+	}
+	if want := "dispatch-seed: the database has no table embedding_queue"; !strings.HasPrefix(stderr.String(), want) {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if err := refuseFilledDatabase(t.Context(), database); err != nil {
+		t.Errorf("after the refused run: %v", err)
+	}
+}

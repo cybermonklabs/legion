@@ -1,0 +1,14 @@
+# nats-loss-held-for-without-a-hold: a trade does not hold the count of the person its token is held for, so a token in the making outlives the limit.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestATokenInTheMakingEndsWithTheLoss
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -27,7 +27,7 @@
+ 		return err
+ 	}
+ 	var names []accesscount.Name
+-	for _, person := range []string{claims.Person, claims.HeldFor} {
++	for _, person := range []string{claims.Person} {
+ 		if person != "" {
+ 			names = append(names, accesscount.Person(person))
+ 		}

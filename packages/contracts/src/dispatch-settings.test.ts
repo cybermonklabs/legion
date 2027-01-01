@@ -4,6 +4,10 @@ import { resolve } from "node:path";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 const OMITTED: Record<string, string> = {
+  "GET /api/v2/settings/delivery":
+    "No command and no page reads these settings; the route answers those of an earlier release.",
+  "PUT /api/v2/settings/delivery":
+    "No command and no page writes these settings; the route answers those of an earlier release.",
   "GET /api/v2/settings/text-model":
     "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
   "GET /api/v2/settings/credential-broker":
@@ -17,6 +21,8 @@ const OMITTED: Record<string, string> = {
     "Computes a delivery order without writing a setting.",
   "POST /api/v2/projects/{key}/related-searches":
     "Searches related issues without writing a setting.",
+  "POST /api/v2/projects/{key}/spec-check-results":
+    "Records a CI job's result of a spec file's check, not a configuration setting.",
   "POST /api/v2/projects/{key}/legion-outages":
     "The daemon's outage report, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/legion/fence":
@@ -29,6 +35,10 @@ const OMITTED: Record<string, string> = {
     "Removes one person's sight of the project; access control, not a setting.",
   "PUT /api/v2/projects/{key}/privacy-state/acks/{store}":
     "A listed store's acknowledgement of the project's open privacy revision, an operational publication rather than a setting.",
+  "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
+    "Names one spec source; dispatch config writes the setting on /api/v1.",
+  "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
+    "Removes one spec source; dispatch config writes the setting on /api/v1.",
 };
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
@@ -181,23 +191,24 @@ function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, labe
   return Object.keys(resolved?.properties ?? {});
 }
 
-test("object settings declare their write and read-only members", () => {
+test("object settings declare the members their routes write and read", () => {
   const doc = readOpenAPI("dispatch-openapi-v2.json") as SettingsOpenApi;
   for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
     if (entry.shape !== "object") continue;
     const read =
       doc.paths[entry.read]?.get?.responses?.["200"]?.content?.["application/json"]?.schema;
     const write = doc.paths[entry.write]?.put?.requestBody?.content["application/json"]?.schema;
-    const writeMembers = schemaMembers(doc, write, `${name} write`);
-    expect(writeMembers.filter((member) => member !== "actor").sort(), `${name} write`).toEqual(
-      [...entry.fields].sort()
-    );
-    expect(
-      schemaMembers(doc, read, `${name} read`)
-        .filter((member) => !writeMembers.includes(member) && member !== "write_recipients")
-        .sort(),
-      `${name} read`
-    ).toEqual([...entry.readOnlyFields].sort());
+    for (const [label, schema] of [
+      [`${name} write`, write],
+      [`${name} read`, read],
+    ] as const) {
+      expect(
+        schemaMembers(doc, schema, label)
+          .filter((member) => member !== "actor" && member !== "write_recipients")
+          .sort(),
+        label
+      ).toEqual([...entry.fields].sort());
+    }
   }
 });
 

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -39,6 +39,8 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	rooted := rig.Issue(t, apitest.BrokerTestProject, "Work whose tree is no text", nil)
 	hiddenAsk := apitest.CreateReferenceAPIAsk(t, rig.Handler, hidden, "Which way does the hidden work go?").ID
 	seenAsk := apitest.CreateReferenceAPIAsk(t, rig.Handler, seen, "Which way does the visible work go?").ID
+	hiddenDocument := testserver.CreateProjectDocument(t, rig.Handler, apitest.PrivateTestProject, "hidden.md", "Hidden").ID
+	seenDocument := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "seen.md", "Seen").ID
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, moved, legion.FieldTree, fmt.Sprintf(`%q`, hidden), at.Add(-2*time.Hour))
 	for index, row := range []struct{ issue, field, value string }{
@@ -60,6 +62,8 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 		{seen, legion.FieldSlot, `1`},
 		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "ask", "ask": %q}`, hiddenAsk)},
 		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "ask", "ask": %q, "unknownMember": %q}`, seenAsk, hidden)},
+		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "gate", "artifactId": %q, "gateVersion": 2}`, hiddenDocument)},
+		{seen, legion.FieldWaitingOn, fmt.Sprintf(`{"kind": "gate", "artifactId": %q, "gateVersion": 2}`, seenDocument)},
 		{seen, legion.ClaimFieldPrefix + "implementer", `"running"`},
 		{seen, legion.InTurnFieldPrefix + "implementer", `true`},
 		{seen, "unknown_field", fmt.Sprintf(`{"issue": %q}`, hidden)},
@@ -74,7 +78,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func(query string, inside bool) (string, core.PageForTest[apiMoveLegion.LegionObservationItemForTest]) {
+	read := func(query string, inside bool) (string, core.PageForTest[apilegion.LegionObservationItemForTest]) {
 		t.Helper()
 		path := "/api/v2/projects/" + apitest.BrokerTestProject + "/legion/observations?from=2026-12-20T08:00:00Z&to=2026-12-20T10:00:00Z" + query
 		response := rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
@@ -82,7 +86,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 			response = rig.AsPerson(t, http.MethodGet, path, nil)
 		}
 		apitest.RequireTaken(t, "GET "+path, response, http.StatusOK)
-		return response.Body.String(), apitest.DecodeBody[core.PageForTest[apiMoveLegion.LegionObservationItemForTest]](t, response)
+		return response.Body.String(), apitest.DecodeBody[core.PageForTest[apilegion.LegionObservationItemForTest]](t, response)
 	}
 	var public string
 	for _, inside := range []bool{true, false} {
@@ -107,7 +111,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 		t.Errorf("the route changes the answer of a member of both projects: %s, want %s", body, public)
 	}
 	body, answer := read("", false)
-	for _, named := range []string{hidden, otherHidden, hiddenAsk, "[" + apitest.PrivateTestProject + "]", "some_new_field"} {
+	for _, named := range []string{hidden, otherHidden, hiddenAsk, hiddenDocument, "[" + apitest.PrivateTestProject + "]", "some_new_field"} {
 		if strings.Contains(body, named) {
 			t.Errorf("the route names %s to a reader outside its project: %s", named, body)
 		}
@@ -120,7 +124,8 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 		fmt.Sprintf(`admission {"active":[%[1]q],"blocked":[{"issue":%[1]q}],"cap":2,"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}},"waiting":[%[1]q]}`, seen),
 		fmt.Sprintf(`admission {"active":[%q],"cap":2}`, seen),
 		`phase "testing"`, `phase null`, `tree null`, fmt.Sprintf(`tree %q`, seen), `tree null`, `tree null`, `slot 1`,
-		`waiting_on null`, fmt.Sprintf(`waiting_on {"ask":%q,"kind":"ask"}`, seenAsk), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
+		`waiting_on null`, fmt.Sprintf(`waiting_on {"ask":%q,"kind":"ask"}`, seenAsk),
+		`waiting_on null`, fmt.Sprintf(`waiting_on {"artifactId":%q,"gateVersion":2,"kind":"gate"}`, seenDocument), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("the route gives a reader outside\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -173,7 +178,7 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 	hidden, otherHidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden work", nil), rig.Issue(t, apitest.PrivateTestProject, "More hidden work", nil)
 	seen := rig.Issue(t, apitest.BrokerTestProject, "Visible work", nil)
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	const stored = 2*apiMoveLegion.LegionObservationsBatchForTest + 1
+	const stored = 2*apilegion.LegionObservationsBatchForTest + 1
 	apitest.LegionExec(t, rig.Database, `insert into legion_observations (project, issue_key, field, value, observed_at)
 		select $1::text, $2::text, $3::text, jsonb_build_object('cap', 2, 'p0Holders', place % 2, 'active', jsonb_build_array((array[$4::text, $5::text])[1 + place % 2])),
 			$6::timestamptz + place * interval '1 second'
@@ -189,7 +194,7 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 	response := testserver.ReadObservationsAs(t, rig, "")
 	statements.armed.Store(false)
 	apitest.RequireTaken(t, "the read of the admissions", response, http.StatusOK)
-	answer := apitest.DecodeBody[core.PageForTest[apiMoveLegion.LegionObservationItemForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[apilegion.LegionObservationItemForTest]](t, response)
 	var got []string
 	for _, item := range answer.Items {
 		got = append(got, string(item.Value))
@@ -197,8 +202,8 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") || answer.Total != len(want) {
 		t.Errorf("the route gives %d admissions, %d in all:\n%s\nwant\n%s", len(got), answer.Total, strings.Join(got[:min(len(got), 5)], "\n"), strings.Join(want, "\n"))
 	}
-	if most := statements.most.Load(); most != apiMoveLegion.LegionObservationsBatchForTest {
-		t.Errorf("one statement gave the server %d observations, want at most the %d of one batch", most, apiMoveLegion.LegionObservationsBatchForTest)
+	if most := statements.most.Load(); most != apilegion.LegionObservationsBatchForTest {
+		t.Errorf("one statement gave the server %d observations, want at most the %d of one batch", most, apilegion.LegionObservationsBatchForTest)
 	}
 }
 
@@ -221,7 +226,7 @@ func TestLegionObservationsAreReadFromOneSnapshot(t *testing.T) {
 	for _, want := range []int{1, 2} {
 		response := testserver.ReadObservationsAs(t, rig, "")
 		apitest.RequireTaken(t, "the read of the changes", response, http.StatusOK)
-		if answer := apitest.DecodeBody[core.PageForTest[apiMoveLegion.LegionObservationItemForTest]](t, response); answer.Total != want || len(answer.Items) != want {
+		if answer := apitest.DecodeBody[core.PageForTest[apilegion.LegionObservationItemForTest]](t, response); answer.Total != want || len(answer.Items) != want {
 			t.Errorf("an answer counts %d changes and gives %d, want %d: %s", answer.Total, len(answer.Items), want, response.Body)
 		}
 	}

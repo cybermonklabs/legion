@@ -30,12 +30,9 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-func refuseCrossed(asked, answered string) error {
-	if answered != asked {
-		return fmt.Errorf("the read of %s was answered with the newest message of %s", asked, answered)
-	}
-	return nil
-}
+// ErrOtherAnswer is wrapped by the error of a request whose answer names another stream, subject or number
+// than the request does. A server can, very rarely, give one request the answer of another.
+var ErrOtherAnswer = errors.New("the answer belongs to another request")
 
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	js, err := JetStreamOn(kv.streams.Conn())
@@ -60,7 +57,7 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		storedThenServers := message.Header.Values(nats.JSSubject)
 		answered = storedThenServers[len(storedThenServers)-1]
 	}
-	return message, refuseCrossed(subject, answered)
+	return message, RefuseOutside(subject, answered)
 }
 
 type leaderEntry struct {
@@ -71,6 +68,7 @@ type leaderEntry struct {
 	created  time.Time
 	op       nats.KeyValueOp
 	header   nats.Header
+	block    []byte
 	servers  bool
 }
 
@@ -126,6 +124,11 @@ func leaderHeader(entry nats.KeyValueEntry) nats.Header {
 		return nil
 	}
 	return read.header
+}
+
+func leaderBlock(entry nats.KeyValueEntry) (block []byte, given bool) {
+	read, given := entry.(leaderEntry)
+	return read.block, given
 }
 
 type LeaderKind uint8
@@ -253,6 +256,9 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
 		return nil, err
 	}
+	if err := kv.guarded(key); err != nil {
+		return nil, err
+	}
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
@@ -261,7 +267,7 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if err != nil {
 		return nil, kv.leaderReadError(key, 0, err)
 	}
-	if err := refuseCrossed("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
+	if err := RefuseOutside("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
 		return nil, kv.leaderReadError(key, 0, err)
 	}
 	return kv.entryOf(key, message), nil
@@ -282,6 +288,9 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 		message, err := kv.leaderMessage(ctx, keys, 0)
 		eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
 		if err != nil {
+			return 0, kv.leaderReadError(keys, 0, err)
+		}
+		if err := RefuseOutside(subjectsPrefix(kv.Bucket())+keys, message.Subject); err != nil {
 			return 0, kv.leaderReadError(keys, 0, err)
 		}
 		return message.Sequence, nil
@@ -315,12 +324,18 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	}
 	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(ctx context.Context) (*storedAnswer, error) {
-		return namedRead(namedRequests{conn: conn}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
-			answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
-			if err != nil {
-				return nil, err
-			}
-			return readStoredMessage[storedAnswer](stream, answer.Data)
+		return watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
+			return namedRead(namedRequests{conn: conn, unwatched: true}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
+				answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
+				if err != nil {
+					return nil, err
+				}
+				message, err := readStoredMessage[storedAnswer](stream, answer.Data)
+				if err == nil && revision != 0 && message.Sequence != revision {
+					return nil, otherSequence(stream, revision, message.Sequence)
+				}
+				return message, err
+			})
 		})
 	})
 }
@@ -344,6 +359,7 @@ func (kv KeyValue) entryOf(key string, message *storedAnswer) leaderEntry {
 		created:  message.Time,
 		op:       kvOperation(header),
 		header:   header,
+		block:    message.Header,
 		servers:  servers,
 	}
 }

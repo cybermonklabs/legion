@@ -1,0 +1,18 @@
+# nats-role-listener-writes-the-groups: a listener's grant writes the records that say who serves a role, so a listener can move a group.
+# package: ./natsgrant/
+# must fail: TestARoleListenerIsBoundToItsMachineIDAndItsScope/every_project
+# must fail: TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleService
+# package: ./internal/cipher/natscallout/
+# must fail: TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone/as-answered/listener
+# must fail: TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone/as-answered/edge-listener
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -137,7 +137,7 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
+-	grant.Publish = append(grant.Publish, RoleListenerReads()...)
++	grant.Publish = append(append(grant.Publish, RoleListenerReads()...), kvSubjects+bus.RoleGroupsBucket+".>")
+ 	return built(grant), nil
+ }
+ 

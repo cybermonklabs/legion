@@ -1,4 +1,4 @@
-import type { ToolbarGlyphValue } from "@legion/design/ui";
+import type { IconName, ToolbarGlyphValue } from "@legion/design/ui";
 
 export interface BarLook {
   readonly filled?: boolean;
@@ -6,6 +6,7 @@ export interface BarLook {
   readonly joined?: boolean;
   readonly lead?: ToolbarGlyphValue;
   readonly tinted?: boolean;
+  readonly trailing?: IconName;
 }
 
 export function textGlyph(text: string): ToolbarGlyphValue {

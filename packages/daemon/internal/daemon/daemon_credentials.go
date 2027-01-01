@@ -54,7 +54,7 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 		}
 		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log, renewal)
 	}
-	if dispatchClient != nil {
+	if dispatchClient != nil && declareEvery > 0 {
 		go declareContract(ctx, dispatchClient, declareEvery, log)
 	}
 	return settled, nil
