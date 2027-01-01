@@ -2,7 +2,8 @@ import { answeredText, setModelText } from "@legion/contracts/step-answers";
 
 import type { IssueSteps, StepRecord } from "../../api/types";
 
-type AnsweredStep = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number];
+type ReadTask = NonNullable<IssueSteps["tasks"]>[number];
+type AnsweredStep = NonNullable<ReadTask["planned"]>[number];
 
 export type AnsweredState = AnsweredStep["state"];
 
@@ -30,6 +31,8 @@ export type StepRow = StepEnd & {
   role: string;
   type: string;
   agent: string;
+  session: string;
+  conversationAvailable: boolean;
   model: string;
   setModel: string;
   answered: string;
@@ -47,6 +50,8 @@ export interface StepTaskRows {
   needs: string[] | null;
   planned: PlannedStep[];
   rows: StepRow[];
+  planVersions?: ReadonlyMap<string, string>;
+  runsInHistory?: boolean;
 }
 
 const KIND_LABELS: Readonly<Record<Exclude<StepRecord["kind"], "step">, string>> = {
@@ -73,7 +78,7 @@ function stepEnd(record: StepRecord): StepEnd {
   }
 }
 
-function stepRow(record: StepRecord): StepRow {
+function stepRow(record: StepRecord, conversations: ReadonlySet<string>): StepRow {
   const start = record.start_commit || null;
   const end = record.end_commit || null;
   return {
@@ -82,12 +87,14 @@ function stepRow(record: StepRecord): StepRow {
     answered: answeredText(record),
     attempt: record.attempt,
     commits: start === null && end === null ? null : { end, start },
+    conversationAvailable: conversations.has(record.session),
     ended: record.ended_at,
     fixOf: record.fix_check || null,
     id: record.id,
     label: record.kind === "step" ? String(record.step) : (KIND_LABELS[record.kind] ?? record.kind),
     model: record.model,
     role: record.role,
+    session: record.session,
     setModel: setModelText(record) ?? "",
     started: record.started_at,
     type: record.type,
@@ -108,13 +115,18 @@ function plannedStep(answered: AnsweredStep): PlannedStep {
   }
 }
 
-export function stepTasks(steps: IssueSteps): StepTaskRows[] {
-  return (steps.tasks ?? []).map((task) => ({
+export function stepTaskRows(task: ReadTask, conversations: ReadonlySet<string>): StepTaskRows {
+  return {
     needs: task.needs ?? null,
     planned: (task.planned ?? []).map(plannedStep),
-    rows: (task.steps ?? []).map(stepRow),
+    rows: (task.steps ?? []).map((record) => stepRow(record, conversations)),
     task: task.task,
-  }));
+  };
+}
+
+export function stepTasks(steps: IssueSteps): StepTaskRows[] {
+  const conversations = new Set(steps.conversation_sessions ?? []);
+  return (steps.tasks ?? []).map((task) => stepTaskRows(task, conversations));
 }
 
 export function stepVariant(steps: IssueSteps): string | null {

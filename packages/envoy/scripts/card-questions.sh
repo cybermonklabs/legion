@@ -28,6 +28,7 @@ readonly measure
 
 workdir="$(mktemp -d)"
 server_pid=""
+facts_prepared=""
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
   local status=$?
@@ -36,6 +37,7 @@ cleanup() {
     status=2
   fi
   stop_server
+  remove_facts || printf 'the schema by_hand stays in the database: drop it before the next load\n' >&2
   rm -rf "$workdir"
   exit "$status"
 }
@@ -49,6 +51,13 @@ stop_server() {
   fi
 }
 
+remove_facts() {
+  [[ -n "$facts_prepared" ]] || return 0
+  facts_prepared=""
+  pg_url_run "$DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 -c 'drop schema by_hand cascade' >"${workdir}/facts.log" 2>&1 ||
+    { cat "${workdir}/facts.log" >&2; return 1; }
+}
+
 unknown() {
   printf 'UNKNOWN: %s\n' "$1"
   exit 2
@@ -57,12 +66,35 @@ unknown() {
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 readonly root
 
-build_binary() {
-  if [[ -z "$binary" ]]; then
-    binary="${workdir}/envoy-dispatch"
-    (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
-    [[ -n "$build" ]] || build="$(git -C "$root" describe --always --dirty --abbrev=40)"
+check_binary() {
+  local listed diagnostic fault probe_exit=0
+  listed="$(env -i PATH="$PATH" "$binary" settings 2>"${workdir}/settings.err")" || probe_exit=$?
+  diagnostic="$(<"${workdir}/settings.err")"
+  if ((probe_exit == 2)) &&
+    [[ "$diagnostic" == 'envoy-dispatch: unknown subcommand "settings"; the subcommands are '*', and envoy-dispatch with no argument serves' ]]; then
+    return 0
   fi
+  if ((probe_exit != 0)); then
+    fault="its settings command failed with exit ${probe_exit}: ${diagnostic}"
+  elif [[ "$listed" != *'"DISPATCH_TEST_EMBEDDER_OFF"'* ]]; then
+    fault="its settings do not list DISPATCH_TEST_EMBEDDER_OFF"
+  elif [[ "$command" == ask && "$listed" != *'"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE"'* &&
+    "$listed" != *'"DISPATCH_TEST_GOING_FROZEN_SEARCH"'* ]]; then
+    fault="its settings list neither DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE nor DISPATCH_TEST_GOING_FROZEN_SEARCH"
+  else
+    return 0
+  fi
+  unknown "${binary} cannot serve ${command}: ${fault}; build one in packages/envoy with go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatch"
+}
+
+prepare_binary() {
+  if [[ -n "$binary" ]]; then
+    check_binary
+    return
+  fi
+  binary="${workdir}/envoy-dispatch"
+  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
+  [[ -n "$build" ]] || build="$(git -C "$root" describe --always --dirty --abbrev=40)"
 }
 
 start_server() {
@@ -75,7 +107,8 @@ start_server() {
   rm -f "${workdir}/port"
   local settings=("HOME=${workdir}/home" "DATABASE_URL=${DATABASE_URL}" DISPATCH_AGENT_TOKEN=card-questions-not-a-credential
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 "$@")
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_EMBEDDER_OFF=1
+    DISPATCH_TEST_HOOKS=1 "$@")
   local passed=(--pass PATH) setting
   [[ -z "${TMPDIR:-}" ]] || settings+=("TMPDIR=${TMPDIR}")
   for setting in "${settings[@]}"; do
@@ -123,17 +156,26 @@ case "$command" in
     done
     [[ -n "$corpus" && -f "${corpus}/items.jsonl" ]] || usage
     command -v psql >/dev/null || unknown "psql is required"
-    build_binary
+    prepare_binary
     start_server "${corpus}/load-migrate.log"
     stop_server
-    python3 "$measure" load-plan --corpus "$corpus" >"${workdir}/load-plan.jsonl"
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
+    one_source="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
+      "select t.name from unnest(array['refs_one_source_owed', 'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)
+       where to_regclass('public.' || t.name) is not null" 2>"${workdir}/one-source.err")" ||
+      { cat "${workdir}/one-source.err" >&2; unknown "the read of which one-source tables the database has failed"; }
+    # shellcheck disable=SC2086 # one_source is a list of table names, one argument each
+    python3 "$measure" load-plan --corpus "$corpus" --one-source-tables $one_source >"${workdir}/load-plan.jsonl"
     accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
       "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
     case "$accessor" in
       true)
+        pg_url_run "$DATABASE_URL" psql -X -q -1 -v ON_ERROR_STOP=1 \
+          -f "${root}/packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql" >"${workdir}/facts.log" 2>&1 ||
+          { cat "${workdir}/facts.log" >&2; unknown "the facts of the corpus's rows could not be prepared"; }
+        facts_prepared=1
         if ! python3 -c 'import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], {name: os.environ[name] for name in ("PATH", "DATABASE_URL")})' \
           "$binary" load-card-corpus "${workdir}/load-plan.jsonl" >"${corpus}/load.log" 2>&1; then
           tail -n 20 "${corpus}/load.log" >&2
@@ -141,6 +183,7 @@ case "$command" in
             unknown "the database has the version accessor, and the binary has no load-card-corpus to write through it"
           unknown "the corpus could not be loaded; the end of its log is above"
         fi
+        remove_facts || unknown "what gave the corpus's rows their facts could not be removed"
         ;;
       false)
         python3 "$measure" plan-sql --plan "${workdir}/load-plan.jsonl" >"${workdir}/corpus.sql"
@@ -192,7 +235,7 @@ SQL
     if [[ -n "$server" ]]; then
       [[ -n "$server_log" ]] || { printf -- '--server needs --server-log, the file that server logs to\n' >&2; exit 2; }
     else
-      build_binary
+      prepare_binary
       models=()
       while IFS= read -r name; do
         case "$name" in
@@ -200,7 +243,8 @@ SQL
         esac
       done < <(compgen -e)
       server_log="${out}/server.log"
-      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
+      frozen_path="$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")"
+      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=${frozen_path}" "DISPATCH_TEST_GOING_FROZEN_SEARCH=${frozen_path}" "${models[@]}"
     fi
     bar_read=1
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"

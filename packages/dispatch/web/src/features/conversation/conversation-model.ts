@@ -1,28 +1,15 @@
 import type {
-  CommentDelivery,
   CommentWithTrees,
   HandoffSummary,
   IssueAskThreadRow,
-  MessageDeliveryMode,
   MessageRead,
   MessageWithTrees,
 } from "../../api/types";
+import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import type { ListedReplies, ListedReply } from "./composer-model";
-import {
-  type DeliveryOutcome,
-  deliveryMode,
-  deliveryOutcomeState,
-  rowAnsweredWithError,
-} from "./delivery";
-
-export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state"> & {
-  readonly answeredWithError: boolean;
-  readonly delivery: MessageDeliveryMode;
-  readonly state: DeliveryOutcome["state"];
-};
 
 export type ConversationFilter = "all" | "closed" | "open";
 
@@ -64,18 +51,7 @@ export interface ConversationInput {
   readonly handoffs: readonly HandoffSummary[];
 }
 
-export function commentDeliveries(
-  deliveries: readonly CommentDelivery[]
-): CommentDeliveryAttempt[] {
-  return deliveries.map((row) => ({
-    ...row,
-    answeredWithError: rowAnsweredWithError(row),
-    delivery: deliveryMode(row.delivery) ?? "steer",
-    state: deliveryOutcomeState(row.state),
-  }));
-}
-
-function isClosedComment(comment: CommentWithTrees): boolean {
+export function isClosedComment(comment: CommentWithTrees): boolean {
   return comment.resolved || (comment.suggestion !== null && comment.suggestion.accepted !== null);
 }
 
@@ -84,10 +60,6 @@ function newest(at: string, candidate: string | null | undefined): string {
     return at;
   }
   return compareTimestamps(candidate, at) > 0 ? candidate : at;
-}
-
-export function isUnread(at: string, unreadFrom: string | undefined): boolean {
-  return unreadFrom !== undefined && compareTimestamps(at, unreadFrom) >= 0;
 }
 
 export function rootOf(
@@ -259,12 +231,6 @@ export function buildConversations({
   return conversations.sort(
     (left, right) => compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id)
   );
-}
-
-export function sameObjects<T>(left: readonly T[] | null, right: readonly T[] | null): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || left.length !== right.length) return false;
-  return left.every((item, index) => item === right[index]);
 }
 
 export function sameConversation(left: Conversation, right: Conversation): boolean {

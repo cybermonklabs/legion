@@ -17,13 +17,14 @@ class Rig {
   readonly #random: () => number;
   #at: number | undefined;
   #seen: string[] = [];
+  #reads: number[] = [];
 
   constructor(random: () => number = () => 0) {
     this.#random = random;
   }
 
   on(event: HeartbeatEvent): this {
-    const { heartbeat, send, regular, tell, at } = heartbeatStep(
+    const { heartbeat, send, regular, readRoleMail, tell, at } = heartbeatStep(
       this.state,
       event,
       this.now,
@@ -32,6 +33,7 @@ class Rig {
     this.state = heartbeat;
     this.#at = at;
     for (const notice of tell) this.#seen.push(notice.kind);
+    if (readRoleMail) this.#reads.push(this.now / SECOND);
     if (send === undefined) return this;
     const what = send.end ? "end" : "beat";
     this.#seen.push(`${this.now / SECOND} ${what}${regular ? " regular" : ""}`);
@@ -58,11 +60,26 @@ class Rig {
   since(): string[] {
     return this.#seen.splice(0);
   }
+
+  reads(): number[] {
+    return this.#reads.splice(0);
+  }
 }
 
 const STANDS = { result: "stands" } as const;
 
 describe("the session's heartbeat", () => {
+  test("a repeat just before the regular one takes its place", () => {
+    const rig = new Rig(randomFrom(330)).on({ kind: "up" }).wait(20 * MINUTE);
+    const times = rig
+      .since()
+      .filter((what) => what.includes("beat"))
+      .map(parseFloat);
+    const gaps = times.slice(1).map((at, i) => at - (times[i] ?? 0));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(30);
+  });
+
   test("goes at once on a new connection, then every 90 seconds", () => {
     const rig = new Rig()
       .answering(STANDS)
@@ -193,6 +210,32 @@ describe("the session's heartbeat", () => {
     expect(rig.wait(59 * SECOND).since()).toEqual(["110 beat regular"]);
   });
 
+  test("a wait that the service names outlives a new connection, on which one goes at once", () => {
+    const rig = new Rig()
+      .answering({ result: "unavailable", retry_after_ms: 20 * SECOND })
+      .on({ kind: "up" })
+      .answering(undefined)
+      .wait(3 * SECOND)
+      .on({ kind: "down" })
+      .wait(SECOND)
+      .on({ kind: "up" });
+    expect(rig.since()).toEqual(["0 beat regular", "4 beat"]);
+    expect(rig.wait(16 * SECOND).since()).toEqual(["20 beat"]);
+  });
+
+  test("rule 11: a shorter wait that a new connection hears ends no longer one", () => {
+    const rig = new Rig()
+      .answering({ result: "unavailable", retry_after_ms: 30 * SECOND })
+      .on({ kind: "up" })
+      .wait(3 * SECOND)
+      .on({ kind: "down" })
+      .answering({ result: "unavailable", retry_after_ms: SECOND })
+      .on({ kind: "up" })
+      .answering(undefined);
+    expect(rig.since()).toEqual(["0 beat regular", "3 beat"]);
+    expect(rig.wait(27 * SECOND).since()).toEqual(["30 beat"]);
+  });
+
   test("a confirmation that comes after the 10 seconds still counts", () => {
     const rig = new Rig(() => 0.999).on({ kind: "up" }).wait(70 * SECOND);
     const { beats, open } = rig.state;
@@ -216,6 +259,47 @@ describe("the session's heartbeat", () => {
     const rig = new Rig().on({ kind: "up" }).wait(SECOND);
     rig.on({ kind: "answer", beat: 1, answer: STANDS });
     expect(rig.state.since).toBe(0);
+  });
+
+  for (const [what, first] of [
+    ["none was answered", undefined],
+    ["one was refused", { result: "refused", code: "bad_request" }],
+    ["one did not fit", { result: "unfit", field: "directory" }],
+  ] as const) {
+    test(`rule 14: ${what}, one stands whose answer comes after the next has gone out, and the reads without a push end`, () => {
+      const twoAreOut = () => {
+        const rig = new Rig().answering(first).on({ kind: "up" });
+        rig.wait(130 * SECOND).answering(undefined);
+        expect(rig.reads()).toHaveLength(first === undefined ? 1 : 2);
+        rig.on({ kind: "beat-by", at: rig.now }).on({ kind: "beat-by", at: rig.now }).since();
+        return { rig, beat: rig.state.beats - 1 };
+      };
+      const { rig, beat } = twoAreOut();
+      rig.on({ kind: "answer", beat, answer: STANDS });
+      expect(rig.since()).toEqual(first === undefined ? ["presence-answers"] : []);
+      expect(rig.wait(2 * MINUTE - 1).reads()).toEqual([]);
+      expect(rig.wait(1).reads()).toEqual([250]);
+      expect(rig.since().filter((what) => !what.includes("beat"))).toEqual(["presence-silent"]);
+
+      const refused = twoAreOut();
+      const answer = { result: "refused", code: "bad_request" } as const;
+      refused.rig.on({ kind: "answer", beat: refused.beat + 1, answer });
+      refused.rig.on({ kind: "answer", beat: refused.beat, answer: STANDS });
+      expect(refused.rig.wait(90 * SECOND).reads()).toHaveLength(1);
+    });
+  }
+
+  test("rule 14: an answer to the heartbeat before the last ends the silence for 10 seconds, and no longer", () => {
+    const answeredAfter = (ms: number) => {
+      const rig = new Rig().on({ kind: "up" }).wait(130 * SECOND);
+      rig.on({ kind: "beat-by", at: rig.now }).wait(3 * SECOND);
+      rig.on({ kind: "beat-by", at: rig.now }).since();
+      rig.wait(ms - 3 * SECOND);
+      return rig.on({ kind: "answer", beat: rig.state.beats - 1, answer: STANDS }).since();
+    };
+    expect(answeredAfter(10 * SECOND - 1)).toEqual(["presence-answers"]);
+    expect(answeredAfter(10 * SECOND)).toEqual([]);
+    expect(answeredAfter(14 * SECOND)).toEqual([]);
   });
 
   test("E1: after the end only the end goes, again until it is confirmed", () => {
@@ -249,6 +333,17 @@ describe("the session's heartbeat", () => {
     expect(silent.state.ending).toBe("done");
   });
 
+  test("rule 14: the end that an older heartbeat asks for keeps 250 milliseconds from the last one, but on a new connection", () => {
+    const rig = new Rig().on({ kind: "up" }).wait(SECOND).on({ kind: "end" });
+    rig.since();
+    rig.wait(100).on({ kind: "answer", beat: 3, answer: { result: "ended" } });
+    rig.on({ kind: "answer", beat: 2, answer: STANDS });
+    expect(rig.wait(149).since()).toEqual([]);
+    expect(rig.wait(1).since()).toEqual(["1.25 end"]);
+    rig.wait(50).on({ kind: "down" }).on({ kind: "up" });
+    expect(rig.since()).toEqual(["1.3 end"]);
+  });
+
   test("E1: an answer to any end counts, also a late one", () => {
     for (const result of ["ended", "refused"] as const) {
       const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(SECOND).answering(undefined);
@@ -267,3 +362,50 @@ describe("the session's heartbeat", () => {
     expect(rig.wait(SECOND / 2).since()).toEqual(["1 end", "1.25 end", "1.5 end"]);
   });
 });
+
+test("rule 14: a heartbeat that is refused or does not fit has its answer, so the host hears no silence", () => {
+  for (const [answer, notice] of [
+    [{ result: "refused", code: "bad_request" }, "presence-refused"],
+    [{ result: "unfit", field: "directory" }, "presence-unfit"],
+  ] as const) {
+    const rig = new Rig()
+      .answering(answer)
+      .on({ kind: "up" })
+      .wait(10 * MINUTE);
+    expect(rig.since().filter((what) => what.startsWith("presence"))).toEqual([notice]);
+  }
+});
+
+for (const first of ["stands", "unavailable"] as const) {
+  test(`rule 14: the first heartbeat answer wins, ${first} first`, () => {
+    let state = heartbeatStep(newHeartbeat(), { kind: "up" }, 0, () => 0).heartbeat;
+    if (first === "unavailable") state = { ...state, silent: true };
+    const answers = {
+      stands: { result: "stands" },
+      unavailable: { result: "unavailable", retry_after_ms: 20000 },
+    } as const;
+    state = heartbeatStep(
+      state,
+      { kind: "answer", beat: 1, answer: answers[first] },
+      10,
+      () => 0
+    ).heartbeat;
+    const second = first === "stands" ? "unavailable" : "stands";
+    const late = heartbeatStep(
+      state,
+      { kind: "answer", beat: 1, answer: answers[second] },
+      20,
+      () => 0
+    );
+    expect(late.tell).toEqual([]);
+    expect(late.heartbeat.againAt).toBe(first === "stands" ? undefined : 20010);
+    expect(late.heartbeat.since).toBe(first === "stands" ? undefined : 0);
+    expect(heartbeatStep(late.heartbeat, { kind: "time" }, 2009, () => 0).send).toBeUndefined();
+    const due = first === "stands" ? 90000 : 20010;
+    expect(heartbeatStep(late.heartbeat, { kind: "time" }, due - 1, () => 0).send).toBeUndefined();
+    expect(heartbeatStep(late.heartbeat, { kind: "time" }, due, () => 0).send).toEqual({
+      beat: 2,
+      end: false,
+    });
+  });
+}

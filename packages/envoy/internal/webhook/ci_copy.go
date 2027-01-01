@@ -4,33 +4,33 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// WithCICopies enables the dedicated CI copy and receipt streams. epoch reads a
-// cached stream identity; refresh is called when the copy publish fails or the
-// copy stream answers another identity, read before the receipt and again after
-// the copy.
-// Each attempt at a delivery stores one receipt before the copy, with no
-// Nats-Msg-Id, naming the sequence after the copy stream's last, which the
-// listener reads first: a lower bound of the sequence the copy takes. The
-// delivery is answered 200 only once the receipt and the copy are stored, and
-// Dispatch's redelivery sweep asks GitHub again for a delivery answered 5xx.
-func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
+// WithCICopies enables the dedicated CI copy and receipt streams. epoch returns
+// the cached identity of the copy stream, or 0 when none is known. Each attempt
+// reads the stream's last sequence and stores a receipt naming the next sequence
+// before publishing the copy. read asks the stream's leader for its epoch and
+// may update the cache. It must send its own request after each copy's
+// acknowledgement even while another read is in progress. The listener answers
+// 200 only after three writes: the receipt, the copy, and, once the leader
+// confirms that the copy's epoch still matches, the copy_accepted receipt.
+func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
 	return func(o *githubOptions) {
-		o.ciCopyEpoch, o.refreshCICopyEpoch = nil, nil
+		o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = nil, nil, nil
 		if on {
-			o.ciCopyEpoch, o.refreshCICopyEpoch = epoch, refresh
+			o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = epoch, read, new(atomic.Bool)
 		}
 	}
 }
@@ -54,30 +54,46 @@ func copyIsThePublish(event string) bool {
 }
 
 type storedCIPublisher interface {
-	PublishStoredEachWithin(context.Context, contracts.Envelope, string, func(string) string, func(string, bool, bool, int)) (uint64, error)
+	PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error)
 	PublishStoredOnceWithin(context.Context, contracts.Envelope, string) (uint64, error)
-	CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error)
+	PublishCICopyWithin(context.Context, contracts.Envelope, string, int64, func(string, bool, bool, int)) (uint64, error)
+	CIStreamInfoWithin(context.Context, string) (bus.NotificationStreamState, error)
 }
 
-func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, publisher Publisher,
+type ciCopy struct {
+	store             storedCIPublisher
+	delivery, receipt contracts.Envelope
+	copyID, receiptID string
+}
+
+func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveries, publisher Publisher,
 	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string,
-	published func(key string) func(topic string, duplicate, resent bool), publishedResult func(duplicate, resent bool)) (copied, ok bool) {
+	published func(key string) func(topic string, duplicate, resent bool)) (*ciCopy, *refusal) {
 	if !o.carriesCopy(input.Event, targetType, targetID) {
-		return false, true
+		return nil, nil
 	}
-	input.EventID, input.TraceID = id.New(), id.New()
-	item, copied := contracts.GithubCICopy(input, raw)
+	// A delivery that GitHub sends again keeps its event id, so that a host knows its message also where only the first
+	// attempt stored the copy and only the second one its reference.
+	copyID := ciWebhookStoreKey(secret, contracts.GithubCICopyDedupeKey(input.Delivery))
+	input.EventID, input.TraceID = id.Keyed(copyID), id.New()
+	item, copied := contracts.GithubCICopy(input, nil)
 	if !copied {
-		return false, true
+		return nil, nil
 	}
+	failed := func(err error, topic string) (*ciCopy, *refusal) {
+		return nil, failures.logFailure(githubPublishAction, err, failedOn{input.Delivery, input.Event, topic})
+	}
+	fields, projectErr := githubbody.ProjectCICopy(input.Event, raw)
+	if projectErr != nil {
+		return failed(fmt.Errorf("project the CI copy: %w", projectErr), item.Topic)
+	}
+	item.Payload = fields
 	delivery := item
 	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	store, ok := publisher.(storedCIPublisher)
-	if !ok {
-		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher"), failedOn{input.Delivery, input.Event, item.Topic})
-		return true, false
+	if !ok || o.readCICopyEpoch == nil {
+		return failed(errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), item.Topic)
 	}
-	copyID := ciCopyID(secret, item.DedupeKey)
 	observe := func(series *metrics.HistogramSeries) func(string, bool, bool, int) {
 		logPublish := published(item.DedupeKey)
 		return func(topic string, duplicate, resent bool, bytes int) {
@@ -88,162 +104,128 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 	sizes := o.ciCopySizes[input.Event]
-	// The acknowledgement only carries a stream name and sequence. Read the
-	// epoch before publishing: a concurrent refresh after the acknowledgement
-	// must not give this sequence the identity of a replacement stream.
 	epoch := o.ciCopyEpoch()
-	if epoch <= 0 && o.refreshCICopyEpoch != nil {
-		o.refreshCICopyEpoch(ctx)
-		epoch = o.ciCopyEpoch()
+	var err error
+	if epoch <= 0 {
+		epoch, err = o.readCICopyEpoch(ctx)
 	}
 	if epoch <= 0 {
-		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copy stream identity is unavailable"), failedOn{input.Delivery, input.Event, item.Topic})
-		return true, false
-	}
-	sameStream := func() (bus.NotificationStreamState, bool) {
-		stream, err := store.CIStreamInfo(ctx, cievidence.CopiesStream)
-		if err == nil && stream.Epoch != epoch {
-			if o.refreshCICopyEpoch != nil {
-				o.refreshCICopyEpoch(ctx)
-			}
-			err = fmt.Errorf("the CI copy stream answers identity %d, not %d", stream.Epoch, epoch)
+		if err == nil {
+			err = errors.New("CI copy stream identity is unavailable")
 		}
-		if err != nil {
-			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
-			return stream, false
-		}
-		return stream, true
+		return failed(err, item.Topic)
 	}
-	stream, ok := sameStream()
-	if !ok {
-		return true, false
+	stream, err := store.CIStreamInfoWithin(ctx, cievidence.CopiesStream)
+	if err == nil && stream.Epoch != epoch {
+		o.refreshAfterFailedCopy(ctx)
+		err = fmt.Errorf("CI copy stream epoch changed from %d to %d before storing the receipt", epoch, stream.Epoch)
 	}
-	if !publishCIReceipt(ctx, w, failures, store, input, item, stream.LastSeq+1, epoch, o.ciReceiptsRefused) {
-		return true, false
+	if err != nil {
+		return failed(err, item.Topic)
 	}
-	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
+	if refused := publishCIReceipt(ctx, failures, store, input, item, stream.LastSeq+1, epoch, false); refused != nil {
+		return nil, refused
+	}
+	sequence, err := store.PublishCICopyWithin(ctx, item, copyID, epoch, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
-		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
+		sequence, err = store.PublishCICopyWithin(ctx, marker, copyID, epoch, observe(sizes[1]))
 	}
 	if err != nil {
-		if o.refreshCICopyEpoch != nil {
-			o.refreshCICopyEpoch(ctx)
+		// A failed publish can follow a replacement, so read the epoch again.
+		o.refreshAfterFailedCopy(ctx)
+		return failed(err, item.Topic)
+	}
+	if after, err := o.readCICopyEpoch(ctx); err != nil || after != epoch {
+		if err == nil {
+			err = fmt.Errorf("CI copy stream was replaced during the publish: epoch %d before it, %d after its acknowledgement", epoch, after)
 		}
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
-		return true, false
+		return failed(err, item.Topic)
 	}
-	if _, ok := sameStream(); !ok {
-		return true, false
+	if refused := publishCIReceipt(ctx, failures, store, input, item, sequence, epoch, true); refused != nil {
+		return nil, refused
 	}
-	referenceID, receiptID := ciNotificationID(secret, item.DedupeKey), ciNotificationID(secret, contracts.GitHubCIReceiptDedupeKey(input.Delivery))
-	resultOnly := func(_ string, duplicate, resent bool, _ int) {
-		publishedResult(duplicate, resent)
-	}
-	if o.ciSessionFollowers == nil {
-		return true, true
-	}
-	followed, err := o.ciSessionFollowers(ctx, delivery.Topic)
-	if err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, delivery.Topic})
-		return true, false
-	}
-	if followed {
-		input.EventID, input.TraceID = id.New(), id.New()
-		receipt, err := contracts.GitHubCIReceiptForCopy(input, sequence, epoch)
-		if err != nil {
-			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
-			return true, false
-		}
-		reference := contracts.GitHubCICopyReference(delivery, receipt)
-		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, referenceID, resultOnly); err != nil {
-			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, reference.Topic})
-			return true, false
-		}
-		if _, err = store.PublishStoredEachWithin(ctx, receipt, bus.Stream, receiptID, resultOnly); err != nil {
-			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, receipt.Topic})
-			return true, false
-		}
-	}
-	return true, true
-}
-
-// CIReceiptStoredBudget bounds the record a file-backed ENVOY_CI_RECEIPTS keeps for one receipt,
-// the size that stream's limits are sized by. A repository name GitHub allows or a long status
-// context can make a receipt larger than the recorded deliveries' receipts.
-const CIReceiptStoredBudget = 1027
-
-type ciReceiptOverBudget int
-
-func (b ciReceiptOverBudget) Error() string {
-	return fmt.Sprintf("the CI receipt would store %d bytes, over the receipt stream's %d-byte budget", int(b), CIReceiptStoredBudget)
-}
-
-// Is makes the refusal bus.ErrRefused: the same delivery is refused each time, so it is answered
-// 422 like a message the broker refuses, not 503, which asks for a retry that cannot succeed.
-func (ciReceiptOverBudget) Is(target error) bool { return target == bus.ErrRefused }
-
-// publishCIReceipt stores the delivery's receipt in ENVOY_CI_RECEIPTS before its copy. A receipt
-// whose stored record would pass CIReceiptStoredBudget is refused before it is sent and counted
-// (refused), and the delivery is answered 422, so its copy is not stored either: no copy is stored
-// without the receipt that names it, which a covered loss range relies on.
-func publishCIReceipt(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, store storedCIPublisher,
-	input contracts.GithubEnvelopeInput, item contracts.Envelope, sequence uint64, epoch int64, refused *metrics.FixedCounter) bool {
 	input.EventID, input.TraceID = id.New(), id.New()
-	receipt, err := contracts.GitHubCIReceiptFirstForCopy(input, sequence, epoch)
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, sequence, epoch)
 	if err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		return failed(err, item.Topic)
+	}
+	receiptID := ciWebhookStoreKey(secret, receipt.DedupeKey)
+	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: copyID, receiptID: receiptID}, nil
+}
+
+func resultOnly(publishedResult func(duplicate, resent bool)) func(string, bool, bool, int) {
+	return func(_ string, duplicate, resent bool, _ int) { publishedResult(duplicate, resent) }
+}
+
+func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, stored *ciCopy,
+	event, delivery string, publishedResult func(duplicate, resent bool)) bool {
+	if stored == nil || o.ciSessionFollowers == nil {
+		return true
+	}
+	followed, err := o.ciSessionFollowers(ctx, stored.delivery.Topic)
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.delivery.Topic})
 		return false
 	}
-	dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, receipt)
-	stored, err := bus.StoredOnceFileBytes(dispatchReceipt, cievidence.ReceiptsStream)
-	if err == nil && stored > CIReceiptStoredBudget {
-		refused.Inc()
-		err = ciReceiptOverBudget(stored)
+	if !followed {
+		return true
 	}
+	// Once the copy's body is gone, a session that follows both is sent the receipt alone. So no reference may stand in the
+	// stream without its receipt. A delivery that GitHub sends again gets the place of its first receipt from the server.
+	place, err := stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult))
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
+		return false
+	}
+	reference, err := contracts.GitHubCICopyReference(stored.delivery, stored.receipt, place)
 	if err == nil {
-		_, err = store.PublishStoredOnceWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream)
+		_, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult))
 	}
 	if err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, dispatchReceipt.Topic})
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.delivery.Topic})
 		return false
 	}
 	return true
 }
 
-// ciWebhookMAC is the HMAC-SHA256 under the webhook's secret over input, which names a CI record.
-func ciWebhookMAC(secret, input string) []byte {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte("envoy-ci-publish-id\x00" + input))
-	return mac.Sum(nil)
-}
-
-// ciNotificationID gives the Nats-Msg-Id a CI reference or receipt of key takes on ENVOY_NOTIFICATIONS:
-// ci-webhook., the hex HMAC of the key, a colon and the subject it is stored under, so the reference
-// under a repository's former name (ghrename) takes an id of its own.
-func ciNotificationID(secret, key string) func(string) string {
-	stored := "ci-webhook." + hex.EncodeToString(ciWebhookMAC(secret, key))
-	return func(subject string) string { return bus.ForwardMsgID(stored, subject) }
-}
-
-// ciCopyID gives the Nats-Msg-Id the copy of key takes on ENVOY_CI_COPIES: the first 128 bits of the
-// same HMAC over the key and the subject, as 22 base64url characters. The stream keeps each id for
-// its duplicate window, so the id's length sizes the hub's memory for that window. Only a holder of
-// the secret can make the id, so a session cannot store a message under a copy's id first.
-func ciCopyID(secret, key string) func(string) string {
-	return func(subject string) string {
-		return base64.RawURLEncoding.EncodeToString(ciWebhookMAC(secret, key+"\x00"+subject)[:16])
+func publishCIReceipt(ctx context.Context, failures *failedDeliveries, store storedCIPublisher,
+	input contracts.GithubEnvelopeInput, item contracts.Envelope, sequence uint64, epoch int64, accepted bool) *refusal {
+	input.EventID, input.TraceID = id.New(), id.New()
+	build := contracts.GitHubCIReceiptFirstForCopy
+	if accepted {
+		build = contracts.GitHubCIAcceptedCopy
 	}
+	receipt, err := build(input, sequence, epoch)
+	if err != nil {
+		return failures.logFailure(githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+	}
+	dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, receipt)
+	if _, err := store.PublishStoredOnceWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream); err != nil {
+		return failures.logFailure(githubPublishAction, err, failedOn{input.Delivery, input.Event, dispatchReceipt.Topic})
+	}
+	return nil
+}
+
+// refreshAfterFailedCopy reads the copy stream's epoch after a publish failure
+// or a pre-publish epoch mismatch. The 503 waits for the read within the stores'
+// deadline. Concurrent failures send at most one refresh at a time.
+func (o githubOptions) refreshAfterFailedCopy(ctx context.Context) {
+	if o.ciCopyRefreshing == nil || !o.ciCopyRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	defer o.ciCopyRefreshing.Store(false)
+	_, _ = o.readCICopyEpoch(ctx)
+}
+
+func ciWebhookStoreKey(secret, key string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("envoy-ci-publish-id\x00" + key))
+	return "ci-webhook." + hex.EncodeToString(mac.Sum(nil))
 }
 
 func WithCISessionFollowers(match func(context.Context, string) (bool, error)) GitHubOption {
 	return func(o *githubOptions) { o.ciSessionFollowers = match }
-}
-
-// WithCIReceiptsRefused counts the receipts the listener refuses before it sends them, as over
-// CIReceiptStoredBudget.
-func WithCIReceiptsRefused(counter *metrics.FixedCounter) GitHubOption {
-	return func(o *githubOptions) { o.ciReceiptsRefused = counter }
 }
 
 func WithCICopySizeHistogram(histogram *metrics.Histogram) GitHubOption {

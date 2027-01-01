@@ -1,4 +1,4 @@
-import { restoreProcesses } from "./process-control";
+import { deleteProcessRegistration, restoreProcesses } from "./process-control";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect } from "./test";
@@ -39,14 +39,6 @@ export async function forgetKilledProcess(
     .toBe(liveAtKill.length - 1);
   const killed = liveAtKill.filter((instance) => !beating.includes(instance));
   expect(killed, "one registered process stopped its heartbeat at the kill").toHaveLength(1);
-  await sql(`with removed as (
-      delete from server_processes where instance = ${sqlLiteral(killed[0] ?? "")}::uuid
-      returning instance
-    ), ranks as (
-      delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
-    ), keywords as (
-      delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
-    )
-    delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
+  await deleteProcessRegistration(killed[0] ?? "");
   await restoreProcesses();
 }

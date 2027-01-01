@@ -15,6 +15,12 @@ STAMPED = {
 }
 
 LINE_SERVERS = {
+    "dispatch_test_event_lines": ("envoy-dispatch-event-lines", {
+        "main.eventMarkIntervalBuild": "2s",
+        "main.headWriteMaxDeliveriesBuild": "2",
+        "main.headWriteRedeliverAfterBuild": "10ms",
+        "main.githubRateFirstAfterBuild": "1s",
+    }),
     "dispatch_test_failed_serve_lines": ("envoy-dispatch-failed-serve-lines", {
         "main.eventMarkIntervalBuild": "100ms",
         "main.holdLinesBuild": "on",
@@ -23,13 +29,16 @@ LINE_SERVERS = {
     "dispatch_test_held_lines": ("envoy-dispatch-held-lines", {
         "main.eventMarkIntervalBuild": "100ms",
         "main.holdLinesBuild": "on",
-        "main.stopGraceBuild": "4s",
+        "main.stopGraceBuild": "6s",
     }),
     "dispatch_test_held_stop_lines": ("envoy-dispatch-held-stop-lines", {
         "main.eventMarkIntervalBuild": "100ms",
         "main.holdLinesBuild": "on",
         "main.serveFailureBuild": "on",
         "main.holdStopBuild": "on",
+    }),
+    "dispatch_test_serve_failure": ("envoy-dispatch-serve-failure", {
+        "main.serveFailureBuild": "on",
     }),
     "dispatch_test_sooner_kill_lines": ("envoy-dispatch-sooner-kill-lines", {
         "main.eventMarkIntervalBuild": "100ms",
@@ -38,6 +47,21 @@ LINE_SERVERS = {
         "main.serveFailureBuild": "on",
     }),
 }
+
+# The production build, linked with a value for each test setting that a test build refuses.
+PRODUCTION_SERVER = ("dispatch_test_production", "envoy-dispatch-production", {
+    "main.%s" % setting: "unread"
+    for setting in [
+        "eventMarkIntervalBuild",
+        "githubRateFirstAfterBuild",
+        "headWriteMaxDeliveriesBuild",
+        "headWriteRedeliverAfterBuild",
+        "holdLinesBuild",
+        "holdStopBuild",
+        "serveFailureBuild",
+        "stopGraceBuild",
+    ]
+})
 
 SERVER_TAG = "testhooks"
 
@@ -48,7 +72,8 @@ def dispatch_test_servers():
     stack bundles (//packages/envoy) and pi-legion's rows, the stamped build of each name of
     STAMPED, and the build of each name of LINE_SERVERS, whose settings its event line tests need.
     Each is built with testhooks, the build that holds the test hooks and the
-    DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no tag.
+    DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no tag, and
+    neither has PRODUCTION_SERVER's, which a test starts to see that it reads no test setting.
     """
     go_binary(
         name = "dispatch_test_plain",
@@ -61,7 +86,7 @@ def dispatch_test_servers():
             "//packages/daemon/internal/intake:__pkg__",
             "//packages/daemon/internal/testbuild:__pkg__",
             "//packages/envoy:__pkg__",
-            "//packages/envoy/internal/dispatch/api:__pkg__",
+            "//packages/envoy/internal/dispatch/api:__subpackages__",
             "//packages/pi-legion:__pkg__",
             "//scripts:__pkg__",
         ],
@@ -83,3 +108,10 @@ def dispatch_test_servers():
             race = "off",
             x_defs = settings,
         )
+    name, _, settings = PRODUCTION_SERVER
+    go_binary(
+        name = name,
+        embed = [":dispatch_lib"],
+        race = "off",
+        x_defs = settings,
+    )

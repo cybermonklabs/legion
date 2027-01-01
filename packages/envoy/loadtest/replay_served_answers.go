@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -49,7 +50,7 @@ func answerDigest(state, user string, selected []string, text *string) string {
 }
 
 var servedAnswersQuery = `
-select a.block_id, a.state, a.answer, ` + asks.NodeAnswerColumnIn(`public.graph_tuples`, `a`) + `
+select a.block_id, a.state, a.answer, ` + askrows.NodeAnswerColumnIn(`public.graph_tuples`, `a`) + `
   from public.asks a
  where a.block_artifact_id = $1 and a.block_id is not null`
 

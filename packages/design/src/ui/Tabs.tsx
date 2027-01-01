@@ -1,38 +1,215 @@
-import { Tabs as BaseTabs } from "@base-ui/react/tabs";
+import {
+  type ComponentPropsWithRef,
+  createContext,
+  type KeyboardEvent,
+  useCallback,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useState,
+} from "react";
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { usePaletteMark } from "./PaletteScope";
 
-export const Tabs = BaseTabs.Root;
-export type TabsProps = BaseTabs.Root.Props;
-export type TabListProps = Omit<BaseTabs.List.Props, "className"> & { className?: string };
-export type TabProps = Omit<BaseTabs.Tab.Props, "className"> & { className?: string };
-export type TabPanelProps = Omit<BaseTabs.Panel.Props, "className"> & { className?: string };
+interface ListedTab {
+  readonly element: Element;
+  readonly value: string;
+}
 
-export function TabList({ className, activateOnFocus = true, ...props }: TabListProps) {
+interface TabsState {
+  readonly selected: string;
+  readonly select: (value: string) => void;
+  readonly stop: string;
+  readonly setStop: (value: string) => void;
+  readonly join: (tab: ListedTab) => () => void;
+  readonly tabId: string | undefined;
+  readonly setTabId: (id: string | undefined) => void;
+  readonly panelId: string | undefined;
+  readonly setPanelId: (id: string | undefined) => void;
+}
+
+const TabsContext = createContext<TabsState | null>(null);
+
+function useTabs(): TabsState {
+  const tabs = useContext(TabsContext);
+  if (tabs === null) throw new Error("a tab, its list and its panel stand inside Tabs");
+  return tabs;
+}
+
+function useShownId(id: string, shown: boolean, setId: (id: string | undefined) => void) {
+  useLayoutEffect(() => {
+    if (!shown) return;
+    setId(id);
+    return () => setId(undefined);
+  }, [id, setId, shown]);
+}
+
+function firstOf(tabs: readonly ListedTab[]): string {
+  return tabs.reduce((first, tab) =>
+    first.element.compareDocumentPosition(tab.element) & Node.DOCUMENT_POSITION_PRECEDING
+      ? tab
+      : first
+  ).value;
+}
+
+export type TabsProps<Value extends string = string> = Omit<
+  ComponentPropsWithRef<"div">,
+  "defaultValue"
+> & {
+  readonly onValueChange?: (value: Value) => void;
+} & (
+    | { readonly value: Value; readonly defaultValue?: never }
+    | { readonly value?: never; readonly defaultValue: Value }
+  );
+
+export function Tabs<Value extends string>({
+  defaultValue,
+  onValueChange,
+  value,
+  ...props
+}: TabsProps<Value>) {
+  const [chosen, setChosen] = useState<string>(defaultValue ?? "");
+  const [tabId, setTabId] = useState<string>();
+  const [panelId, setPanelId] = useState<string>();
+  const selected = value ?? chosen;
+  const [tabs, setTabs] = useState<readonly ListedTab[]>([]);
+  const [focused, setFocused] = useState<string>();
+  const [under, setUnder] = useState(selected);
+  if (under !== selected) {
+    setUnder(selected);
+    setFocused(undefined);
+  }
+  const join = useCallback((tab: ListedTab) => {
+    setTabs((now) => [...now, tab]);
+    return () => {
+      setTabs((now) => now.filter((each) => each !== tab));
+      setFocused((now) => (now === tab.value ? undefined : now));
+    };
+  }, []);
+  const listed = tabs.length === 0 || tabs.some((tab) => tab.value === selected);
+  const stop = focused ?? (listed ? selected : firstOf(tabs));
+  const select = (next: string) => {
+    setChosen(next);
+    onValueChange?.(next as Value);
+  };
   return (
-    <BaseTabs.List
+    <TabsContext
+      value={{
+        selected,
+        select,
+        stop,
+        setStop: setFocused,
+        join,
+        tabId,
+        setTabId,
+        panelId,
+        setPanelId,
+      }}
+    >
+      <div {...props} />
+    </TabsContext>
+  );
+}
+
+function moveFocus(event: KeyboardEvent<HTMLElement>) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return;
+  }
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const current = tabs.indexOf(event.target as HTMLElement);
+  if (current === -1) return;
+  let next: number;
+  if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") next = current - 1;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = -1;
+  else return;
+  event.preventDefault();
+  tabs.at(next)?.focus();
+}
+
+export type TabListProps = ComponentPropsWithRef<"div"> & { readonly lineBelow?: boolean };
+
+export function TabList({ className, lineBelow = true, onKeyDown, ...props }: TabListProps) {
+  return (
+    <div
       {...props}
-      activateOnFocus={activateOnFocus}
-      className={`flex min-w-0 flex-wrap items-center gap-2 border-b border-border md:any-pointer-coarse:gap-4 ${className ?? ""}`}
+      {...usePaletteMark()}
+      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        moveFocus(event);
+      }}
+      role="tablist"
     />
   );
 }
 
-export function Tab({ className, ...props }: TabProps) {
+export type TabProps = Omit<ComponentPropsWithRef<"button">, "disabled" | "type" | "value"> & {
+  readonly value: string;
+};
+
+export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...props }: TabProps) {
+  const { join, panelId, select, selected, setStop, setTabId, stop } = useTabs();
+  const ownId = useId();
+  const tabId = id ?? ownId;
+  const active = value === selected;
+  useShownId(tabId, active, setTabId);
+  useLayoutEffect(() => {
+    const element = document.getElementById(tabId);
+    return element === null ? undefined : join({ element, value });
+  }, [join, tabId, value]);
   return (
-    <BaseTabs.Tab
+    <button
+      aria-controls={active ? panelId : undefined}
+      tabIndex={value === stop ? 0 : -1}
       {...props}
+      {...usePaletteMark()}
+      aria-selected={active}
+      className={`${CONTROL_FACE} ${CONTROL_TARGET} inline-flex min-w-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 border-transparent px-2 text-sm text-text-muted aria-selected:border-focus aria-selected:font-semibold aria-selected:text-primary dark:aria-selected:text-accent ${className ?? ""}`}
       data-design-focus=""
-      className={`${CONTROL_FACE} ${CONTROL_TARGET} inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 border-transparent px-2 text-sm text-text-muted hover:bg-surface-hover aria-selected:border-accent aria-selected:text-text aria-selected:font-semibold ${className ?? ""}`}
+      id={tabId}
+      onClick={(event) => {
+        onClick?.(event);
+        const refused = event.currentTarget.getAttribute("aria-disabled") === "true";
+        if (!active && !refused && !event.defaultPrevented) select(value);
+      }}
+      onFocus={(event) => {
+        onFocus?.(event);
+        setStop(value);
+      }}
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        if (event.defaultPrevented || event.key !== " ") return;
+        event.preventDefault();
+        if (!event.repeat) event.currentTarget.click();
+      }}
+      role="tab"
+      type="button"
     />
   );
 }
 
-export function TabPanel({ className, ...props }: TabPanelProps) {
+export type TabPanelProps = ComponentPropsWithRef<"div"> & { readonly value: string };
+
+export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPanelProps) {
+  const { selected, setPanelId, tabId } = useTabs();
+  const paletteMark = usePaletteMark();
+  const ownId = useId();
+  const panelId = id ?? ownId;
+  const shown = value === selected;
+  useShownId(panelId, shown, setPanelId);
+  if (!shown) return null;
   return (
-    <BaseTabs.Panel
+    <div
+      aria-labelledby={tabId}
       {...props}
-      data-design-focus=""
+      {...paletteMark}
       className={`text-sm text-text ${className ?? ""}`}
+      data-design-focus=""
+      id={panelId}
+      role="tabpanel"
+      tabIndex={tabIndex}
     />
   );
 }

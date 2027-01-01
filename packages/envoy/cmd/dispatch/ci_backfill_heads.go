@@ -80,18 +80,9 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 }
 
 func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[string]bool, error) {
-	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
+	want, err := cievents.ReadStatusBackfillContexts(ctx, pool, h.repo, h.sha)
 	if err != nil {
 		return nil, fmt.Errorf("read the contexts held at %s@%s: %w", h.repo, h.sha, err)
-	}
-	want := make(map[string]bool, len(head.Statuses))
-	for _, held := range head.Statuses {
-		want[held.Context] = true
-	}
-	for _, gap := range head.Missing {
-		if gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != "" {
-			want[gap.Name] = true
-		}
 	}
 	return want, nil
 }

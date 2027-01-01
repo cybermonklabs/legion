@@ -65,46 +65,7 @@ func readStatusContext(ctx context.Context, client *githubapp.Client, token stri
 	return answers, nil
 }
 
-// readStatusListFirst reads one commit status context from the first page of its commit's REST
-// status list, newest first, which names each status with its GitHub id, so the loss repair settles
-// a receipt that names its status's version on that one request, whatever second the status has.
-// Only where that page holds no status of the context, spelled as the receipt spells it, does it
-// read the context through GraphQL (readStatusContext), a second request. A page GitHub does not
-// answer 200, or answers past the read's limit, is the answer as it came (lanerepair.AnswerOf).
-func readStatusListFirst(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
-	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
-		return client.CommitStatusPageJSON(ctx, token, owner, repo, o.HeadSHA)
-	})
-	if err != nil || answers[0].Status != http.StatusOK || answers[0].TooLarge {
-		return answers, err
-	}
-	var page []struct {
-		ID          int64   `json:"id"`
-		State       string  `json:"state"`
-		Context     string  `json:"context"`
-		CreatedAt   string  `json:"created_at"`
-		TargetURL   *string `json:"target_url"`
-		Description *string `json:"description"`
-	}
-	if err := json.Unmarshal(answers[0].Body, &page); err != nil {
-		return nil, fmt.Errorf("cievents: decode the status list of %s at %s: %w", o.Repo, o.HeadSHA, err)
-	}
-	var listed []map[string]any
-	for _, status := range page {
-		if status.Context != o.Name {
-			continue
-		}
-		listed = append(listed, map[string]any{"id": status.ID, "state": status.State, "context": status.Context,
-			"created_at": status.CreatedAt, "target_url": status.TargetURL, "description": status.Description})
-	}
-	if len(listed) == 0 {
-		return readStatusContext(ctx, client, token, o)
-	}
-	answers[0].Body = contracts.StatusListAnswerBody(listed)
-	return answers, nil
-}
-
-func statusContextAsList(body []byte) ([]map[string]any, error) {
+func statusContextAsList(body []byte) ([]contracts.StatusListEntry, error) {
 	var answer struct {
 		Data *struct {
 			Repository *struct {
@@ -130,9 +91,11 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
 		return nil, nil
 	}
 	context := answer.Data.Repository.Object.Status.Context
-	status := map[string]any{"context": context.Context, "state": strings.ToLower(context.State), "created_at": context.CreatedAt,
-		"description": context.Description, "target_url": context.TargetURL}
-	return []map[string]any{status}, nil
+	status := contracts.StatusListEntry{
+		Context: &context.Context, State: new(strings.ToLower(context.State)), CreatedAt: &context.CreatedAt,
+		Description: &context.Description, TargetURL: &context.TargetURL,
+	}
+	return []contracts.StatusListEntry{status}, nil
 }
 
 func readOne(o lanerepair.Object, kind string, read func(owner, repo string) ([]byte, int, error)) ([]lanerepair.Answer, error) {
@@ -183,7 +146,7 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 				return false, failed
 			}
 			answers = append(answers, lanerepair.Answer{
-				Kind: contracts.GithubCheckRun, ID: id.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: run,
+				Kind: contracts.GithubCheckRun, ID: id.ID, Status: http.StatusOK, Body: run,
 			})
 		}
 		return false, nil
@@ -196,7 +159,7 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 	}
 	if len(answers) == 0 {
 		answers = append(answers, lanerepair.Answer{
-			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK,
 		})
 	}
 	return answers, nil

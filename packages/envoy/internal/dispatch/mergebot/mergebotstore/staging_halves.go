@@ -206,8 +206,8 @@ func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.U
 			return fmt.Errorf("drop of #%d is not of the half %v of split %s", d.Member.Number, half, split)
 		}
 		l := d.Left(repo, split)
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
-			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log); err != nil {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log, l.Named); err != nil {
 			return err
 		}
 	}

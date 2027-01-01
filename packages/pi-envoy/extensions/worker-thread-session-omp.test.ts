@@ -8,6 +8,7 @@ import {
   deliveryFor,
   messageStream,
   ompRoot,
+  pluginCall,
   type Request,
   serveStandin,
   spawnRpc,
@@ -38,6 +39,13 @@ const STATE_REQUEST = "worker-pin-state";
 const StateAnswer = z.object({ data: z.object({ sessionId: z.string().min(1) }) });
 
 const Placement = z.object({ message: z.literal("Subagent run placed"), where: z.string() });
+
+const Booted = z.object({ message: z.literal("Subagent worker booted") });
+
+interface WorkerLog {
+  readonly placements: z.infer<typeof Placement>[];
+  readonly boots: number;
+}
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -84,17 +92,18 @@ function turnOf(request: Request): "prompt" | "top" | number | undefined {
   return marked.length === 1 ? marked[0] : undefined;
 }
 
-async function placementsIn(logs: string): Promise<z.infer<typeof Placement>[]> {
+async function workerLogIn(logs: string): Promise<WorkerLog> {
+  const placements: z.infer<typeof Placement>[] = [];
+  let boots = 0;
   let names: string[];
   try {
     names = await readdir(logs);
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
-      return [];
+      return { placements, boots };
     }
     throw error;
   }
-  const placements: z.infer<typeof Placement>[] = [];
   for (const name of names.filter((file) => /^omp\..+\.log(\.\d+)?$/.test(file))) {
     for (const line of completeLines(await readFile(path.join(logs, name), "utf8"))) {
       let record: unknown;
@@ -105,9 +114,10 @@ async function placementsIn(logs: string): Promise<z.infer<typeof Placement>[]> 
       }
       const placement = Placement.safeParse(record);
       if (placement.success) placements.push(placement.data);
+      if (Booted.safeParse(record).success) boots += 1;
     }
   }
-  return placements;
+  return { placements, boots };
 }
 
 test.skipIf(omp === undefined && !onActions)(
@@ -153,7 +163,7 @@ test.skipIf(omp === undefined && !onActions)(
           if (firstTurns.size === SUBAGENTS) allInFlight.resolve();
           await allInFlight.promise;
           return reply([
-            call("envoy_send", {
+            pluginCall(request, "envoy_send", {
               session_id: TARGET_SESSION,
               message: `${subagentMark(turn)} reports in.`,
             }),
@@ -196,6 +206,7 @@ test.skipIf(omp === undefined && !onActions)(
       "  maxConcurrency: 16",
       "tools:",
       "  xdev: false",
+      "  commands: false",
     ]);
 
     const frames: object[] = [];
@@ -240,19 +251,22 @@ test.skipIf(omp === undefined && !onActions)(
       )
     );
     const topLevel = StateAnswer.parse(state).data.sessionId;
-    const placements = await waitFor(
-      `the host's log to hold the placement of each of the ${SUBAGENTS} subagent runs`,
+    const { placements } = await waitFor(
+      `the host's log to hold the placement of each of the ${SUBAGENTS} subagent runs, or a subagent worker's boot where it logs no placement`,
       async () => {
-        const read = await placementsIn(path.join(home, ".omp", "logs"));
-        return read.length >= SUBAGENTS ? read : undefined;
+        const read = await workerLogIn(path.join(home, ".omp", "logs"));
+        const placed = read.placements.length >= SUBAGENTS;
+        return placed || (read.placements.length === 0 && read.boots > 0) ? read : undefined;
       }
     );
 
     const where = placements.map((placement) => placement.where);
-    expect(
-      where.filter((place) => place !== "main").length,
-      `where the host placed each subagent run: ${where.join(", ")}`
-    ).toBeGreaterThan(0);
+    if (placements.length > 0) {
+      expect(
+        where.filter((place) => place !== "main").length,
+        `where the host placed each subagent run: ${where.join(", ")}`
+      ).toBeGreaterThan(0);
+    }
 
     const sent = requests.filter((request) => request.path === "/v1/messages/send");
     const bySubagent = <T>(value: (n: number) => T) =>

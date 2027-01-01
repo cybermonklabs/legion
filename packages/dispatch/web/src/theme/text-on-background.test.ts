@@ -15,6 +15,7 @@ import * as ts from "typescript";
 
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 const EXEMPT_TEXT_IDENTIFIERS = new Set(["checkboxAccent", "disclosureButtonText"]);
@@ -29,7 +30,7 @@ const classesSource = ["shell-classes.ts", "classes.ts"]
 const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
 
 const THEME_COLOUR_NAMES: ReadonlySet<string> = new Set(
-  themeTokenDeclarations(readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block !== "dark :root")
     .map(({ property }) => property.slice("--color-".length))
 );
@@ -168,7 +169,9 @@ for (const statement of classesFile.statements) {
     } else if (ts.isTemplateExpression(initializer)) {
       value = initializer.head.text;
       for (const { expression, literal } of initializer.templateSpans) {
-        const part = ts.isIdentifier(expression) ? classStrings.get(expression.text) : undefined;
+        let part: string | undefined;
+        if (ts.isStringLiteralLike(expression)) part = expression.text;
+        if (ts.isIdentifier(expression)) part = classStrings.get(expression.text);
         if (part === undefined) {
           throw new Error(`Could not resolve ${expression.getText(classesFile)} in ${name.text}`);
         }
@@ -294,15 +297,12 @@ describe("every text-on-background composition with a statically resolvable back
 
 test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   expect(shellClasses.kbdHint).toBe("bg-surface-muted text-ink-muted-strong");
-  expect(classes.pageHeaderControl).toContain("border-page-line bg-page-paper text-page-muted");
-  expect(classes.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
+  expect(classes.pageSend).toContain("text-page-paper");
+  expect(classes.pageSend).toEndWith(" bg-page-ink");
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
-  expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
-  expect(textComposites.get("pageHeaderControl")).toEqual({
-    dark: "slate-300",
-    light: "page-muted",
-  });
+  expect(bgComposites.get("pageSend")).toEqual({ dark: "slate-100", light: "page-ink" });
+  expect(textComposites.get("pageSend")).toEqual({ dark: "slate-950", light: "page-paper" });
 
   const file = "controls.tsx";
   const findings = scanTextOnBackground(
@@ -310,7 +310,7 @@ test("a template-literal export of the theme's modules of classes is classified 
     [
       "<>",
       "  <kbd className={kbdHint}><span className={textMutedOnSurface} /></kbd>",
-      "  <button className={pageHeaderControl}><span className={textMutedOnSurface} /></button>",
+      "  <button className={pageSend}><span className={textMutedOnSurface} /></button>",
       "  <div className={surfaceMutedBg}><span className={textMutedOnSurface} /></div>",
       "</>",
     ].join("\n"),
@@ -323,13 +323,13 @@ test("a template-literal export of the theme's modules of classes is classified 
     textIdentifier: "kbdHint",
   });
   expect(findings).toContainEqual({
-    bgIdentifiers: ["pageHeaderControl"],
+    bgIdentifiers: ["pageSend"],
     line: 3,
-    textIdentifier: "pageHeaderControl",
+    textIdentifier: "pageSend",
   });
   expect(unregisteredTextOnBackground(file, findings, pairs)).toEqual([
     { bgIdentifier: "kbdHint", file, line: 2, textIdentifier: "textMutedOnSurface" },
-    { bgIdentifier: "pageHeaderControl", file, line: 3, textIdentifier: "textMutedOnSurface" },
+    { bgIdentifier: "pageSend", file, line: 3, textIdentifier: "textMutedOnSurface" },
     { bgIdentifier: "surfaceMutedBg", file, line: 4, textIdentifier: "textMutedOnSurface" },
   ]);
 });

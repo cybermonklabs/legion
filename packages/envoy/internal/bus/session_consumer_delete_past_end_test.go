@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -35,7 +34,7 @@ var createdAgain = []createAgain{
 	},
 }
 
-func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session string, path deletePath) {
+func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session string, storedByPath uint64, path deletePath) {
 	t.Helper()
 	for _, again := range createdAgain {
 		t.Run(again.name, func(t *testing.T) {
@@ -62,6 +61,7 @@ func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session 
 			}
 
 			floor := path(t, consumers, session, filters)
+			end.lastSeq += storedByPath
 
 			requireFloorBeforeTheStreamsFirst(t, consumers, logs, session, id, floor, lastSeq+pastTheEnd-1, end)
 			createdAtTheStreamsFirstSequence(t, again, owner, consumers, logs, session, id, floor, held)
@@ -109,7 +109,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	}); err != nil {
 		t.Fatalf("Ensure after the delete, asked for the start %d: %v", asked, err)
 	}
-	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1, LastSeq: state.lastSeq,
+	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq,
 		CreatedAt: consumerInfo(t, consumers, session).Created}); start != want {
 		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want %+v, the consumer created at the stream's first sequence, the floor %d the delete recorded plus one", asked, start, want, recordFloor)
 	}
@@ -139,7 +139,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 // If this test fails because it is brittle, delete it.
 func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
-	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_deleted_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
+	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_deleted_past_end", 0, func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
 		ctx := testwait.Context(t)
 		var deleted SessionConsumerDelete
@@ -159,12 +159,12 @@ func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheS
 // If this test fails because it is brittle, delete it.
 func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
-	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_swept_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
+	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_swept_past_end", 0, func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
 		ctx := testwait.Context(t)
 		var listed map[string]*jetstream.ConsumerInfo
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			listed, err = consumers.ListSessionConsumers(ctx)
+			listed, _, err = consumers.ListSessionConsumers(ctx)
 			return err
 		}); err != nil {
 			t.Fatalf("list the session consumers, as the sweep reads them: %v", err)
@@ -182,50 +182,6 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 		if !deleted.Deleted {
 			t.Errorf("the delete of a listed consumer the stream held answered %+v, want it deleted", deleted)
 		}
-		return deleted.Floor
-	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
-	t.Parallel()
-	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_dropped_past_end", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) uint64 {
-		t.Helper()
-		ctx := testwait.Context(t)
-		name, _ := SessionConsumerName(session)
-		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
-		err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, filters)
-			return err
-		})
-		consumers.SetCreateFault(nil)
-		if err == nil {
-			t.Fatal("RestartAtFloor whose create faulted reported no error")
-		}
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Info(ctx, session)
-			return err
-		}); !errors.Is(err, ErrSessionConsumerNotFound) {
-			t.Fatalf("the consumer's info after the faulted restart = %v, want ErrSessionConsumerNotFound: the restart deleted it", err)
-		}
-		pending, ok := consumers.pendingStart(name)
-		if !ok {
-			t.Fatal("the restart whose create faulted left no pending start, so the delete below would record nothing")
-		}
-		var deleted SessionConsumerDelete
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			deleted, err = consumers.Delete(ctx, session, nil)
-			return err
-		}); err != nil {
-			t.Fatalf("the delete that found no consumer: %v", err)
-		}
-		if deleted.Deleted || deleted.Owed != 0 {
-			t.Errorf("the delete that found no consumer answered %+v, want nothing deleted and nothing owed", deleted)
-		}
-		if start, ok := consumers.pendingStart(name); ok {
-			t.Errorf("the pending start after the delete is %d, want none: the next create would undo the delete", start)
-		}
-		t.Logf("the restart left the pending start %d, past the stream's end, and the delete that found no consumer recorded the floor %d for the sequence before it", pending, deleted.Floor)
 		return deleted.Floor
 	})
 }

@@ -15,9 +15,10 @@ type Bus interface {
 	Publish(contracts.Envelope) error
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
 	MaxPayload(ctx context.Context) (int64, bool)
-	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream string, msgID func(subject string) string, published func(string, bool, bool, int)) (uint64, error)
+	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error)
 	PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error)
-	CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error)
+	PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, epoch int64, published func(string, bool, bool, int)) (uint64, error)
+	CIStreamInfoWithin(ctx context.Context, stream string) (bus.NotificationStreamState, error)
 }
 
 type Publisher struct {
@@ -102,18 +103,22 @@ func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
 }
 
-func (p *Publisher) CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
-	return p.bus.CIStreamInfo(ctx, stream)
+func (p *Publisher) CIStreamInfoWithin(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	return p.bus.CIStreamInfoWithin(ctx, stream)
 }
 
-func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream string, msgID func(subject string) string, published func(string, bool, bool, int)) (uint64, error) {
-	sequence, err := p.bus.PublishStoredEachWithin(ctx, item, stream, msgID, published)
+func (p *Publisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	return p.bus.PublishCICopyWithin(ctx, item, privateKey, epoch, published)
+}
+
+func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	sequence, err := p.bus.PublishStoredEachWithin(ctx, item, stream, privateKey, published)
 	if err != nil || contracts.IsGitHubCIReceiptSubject(item.Topic) {
 		return sequence, err
 	}
 	if former, ok := p.formerTopic(item.Topic); ok {
 		item.Topic = former
-		_, err = p.bus.PublishStoredEachWithin(ctx, item, stream, msgID, published)
+		_, err = p.bus.PublishStoredEachWithin(ctx, item, stream, privateKey, published)
 	}
 	return sequence, err
 }

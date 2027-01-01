@@ -1,10 +1,14 @@
 -- Live sessions, in each 5-minute window.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each 5-minute window from window_start to window_end: the distinct sessions
 -- of the accepted registration records (status 200, committed) whose own timestamps lie in it, 0
 -- where none. Each session registers again about every 103 seconds, so a live session shows in
 -- each such window.
+-- A registration that the listener refuses is not counted, also where it renews the session's entry
+-- because a list could not be read (the causes private_projects_unknown and repositories_unknown),
+-- so a window of such an outage can show fewer sessions than run. The rise of
+-- envoy_registrations_refused_total by `cause` shows the outage.
 
 SET TimeZone = 'UTC';
 

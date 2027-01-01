@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -72,10 +73,9 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 		options.Holds = []string{barrierListenerBeforeBind}
 	}
 	l := listenertest.Start(p.t, options)
+	l.WaitForOutput(t, wait)
 	if held {
-		l.Control.AwaitReached(t, 0, initialBindHold(t, l))
-	} else {
-		l.WaitForOutput(t, wait)
+		requireStandbyBeforeBind(t, l)
 	}
 	p.t.Cleanup(func() {
 		if p.t.Failed() {
@@ -93,7 +93,12 @@ func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, e
 
 func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
 	t.Helper()
-	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
+	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, func(f listenertest.Frame) []string {
+		if strings.Contains(string(f.Msg.Data), answeredFirst) {
+			return listenertest.Done(f)
+		}
+		return rule(f)
+	})
 	hold := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
 	body := consumerRegistration(id, "epoch-1")
 	p.beat.register(t, id, p.a.Port, body)
@@ -105,6 +110,15 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 		return e.Kind == listenertest.EventPullRequest && e.SessionID == id
 	})
 	return stand, boundary
+}
+
+const answeredFirst = "answered before the session goes silent"
+
+func (p *outcomesProof) answerFirst(t *testing.T, stand *listenertest.StandIn, id string) {
+	t.Helper()
+	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), answeredFirst)
+	nextOf(t, stand, answeredFirst)
+	p.settled(t, id, seq)
 }
 
 func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
@@ -151,6 +165,29 @@ func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, wa
 			t.Errorf("listener port %d: %s grew by %g, want %g", l.Port, key, got, want[key])
 		}
 	}
+}
+
+func (p *outcomesProof) deltaWithKeptEnd(t *testing.T, beforeA, beforeB, wantA, end outcomeCounts) {
+	t.Helper()
+	testwait.Until(t, "listener A or B to count the kept copy that it ended: both sweep at one time of the wall clock", func() (string, bool) {
+		a, b := outcomeSnapshot(t, p.a), outcomeSnapshot(t, p.b)
+		var short []string
+		for key, count := range end {
+			if grown := a[key] - beforeA[key] + b[key] - beforeB[key]; grown < count {
+				short = append(short, fmt.Sprintf("%s grew by %g on both listeners together", key, grown))
+			}
+		}
+		return strings.Join(short, "; "), len(short) == 0
+	})
+	letter, wantB := outcomeSeries(outcomeDeadLetter), outcomeCounts{}
+	if outcomeSnapshot(t, p.b)[letter] != beforeB[letter] {
+		wantB = end
+	} else {
+		wantA = maps.Clone(wantA)
+		maps.Copy(wantA, end)
+	}
+	p.delta(t, p.a, beforeA, wantA)
+	p.delta(t, p.b, beforeB, wantB)
 }
 
 func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before outcomeCounts, stand *listenertest.StandIn) int {
@@ -242,6 +279,7 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 		return nil
 	})
 	p.beat.drop(id)
+	p.answerFirst(t, stand, id)
 	before := outcomeSnapshot(t, p.a)
 	hold := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
 	f := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O1 f")
@@ -274,8 +312,8 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 	}
 	requireLiveRewinds(t, p.a, id, relayRewindReply.String())
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeReceived): 2,
-		outcomeSeries(outcomeDone): 2, outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
+		outcomeSeries(outcomeSent): float64(stand.Frames() - 1), outcomeSeries(outcomeReceived): 2,
+		outcomeSeries(outcomeDone): 2, outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 3),
 	})
 	p.beat.set(id, p.a.Port, consumerRegistration(id, "epoch-1"))
 }
@@ -485,6 +523,27 @@ func (p *outcomesProof) keptUnacknowledged(t *testing.T, role, text, answer stri
 	return stored
 }
 
+func keptRoleCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var copies []contracts.Envelope
+	for seq := uint64(1); ; {
+		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			return copies
+		}
+		if err != nil {
+			t.Fatalf("read role %s's kept lane after %d: %v", role, seq, err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &item); err != nil {
+			t.Fatalf("decode role %s's kept copy at %d: %v", role, stored.Sequence, err)
+		}
+		copies = append(copies, item)
+		seq = stored.Sequence + 1
+	}
+}
+
 func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 	t.Helper()
 	p.beat.drop(id)
@@ -513,12 +572,12 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	senderStand, _ := p.session(t, sender, listenertest.Done)
 	stand, _ := p.session(t, id, listenertest.Nothing)
 	p.beat.drop(id)
-	before := outcomeSnapshot(t, p.a)
+	beforeA, beforeB := outcomeSnapshot(t, p.a), outcomeSnapshot(t, p.b)
 	hold := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
 	for i := range 2 {
 		storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), fmt.Sprintf("never answered %d", i))
-		stand.Next(t)
 	}
+	stand.Next(t)
 	mark := p.a.Control.Seq(t)
 	p.registerAt(t, p.a, id, "epoch-2")
 	p.a.Control.AwaitReached(t, mark, hold)
@@ -542,12 +601,13 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	p.post(t, "/v1/roles/set", map[string]string{"session_id": id, "role": role}, http.StatusOK)
 	dead := senderStand.Next(t)
 	p.settled(t, sender, proofFrameSeq(t, dead))
-	p.delta(t, p.a, before, outcomeCounts{
+	p.deltaWithKeptEnd(t, beforeA, beforeB, outcomeCounts{
 		outcomeSeries(outcomeSent):        float64(stand.Frames() + senderStand.Frames()),
-		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
+		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 1),
 		outcomeSeries(outcomeReceived):    1, outcomeSeries(outcomeDone): 1,
-		outcomeSeries(outcomeExpired): 1, expirySeries(expiryKeptHour): 1,
-		outcomeSeries(outcomeDeadLetter): 1, awaitingReceiptMetric: 2,
+		awaitingReceiptMetric: 1,
+	}, outcomeCounts{
+		outcomeSeries(outcomeExpired): 1, expirySeries(expiryKeptHour): 1, outcomeSeries(outcomeDeadLetter): 1,
 	})
 	if replies := stand.Receipts(); replies != 0 {
 		t.Errorf("the silent stand-in answered %d receipts, want none", replies)
@@ -559,7 +619,7 @@ func (p *outcomesProof) deadLetter(t *testing.T) {
 	const sender, holder, role = "ses_outcomes_mode_sender", "ses_outcomes_mode_holder", "outcomes-mode"
 	senderStand, _ := p.session(t, sender, listenertest.Done)
 	holderStand, _ := p.session(t, holder, listenertest.Done)
-	before := outcomeSnapshot(t, p.a)
+	beforeA, beforeB := outcomeSnapshot(t, p.a), outcomeSnapshot(t, p.b)
 	p.keep(t, role, map[string]string{
 		"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender,
 		"message": "a kept copy requiring an unadvertised delivery mode",
@@ -571,10 +631,10 @@ func (p *outcomesProof) deadLetter(t *testing.T) {
 		t.Errorf("the sender's dead letter does not explain the holder's missing delivery mode: %s", dead.Msg.Data)
 	}
 	p.settled(t, sender, proofFrameSeq(t, dead))
-	p.delta(t, p.a, before, outcomeCounts{
+	p.deltaWithKeptEnd(t, beforeA, beforeB, outcomeCounts{
 		outcomeSeries(outcomeSent): float64(senderStand.Frames()), outcomeSeries(outcomeReceived): 1,
-		outcomeSeries(outcomeDone): 1, outcomeSeries(outcomeDeadLetter): 1,
-	})
+		outcomeSeries(outcomeDone): 1,
+	}, outcomeCounts{outcomeSeries(outcomeDeadLetter): 1})
 	if got := holderStand.Frames(); got != 0 {
 		t.Errorf("the holder that lacks the copy's delivery mode received %d frames, want none", got)
 	}
@@ -606,6 +666,7 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	var answer atomic.Bool
 	stand, boundary := p.session(t, id, answerWhen(&answer))
 	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, id)
 	mark := p.a.Control.Seq(t)
 	owed := p.owedFrames(t, stand, id, "O4 owed 1", "O4 owed 2")
 	if owed[0] <= boundary {
@@ -615,7 +676,7 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
-	for range p.received(t, p.a, before, stand) - len(owed) {
+	for range p.received(t, p.a, before, stand) - 1 - len(owed) {
 		stand.Next(t)
 	}
 	if info := sessionConsumerInfo(t, p.publisher, id); uint64(info.NumAckPending)+info.NumPending != uint64(len(owed)) {
@@ -631,8 +692,8 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.settled(t, id, owed[1])
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - len(owed)),
-		handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 1 - len(owed)),
+		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 3,
 	})
 }
 
@@ -642,9 +703,10 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	stand, _ := p.session(t, id, answerWhen(&answer))
 	p.beat.drop(id)
 	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, id)
 	owed := p.owedFrames(t, stand, id, "clean stop owed 1", "clean stop owed 2")
 	p.stopSession(t, id, float64(len(owed)))
-	probes := p.received(t, p.a, before, stand) - len(owed)
+	probes := p.received(t, p.a, before, stand) - 1 - len(owed)
 	for range probes {
 		stand.Next(t)
 	}
@@ -655,7 +717,7 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	p.settled(t, id, owed[1])
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 3,
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2, outcomeSeries(outcomeRedelivered): float64(probes),
 	})
 }
@@ -745,6 +807,8 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	const stalled, legacy, sender = "ses_outcomes_stalled", "ses_outcomes_legacy", "ses_outcomes_lifecycle_sender"
 	const topic = "notifications.team.outcomes-lifecycle"
 	stand, _ := p.session(t, stalled, listenertest.Nothing)
+	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, stalled)
 	p.beat.drop(stalled)
 	stale := time.Now().Add(-2 * session.LiveWindow).UnixMilli()
 	kv, err := p.publisher.JS().KeyValue(bus.SessionBucket)
@@ -774,7 +838,6 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 			return body, status == http.StatusOK && strings.Contains(body, `"state":"unresponsive"`)
 		})
 	}
-	before := outcomeSnapshot(t, p.a)
 	lifecycle := map[string]float64{}
 	for _, series := range []string{sendsUnresponsiveSeries, fanoutSkippedSeries, sessionsReapedSeries} {
 		lifecycle[series] = lifecycleValue(t, p.a, series)
@@ -843,7 +906,8 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	}
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 2),
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 3),
+		outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1,
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2,
 	})
 }
@@ -1168,7 +1232,7 @@ func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	if got := processSeries(t, p.a, moveSeries(moveMachine)); got != 0 {
 		t.Errorf("A counted %g machine moves, want none: no session moved to it", got)
 	}
-	p.c = p.listener(t, outcomesMachineA, false, `"msg":"subscribe failed, retrying"`)
+	p.c = p.listener(t, outcomesMachineA, false, readyLine)
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.c, fresh, "epoch-1")
 	storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "binding before C binds")
@@ -1248,7 +1312,7 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	p.registerAt(t, p.c, recreated, "epoch-1")
 	requireFrameOf(t, recreatedStand, p.publisher, recreated, "relayed by C before D starts")
 	startedFrom := serverNow(t, p.publisher)
-	p.d = p.listener(t, outcomesMachineA, true, "")
+	p.d = p.listener(t, outcomesMachineA, true, readyLine)
 	startedTo := serverNow(t, p.publisher)
 	p.registerAt(t, p.d, older, "epoch-1")
 	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(recreated), "recreated by C")
@@ -1263,7 +1327,13 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	if info := sessionConsumerInfo(t, p.publisher, older); !info.Created.Before(startedFrom) {
 		t.Fatalf("UNKNOWN: %s's consumer reads created %s, not before D's start (%s)", older, info.Created, startedFrom)
 	}
-	p.e = p.listener(t, outcomesMachineA, true, "")
+	p.beat.move(p.c.Port, p.d.Port)
+	p.c.Terminate(t)
+	p.c.WaitExit(t, "SIGTERM")
+	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
+	mark := p.d.Control.Seq(t)
+	p.d.Control.AwaitReached(t, 0, initialBindHold(t, p.d))
+	p.e = p.listener(t, outcomesMachineA, true, readyLine)
 	freshStand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.e, fresh, "epoch-1")
 	if info := sessionConsumerInfo(t, p.publisher, fresh); !info.Created.After(startedTo) || info.Delivered.Consumer != 0 {
@@ -1285,18 +1355,12 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 			t.Fatalf("UNKNOWN: the bucket lists %v, without %s", listed, sessionID)
 		}
 	}
-	p.beat.move(p.c.Port, p.d.Port)
-	p.c.Terminate(t)
-	p.c.WaitExit(t, "SIGTERM")
-	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
-	mark := p.d.Control.Seq(t)
 	releaseFirstBind(t, p.d)
 	p.d.Control.Await(t, mark, "D's first gain", func(e listenertest.Event) bool { return e.Kind == listenertest.EventGainStart })
 	awaitGainRelays(t, p.d, mark, listed)
 	requireFrameOf(t, freshStand, p.publisher, fresh, "E's new session through D")
 	requireProcessMoves(t, p.d, 0, counted)
-	p.e.Control.Release(t, initialBindHold(t, p.e).ID)
-	p.e.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
+	requireStandbyBeforeBind(t, p.e)
 	requireProcessMoves(t, p.e, 0, 0)
 }
 

@@ -15,9 +15,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const fakeKind = "check_suite"
@@ -44,10 +46,7 @@ func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64)
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	return Raw{
-		Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq),
-		CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {},
-	}
+	return Raw{Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq)}
 }
 
 func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...Raw) []Result {
@@ -262,7 +261,7 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 		}
 	}
 	calls := &handlerCalls{}
-	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, nil)), nil)
+	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, nil)))
 	if due, err := replayer.Due(t.Context(), pool, time.Now()); err != nil || !due {
 		t.Fatalf("Due with five parked rows of a handled kind = %t, %v; want true", due, err)
 	}
@@ -273,9 +272,8 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 	var order []uint64
 	for _, msg := range calls.all() {
 		order = append(order, msg.StreamSeq)
-		if msg.CanHold() || msg.AfterCommit != nil || msg.Replayed {
-			t.Errorf("replayed row %d could be held (CanHold %t, AfterCommit set %t) or read as a replay message (%t)",
-				msg.StreamSeq, msg.CanHold(), msg.AfterCommit != nil, msg.Replayed)
+		if msg.Replayed {
+			t.Errorf("replayed row %d read as a replay message", msg.StreamSeq)
 		}
 	}
 	if !slices.Equal(order, []uint64{1, 2, 3, 4, 5}) {
@@ -305,7 +303,7 @@ func TestTwoHandlersOnOneKindEachApplyOnce(t *testing.T) {
 	again := deliveryRaw(t, fakeKind, applyEpoch, 2, "delivery-live", `{}`)
 	applyCommitted(t, pool, registry, again)
 	applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 3, "delivery-parked", `{}`))
-	if _, err := NewReplayer(registry, nil).Batch(t.Context(), pool, time.Now()); err != nil {
+	if _, err := NewReplayer(registry).Batch(t.Context(), pool, time.Now()); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	for name, calls := range map[string]*handlerCalls{"first": first, "second": second} {
@@ -330,9 +328,6 @@ func fakeRowsTable(t *testing.T, pool *store.Pool) {
 func orderingHandler(calls *handlerCalls) Handler {
 	return Handler{Kind: fakeKind, Effect: "ci_fake_ordered", Version: 1, Apply: func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 		calls.add(msg)
-		if !msg.CanHold() {
-			return Applied{}, NeedsMessage
-		}
 		var body struct {
 			Object string `json:"object"`
 		}
@@ -359,34 +354,22 @@ func readFakeRow(t *testing.T, pool *store.Pool, object string) (int64, uint64, 
 	return epoch, uint64(seq), at
 }
 
-// A parked row whose handler needs a hold is published again as a replay message, and that message,
-// applied live at a later sequence, writes the parked message's own pair and publish time: a delivery
-// of the same object at a sequence between the two is newer than it (D6, V9-2). Mutant: the replay
-// message stamped with its own pair (the later delivery reads as older and changes nothing; fails).
+// A replay message of a parked delivery, applied live at a later sequence, writes the parked
+// message's own pair and publish time: a delivery of the same object at a sequence between the two is
+// newer than it (D6, V9-2). Mutant: the replay message stamped with its own pair (the later delivery
+// reads as older and changes nothing; fails).
 func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	fakeRowsTable(t, pool)
-	applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 7, "delivery-7", `{"object":"run-1"}`))
-	var republished []contracts.Envelope
+	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: fakeKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "delivery-7",
+		ReplayOf: &contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
+		Body:     json.RawMessage(`{"object":"run-1"}`),
+	})
 	calls := &handlerCalls{}
 	registry := NewRegistry(orderingHandler(calls))
-	replayer := NewReplayer(registry, func(_ context.Context, item contracts.Envelope) error {
-		republished = append(republished, item)
-		return nil
-	})
-	outcome, err := replayer.Batch(t.Context(), pool, time.Now())
-	if err != nil || outcome.Republished != 1 || len(republished) != 1 {
-		t.Fatalf("the replay of a row whose handler needs a hold = %+v, %v with %d publishes; want one published again",
-			outcome, err, len(republished))
-	}
-	if id := fmt.Sprintf("replay:%s:%d:7", fakeKind, applyEpoch); republished[0].SourceEventID != id {
-		t.Errorf("the replay message's id = %q, want %q", republished[0].SourceEventID, id)
-	}
-	if _, ok := readParked(t, pool, applyEpoch, 7); ok {
-		t.Errorf("the row is still parked after its replay message was acknowledged")
-	}
-	results := applyCommitted(t, pool, registry, envelopeRaw(t, republished[0], applyEpoch, 9000))
+	results := applyCommitted(t, pool, registry, envelopeRaw(t, replay, applyEpoch, 9000))
 	if !results[0].Replay || results[0].Parked != "" {
 		t.Fatalf("the replay message applied live = %+v, want a replay applied", results[0])
 	}
@@ -416,15 +399,18 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 	calls := &handlerCalls{}
 	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, func(Message) error {
 		return fmt.Errorf("%w: waiting for the attempt row", RetryLater)
-	})), nil)
+	})))
 	now := time.Now().Truncate(time.Microsecond)
+	waits := append([]time.Duration{
+		time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute,
+	}, slices.Repeat([]time.Duration{time.Hour}, MaxReplayAttempts-6)...)
 	for attempt := 1; attempt <= MaxReplayAttempts; attempt++ {
 		outcome, err := replayer.Batch(t.Context(), pool, now)
 		if err != nil || outcome.Retried != 1 {
 			t.Fatalf("try %d = %+v, %v; want the row left to wait", attempt, outcome, err)
 		}
 		row, ok := readParked(t, pool, applyEpoch, 3)
-		wantWait := min(time.Minute<<(attempt-1), time.Hour)
+		wantWait := waits[attempt-1]
 		if !ok || row.reason != ParkedNoHandler || row.attempts != attempt || !row.notBefore.Equal(now.Add(wantWait).Truncate(time.Microsecond)) {
 			t.Fatalf("after try %d the row is %+v (held %t), want no_handler with attempts %d and not_before %s on",
 				attempt, row, ok, attempt, wantWait)
@@ -522,5 +508,80 @@ func TestABatchDecodesEachMessageOnceForItsLockAndItsApply(t *testing.T) {
 	}
 	if results[1].Parked != ParkedUndecodable {
 		t.Errorf("the message that does not decode = %+v, want parked undecodable", results[1])
+	}
+}
+
+// A write fence that the listener stores in the copy stream decodes as CopyFenceKind whatever its
+// data, and its apply acknowledges it with no refusal, no park and no write. A fence subject on the
+// notification stream, one with no key, and one with a token more are still refused for their
+// subject (the control). Mutant: subjectKind without the fence case (the fence is refused for its
+// subject; fails).
+func TestAWriteFenceOfTheCopyStreamIsAcknowledgedAlone(t *testing.T) {
+	t.Parallel()
+	fence := Raw{
+		Subject: cievidence.CopiesFenceSubjectPrefix + "fence-key", Data: []byte("not an envelope"), Stream: cievidence.CopiesStream,
+		StreamEpoch: applyEpoch, StreamSeq: 7, PublishedAt: published(7),
+	}
+	if msg, err := Decode(fence); err != nil || msg.Kind != CopyFenceKind {
+		t.Fatalf("the fence decodes as kind %q, %v; want %s and no error", msg.Kind, err, CopyFenceKind)
+	}
+	pool := storetest.Open(t).Pool
+	results := applyCommitted(t, pool, Default(), fence)
+	if len(results) != 1 || results[0].Kind != CopyFenceKind || results[0].Outcome != Acknowledge || results[0].Refused != "" ||
+		results[0].Parked != "" || results[0].Err != nil || len(results[0].Applied) != 0 {
+		t.Fatalf("the fence's apply = %+v; want it acknowledged with nothing refused, parked or applied", results)
+	}
+	if row, parked := readParked(t, pool, applyEpoch, 7); parked {
+		t.Fatalf("the fence is parked as %+v, want no row", row)
+	}
+	for _, raw := range []Raw{
+		{Subject: fence.Subject, Data: fence.Data, Stream: testnatsstream.NotificationsStream, StreamEpoch: applyEpoch, StreamSeq: 8},
+		{Subject: cievidence.CopiesFenceSubjectPrefix, Data: fence.Data, Stream: cievidence.CopiesStream, StreamEpoch: applyEpoch, StreamSeq: 9},
+		{Subject: cievidence.CopiesFenceSubjectPrefix + "fence.key", Data: fence.Data, Stream: cievidence.CopiesStream, StreamEpoch: applyEpoch, StreamSeq: 10},
+	} {
+		_, err := Decode(raw)
+		var refused *Refusal
+		if !errors.As(err, &refused) || refused.Reason != RefusedSubject {
+			t.Errorf("%s on %s: %v, want refused for its subject", raw.Subject, raw.Stream, err)
+		}
+	}
+}
+
+// A repair message whose payload names CopyFenceKind is no fence: it parks no_handler, while a fence
+// of the copy stream in the same batch is acknowledged alone.
+// Mutant: the fence case keyed on the decoded kind.
+func TestARepairMessageOfTheCopyFenceKindIsParkedNoHandler(t *testing.T) {
+	t.Parallel()
+	fence := Raw{
+		Subject: cievidence.CopiesFenceSubjectPrefix + "fence-key", Data: []byte("not an envelope"), Stream: cievidence.CopiesStream,
+		StreamEpoch: applyEpoch, StreamSeq: 20, PublishedAt: published(20),
+	}
+	item := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: CopyFenceKind, Repo: "octo-org/octo-repo", ObjectID: 7, Need: "1", HeadSHA: "abc123",
+		Reason: contracts.RepairOverdue, ReadAt: published(21), Status: 200, Phase: contracts.RepairPhaseObject,
+		Body: json.RawMessage(`{"id":7}`),
+	})
+	repair := envelopeRaw(t, item, applyEpoch, 21)
+	if msg, err := Decode(repair); err != nil || msg.Kind != CopyFenceKind || msg.Repair == nil {
+		t.Fatalf("the repair decodes as kind %q (a repair: %t), %v; want %s, a repair and no error", msg.Kind, msg.Repair != nil, err, CopyFenceKind)
+	}
+	pool := storetest.Open(t).Pool
+	results := applyCommitted(t, pool, NewRegistry(), fence, repair)
+	if len(results) != 2 {
+		t.Fatalf("the batch's results = %+v, want two", results)
+	}
+	if got := results[0]; got.Kind != CopyFenceKind || got.Outcome != Acknowledge || got.Parked != "" || got.Refused != "" || got.Err != nil {
+		t.Errorf("the fence's apply = %+v; want it acknowledged with nothing refused or parked", got)
+	}
+	if got := results[1]; got.Kind != CopyFenceKind || got.Outcome != Acknowledge || got.Parked != ParkedNoHandler || !errors.Is(got.Err, ErrNoHandler) {
+		t.Errorf("the repair's apply = %+v; want it parked no_handler", got)
+	}
+	if row, parked := readParked(t, pool, applyEpoch, 20); parked {
+		t.Errorf("the fence is parked as %+v, want no row", row)
+	}
+	row, parked := readParked(t, pool, applyEpoch, 21)
+	if !parked || row.reason != ParkedNoHandler || row.kind != CopyFenceKind || row.delivery != item.SourceEventID || row.payload != string(repair.Data) {
+		t.Errorf("the repair's parked row = %+v (held %t), want reason no_handler, kind %s, delivery %s and the bytes as they came",
+			row, parked, CopyFenceKind, item.SourceEventID)
 	}
 }

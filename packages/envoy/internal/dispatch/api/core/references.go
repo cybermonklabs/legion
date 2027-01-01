@@ -1,0 +1,19 @@
+package core
+
+import (
+	"context"
+
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+)
+
+const ReferencesSinceWait = time.Second
+
+func (s *Server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	asked := s.Clock().Now()
+	bound, cancel := s.Clock().WithTimeout(ctx, wait)
+	defer cancel()
+	defer func() { accesslog.TimingOf(ctx).AddHorizonWait(s.Clock().Now().Sub(asked)) }()
+	return s.Horizon().AwaitWithin(ctx, bound)
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -55,10 +57,15 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var issueLocks *issuelock.Locks
 	var claimTasks api.ClaimTaskReader
 	var claimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	var taskDeliveryCheck func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
 	var takeTask api.TaskTaker
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
+	var wakeTaskIssue func(context.Context, string) error
+	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
+	var reconcilesTaskIssue func(string) bool
+	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof, int64, bool, uint64) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -70,6 +77,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		if workflow.taskIssues == nil {
 			claimRegistered = workflow.prepareReport
+		} else {
+			wakeTaskIssue = workflow.wakeTaskIssue
+			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
+			reconcilesTaskIssue = workflow.taskIssues.reconciles
 		}
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -86,6 +97,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		claimTasks = workflow.engine
 		claimTaskWorkingCopy = workflow.taskWorkingCopy
+		taskDeliveryCheck = workflow.verifyTaskDeliveryPlacement
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 		takeTask = s.taskTaker(workflow)
@@ -99,7 +111,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
-	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun)
+	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
@@ -108,6 +120,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	tlsEnabled := cfg.APITLSRequested()
 	if tlsEnabled {
 		workerStream = s.stream
+	}
+	var agentRun func(claim.Token, uint64) bool
+	if workflow != nil {
+		agentRun = workflow.agentRunOrdered
+	}
+	var agentOrders api.AgentOrders
+	if launcher, ok := s.supervisor.deps.Runtime.(taskway.Launcher); ok && s.agentRuns != nil {
+		agentOrders = taskway.Orders{Runs: s.agentRuns, Launcher: launcher}
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,
@@ -136,6 +156,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PluginRelaunchable:   p.pluginRelaunchable,
 		NoPluginInstall:      noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		Backend:              cfg.BackendFor,
+		AgentRun:             agentRun,
+		AgentOrders:          agentOrders,
 		Stopping:             s.stopping,
 		Drained:              s.draining,
 		Decisions:            s.decided,
@@ -154,6 +176,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
+		PrivateNameRulesFile: cfg.PrivateNameRulesFile,
+		LeakCheck:            cfg.LeakCheck,
 		GitHubAPI:            githubAPI,
 		Grants:               grants,
 		Releaser:             s.supervisor.deps.Runtime,
@@ -170,9 +194,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		GateRegistrationRead: p.gateRegistrationRead,
+		WakeTaskIssue:        wakeTaskIssue,
+		TaskRetryIssues:      taskRetryIssues,
+		ReconcilesTaskIssue:  reconcilesTaskIssue,
+		EndStoppedTaskLaunch: endStoppedTaskLaunch,
 		Acceptance:           acceptance,
 		ClaimTasks:           claimTasks,
 		ClaimTaskWorkingCopy: claimTaskWorkingCopy,
+		TaskDeliveryCheck:    taskDeliveryCheck,
 		Completions:          completions,
 		IssueLocks:           issueLocks,
 		Pause:                pauses,
@@ -195,6 +224,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		return nil
 	})
 	if quota != nil {
+		quota.server.Handler = withKeptVolumeMetrics(quota.server.Handler, cfg.Project, keptVolumesOf(s.runtime))
 		address := quota.listener.Addr().String()
 		s.log.Info("github quota metrics listening", "address", address)
 		group.Go(func() error {

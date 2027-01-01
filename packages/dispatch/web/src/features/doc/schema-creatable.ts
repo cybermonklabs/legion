@@ -1,3 +1,5 @@
+import { UNCOUNTED_IMAGE_ATTRIBUTES } from "@legion/contracts/dispatch-api-constants";
+
 import type { BlockElementVersions, BlockSchema } from "../../api/types";
 
 export function schemaCreatable(schema: BlockSchema): number {
@@ -7,8 +9,16 @@ export function schemaCreatable(schema: BlockSchema): number {
       creatable = Math.max(creatable, element?.since ?? 1);
     }
   };
-  for (const element of [...(schema.nodes ?? []), ...(schema.marks ?? [])]) {
-    count(element);
+  for (const node of schema.nodes ?? []) {
+    count(node);
+    for (const [name, attribute] of Object.entries(node.attribute_versions ?? {})) {
+      const uncounted =
+        node.name === "image" && UNCOUNTED_IMAGE_ATTRIBUTES.some((left) => left === name);
+      if (!uncounted) count(attribute);
+    }
+  }
+  for (const mark of schema.marks ?? []) {
+    count(mark);
   }
   for (const type of schema.types) {
     count(type);

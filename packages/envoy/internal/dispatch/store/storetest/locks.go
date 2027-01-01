@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -109,6 +110,32 @@ func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
 	return count, nil
 }
 
+// sessionApplication is a backend's application_name without the process identity a store's
+// sessions end it with (store.SessionName), which is the whole name when the name was empty.
+const sessionApplication = `regexp_replace(activity.application_name, '(^| )[0-9a-f-]{36}$', '')`
+
+// cutSession holds for a name that store.SessionName cut at its start so that the process identity
+// fits in PostgreSQL's limit: the name, identity included, fills that limit.
+const cutSession = `activity.application_name ~ ' [0-9a-f-]{36}$'
+	and octet_length(activity.application_name) = current_setting('max_identifier_length')::int`
+
+// ofApplications holds for a backend whose name, without a process identity, is a named
+// application, or that application and a slash before a separate pool's name. Of a name that
+// store.SessionName cut (cutSession), it holds when what is left is the end of the application, or
+// the end of the application and the slash before a pool's name.
+const ofApplications = `exists (
+	select 1 from unnest($1::text[]) as named(application),
+		lateral (select ` + sessionApplication + ` as name) session
+	where session.name = named.application or starts_with(session.name, named.application || '/')
+		or (` + cutSession + `
+			and (right(named.application, length(session.name)) = session.name
+				or (strpos(session.name, '/') > 0
+					and right(named.application || '/', strpos(session.name, '/')) = left(session.name, strpos(session.name, '/'))))))`
+
+// LockWaitersFrom counts the backends queued behind holder's lock whose application_name, without
+// a process identity (store.SessionName), is application or one of more, or starts with one of
+// them and a slash, as the separate pools of a store opened under that name call themselves; a
+// name that store.SessionName cut at its start counts when what is left ends it (ofApplications).
 func LockWaitersFrom(ctx context.Context, holder pgx.Tx, application string, more ...string) (int, error) {
 	if _, err := holder.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
 		return 0, fmt.Errorf("clear the transaction's snapshot of pg_stat_activity: %w", err)
@@ -116,7 +143,7 @@ func LockWaitersFrom(ctx context.Context, holder pgx.Tx, application string, mor
 	var count int
 	if err := holder.QueryRow(ctx, waitingBehindHolder+`
 		select count(*) from waiting join pg_stat_activity activity using (pid)
-		where activity.application_name = any($1)`, append([]string{application}, more...)).Scan(&count); err != nil {
+		where `+ofApplications, append([]string{application}, more...)).Scan(&count); err != nil {
 		return 0, fmt.Errorf("inspect database locks: %w", err)
 	}
 	return count, nil
@@ -126,6 +153,22 @@ func QueuedBehind(ctx context.Context, holder pgx.Tx, pid uint32) (bool, error) 
 	var queued bool
 	if err := holder.QueryRow(ctx, waitingBehindHolder+`select exists (select 1 from waiting where pid = $1)`, pid).Scan(&queued); err != nil {
 		return false, fmt.Errorf("inspect database locks: %w", err)
+	}
+	return queued, nil
+}
+
+// QueuedAmong is those of pids whose backends queue behind a lock holder's transaction holds
+// (QueuedBehind), in the order pids gives them.
+func QueuedAmong(ctx context.Context, holder pgx.Tx, pids []uint32) ([]uint32, error) {
+	var queued []uint32
+	for _, pid := range pids {
+		behind, err := QueuedBehind(ctx, holder, pid)
+		if err != nil {
+			return nil, err
+		}
+		if behind {
+			queued = append(queued, pid)
+		}
 	}
 	return queued, nil
 }
@@ -144,6 +187,33 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pid), "the holder", pid, answered,
 		func() (bool, error) { return QueuedBehind(ctx, holder, pid) },
 		func() (string, error) { return LockWaitsOf(ctx, holder, pid) })
+}
+
+// LockWaitingBackend is the backend on which a call over the pool named application waits for a lock, or 0
+// once answered, which must be buffered, holds the call's answer. A call that borrows a raw connection on
+// its way runs its later statements on another backend, so none can be named before it waits.
+func LockWaitingBackend[T any](t testing.TB, database *store.Store, application string, answered <-chan T) (pid uint32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("a session of %q to wait for a lock, or its call to answer", application), func() (uint32, bool) {
+		if len(answered) > 0 {
+			return 0, true
+		}
+		if err := database.Pool.QueryRow(context.Background(), `select coalesce(min(pid), 0) from pg_stat_activity
+			where datname = current_database() and application_name = $1 and `+lockwaittest.Waiting, application).Scan(&pid); err != nil {
+			t.Fatalf("read the sessions of %q: %v", application, err)
+		}
+		return pid, pid != 0
+	})
+	return pid
+}
+
+// SingleConnectionNamed is SingleConnection whose sessions are named application.
+func SingleConnectionNamed(t testing.TB, database *store.Store, application string) *store.Store {
+	t.Helper()
+	return Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["application_name"] = application
+	})
 }
 
 func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...uint32) {
@@ -226,12 +296,30 @@ func LockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error)
 
 func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, statement string) uint32 {
 	t.Helper()
+	return testwait.Until(t, statementBehindFact(statement), readStatementBehind(t, database, holder, statement)).Queued
+}
+
+// WaitForStatementBehindBeforeAnswer is WaitForStatementBehind for a statement that call runs and
+// whose answer answered carries: a call that answers before a session running statement queues
+// behind holder fails t at once, naming its answer (testwait.UntilBeforeAnswer). answered must be
+// buffered, since the wait sees an answer only once it stands in the channel.
+func WaitForStatementBehindBeforeAnswer[T any](t testing.TB, database *store.Store, holder pgx.Tx, statement, call string, answered <-chan T) uint32 {
+	t.Helper()
+	return testwait.UntilBeforeAnswer(t, statementBehindFact(statement), call, answered, readStatementBehind(t, database, holder, statement)).Queued
+}
+
+type statementBehind struct {
+	Running []uint32
+	Queued  uint32
+}
+
+func statementBehindFact(statement string) string {
+	return fmt.Sprintf("a session running %q to queue behind the lock", statement)
+}
+
+func readStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, statement string) func() (statementBehind, bool) {
 	ctx := context.Background()
-	type reading struct {
-		Running []uint32
-		Queued  uint32
-	}
-	return testwait.Until(t, fmt.Sprintf("a session running %q to queue behind the lock", statement), func() (reading, bool) {
+	return func() (statementBehind, bool) {
 		rows, err := database.Pool.Query(ctx, `
 			select pid from pg_stat_activity where datname = current_database() and query = $1
 		`, statement)
@@ -242,19 +330,21 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 		if err != nil {
 			t.Fatalf("read the sessions running %q: %v", statement, err)
 		}
-		for _, pid := range pids {
-			queued, err := QueuedBehind(ctx, holder, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if queued {
-				return reading{Running: pids, Queued: pid}, true
-			}
+		queued, err := QueuedAmong(ctx, holder, pids)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return reading{Running: pids}, false
-	}).Queued
+		if len(queued) > 0 {
+			return statementBehind{Running: pids, Queued: queued[0]}, true
+		}
+		return statementBehind{Running: pids}, false
+	}
 }
 
+// SessionsBehind is the backends of application running statement that queue behind holder's
+// lock, each named application or application and a slash before a separate pool's name, with or
+// without a process identity after it (store.SessionName), or the end of such a name that
+// store.SessionName cut at its start (ofApplications).
 func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) ([]uint32, error) {
 	_, queued, err := sessionsBehind(ctx, database, holder, application, statement)
 	return queued, err
@@ -262,9 +352,9 @@ func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 
 func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) (candidates, queued []uint32, err error) {
 	rows, err := database.Pool.Query(ctx, `
-		select pid from pg_stat_activity
-		where datname = current_database() and application_name = $1 and query = $2
-	`, application, statement)
+		select pid from pg_stat_activity activity
+		where datname = current_database() and query = $2 and `+ofApplications+`
+	`, []string{application}, statement)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
 	}
@@ -272,18 +362,16 @@ func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
 	}
-	for _, pid := range candidates {
-		behind, err := QueuedBehind(ctx, holder, pid)
-		if err != nil {
-			return nil, nil, err
-		}
-		if behind {
-			queued = append(queued, pid)
-		}
+	queued, err = QueuedAmong(ctx, holder, candidates)
+	if err != nil {
+		return nil, nil, err
 	}
 	return candidates, queued, nil
 }
 
+// WaitForSessionBehind waits for a backend of application running statement, matched as
+// SessionsBehind matches it, to queue behind holder's lock, and answers the first such backend
+// outside except.
 func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, statement string, except ...uint32) uint32 {
 	t.Helper()
 	ctx := context.Background()

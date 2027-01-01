@@ -41,6 +41,7 @@ function recordingPublisher(): { published: AgentStreamFrame[]; stream: AgentStr
   const stream = new AgentStreamPublisher({
     now: () => 1_000,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
   });
   return { published, stream };
 }
@@ -453,12 +454,18 @@ test("the first watch of a replacement publisher can recover a turn it never rec
   const previous = publisher();
   previous.attachHistory(SESSION, { read: () => undefined });
   previous.record(SUBJECT, missed, false);
-  expect(previous.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  expect(previous.replay(SESSION)).toEqual({
+    frames: [],
+    session_id: SESSION,
+    transcriptSources: { kind: "none" },
+    v: 1,
+  });
 
   const published: unknown[] = [];
   const next = new AgentStreamPublisher({
     now: () => 2_000,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
   });
   const transcript = [assistant(1, "old"), assistant(2, "held"), missed];
   next.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
@@ -466,7 +473,14 @@ test("the first watch of a replacement publisher can recover a turn it never rec
   next.publishState(SUBJECT);
   const replay = next.replay(SESSION);
   expect(replay.unwatchedThrough).toBeGreaterThan(0);
-  expect(published).toEqual([{ kind: "replay-needed", seq: replay.unwatchedThrough, v: 1 }]);
+  expect(published).toEqual([
+    {
+      kind: "replay-needed",
+      seq: replay.unwatchedThrough,
+      transcriptSources: { kind: "none" },
+      v: 1,
+    },
+  ]);
   expect(replay.frames).toEqual([]);
   expect(ids((await older(next, replay.earlier)).frames)).toEqual(["a1", "a2", "a3"]);
 });
@@ -595,6 +609,7 @@ test("history prefers retained live content, fills from the transcript, and reac
     frames: [],
     kind: "history",
     session_id: SESSION,
+    transcriptSources: { kind: "none" },
     v: 1,
   });
   const replay = stream.replay(SESSION);
@@ -943,7 +958,12 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   );
   stream.noteViewer();
   expect(stream.watched).toBe(false);
-  expect(stream.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  expect(stream.replay(SESSION)).toEqual({
+    frames: [],
+    session_id: SESSION,
+    transcriptSources: { kind: "none" },
+    v: 1,
+  });
   const followUp = user(65, "a second follow-up queued during the run");
   transcript.push(followUp);
   stream.record(SUBJECT, followUp, false);
@@ -979,7 +999,12 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
   stream.restore(transcript.slice(cut), undefined, () => (readable ? transcript : undefined));
   expect(stream.watched).toBe(false);
-  expect(stream.replay(SESSION)).toEqual({ frames: [], session_id: SESSION, v: 1 });
+  expect(stream.replay(SESSION)).toEqual({
+    frames: [],
+    session_id: SESSION,
+    transcriptSources: { kind: "none" },
+    v: 1,
+  });
   readable = true;
   stream.noteViewer();
   expect(await everyRecord(stream)).toEqual([
@@ -1074,6 +1099,7 @@ test("a restore that arms the ring and publishes the replacement itself says so,
   const stream = new AgentStreamPublisher({
     now: () => now,
     publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
   });
   const replacements = () => published.filter(({ kind }) => kind === "conversation-cleared");
   const move = (lapse = false) => {
@@ -1166,6 +1192,7 @@ test.each(["restored from the journal", "committed live"])(
       journalOrder: true,
       now: () => 1_000,
       publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
     });
     stream.attachHistory(SESSION, { read: () => materializedHistory(run) });
     if (fill === "committed live") {

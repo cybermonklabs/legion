@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -122,6 +122,7 @@ type DispatchArgs struct {
 	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
 	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
 	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
+	MergeWindowRunningHolderLimits     map[string]string `pulumi:"mergeWindowRunningHolderLimits,optional"`
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
@@ -133,9 +134,12 @@ type DispatchArgs struct {
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery   string             `pulumi:"roleDelivery,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
+	SignInClientSecretName    string             `pulumi:"signInClientSecretName,optional"`
+	SignInClientSecretKey     string             `pulumi:"signInClientSecretKey,optional"`
 	SignInDomain              string             `pulumi:"signInDomain,optional"`
 	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
 	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
@@ -145,6 +149,13 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
+	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
+	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
+	MeaningVectorArms         *bool              `pulumi:"meaningVectorArms,optional"`
+	MeaningSlots              *int               `pulumi:"meaningSlots,optional"`
+	MeaningPrewarmScope       *string            `pulumi:"meaningPrewarmScope,optional"`
+	MeaningPrewarmSessions    *int               `pulumi:"meaningPrewarmSessions,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -155,9 +166,15 @@ type DispatchArgs struct {
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
+
+	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
+	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
+	GitHubReadBrokerService          string `pulumi:"githubReadBrokerService,optional"`
+	MergeWindowContentsBrokerProfile string `pulumi:"mergeWindowContentsBrokerProfile,optional"`
 
 	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
 	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
@@ -202,6 +219,8 @@ type DispatchArgs struct {
 	CallerOwnsNetworkAdmissionAndSeedIam bool                 `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
 	NatsSeedGrantsByUid                  *bool                `pulumi:"natsSeedGrantsByUid,optional"`
 
+	AdoptedNetwork *DispatchAdoptedNetworkArgs `pulumi:"adoptedNetwork,optional"`
+
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
 
 	Replicas                      *int               `pulumi:"replicas,optional"`
@@ -212,19 +231,30 @@ type DispatchArgs struct {
 	TerminationGracePeriodSeconds *int               `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int               `pulumi:"migrateDeadlineSeconds,optional"`
 
+	ListenerAlarms *ListenerAlarmsArgs `pulumi:"listenerAlarms,optional"`
+
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
 	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes          *int   `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade     *bool  `pulumi:"streamsOperatorMade,optional"`
 	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
 	ConsumerNames           string `pulumi:"consumerNames,optional"`
+	SourceCheck             bool   `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
 
-	SigningKeyGenerations []int `pulumi:"signingKeyGenerations,optional"`
+	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
+	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
 
 	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
+
+	PushKeySecretName    string `pulumi:"pushKeySecretName,optional"`
+	PushKeySecretKey     string `pulumi:"pushKeySecretKey,optional"`
+	KeepGeneratedPushKey bool   `pulumi:"keepGeneratedPushKey,optional"`
+
+	ListenerSharedToken *bool `pulumi:"listenerSharedToken,optional"`
 
 	AppCpu                *string `pulumi:"appCpu,optional"`
 	AppMemory             *string `pulumi:"appMemory,optional"`
@@ -234,8 +264,6 @@ type DispatchArgs struct {
 	ProxyEphemeralStorage *string `pulumi:"proxyEphemeralStorage,optional"`
 
 	PprofPort *int `pulumi:"pprofPort,optional"`
-
-	ApiV1End string `pulumi:"apiV1End,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -247,9 +275,12 @@ type DispatchArgs struct {
 
 	AllowedNamespaces []string `pulumi:"allowedNamespaces,optional"`
 
-	AzureEmbedEndpoint        pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
-	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
-	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+	AzureEmbedEndpoint           pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
+	AzureEmbedDeployment         pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
+	AzureEmbedHedgeDeployment    pulumi.StringInput `pulumi:"azureEmbedHedgeDeployment,optional"`
+	AzureEmbedKeepWarmInterval   *string            `pulumi:"azureEmbedKeepWarmInterval,optional"`
+	AzureEmbedKeepWarmDeployment pulumi.StringInput `pulumi:"azureEmbedKeepWarmDeployment,optional"`
+	AzureEmbedTokensPerMinute    *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
 
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
@@ -261,6 +292,10 @@ type DispatchArgs struct {
 	ChatModel       *string            `pulumi:"chatModel,optional"`
 	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
+	WebSearchKind      *string            `pulumi:"webSearchKind,optional"`
+	WebSearchEndpoint  pulumi.StringInput `pulumi:"webSearchEndpoint,optional"`
+	WebSearchKeySecret pulumi.StringInput `pulumi:"webSearchKeySecret,optional" provider:"secret"`
+
 	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
 
 	AzureEmbedKeySecret     pulumi.StringInput `pulumi:"azureEmbedKeySecret,optional"`
@@ -271,6 +306,15 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.GitHubReadBrokerProfile,
+		"Broker profile that releases a GitHub App installation token directly for githubReadRepository. "+
+			"Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience. "+
+			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset. "+
+			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
+	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
+	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
+	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
+	an.Describe(&a.VerdictAppId, "ID of the App that writes legion-verdict. Use with the primary GitHub App or a broker-backed GitHub reader. Give a decimal ID from 1 through 9223372036854775807 with no leading zero.")
 	an.Describe(&a.BrokerServiceAccount,
 		"Google service account already served by the broker as dispatch-writer. "+
 			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
@@ -288,10 +332,30 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.SigningKeys,
+		"The ordered key set of DISPATCH_SIGNING_KEY. "+
+			"The first entry signs and seals, and every entry verifies and opens. "+
+			"An entry is a generation, which the component generates, or the name and key of an existing Secret. "+
+			"The list holds one generation at most. "+
+			"Beside a list without a generation, signingKeyGenerations keeps replaced keys for one more update, and no new pod reads them.")
+	an.Describe(&a.PushKeySecretName,
+		"The existing Secret that holds the Web Push key, set together with pushKeySecretKey. "+
+			"Set, the component generates no Web Push key unless keepGeneratedPushKey is true.")
+	an.Describe(&a.KeepGeneratedPushKey,
+		"Whether the component keeps the Web Push key that it generated beside the one that pushKeySecretName names. "+
+			"Set it in the update that sets pushKeySecretName, and unset it in the next. "+
+			"No new pod reads the kept key, and Pulumi no longer protects it.")
+	an.Describe(&a.SignInClientSecretName,
+		"The existing Secret that holds the sign-in client's secret, set together with signInClientSecretKey. "+
+			"Beside it, signInClientSecret only stays in the component's Secret for one more update, and no new pod reads it there.")
+	an.Describe(&a.ListenerSharedToken,
+		"Whether the listener accepts a shared bearer token, which Dispatch also holds. True when unset. "+
+			"When false, the component generates no such token, and the listener admits only the service-account token of Dispatch.")
 	an.Describe(&a.SessionMoveConsumers,
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
+	an.Describe(&a.AdoptedNetwork, "An externally owned VPC and subnet used by the cluster and Cloud SQL instance managed by this component.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -304,6 +368,19 @@ type DispatchClusterArgs struct {
 // Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
+
+// DispatchAdoptedNetworkArgs names the external network used by the resources Dispatch manages.
+type DispatchAdoptedNetworkArgs struct {
+	Network    string `pulumi:"network"`
+	Subnetwork string `pulumi:"subnetwork"`
+}
+
+// Annotate describes the adopted network paths in the schema.
+func (n *DispatchAdoptedNetworkArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchAdoptedNetwork")
+	a.Describe(&n.Network, "The VPC network's project-qualified resource path or Compute self link.")
+	a.Describe(&n.Subnetwork, "The subnet's project- and region-qualified resource path or Compute self link.")
+}
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
 // role's budget, the other processes that hold some of the instance's connections, and, under each
@@ -348,7 +425,7 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 
 func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
 	keys = make([]string, 0, len(tokens))
-	bindings := make([]statetoken.Binding, 0, len(tokens))
+	bindings := make([]string, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
@@ -364,9 +441,9 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
 		}
 		keys = append(keys, token.Project)
-		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
+		bindings = append(bindings, token.Project+"="+stateURL)
 	}
-	return keys, statetoken.Format(bindings), nil
+	return keys, strings.Join(bindings, ","), nil
 }
 
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -384,6 +461,9 @@ func dispatchOutageIssueProjects(projects []string) ([]string, error) {
 }
 
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
+	if input, ok := args.ListenerAlarms.seededInput("listenerAlarms"); ok {
+		return input, true
+	}
 	for _, value := range []struct {
 		input string
 		value string
@@ -398,12 +478,19 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
+		{"roleDelivery", args.RoleDelivery},
 		{"signInClientId", args.SignInClientId},
+		{"signInClientSecretName", args.SignInClientSecretName},
+		{"signInClientSecretKey", args.SignInClientSecretKey},
 		{"signInDomain", args.SignInDomain},
 		{"publicOrigin", args.PublicOrigin},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile},
+		{"githubReadRepository", args.GitHubReadRepository},
+		{"githubReadBrokerService", args.GitHubReadBrokerService},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile},
 		{"brokerUrl", args.BrokerUrl},
 		{"brokerProxyUrl", args.BrokerProxyUrl},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap},
@@ -416,11 +503,12 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
 		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName},
 		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
+		{"pushKeySecretName", args.PushKeySecretName},
+		{"pushKeySecretKey", args.PushKeySecretKey},
 		{"cancelAppClientId", args.CancelAppClientId},
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
@@ -430,6 +518,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
 		if bus.HoldsSeed(f.value) {
 			return f.path, true
+		}
+	}
+	for i, key := range args.SigningKeys {
+		if bus.HoldsSeed(key.SecretName) || bus.HoldsSeed(key.SecretKey) {
+			return fmt.Sprintf("signingKeys[%d]", i), true
 		}
 	}
 	for i, tag := range args.Tags {
@@ -450,6 +543,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for repo := range args.MergeWindowQueueCaps {
 		if bus.HoldsSeed(repo) {
 			return "mergeWindowQueueCaps", true
+		}
+	}
+	for repo, limit := range args.MergeWindowRunningHolderLimits {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(limit) {
+			return "mergeWindowRunningHolderLimits", true
 		}
 	}
 	for repo, mode := range args.MergeBotModes {
@@ -564,6 +662,15 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
 		}
 	}
+	if args.MeaningGraphBuildMemory != nil && bus.HoldsSeed(*args.MeaningGraphBuildMemory) {
+		return "meaningGraphBuildMemory", true
+	}
+	if args.MeaningPrewarmScope != nil && bus.HoldsSeed(*args.MeaningPrewarmScope) {
+		return "meaningPrewarmScope", true
+	}
+	if args.AzureEmbedKeepWarmInterval != nil && bus.HoldsSeed(*args.AzureEmbedKeepWarmInterval) {
+		return "azureEmbedKeepWarmInterval", true
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -575,6 +682,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	}
 	if args.ChatModel != nil && bus.HoldsSeed(*args.ChatModel) {
 		return "chatModel", true
+	}
+	if args.WebSearchKind != nil && bus.HoldsSeed(*args.WebSearchKind) {
+		return "webSearchKind", true
 	}
 	if args.ExistingCluster != nil {
 		if bus.HoldsSeed(args.ExistingCluster.Name) {
@@ -629,6 +739,14 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return value.input, true
 		}
 	}
+	if network := args.AdoptedNetwork; network != nil {
+		if bus.HoldsSeed(network.Network) {
+			return "adoptedNetwork.network", true
+		}
+		if bus.HoldsSeed(network.Subnetwork) {
+			return "adoptedNetwork.subnetwork", true
+		}
+	}
 	return "", false
 }
 
@@ -668,15 +786,25 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
+	forwardMergeManualResults                   bool
 	issueCreateOutageProjects                   []string
+	meaningGraphBuildMemory                     *string
+	meaningGraphBuildCPUs                       *int
+	meaningGraphBuildWorkers                    *int
+	meaningVectorArms                           *bool
+	meaningSlots                                *int
+	meaningPrewarmScope                         *string
+	meaningPrewarmSessions                      *int
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
 	natsAudience                                string
 	ownReplyInbox                               bool
+	roleService                                 bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -691,24 +819,30 @@ type dispatchSettings struct {
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
+	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
+	sourceCheck                                 bool
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
+	signingKeys                                 []dispatchSecretKey
 	sharedAgentToken                            bool
+	pushKey, signInClientSecret                 dispatchSecretKey
+	generatedPushKey, listenerSharedToken       bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
-	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
 	connectionBudgets                           map[string]dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	eventStore                                  bool
 	answerer                                    dispatchAnswerer
+	webSearch                                   dispatchWebSearch
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
 	existingNetwork                             string
+	adoptedNetwork                              *DispatchAdoptedNetworkArgs
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
@@ -741,10 +875,11 @@ func (s dispatchSettings) serverURL() string {
 }
 
 type dispatchAzure struct {
-	embedder        bool
-	key, keyless    bool
-	tokensPerMinute int
-	audience        string
+	embedder         bool
+	key, keyless     bool
+	tokensPerMinute  int
+	audience         string
+	keepWarmInterval string
 }
 
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
@@ -780,6 +915,9 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	if !azure.embedder {
 		if err := refuseDispatchInputsWithout("azureEmbedEndpoint", "every azureEmbed input configures the Azure embedder, which the endpoint turns on", []dispatchInput{
 			{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+			{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+			{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+			{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 			{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 			{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		}); err != nil {
@@ -801,6 +939,13 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	}
 	azure.key = !keyless
 	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
+	if args.AzureEmbedKeepWarmInterval != nil {
+		interval, err := newDispatchKeepWarmInterval(*args.AzureEmbedKeepWarmInterval)
+		if err != nil {
+			return dispatchAzure{}, err
+		}
+		azure.keepWarmInterval = interval
+	}
 	return azure, nil
 }
 
@@ -888,6 +1033,117 @@ func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 	return answerer, nil
 }
 
+const dispatchKeepWarmIntervalMin = time.Second
+
+func newDispatchKeepWarmInterval(raw string) (string, error) {
+	if raw == "" {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval is empty; leave it unset, or set it to 0, for no keep-warm")
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < 0 || (value > 0 && value < dispatchKeepWarmIntervalMin) {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval %q is not a Go duration of at least %s, such as 45s, or 0 for no keep-warm", raw, dispatchKeepWarmIntervalMin)
+	}
+	return raw, nil
+}
+
+const (
+	dispatchGraphBuildWorkersMax      = 8
+	dispatchGraphBuildMemoryMinKB     = 64 << 10
+	dispatchGraphBuildMemoryCeilingKB = 44 << 20
+	dispatchMaintenanceWorkMemMaxKB   = 2147483647
+	dispatchMeaningSlotsMin           = 2
+	dispatchMeaningSlotConnections    = 5
+)
+
+var (
+	dispatchGraphBuildMemoryPattern = regexp.MustCompile(`^([0-9]+)(kB|MB|GB|TB)$`)
+	dispatchGraphBuildMemoryUnitsKB = map[string]int64{"kB": 1, "MB": 1 << 10, "GB": 1 << 20, "TB": 1 << 30}
+)
+
+func refuseDispatchMeaning(args *DispatchArgs) error {
+	workers := 0
+	if args.MeaningGraphBuildWorkers != nil {
+		workers = *args.MeaningGraphBuildWorkers
+	}
+	if workers < 0 || workers > dispatchGraphBuildWorkersMax {
+		return core.InputErrorf("meaningGraphBuildWorkers", "meaningGraphBuildWorkers %d must be from 0 to %d", workers, dispatchGraphBuildWorkersMax)
+	}
+	cpus, unset := 1, " (its value when unset)"
+	if args.MeaningGraphBuildCpus != nil {
+		cpus, unset = *args.MeaningGraphBuildCpus, ""
+	}
+	if cpus < 1 {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d must be at least 1", cpus)
+	}
+	if cpus < 1+workers {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d%s is under 1 + meaningGraphBuildWorkers %d: each build counts one CPU and one for each worker", cpus, unset, workers)
+	}
+	if args.MeaningGraphBuildMemory != nil {
+		if err := refuseDispatchGraphBuildMemory(strings.TrimSpace(*args.MeaningGraphBuildMemory), workers); err != nil {
+			return err
+		}
+	}
+	if args.MeaningPrewarmScope != nil {
+		switch scope := strings.TrimSpace(*args.MeaningPrewarmScope); scope {
+		case "", "graphs", "rerank":
+		default:
+			return core.InputErrorf("meaningPrewarmScope", "meaningPrewarmScope %q must be graphs or rerank", scope)
+		}
+	}
+	if args.MeaningPrewarmSessions != nil && *args.MeaningPrewarmSessions < 1 {
+		return core.InputErrorf("meaningPrewarmSessions", "meaningPrewarmSessions %d must be a positive integer", *args.MeaningPrewarmSessions)
+	}
+	if args.MeaningSlots != nil && *args.MeaningSlots < dispatchMeaningSlotsMin {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d must be at least %d: the related-item checks leave one slot to searches", *args.MeaningSlots, dispatchMeaningSlotsMin)
+	}
+	return nil
+}
+
+func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
+	if s.meaningSlots == nil {
+		return nil
+	}
+	shared := dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
+	size, mask := shared.defaultSize, roles.All
+	for _, role := range s.roles {
+		if !role.hasAPI() {
+			continue
+		}
+		mask = role.roles
+		if override := shared.override(role.poolSizes); override != nil {
+			size = *override
+		}
+	}
+	size -= shared.indexBuildsShare(mask)
+	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
+	}
+	return nil
+}
+
+func refuseDispatchGraphBuildMemory(memory string, workers int) error {
+	if memory == "" {
+		return nil
+	}
+	parts := dispatchGraphBuildMemoryPattern.FindStringSubmatch(memory)
+	if parts == nil {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", memory)
+	}
+	unitKB := dispatchGraphBuildMemoryUnitsKB[parts[2]]
+	number, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || number > dispatchMaintenanceWorkMemMaxKB/unitKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", memory, int64(dispatchMaintenanceWorkMemMaxKB))
+	}
+	if number*unitKB < dispatchGraphBuildMemoryMinKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is under 64MB, the least a graph build gets", memory)
+	}
+	if workers > 0 && number*unitKB > dispatchGraphBuildMemoryCeilingKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than 44GB with meaningGraphBuildWorkers %d: a parallel build takes nearly all of it as one shared-memory segment", memory, workers)
+	}
+	return nil
+}
+
 type dispatchRollingUpdate struct {
 	maxUnavailable, maxSurge int
 }
@@ -933,9 +1189,17 @@ func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput
 }
 
 func dispatchSignInInputs(args *DispatchArgs) []dispatchInput {
+	secret := "signInClientSecret"
+	switch {
+	case args.SignInClientSecret != nil:
+	case args.SignInClientSecretName != "":
+		secret = "signInClientSecretName"
+	case args.SignInClientSecretKey != "":
+		secret = "signInClientSecretKey"
+	}
 	return []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
-		{"signInClientSecret", args.SignInClientSecret != nil},
+		{secret, args.SignInClientSecret != nil || args.SignInClientSecretName != "" || args.SignInClientSecretKey != ""},
 		{"signInDomain", args.SignInDomain != ""},
 	}
 }
@@ -957,7 +1221,15 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
+		{"forwardMergeManualResults", args.ForwardMergeManualResults},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
+		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
+		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
+		{"meaningVectorArms", args.MeaningVectorArms != nil},
+		{"meaningSlots", args.MeaningSlots != nil},
+		{"meaningPrewarmScope", args.MeaningPrewarmScope != nil},
+		{"meaningPrewarmSessions", args.MeaningPrewarmSessions != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -972,6 +1244,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
+		{"mergeWindowRunningHolderLimits", len(args.MergeWindowRunningHolderLimits) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
@@ -981,8 +1254,13 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
+		{"roleDelivery", args.RoleDelivery != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
+		{"githubReadRepository", args.GitHubReadRepository != ""},
+		{"githubReadBrokerService", args.GitHubReadBrokerService != ""},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile != ""},
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
@@ -1013,20 +1291,28 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"existingCluster", args.ExistingCluster != nil},
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
 		{"existingNetwork", args.ExistingNetwork != nil},
+		{"adoptedNetwork", args.AdoptedNetwork != nil},
 		{"replicas", args.Replicas != nil},
 		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
+		{"listenerAlarms", args.ListenerAlarms != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
 		{"connectionBudget", args.ConnectionBudget != nil},
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
+		{"streamsOperatorMade", args.StreamsOperatorMade != nil},
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
+		{"signingKeys", len(args.SigningKeys) > 0},
 		{"sharedAgentToken", args.SharedAgentToken != nil},
+		{"pushKeySecretName", args.PushKeySecretName != ""},
+		{"pushKeySecretKey", args.PushKeySecretKey != ""},
+		{"keepGeneratedPushKey", args.KeepGeneratedPushKey},
+		{"listenerSharedToken", args.ListenerSharedToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
 		{"proxyCpu", args.ProxyCpu != nil},
@@ -1034,7 +1320,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appEphemeralStorage", args.AppEphemeralStorage != nil},
 		{"proxyEphemeralStorage", args.ProxyEphemeralStorage != nil},
 		{"pprofPort", args.PprofPort != nil},
-		{"apiV1End", args.ApiV1End != ""},
 		{"priorityClassName", args.PriorityClassName != nil},
 		{"appPdbMinAvailable", args.AppPdbMinAvailable != nil},
 		{"frontDoorPdbMinAvailable", args.FrontDoorPdbMinAvailable != nil},
@@ -1042,6 +1327,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"allowedNamespaces", len(args.AllowedNamespaces) > 0},
 		{"azureEmbedEndpoint", args.AzureEmbedEndpoint != nil},
 		{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+		{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+		{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+		{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
@@ -1055,7 +1343,11 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"chatEndpoint", args.ChatEndpoint != nil},
 		{"chatModel", args.ChatModel != nil},
 		{"chatTokenSecret", args.ChatTokenSecret != nil},
+		{"webSearchKind", args.WebSearchKind != nil},
+		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
+		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
+		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
 		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
@@ -1261,6 +1553,8 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 	for _, in := range []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
 		{"signInClientSecret", args.SignInClientSecret != nil},
+		{"signInClientSecretName", args.SignInClientSecretName != ""},
+		{"signInClientSecretKey", args.SignInClientSecretKey != ""},
 	} {
 		if in.set {
 			return core.InputErrorf(in.input, signIn, in.input, in.input)
@@ -1285,7 +1579,7 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name%s", args.SignInDomain, clause)
 	}
-	if args.SignInClientSecret == nil {
+	if args.SignInClientSecret == nil && args.SignInClientSecretName == "" && args.SignInClientSecretKey == "" {
 		return core.InputErrorf("signInClientSecret", "signInClientSecret is required%s", clause)
 	}
 	return nil
@@ -1323,13 +1617,6 @@ func refuseDispatchWorkspaceDomains(domains []string) error {
 }
 
 var negNameRule = regexp.MustCompile(`^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
-
-func refuseDispatchAccessValues(args *DispatchArgs) error {
-	if fallback := args.ProjectOwnerFallback; fallback != "" && principal.CheckPersonLogin(fallback) != nil {
-		return core.InputErrorf("projectOwnerFallback", "projectOwnerFallback must be a lowercase email, the one a full member signed in with")
-	}
-	return nil
-}
 
 func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	for _, in := range []dispatchInput{
@@ -1466,14 +1753,19 @@ func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	return nil
 }
 
+const gkeClusterNameRule = "must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters"
+
+func gkeClusterName(name string) bool {
+	return len(name) <= 40 && dns1035LabelRule.MatchString(name)
+}
+
 func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, error) {
 	cluster := args.ExistingCluster
 	if cluster == nil {
 		return nil, nil
 	}
-	if len(cluster.Name) > 40 || !dns1035LabelRule.MatchString(cluster.Name) {
-		return nil, core.InputErrorf("existingCluster.name",
-			"existingCluster.name %q must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters", cluster.Name)
+	if !gkeClusterName(cluster.Name) {
+		return nil, core.InputErrorf("existingCluster.name", "existingCluster.name %q %s", cluster.Name, gkeClusterNameRule)
 	}
 	if !clusterLocationRule.MatchString(cluster.Location) {
 		return nil, core.InputErrorf("existingCluster.location",
@@ -1574,6 +1866,29 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	return match[2], nil
 }
 
+func resolveDispatchAdoptedNetwork(args *DispatchArgs) (*DispatchAdoptedNetworkArgs, error) {
+	adopted := args.AdoptedNetwork
+	if adopted == nil {
+		return nil, nil
+	}
+	if args.ExistingNetwork != nil || args.ExistingCluster != nil || args.ExistingDatabaseInstance != nil || args.RegionalNetwork != nil {
+		return nil, core.InputErrorf("adoptedNetwork",
+			"adoptedNetwork requires the component's own cluster and database: unset existingNetwork, existingCluster, existingDatabaseInstance and regionalNetwork")
+	}
+	match := existingNetworkRule.FindStringSubmatch(adopted.Network)
+	if match == nil || match[1] == "" {
+		return nil, core.InputErrorf("adoptedNetwork", "adoptedNetwork.network must be a VPC's project-qualified network path or Compute self link")
+	}
+	project, _, _ := strings.Cut(match[1], "/global/networks/")
+	subnet := strings.TrimPrefix(adopted.Subnetwork, computeAPIPrefix)
+	name, ok := strings.CutPrefix(subnet, project+"/regions/"+args.Region+"/subnetworks/")
+	subnetMatch := existingNetworkRule.FindStringSubmatch(name)
+	if !ok || subnetMatch == nil || subnetMatch[2] == "" {
+		return nil, core.InputErrorf("adoptedNetwork", "adoptedNetwork.subnetwork must be a subnet path or Compute self link in the network's project and the cluster's region")
+	}
+	return &DispatchAdoptedNetworkArgs{Network: match[1], Subnetwork: subnet}, nil
+}
+
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true
@@ -1630,6 +1945,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.ClusterOnly != nil && *args.ClusterOnly {
 		return newDispatchClusterOnlySettings(args)
+	}
+	if err := args.ListenerAlarms.check("listenerAlarms"); err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err
@@ -1734,10 +2052,17 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
 		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
+	githubRead, err := resolveDispatchGitHubRead(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotModes(args.MergeBotModes, args.MergeWindowRepos); err != nil {
@@ -1753,6 +2078,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
+		return dispatchSettings{}, err
+	}
+	adoptedNetwork, err := resolveDispatchAdoptedNetwork(args)
+	if err != nil {
 		return dispatchSettings{}, err
 	}
 	existingCluster, err := resolveDispatchExistingCluster(args)
@@ -1784,6 +2113,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := core.RefuseDispatchRoleAsLogin("databaseUser", databaseUser); err != nil {
+		return dispatchSettings{}, err
+	}
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
 	}
@@ -1805,6 +2137,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if urlCarriesExtras(agentSecretsURL, parsed) {
 			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
 		}
+		if githubRead.profile != "" {
+			if err := refuseDispatchGitHubReadBrokerURL(agentSecretsURL, parsed); err != nil {
+				return dispatchSettings{}, err
+			}
+		}
 	}
 	broker, err := resolveDispatchBroker(args)
 	if err != nil {
@@ -1821,7 +2158,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, err
 		}
 	}
-	if err := refuseDispatchAccessValues(args); err != nil {
+	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
 	}
 	var appSet, appMissing []string
@@ -1852,31 +2189,23 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretKey", "appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
 		}
 	}
-	if args.GitHubLinkClientSecretName != "" || args.GitHubLinkClientSecretKey != "" {
-		if args.GitHubLinkClientSecretName == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName required when githubLinkClientSecretKey is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
-		}
-		if args.GitHubLinkClientSecretKey == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey required when githubLinkClientSecretName is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
-		}
-		if args.AppClientId == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
-		}
-		if !dnsSubdomain(args.GitHubLinkClientSecretName) {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName %q must be a DNS subdomain", args.GitHubLinkClientSecretName)
-		}
-		if !isSecretKey(args.GitHubLinkClientSecretKey) {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey %q must match %s", args.GitHubLinkClientSecretKey, secretKeyRule)
-		}
+	githubLink := dispatchSecretKey{args.GitHubLinkClientSecretName, args.GitHubLinkClientSecretKey}
+	if githubLink.name != "" && githubLink.key != "" && args.AppClientId == "" {
+		return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
+	}
+	if err := refuseDispatchSecretKey("githubLinkClientSecretName", "githubLinkClientSecretKey", githubLink); err != nil {
+		return dispatchSettings{}, err
 	}
 	if args.VerdictAppId != nil {
-		switch {
-		case len(appSet) == 0:
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
-		case strings.TrimSpace(*args.VerdictAppId) == "":
+		if len(appSet) == 0 && githubRead.profile == "" {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId requires the primary GitHub App or a broker-backed GitHub reader")
+		}
+		id := *args.VerdictAppId
+		if strings.TrimSpace(id) == "" {
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
-		case !contracts.IsGithubAppID(*args.VerdictAppId):
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
+		}
+		if _, err := strconv.ParseInt(id, 10, 64); err != nil || !contracts.IsGithubAppID(id) {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId must be a GitHub App id from 1 through 9223372036854775807 with no leading zero")
 		}
 	}
 	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)
@@ -1891,6 +2220,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	answerer, err := newDispatchAnswerer(args, azure.keyless)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	webSearch, err := newDispatchWebSearch(args)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
@@ -1910,6 +2243,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.existingDatabaseInstance = existingDatabaseInstance
 	s.databaseName, s.databaseUser = databaseName, databaseUser
 	s.existingNetwork = existingNetwork
+	s.adoptedNetwork = adoptedNetwork
 	s.regionalNetwork = regionalNetwork
 	s.rbacSecurityGroup = rbacSecurityGroup
 	s.images.envoy = args.EnvoyImage
@@ -1925,9 +2259,16 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
+	s.forwardMergeManualResults = args.ForwardMergeManualResults
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMeaning(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
+	s.meaningVectorArms, s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningVectorArms, args.MeaningPrewarmScope, args.MeaningPrewarmSessions
+	s.meaningSlots = args.MeaningSlots
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -1945,9 +2286,17 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.githubRead = githubRead
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
+	switch args.RoleDelivery {
+	case "", "listener":
+	case "service":
+		s.roleService = true
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
+	}
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
@@ -1968,6 +2317,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.azure = azure
 	s.eventStore = args.EventStore != nil
 	s.answerer = answerer
+	s.webSearch = webSearch
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)
@@ -2035,6 +2385,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		s.streamMaxBytes = *args.StreamMaxBytes
 	}
+	s.streamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	if s.senderMessagesPerMinute, s.senderMessageBurst, err = core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2042,20 +2393,20 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
-	if s.signingKeyGenerations, err = newDispatchSigningKeyGenerations(args); err != nil {
+	s.sourceCheck = args.SourceCheck
+	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err
 	}
-	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
 		return dispatchSettings{}, err
 	}
-	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
+	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
-	if s.apiV1End, err = newDispatchAPIV1End(args); err != nil {
+	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
@@ -2201,23 +2552,13 @@ func newDispatchPprofPort(args *DispatchArgs) (int, error) {
 	return port, nil
 }
 
-func newDispatchAPIV1End(args *DispatchArgs) (string, error) {
-	if args.ApiV1End == "" {
-		return "", nil
-	}
-	if _, err := time.Parse(time.RFC3339, args.ApiV1End); err != nil {
-		return "", core.InputErrorf("apiV1End", "apiV1End %q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", args.ApiV1End)
-	}
-	return args.ApiV1End, nil
-}
-
 func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 	preStop, grace = defaultDispatchPreStopSeconds, defaultDispatchGraceSeconds
 	if args.PreStopSeconds != nil {
 		preStop = *args.PreStopSeconds
 		switch {
 		case preStop < 1:
-			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there finds the server gone; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
+			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there gets 503 NOT_READY, or no answer once the server has exited; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
 		case preStop > math.MaxInt-dispatchStopGraceSeconds:
 			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d overflows a count of seconds once the %d seconds envoy-dispatch's shutdown takes are added to it, so no grace period could hold it; leave it unset for %d", preStop, dispatchStopGraceSeconds, defaultDispatchPreStopSeconds)
 		}
@@ -2493,9 +2834,10 @@ func mebibytes(bytes *big.Rat) string {
 // looking up the cluster existingCluster names, when it names one. The cluster is then that one,
 // which the component registers nothing for, or else the component's own; and the Cloud SQL
 // instance is the one existingDatabaseInstance names, for which the component registers no
-// DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
-// component registers its network, unless existingNetwork names the network both run on, for which
-// it registers nothing (newDispatchNetwork).
+// DatabaseInstance, Database or User, or else the component's own. The component registers its
+// network by default. With adoptedNetwork it uses a caller-owned network and subnet while keeping
+// its own cluster and Cloud SQL instance. With existingNetwork it uses the network that the
+// externally managed cluster and database run on.
 //
 // An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
 // waits for its rollout up to that Deployment's Create and Update timeouts:

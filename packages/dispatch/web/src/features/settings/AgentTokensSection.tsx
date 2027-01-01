@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -21,14 +22,13 @@ import {
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
@@ -41,10 +41,11 @@ import {
   WRITING_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { settingsSubmitButton } from "./classes";
 import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
+
+const CALLER_UNREAD = "Could not check which projects the new token needs.";
 
 /** A mint Dispatch made and lost the answer to: the label it was pressed with, the tokens already
  *  listed under any label when it was pressed (`before`), and whether the token list has been read
@@ -190,8 +191,14 @@ export function AgentTokensSection(): ReactNode {
     onSuccess: (_result, id) => {
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>
         current.map((token) =>
-          token.id === id ? { ...token, revoked_at: new Date().toISOString() } : token
+          token.id === id
+            ? { ...token, revoked_at: new Date().toISOString(), revoked_by: null }
+            : token
         )
+      );
+      void queryClient.invalidateQueries(
+        { queryKey: agentTokensQueryKey },
+        { cancelRefetch: false }
       );
     },
   });
@@ -301,8 +308,9 @@ export function AgentTokensSection(): ReactNode {
     replacement !== null ||
     revokeToken.isPending ||
     createToken.isPending ||
-    !me.isSuccess ||
+    me.isPending ||
     (needsProjectRead && projects.isFetching);
+  const replaceRefused = me.isError ? CALLER_UNREAD : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -328,6 +336,13 @@ export function AgentTokensSection(): ReactNode {
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);
+  const callerRefusal = me.isError
+    ? {
+        message: CALLER_UNREAD,
+        onRetry: () => me.refetch(),
+        retrying: me.isFetching,
+      }
+    : undefined;
   const mintError = createToken.error instanceof ApiError ? createToken.error : null;
   const projectRefusalMessage =
     mintError?.code === "PROJECTS_REQUIRED"
@@ -335,17 +350,23 @@ export function AgentTokensSection(): ReactNode {
       : mintError?.code === "TOKEN_PROJECTS_INPUT"
         ? mintError.message
         : undefined;
-  const mintRefusal = createToken.isError ? (
-    <QueryError
-      message={
-        stoppedNote(createToken, "the new agent token", "made") ??
-        projectRefusalMessage ??
-        "Couldn't create the agent token."
-      }
-      onRetry={projectRefusalMessage === undefined ? createToken.retry : undefined}
-      retrying={createToken.isPending}
-    />
-  ) : null;
+  const mintRefusal = (retryable: boolean) =>
+    createToken.isError
+      ? {
+          message:
+            (!retryable && createToken.error instanceof SendStoppedError
+              ? stoppedWriteNote("the new agent token", "made", {
+                  anew: "Create token sends what the form shows now.",
+                  stopped: createToken.error,
+                })
+              : stoppedNote(createToken, "the new agent token", "made")) ??
+            projectRefusalMessage ??
+            "Couldn't create the agent token.",
+          onRetry: retryable && projectRefusalMessage === undefined ? createToken.retry : undefined,
+          retrying: createToken.isPending,
+        }
+      : undefined;
+  const refusedMint = newTokenOpen ? undefined : mintRefusal(true);
 
   return (
     <section aria-labelledby="agent-tokens-heading">
@@ -358,18 +379,14 @@ export function AgentTokensSection(): ReactNode {
             Create a token for an agent you run. Its writes are attributed to you.
           </p>
         </div>
-        <button
-          className={`shrink-0 ${settingsSubmitButton}`}
-          onClick={() => setNewTokenOpen(true)}
-          type="button"
-        >
+        <Button onClick={() => setNewTokenOpen(true)} variant="primary">
           New token
-        </button>
+        </Button>
       </div>
 
       {shownToken === undefined ? null : (
         <div
-          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          className={`mt-6 rounded-lg border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
           role="status"
         >
           <h3
@@ -385,13 +402,9 @@ export function AgentTokensSection(): ReactNode {
             >
               {shownToken.token}
             </code>
-            <button
-              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              onClick={copyToken}
-              type="button"
-            >
+            <Button onClick={copyToken} variant="primary">
               Copy token
-            </button>
+            </Button>
           </div>
           {copyStatus === "idle" ? null : (
             <p
@@ -441,16 +454,23 @@ export function AgentTokensSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load agent tokens."
-            onRetry={() => void tokens.refetch()}
+            onRetry={() => tokens.refetch()}
             retrying={tokens.isFetching}
           />
         </div>
       ) : null}
-      {tokens.isSuccess ? <TokenList actions={actions} now={now} tokens={tokens.data} /> : null}
+      {tokens.isSuccess ? (
+        <TokenList
+          actions={actions}
+          now={now}
+          person={me.data?.person ?? undefined}
+          tokens={tokens.data}
+        />
+      ) : null}
 
       {signInServed ? (
-        <div className={`mt-6 rounded-xl border p-4 ${borderDefault}`}>
-          <h3 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+        <div className={`mt-6 rounded-lg border p-4 ${borderDefault}`}>
+          <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
             Sign in a session or tool
           </h3>
           <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
@@ -498,7 +518,7 @@ export function AgentTokensSection(): ReactNode {
             projects.isError ? (
               <QueryError
                 message="Could not check the token's projects."
-                onRetry={() => void projects.refetch()}
+                onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
               />
             ) : (
@@ -509,15 +529,18 @@ export function AgentTokensSection(): ReactNode {
               Select a project and make a new token. Revoke the old token once the new one works.
             </p>
           ) : replaceable.length === 1 && candidates.length === 1 ? (
-            <button
-              className={settingsSubmitButton}
-              {...heldPress(replacing, () => {
-                if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
-              })}
-              type="button"
+            <Button
+              onClick={
+                heldPress(replacing, () => {
+                  if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
+                }).onClick
+              }
+              pending={replacing}
+              refused={replaceRefused}
+              variant="primary"
             >
               Revoke it and mint another
-            </button>
+            </Button>
           ) : (
             <>
               <p className={`text-sm ${textSecondaryOnCanvas}`}>
@@ -531,25 +554,43 @@ export function AgentTokensSection(): ReactNode {
                   revoking them.
                 </p>
               ) : null}
-              <ul className="space-y-2">
-                {replaceable.map((token) => (
-                  <li key={token.id}>
-                    <button
-                      className={settingsSubmitButton}
-                      {...heldPress(replacing, () => void replaceLost(token))}
-                      type="button"
+              <ul className="space-y-2 xl:any-pointer-coarse:space-y-4">
+                {replaceable.map((token) => {
+                  const made = new Date(token.created_at).toLocaleString();
+                  return (
+                    <li
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-2"
+                      key={token.id}
                     >
-                      Revoke the one created {new Date(token.created_at).toLocaleString()}
-                    </button>
-                  </li>
-                ))}
+                      <Button
+                        aria-label={`Revoke the one created ${made}`}
+                        onClick={heldPress(replacing, () => void replaceLost(token)).onClick}
+                        pending={replacing}
+                        refused={replaceRefused}
+                        variant="primary"
+                      >
+                        Revoke the one created
+                      </Button>
+                      <span aria-hidden="true" className={`text-sm ${textPrimaryOnCanvas}`}>
+                        {made}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </>
+          )}
+          {newTokenOpen || replaceable.length === 0 || callerRefusal === undefined ? null : (
+            <QueryError {...callerRefusal} />
           )}
         </div>
       )}
       {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
-      {mintRefusal === null || newTokenOpen ? null : <div className="mt-4">{mintRefusal}</div>}
+      {refusedMint === undefined ? null : (
+        <div className="mt-4">
+          <QueryError {...refusedMint} />
+        </div>
+      )}
 
       {newTokenOpen ? (
         <NewTokenDialog
@@ -562,17 +603,7 @@ export function AgentTokensSection(): ReactNode {
           onMint={mint}
           projectError={projects.isError}
           projectKeys={projectKeys}
-          refusal={
-            me.isError ? (
-              <QueryError
-                message="Could not check which projects the new token needs."
-                onRetry={() => void me.refetch()}
-                retrying={me.isFetching}
-              />
-            ) : (
-              mintRefusal
-            )
-          }
+          refusal={(showsWhatWasSent) => callerRefusal ?? mintRefusal(showsWhatWasSent)}
         />
       ) : null}
       {edited === undefined ? null : (
@@ -583,6 +614,7 @@ export function AgentTokensSection(): ReactNode {
           offered={writingScopes}
           onCancel={() => setEditing(undefined)}
           onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
+          person={me.data?.person ?? undefined}
           refusal={
             setTokenScopes.isError && setTokenScopes.variables?.id === edited.id ? (
               <QueryError

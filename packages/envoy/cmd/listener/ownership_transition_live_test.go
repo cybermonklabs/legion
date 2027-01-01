@@ -20,105 +20,11 @@ import (
 
 const ownershipEvidenceWait = pacedSessionAckWait + 5*time.Second
 
-// A loss followed by a gain before the relay loop drains still ends the lost binding's relays.
-// The package rows cover returned runs and repeated callbacks. The executable row holds the loop
-// while both real health/rebound callers run, with the relay log on; its per-run request trace is
-// checked against an independent core subscription, including an empty renewal and a canceled
-// initial request, and its relay log records against the metrics and the trace: each old relay
-// ends once naming binding_lost, and the new relay's start carries the rebind's bind id.
-func TestOwnershipLossThenGainBeforeLoopDrainEndsTheOldRelay(t *testing.T) {
-	t.Parallel()
-	t.Run("package timing rows", ownershipTimingRows)
-	t.Run("live loss and gain before one drain", ownershipLossBeforeDrain)
-}
-
-type ownershipPullEvents struct{ requests chan bus.PullRequest }
-
-func (*ownershipPullEvents) BeforeRequest(context.Context, bus.PullRequest) {}
-func (o *ownershipPullEvents) RequestSent(request bus.PullRequest, _ error) {
-	o.requests <- request
-}
-
-func ownershipTimingRows(t *testing.T) {
-	for _, row := range []struct {
-		name     string
-		returned bool
-		flips    []bool
-		trueLogs int
-		falses   int
-	}{
-		{name: "live run", flips: []bool{false, true}, trueLogs: 2, falses: 1},
-		{name: "returned run", returned: true, flips: []bool{false, true}, trueLogs: 2, falses: 1},
-		{name: "repeated transitions", flips: []bool{false, true, false, true}, trueLogs: 3, falses: 2},
-		{name: "repeated booleans", flips: []bool{true, false, false, true, true}, trueLogs: 2, falses: 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newOutcomeRig(t)
-			requests := &ownershipPullEvents{requests: make(chan bus.PullRequest, 64)}
-			rig.deps.consumers.consumers.SetPullObserver(requests)
-			gate := newLoopGate(t, rig.relays)
-			rig.relays.setOwned(false)
-			if rig.relays.ownershipLost || ownershipLines(rig, false) != 0 {
-				t.Error("a repeated false while unowned latched a loss or logged a transition")
-			}
-			rig.relays.setOwned(true)
-			const sessionID = "ses_ownership_timing"
-			standIn, open := rig.openReceipt(t, sessionID)
-			old, _ := rig.relayOf(sessionID)
-			run := rig.runOf(t, open)
-			if row.returned {
-				returnRun(t, relayEndCase{rig: rig, sessionID: sessionID, standIn: standIn, open: open})
-				if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
-					t.Fatal(err)
-				}
-			}
-			standIn.silent.Store(true)
-			gate.holdLoop(t, rig.relays)
-			for _, owned := range row.flips {
-				rig.relays.setOwned(owned)
-			}
-			rig.relays.eventsMu.Lock()
-			lost := rig.relays.ownershipLost
-			rig.relays.eventsMu.Unlock()
-			if !lost {
-				t.Error("the later gain erased the pending loss")
-			}
-			gate.release()
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
-			defer cancel()
-			newRelay := false
-			for !newRelay && ctx.Err() == nil {
-				select {
-				case request := <-requests.requests:
-					newRelay = request.Origin.RelayID != old.id
-				case <-ctx.Done():
-				}
-			}
-			if !newRelay {
-				t.Error("missing new relay start after the coalesced transitions")
-			}
-			select {
-			case <-run.done:
-			case <-ctx.Done():
-				t.Error("missing old run exit after the coalesced transitions")
-			}
-			if wrong := (outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0}).mismatches(t, rig.met); wrong != "" {
-				t.Error(wrong)
-			}
-			if ownershipLines(rig, true) != row.trueLogs || ownershipLines(rig, false) != row.falses {
-				t.Errorf("ownership transition logs: true=%d false=%d, want %d and %d",
-					ownershipLines(rig, true), ownershipLines(rig, false), row.trueLogs, row.falses)
-			}
-		})
-	}
-}
-
 func ownershipLossBeforeDrain(t *testing.T) {
 	uri := testnats.URL(t)
 	const machine, sessionID, initialSession = "ownership-coalesced", "ses_ownership_coalesced", "ses_ownership_initial"
 	listener := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, false, config.RelayLogEnvVar+"=1")
 	control := listener.Control
-	health := control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	publisher := connectPublisher(t, uri)
 	consumer, _ := bus.SessionConsumerName(sessionID)
 	tap := tapPullRequests(t, uri, consumer)
@@ -156,13 +62,23 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	seq := control.Seq(t)
 	registerMoveSession(t, listener, sessionID)
 	control.AwaitReached(t, seq, drain)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machine), natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatal(err)
+	rebind := control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
+	state, err := publisher.JS().KeyValue(bus.ListenerStateBucket)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
 	}
-	control.AwaitReached(t, 0, health)
-	control.Release(t, health.ID)
+	leaseKey := bus.ListenerLeaseKey(machine)
+	if err := state.Delete(leaseKey); err != nil {
+		t.Fatalf("delete the receive lease record: %v", err)
+	}
+	control.AwaitReached(t, seq, rebind)
+	awaitRelaying(t, listener, []bool{true, false})
+	control.Release(t, rebind.ID)
 	awaitRelaying(t, listener, []bool{true, false, true})
-	listener.WaitForOutput(t, `"msg":"self-health recovered"`)
+	terms := linesIn(listener.Output.String(), "listener lease acquired", map[string]any{"lease": leaseKey})
+	if len(terms) != 2 || terms[0]["term"] != float64(1) || terms[1]["term"] != float64(2) {
+		t.Fatalf("lease acquisitions = %v, want receive terms 1 and 2 before the relay loop drains", terms)
+	}
 
 	renewal := control.Await(t, seq, "an empty renewal published by the old run while the loop is held", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventPullRequest && event.RunID == first.RunID && event.Request != nil && event.Request.Kind == "renewal"
@@ -194,6 +110,9 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	pass := control.Await(t, released.Seq, "the held loop pass to complete, with or without the latch", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventLoopPass
 	})
+	if pass.Owned == nil || !*pass.Owned {
+		t.Errorf("the held loop pass = %+v, want it to see the new term's ownership", pass)
+	}
 	control.Release(t, oldHold.ID)
 	control.Release(t, initialHold.ID)
 
@@ -202,11 +121,11 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(testwait.Context(t), ownershipEvidenceWait)
 	control.AwaitWithin(t, ctx, released.Seq, "old run exits and the new relay's renewal", func(event listenertest.Event) bool {
 		if event.Kind == listenertest.EventRunExit {
-			if event.RelayID == first.RelayID {
-				oldExited = event.Reason == relayCancelBindingLost.String()
+			if event.RelayID == first.RelayID && event.RunID == first.RunID {
+				oldExited = event.Reason == relayCancelTermEnded.String()
 			}
-			if event.RunID == initial.RunID {
-				initialExited = event.Reason == relayCancelBindingLost.String()
+			if event.RelayID == initial.RelayID && event.RunID == initial.RunID {
+				initialExited = event.Reason == relayCancelTermEnded.String()
 			}
 		}
 		if event.Kind == listenertest.EventPullRequest && event.SessionID == sessionID && event.RelayID != first.RelayID && event.Request != nil {
@@ -271,7 +190,7 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	var published []listenertest.Event
 	for _, event := range events {
 		if event.Seq > released.Seq {
-			if event.Kind == listenertest.EventStopAll && event.Reason == relayCancelBindingLost.String() && stopSeq == 0 {
+			if event.Kind == listenertest.EventStopAll && event.Reason == relayCancelTermEnded.String() && stopSeq == 0 {
 				stopSeq = event.Seq
 			}
 			if event.Kind == listenertest.EventGainStart && gainSeq == 0 {
@@ -289,7 +208,7 @@ func ownershipLossBeforeDrain(t *testing.T) {
 		}
 	}
 	if stopSeq == 0 || gainSeq == 0 || stopSeq >= gainSeq || gainSeq >= pass.Seq || (newFirst.Seq != 0 && gainSeq >= newFirst.Seq) {
-		t.Errorf("stopAll(binding_lost) did not complete before gain relays started: release=%d stopAll=%d gain=%d pass=%d new request=%d", released.Seq, stopSeq, gainSeq, pass.Seq, newFirst.Seq)
+		t.Errorf("stopAll(term_ended) did not complete before gain relays started: release=%d stopAll=%d gain=%d pass=%d new request=%d", released.Seq, stopSeq, gainSeq, pass.Seq, newFirst.Seq)
 	}
 	ctx, cancel = context.WithTimeout(testwait.Context(t), ownershipEvidenceWait)
 	defer cancel()
@@ -366,8 +285,9 @@ func requireOwnershipRecords(t *testing.T, listener *listenertest.Listener, ids 
 		return
 	}
 	rebind := binds[1]
-	if rebind["branch"] != bindBranchSame || rebind["read_at_source"] != bindReadStreamInfo {
-		t.Errorf("the rebind's record %v, want branch same, read after the deleted durable's not-found from the stream info answer", rebind)
+	if rebind["branch"] != bindBranchSame || rebind["read_at_source"] != bindReadConsumerInfo ||
+		rebind["deliver_subject"] != binds[0]["deliver_subject"] || rebind["bind_id"] == binds[0]["bind_id"] {
+		t.Errorf("the next term's bind %v, want a distinct bind ID for the same durable read from consumer info (first bind %v)", rebind, binds[0])
 	}
 	if ids.newStart.Seq == 0 {
 		t.Errorf("missing new relay start: no request of a new relay of %s to join to its record", ids.sessionID)

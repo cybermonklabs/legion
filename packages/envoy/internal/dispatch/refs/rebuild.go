@@ -494,7 +494,7 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
+func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error), source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
@@ -503,7 +503,7 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -601,7 +601,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	p.replacement.Queue(b)
 }
 
-func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
+func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), kind, id string, origins text.Origins) (bool, error) {
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
 		return false, err
@@ -610,7 +610,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -652,7 +652,7 @@ type questionProbe struct {
 	asked bool
 }
 
-func (p *questionProbe) Issues(keys []string) (map[string]bool, error) { return nil, nil }
+func (p *questionProbe) Issues([]string) (map[string]bool, error) { return nil, nil }
 
 func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 	p.asked = true

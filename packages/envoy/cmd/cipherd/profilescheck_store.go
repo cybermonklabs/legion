@@ -76,7 +76,13 @@ func readStoreTags(path string) (*storeTags, error) {
 	return tags, nil
 }
 
-func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []string) {
+// proxyFaults holds the profiles file now and the store's tags to the load's rules. configuration
+// is the candidate policy configuration the --config descriptor gives, nil where none is given;
+// the one-live-token account rules read its BROKER_SERVICE_ACCOUNT_SECRETS bindings
+// (policy.OneLiveTokenAccountFaults), and the minting-source rule its
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES (policy.OneLiveTokenMintSourceFaults), which a descriptor of
+// a version before that member gives as none.
+func proxyFaults(now policy.Profiles, tags *storeTags, configuration *policy.Configuration) (refused, unknown []string) {
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
 		if f.Detail != "" {
@@ -104,6 +110,24 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 			}
 			maps.Copy(narrowed, ofProfiles)
 		}
+		if configuration != nil {
+			tagsOf := func(name string) map[string]string { return tags.secrets[name] }
+			faults := policy.OneLiveTokenAccountFaults(*configuration, tagsOf, sources)
+			for _, name := range slices.Sorted(maps.Keys(faults)) {
+				f := faults[name]
+				fault("secret", name, f)
+				refusedReason[name], refusedDetail[name] = f.Reason, f.Detail
+				delete(sources, name)
+			}
+			faults = policy.OneLiveTokenMintSourceFaults(*configuration, tagsOf)
+			for _, name := range slices.Sorted(maps.Keys(faults)) {
+				subject := "secret"
+				if now.Lookup(name) != nil {
+					subject = "profile"
+				}
+				fault(subject, name, faults[name])
+			}
+		}
 	}
 	for _, name := range now.Names() {
 		if f := policy.ProfileNameFault(name, sources); f.Reason != "" {
@@ -119,7 +143,7 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 		case tags != nil && !read:
 			fault("profile", name, now.SourceMissingFault(p, refusedReason[p.Source], refusedDetail[p.Source]))
 			continue
-		case tags == nil && p.ProxyKind == "" && len(now.Kinds()) > 0:
+		case tags == nil && policy.ProfileKind(p, "") == "" && len(now.Kinds()) > 0:
 			unknown = append(unknown, fmt.Sprintf("profile %q: its kind is its source %s's %s tag, which was not read (no --secrets-json), so it was held to no kind", name, p.Source, policy.TagProxy))
 			continue
 		}

@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cievidence"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -84,7 +83,8 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 		r.fail("lost-copy-receipt", "receipt #%d does not name %s, check run %d at %.12s, copied to %s of epoch %d: %+v",
 			receipt.Sequence, lost.delivery, done.id, head, copies.stream, lost.epoch, proof)
 	}
-	lost.raw, lost.receipt = proof.RawSequence, receipt.Sequence
+	opened := r.firstReceiptOf(ctx, receipt, receiptSubject, lost.delivery)
+	lost.raw, lost.receipt = proof.RawSequence, opened.Sequence
 	raw, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx))
 	if err != nil || raw.Subject != rawSubject || !bytes.Contains(raw.Data, []byte(lost.delivery)) {
 		r.fail("lost-copy-raw", "receipt #%d points to %s raw #%d: found %v, error %v", lost.receipt, rawSubject, lost.raw, raw != nil, err)
@@ -102,18 +102,53 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 	if err != nil {
 		r.fail("lost-copy-raw", "open %s: %v", copies.stream, err)
 	}
+	first, err := copyStream.GetMsg(ctx, info.Delivered.Stream+1, jetstream.WithGetMsgSubject(cievidence.CopiesSubjects))
+	if err != nil {
+		r.fail("pause-ci-intake", "read the first stored copy after delivered #%d on %s: %v", info.Delivered.Stream, copies.stream, err)
+	}
+	if first.Sequence != lost.raw {
+		r.fail("pause-ci-intake", "%s has stored copy #%d before the intended unread copy #%d", copies.stream, first.Sequence, lost.raw)
+	}
+	next, err := copyStream.GetMsg(ctx, lost.raw+1, jetstream.WithGetMsgSubject(cievidence.CopiesSubjects))
+	if err == nil {
+		r.fail("pause-ci-intake", "%s has extra stored copy #%d after the intended unread copy #%d", copies.stream, next.Sequence, lost.raw)
+	}
+	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+		r.fail("pause-ci-intake", "read past the intended unread copy #%d on %s: %v", lost.raw, copies.stream, err)
+	}
 	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw)
 	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw+1)
 	if _, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx)); !errors.Is(err, nats.ErrMsgNotFound) {
 		r.fail("lost-copy-raw", "raw #%d did not read back as missing: %v", lost.raw, err)
 	}
 	kept, err := r.bus.js.GetMsg(cievidence.ReceiptsStream, lost.receipt, nats.Context(ctx))
-	if err != nil || kept.Subject != receiptSubject || !bytes.Equal(kept.Data, receipt.Data) {
+	if err != nil || kept.Subject != receiptSubject || !bytes.Equal(kept.Data, opened.Data) {
 		r.fail("lost-copy-receipt", "receipt #%d did not survive the loss of copy #%d: %v", lost.receipt, lost.raw, err)
 	}
 	r.note("with %s paused, purged the acknowledged copies before #%d from %s, then check_run %d's copy #%d at %.12s alone; receipt #%d on %s survived (copy epoch %d)",
 		copies.durable, lost.raw, copies.stream, done.id, lost.raw, head, lost.receipt, cievidence.ReceiptsStream, lost.epoch)
 	return lost
+}
+
+func (r *statesProof) firstReceiptOf(ctx context.Context, last *nats.RawStreamMsg, subject, delivery string) *nats.RawStreamMsg {
+	r.t.Helper()
+	for seq := last.Sequence - 1; seq > 0 && last.Sequence-seq <= 1000; seq-- {
+		msg, err := r.bus.js.GetMsg(cievidence.ReceiptsStream, seq, nats.Context(ctx))
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			r.fail("lost-copy-receipt", "read receipt #%d on %s: %v", seq, cievidence.ReceiptsStream, err)
+		}
+		var envelope struct {
+			SourceEventID string `json:"source_event_id"`
+		}
+		if msg.Subject == subject && json.Unmarshal(msg.Data, &envelope) == nil && envelope.SourceEventID == delivery {
+			return msg
+		}
+	}
+	r.fail("lost-copy-receipt", "no receipt of %s before #%d on %s", delivery, last.Sequence, subject)
+	return nil
 }
 
 func (r *statesProof) purgeCopiesBefore(ctx context.Context, copies jetstream.Stream, epoch int64, before uint64) {
@@ -349,7 +384,6 @@ type ciEventsRoute struct {
 
 type ciEventsReads struct {
 	routes []ciEventsRoute
-	daemon dispatch.CheckBlock
 }
 
 func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads {
@@ -373,17 +407,6 @@ func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads
 		}
 		reads.routes = append(reads.routes, ciEventsRoute{route: answer.route, check: answer.checks[index]})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), statesWait)
-	defer cancel()
-	results, err := g.daemonClient.IssueResults(ctx, issue.key)
-	if err != nil {
-		g.fail(assertion, "the daemon's client did not read the results of %s: %v", issue.key, err)
-	}
-	index := slices.IndexFunc(results.Checks, func(check dispatch.CheckBlock) bool { return check.BlockID == "k3" })
-	if index < 0 {
-		g.fail(assertion, "the daemon's client read no check k3 of %s: %+v", issue.key, results.Checks)
-	}
-	reads.daemon = results.Checks[index]
 	return reads
 }
 
@@ -422,15 +445,8 @@ func (g *ciEventsRows) requireReads(reads ciEventsReads, head, assertion string,
 	if first, second := reads.routes[0], reads.routes[1]; *first.check.CI != *second.check.CI {
 		g.fail(assertion, "%s gives k3 the ci member %+v and %s gives %+v: the routes read one answer", first.route, *first.check.CI, second.route, *second.check.CI)
 	}
-	index := slices.IndexFunc(reads.daemon.PassStands.Subjects, func(subject dispatch.PassStandsSubject) bool { return subject.Basis.Commit == head })
-	if index < 0 {
-		g.fail(assertion, "the daemon's client reads k3 with no subject at %.12s: %+v", head, reads.daemon.PassStands)
-	}
-	if subject := reads.daemon.PassStands.Subjects[index]; subject.Answer != want.answer || subject.Reason != want.reason {
-		g.fail(assertion, "the daemon's client reads k3 at %.12s %s (%q), want %s (%q)", head, subject.Answer, subject.Reason, want.answer, want.reason)
-	}
 	ci := reads.routes[0].check.CI
-	g.note("read back: both routes read k3 at %.12s %s (%s), result %q: %s; the daemon's client reads it %s (%q)",
+	g.note("read back: both routes read k3 at %.12s %s (%s), result %q: %s; pass_stands answers %s (%q)",
 		head, ci.State, ci.Case, ci.Result, ci.Detail, want.answer, want.reason)
 }
 

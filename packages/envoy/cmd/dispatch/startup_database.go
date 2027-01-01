@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -22,39 +26,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+func migrationOptions() []store.OpenOption {
+	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
+}
+
+func storeOpenOptions(boot bootConfig) []store.OpenOption {
+	return append(migrationOptions(), boot.storeOptions()...)
+}
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
 	opts := make([]store.OpenOption, 0, 4+len(extra))
 	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
-	if boot.PoolBudget > 0 {
-		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
-	}
-	if boot.PoolIdle > 0 {
-		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
-	}
+	opts = append(opts, boot.poolOptions()...)
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
-		store.WithIdleSessionEnded(idleSessionEnded))
+	database, err := openConfiguredStore(ctx, boot, append(storeOpenOptions(boot), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()))...)
 	if err != nil {
 		return nil, err
 	}
-	if boot.PoolBudget > 0 {
-		sizes := database.Pool.Sizes()
-		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
-			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
-	}
+	database.FileSearch = boot.FileSearch
+	boot.afterPoolOpen(database.Pool)
 	return database, nil
 }
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
+	advisorystore.Instrument(startup.met)
 	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
 		slog.Error("dispatch: resolve web dist dir", "error", err)
@@ -73,6 +79,7 @@ func (startup *startupState) openDatabase() {
 		if database == nil {
 			startup.exitBoot()
 		}
+		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
 		go startup.gate.poll(ctx, database.Pool, release)
 		select {
 		case <-startup.gate.prerequisites:
@@ -89,10 +96,11 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: open database", "error", err)
 			startup.exit(1)
 		}
-		if err := database.MigrateForServing(ctx); err != nil {
+		if err := database.Migrate(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			startup.exit(1)
 		}
+		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		slog.Error("dispatch: raise event ids", "error", err)
@@ -106,7 +114,6 @@ func (startup *startupState) openDatabase() {
 	logSearchRanking(ranking)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
-		fmt.Fprintln(os.Stderr, err)
 		startup.exitBoot()
 	}
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
@@ -121,22 +128,14 @@ func (startup *startupState) openDatabase() {
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot)
 	}
 
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	applyStagedSetting(boot)
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
-	}
-
-	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
-	} else if moved > 0 {
-		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
 	}
 
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
@@ -158,7 +157,7 @@ func (startup *startupState) openDatabase() {
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	releaseEnv := releasePassEnv{
-		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
+		Database: database, Build: release.ReleaseBuild, DecisionsStepHold: boot.DecisionsStepHold,
 		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
 	}
 	if !boot.MigrateStep {
@@ -168,6 +167,9 @@ func (startup *startupState) openDatabase() {
 		}{
 			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
+			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
+			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
+			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
@@ -209,6 +211,13 @@ func (startup *startupState) openDatabase() {
 	startup.decisionStep = decisionStep
 }
 
+func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig) {
+	runner.startJob(jobIndexBuildOverdueCheck, func() {
+		platform.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery),
+			cmp.Or(boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter))
+	})
+}
+
 const textTreePartitionBootWindow = time.Minute
 
 const textTreePartitionBootPause = 250 * time.Millisecond
@@ -223,12 +232,8 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err
 		}
-		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
-		select {
-		case <-ctx.Done():
-			pause.Stop()
+		if clock.Real().Sleep(ctx, min(textTreePartitionBootPause, time.Until(deadline))) != nil {
 			return err
-		case <-pause.C:
 		}
 	}
 }
@@ -283,10 +288,18 @@ func explainMigrateError(err error) error {
 		)
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
-			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
-				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
-				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
-				"release; not something retrying the migration fixes)",
+			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
+				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
+				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
+			err,
+		)
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.HasPrefix(s.PgError().Message, "must be owner of database "):
+		return fmt.Errorf(
+			"%w (a migration sets a default of this database (ALTER DATABASE ... SET), which needs the database owner's rights, and "+
+				"this database's own migration role is neither the owner nor a member of the owner's role with INHERIT; make the role "+
+				"the database's owner, or grant it the owner's role with INHERIT TRUE, before Dispatch boots - not something retrying "+
+				"the migration fixes)",
 			err,
 		)
 	}
@@ -294,8 +307,6 @@ func explainMigrateError(err error) error {
 }
 
 const dashboardPublishTimeout = 60 * time.Second
-
-const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
 
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
@@ -309,12 +320,8 @@ const (
 	searchFillTableClientMargin    = 4 * time.Second
 )
 
-const searchFillTableLockTimeoutFloor = time.Millisecond
-
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
-	if lock <= 0 {
-		lock = searchFillTableLockTimeout
-	}
+	lock = cmp.Or(lock, searchFillTableLockTimeout)
 	statement := lock + searchFillTableStatementMargin
 	return searchFillReadBounds{lock: lock, statement: statement, client: statement + searchFillTableClientMargin}
 }

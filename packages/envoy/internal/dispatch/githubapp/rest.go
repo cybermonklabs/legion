@@ -3,6 +3,7 @@ package githubapp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -65,7 +66,9 @@ func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.compl
 func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
-// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
+// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF. A
+// refusal whose status and headers name a rate limit is that *RateLimitError instead, its body
+// read or not.
 type ResponseReadError struct {
 	Status int
 	err    error
@@ -76,6 +79,9 @@ func (e *ResponseReadError) Error() string {
 }
 
 func (e *ResponseReadError) Unwrap() error { return e.err }
+
+// FailureKind is what sort of failure of a GitHub read the error is, by the status.
+func (e *ResponseReadError) FailureKind() githubreads.Kind { return kindOfStatus(e.Status) }
 
 var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
 
@@ -178,7 +184,7 @@ func (c *Client) buildREST() error {
 			return nil, err
 		}
 		if call.bounded == nil {
-			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+			call.bounded, call.cancel = c.RequestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil
@@ -282,7 +288,15 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	answer := &restAnswer{body: data, status: status, header: response.Header, complete: err == nil}
 	answer.Reset(data)
 	response.Body = answer
-	if err != nil {
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		var kind githubrate.LimitKind
+		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
+		answer.primary = kind == githubrate.PrimaryLimit
+		if answer.limited != nil {
+			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
+		}
+	}
+	if err != nil && answer.limited == nil {
 		call.readErr = err
 		if status/100 != 2 {
 			call.readErr = &ResponseReadError{Status: status, err: err}
@@ -290,11 +304,6 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		return
 	}
 	call.answer = answer
-	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		var kind githubrate.LimitKind
-		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
-		answer.primary = kind == githubrate.PrimaryLimit
-	}
 }
 
 type restBody struct {
@@ -330,9 +339,19 @@ type restReadError struct{ error }
 
 func (e *restReadError) Unwrap() error { return e.error }
 
-type noAnswerError struct{ error }
+type noAnswerError struct {
+	error
+	callerEnded bool
+}
 
 func (e *noAnswerError) Unwrap() error { return e.error }
+
+func (e *noAnswerError) FailureKind() githubreads.Kind {
+	if e.callerEnded {
+		return ""
+	}
+	return githubreads.NoAnswer
+}
 
 // NoAnswer reports whether a REST request failed before receiving a response or while reading
 // a successful response body. It does not report status errors, body size limits or decode errors.
@@ -550,6 +569,9 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, call.refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
+		if answer.limited != nil && answer.limited.Incomplete {
+			return nil, 0, nil, answer.limited
+		}
 		if answer.limited != nil && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
@@ -582,11 +604,11 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 			noAnswer = true
 		default:
 			_, transportError := err.(*url.Error)
-			noAnswer = response == nil && transportError
+			noAnswer = response == nil && (transportError || call.oneTrip)
 			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
 		}
 		if noAnswer {
-			err = &noAnswerError{err}
+			err = &noAnswerError{error: err, callerEnded: call.caller.Err() != nil}
 		}
 		noteFailure(call.caller, err)
 		return nil, 0, nil, err

@@ -2,7 +2,6 @@ package cievents
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,16 +30,18 @@ func init() { Register(StatusHandler()) }
 //   - Every state is kept, pending included. A newer status by cievidence.CompareStatus (created_at,
 //     then GitHub's status id) replaces the row whole. The backfill's answer carries the REST list's
 //     ids, so it is ordered as a delivery is. The loss and marker repairs' answer is GitHub's GraphQL
-//     read, which gives no id: at the held status's created_at it replaces nothing, whatever
-//     position its read began at, and it confirms the held status only from a read begun at or after
-//     the held position that repeats its state, target and description.
+//     read, which gives no id. At the held status's created_at, the marker repair's answer from a
+//     read begun at or after the marker replaces the held status and keeps its id; any other answer
+//     with no id at that second replaces nothing, and confirms the held status only from a read begun
+//     at or after the held position that repeats its state, target and description.
 //   - The record keeps no creator: neither a delivery's sender nor the status list's creator
 //     (INFRA-7179's spec v29 dropped it, since nothing reads it).
 //   - A marker stores the context body_omitted: a context with no status held yet gets a row with no
 //     status; a held one keeps its status. A later delivery of the context, or an answer that holds
 //     a status of it from a read begun at or after the marker, clears the mark, unless its status is
-//     older than the held one or it is an id-less answer of the held second that does not confirm the
-//     held status; a failed read, or an answer with no status of the context, leaves it.
+//     older than the held one or it is an answer with no id at the held status's created_at from a
+//     repair other than the marker's; a failed read, or an answer with no status of the context,
+//     leaves it.
 //   - Every message of the context writes its facts: first_stored_at on insert, last_message_at, a
 //     delivery's last delivery time, and an answer's read time, status and phase. D5's rule for a
 //     status older than a lane gap reads the held status's created_at and the read time of a 200
@@ -218,12 +219,13 @@ func (s statusState) status(statusContext string) cievidence.Status {
 }
 
 type incomingStatus struct {
-	repo    string
-	repoID  int64
-	sha     string
-	context string
-	marker  bool
-	states  []statusState
+	repo              string
+	repoID            int64
+	sha               string
+	context           string
+	marker            bool
+	bodyOmittedRepair bool
+	states            []statusState
 	laneFacts
 }
 
@@ -245,34 +247,16 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 	if r := msg.Repair; r != nil {
 		return in.ofAnswer(r)
 	}
-	var top map[string]any
-	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
-		return incomingStatus{}, fmt.Errorf("decode the payload: %w", err)
+	event, err := contracts.DecodeGithubStatusEvent([]byte(msg.Envelope.Payload))
+	if err != nil {
+		return incomingStatus{}, err
 	}
-	if _, ok := top["body_omitted"]; ok {
-		var marker struct {
-			Repository string `json:"repository"`
-			ObjectName string `json:"object_name"`
-			HeadSHA    string `json:"head_sha"`
-		}
-		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &marker); err != nil {
-			return incomingStatus{}, fmt.Errorf("decode the marker: %w", err)
-		}
-		if marker.ObjectName == "" || marker.HeadSHA == "" || !strings.Contains(marker.Repository, "/") {
-			return incomingStatus{}, fmt.Errorf("the marker names context %q at %q of %q", marker.ObjectName, marker.HeadSHA, marker.Repository)
-		}
+	if marker := event.Marker; marker != nil {
 		in.repo, in.sha, in.context, in.marker = clean(marker.Repository), clean(marker.HeadSHA), clean(marker.ObjectName), true
 		return in, nil
 	}
-	observation, ok := contracts.GithubStatusEventObservation(top)
-	if !ok {
-		return incomingStatus{}, errors.New("the delivery names no context or no commit")
-	}
-	if repository, ok := top["repository"].(map[string]any); ok {
-		if id, ok := repository["id"].(float64); ok {
-			in.repoID = int64(id)
-		}
-	}
+	observation := event.Observation
+	in.repoID = event.RepositoryID
 	in.repo, in.sha, in.context = clean(observation.Owner+"/"+observation.Repo), clean(observation.SHA), clean(observation.Context)
 	state, err := statusStateOf(observation)
 	if err != nil {
@@ -290,6 +274,7 @@ func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error)
 		return incomingStatus{}, fmt.Errorf("the answer names %s %q at %q, no status context", r.Kind, r.ObjectName, r.HeadSHA)
 	}
 	in.repo, in.sha, in.context = clean(r.Repo), clean(r.HeadSHA), clean(r.ObjectName)
+	in.bodyOmittedRepair = r.Reason == contracts.RepairBodyOmitted
 	if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 		return in, nil
 	}
@@ -346,7 +331,12 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 	if carries && found && held.State != nil {
 		order = in.order(held, newest)
 	}
-	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) && order != cievidence.Older && !in.idlessAtHeldSecond(held, newest) {
+	sameSecondWithoutID := carries && in.idlessAtHeldSecond(held, newest)
+	if held.BodyOmitted && sameSecondWithoutID && in.bodyOmittedRepair && in.readsAfterMarker(held.rowFacts) {
+		newest.StatusID, order = held.StatusID, cievidence.Newer
+	}
+	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) &&
+		order != cievidence.Older && (!sameSecondWithoutID || in.bodyOmittedRepair) {
 		next.BodyOmitted = false
 	}
 	confirms, replaced := carries, false
@@ -412,7 +402,9 @@ func sameStatusID(held, newest *int64) bool {
 // idlessAtHeldSecond reports an answer that names no status id at the held status's created_at.
 // A body-omitted marker dropped its status's id, and GitHub documents no order of a context's
 // statuses within one second, so such an answer cannot show that the marker's status is not a newer
-// one of that second: it confirms the held status but leaves the marker.
+// one of that second. Only the marker's own repair, read at or after the marker, replaces the held
+// status with it under the held id and clears the marker (onto); any other such answer leaves the
+// marker, though it confirms the held status where it repeats its state, target and description.
 func (in incomingStatus) idlessAtHeldSecond(held statusRow, newest statusState) bool {
 	return in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
 		newest.CreatedAt.Equal(*held.CreatedAt)

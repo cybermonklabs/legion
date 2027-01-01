@@ -1,0 +1,546 @@
+//go:build unix
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
+	t.Parallel()
+	s := newCutStand(t, "ended-tcp", "ended-websocket", "twice-tcp", "twice-websocket")
+	t.Run("a-changed-path", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			p, token := s.legacySession(t, "ses_changed_"+transport)
+			conn := s.in(t, p, url, token)
+			mail := s.mailTo(t, p, conn)
+			changed := time.Now()
+			number := s.changePath(t, p.name, s.nextMove())
+			requireCutInTime(t, conn, changed, p.name)
+			if last := mail.last.Load(); last.Before(changed) || last.After(changed.Add(cutBound)) {
+				t.Errorf("the last mail by the old path came %s after the change, want one after it and within %s", last.Sub(changed), cutBound)
+			}
+			s.awaitCutOf(t, number)
+			s.requireLogged(t, "session/"+p.name, "path_changed", "n3", number)
+		})
+	})
+	t.Run("a-changed-path-of-a-session-on-native", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			p, first := s.legacySession(t, "ses_changed_on_native_"+transport)
+			s.in(t, p, url, first)
+			there := s.nextMove()
+			s.moved(t, p.name, there)
+			token, told, problem := p.token(t, s.brokers[0])
+			if told != "native" || problem != "" {
+				t.Fatalf("a token of %s names the path %q and the problem %q, want native and none", p.name, told, problem)
+			}
+			conn := s.in(t, p, url, token)
+			s.nativeMail(t, p, conn).requireFlows(t, p.name)
+			back := s.nextMove()
+			back.From, back.To = there.To, there.From
+			changed := time.Now()
+			number := s.changePath(t, p.name, back)
+			requireCutInTime(t, conn, changed, p.name)
+			s.awaitCutOf(t, number)
+			s.requireLogged(t, "session/"+p.name, "path_changed", "n3", number)
+		})
+	})
+	t.Run("a-move-that-waits-for-the-end-of-the-old-path", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[1], func(t *testing.T, transport, url string) {
+			p, token := s.legacySession(t, "ses_moved_"+transport)
+			conn := s.in(t, p, url, token)
+			asked, moved := s.nextMove(), time.Now()
+			s.changePath(t, p.name, asked)
+			testwait.WithinPolling(t, soon, pathAskEvery, "the change to say that the old path has ended", func() bool {
+				status, answer := s.askOf(t, s.brokers[1], p.name, asked)
+				if status != http.StatusOK {
+					t.Fatalf("the same change of %s again = %d %v, want 200", p.name, status, answer)
+				}
+				return answer["from_path_ended"] == true
+			})
+			if !conn.IsClosed() {
+				t.Error("the change says that the old path has ended while a connection by it stands")
+			}
+			t.Logf("the change said so after %s", time.Since(moved).Round(time.Millisecond))
+		})
+	})
+	t.Run("a-move-right-after-a-new-link", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			p, token := s.legacySession(t, "ses_linked_"+transport)
+			conn := s.in(t, p, url, token)
+			closed := make(chan time.Time, 1)
+			conn.SetClosedHandler(func(*nats.Conn) { closed <- time.Now() })
+			asked, linked := s.nextMove(), time.Now()
+			s.giveNewLink(t, s.brokers[0], p.name)
+			s.changePath(t, p.name, asked)
+			testwait.WithinPolling(t, soon, pathAskEvery, "the change to say that the old path has ended", func() bool {
+				_, answer := s.askOf(t, s.brokers[1], p.name, asked)
+				return answer["from_path_ended"] == true
+			})
+			if !conn.IsClosed() {
+				t.Error("the change says that the old path has ended while a connection from before the new link stands")
+			}
+			if took := testwait.Receive(t, "the end of the connection by the old link", closed).Sub(linked); took > cutBound {
+				t.Errorf("the connection by the old link was cut %s after the new one, want %s at most", took, cutBound)
+			}
+		})
+	})
+	t.Run("an-ended-pod", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[0], func(t *testing.T, _, url string) {
+			bad, good := uuid.NewString(), uuid.NewString()
+			token := s.podToken(t, bad)
+			badConn, goodConn := requireServiceIn(t, url, token, "the bad pod"), requireServiceIn(t, url, s.podToken(t, good), "the good pod")
+			ended := time.Now()
+			at, number := s.end(t, map[string]any{"pod_uid": bad})
+			requireCutInTime(t, badConn, ended, "the bad pod")
+			s.requireServiceOut(t, token, "the ended pod")
+			s.requireServiceOut(t, s.podToken(t, bad), "the ended pod with a new token")
+			s.awaitCutOf(t, number)
+			if err := goodConn.FlushTimeout(5 * time.Second); err != nil {
+				t.Errorf("the other pod of the service lost its connection: %v", err)
+			}
+			requireServiceIn(t, url, s.podToken(t, good), "the good pod's next connection")
+			s.requireLogged(t, "jsread/"+cutReader, "pod_ended", "n1", number)
+			s.requireActLogged(t, map[string]any{"act": "pod_ended", "pod_uid": bad}, at)
+		})
+	})
+	t.Run("an-ended-account", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[1], func(t *testing.T, transport, url string) {
+			name := "ended-" + transport
+			token := s.machineToken(t, name, time.Now().Add(-time.Minute))
+			conn := requireServiceIn(t, url, token, "the machine")
+			ended := time.Now()
+			at, _ := s.end(t, map[string]any{"account": "google:" + cutMachine(name)})
+			requireCutInTime(t, conn, ended, "the machine")
+			s.requireServiceOut(t, token, "the ended account's token")
+			requireServiceIn(t, url, s.newerMachineToken(t, name, at), "the machine with a newer token")
+			s.requireLogged(t, "measure/"+cutMachine(name), "account_ended", "n2")
+			s.requireActLogged(t, map[string]any{"act": "account_ended", "account": cutMachine(name)}, at)
+		})
+	})
+	t.Run("an-account-ended-twice", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[0], func(t *testing.T, transport, url string) {
+			name := "twice-" + transport
+			first := requireServiceIn(t, url, s.machineToken(t, name, time.Now().Add(-time.Minute)), "the machine")
+			endedFirst := time.Now()
+			at, number := s.end(t, map[string]any{"account": "google:" + cutMachine(name)})
+			s.awaitRow(t, number, "to be found", `found_at is not null`)
+			token := s.newerMachineToken(t, name, at)
+			second := requireServiceIn(t, url, token, "the machine with a newer token")
+			awaitTime(t, endedFirst.Add(3*time.Second))
+			endedAgain := time.Now()
+			_, numberAgain := s.end(t, map[string]any{"account": "google:" + cutMachine(name)})
+			requireCutInTime(t, second, endedAgain, "the machine with a newer token")
+			requireCutInTime(t, first, endedFirst, "the machine")
+			s.requireServiceOut(t, token, "the token from between the two ends")
+			if numberAgain == number {
+				t.Errorf("both ends are the row %d, want one for each", number)
+			}
+		})
+	})
+}
+
+func (s *cutStand) newerMachineToken(t *testing.T, name string, ended time.Time) string {
+	t.Helper()
+	issued := ended.Truncate(time.Second).Add(time.Second)
+	awaitTime(t, issued)
+	return s.machineToken(t, name, issued)
+}
+
+func (s *cutStand) requireActLogged(t *testing.T, fields map[string]any, at time.Time) {
+	t.Helper()
+	fields["by"], fields["at"] = pathOperator, at.UTC().Format(time.RFC3339Nano)
+	testwait.WithinPolling(t, soon, 50*time.Millisecond, fmt.Sprintf("an auth process to log the operator's act %v", fields), func() bool {
+		return slices.ContainsFunc(s.brokers, func(broker *brokerProcess) bool {
+			return len(recordsWith(broker.Log(), "login: an operator's act was stored", fields)) == 1
+		})
+	})
+}
+
+func TestASignInThatWasJudgedBeforeTheEndIsCut(t *testing.T) {
+	t.Parallel()
+	s := newCutStand(t, "late-tcp", "late-websocket")
+	hub := s.hubs[0]
+	for transport, url := range map[string]string{"tcp": hub.URL(), "websocket": hub.WebSocketURL()} {
+		t.Run("its-answer-is-held-across-the-first-look/"+transport, func(t *testing.T) {
+			const hubWaits, looked, beforeTheLook = 1700 * time.Millisecond, 1200 * time.Millisecond, 300 * time.Millisecond
+			tries := 0
+			testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held across the first look and is admitted", func() (string, bool) {
+				tries++
+				p, token := s.legacySession(t, fmt.Sprintf("ses_held_%s_%d", transport, tries))
+				s.in(t, p, url, token).Close()
+				_, earlier := s.end(t, map[string]any{"pod_uid": uuid.NewString()})
+				s.awaitRow(t, earlier, "to be found", `found_at is not null`)
+				lastLook := valueOf[time.Time](t, s, `select found_at from nats_cuts where number = $1`, earlier)
+				held := s.door.holdNextAnswer()
+				awaitTime(t, lastLook.Add(lookEvery-beforeTheLook))
+				signing := p.signInMeanwhileAt(url, token)
+				testwait.Receive(t, "the sign-in to be judged", held.judged)
+				judged := time.Now()
+				number := s.changePath(t, p.name, s.nextMove())
+				found := testwait.Holds(time.Until(judged.Add(hubWaits-looked)), 5*time.Millisecond, func() bool {
+					return valueOf[bool](t, s, `select found_at is not null from nats_cuts where number = $1`, number)
+				})
+				if found {
+					testwait.Pause(looked)
+				}
+				close(held.goOn)
+				in := testwait.Receive(t, "the end of the held sign-in", signing)
+				if in.err != nil {
+					return "the hub gave the sign-in up: " + in.err.Error(), false
+				}
+				t.Cleanup(in.conn.Close)
+				requireCutInTime(t, in.conn, judged, p.name)
+				return "no look was over while the answer was held", found
+			})
+		})
+	}
+
+	for _, statement := range []string{
+		`create function commit_late() returns trigger language plpgsql as $$ begin perform pg_catalog.pg_sleep(7); return null; end $$`,
+		`create constraint trigger commit_late after insert or update on nats_ended deferrable initially deferred for each row execute function commit_late()`,
+	} {
+		if _, err := s.db.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("its-end-commits-after-seven-seconds", func(t *testing.T) {
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			name := "late-" + transport
+			token := s.machineToken(t, name, time.Now().Add(-time.Minute))
+			asked := time.Now()
+			stored := s.endMeanwhile(t, map[string]any{"account": "google:" + cutMachine(name)})
+			awaitTime(t, asked.Add(4500*time.Millisecond))
+			conn := requireServiceIn(t, url, token, "the machine while its end is not committed")
+			if len(stored) != 0 {
+				t.Fatal("UNKNOWN: the end was committed before the machine signed in")
+			}
+			if answer := testwait.Receive(t, "the end to be committed", stored); answer.err != nil {
+				t.Fatal(answer.err)
+			}
+			requireCutInTime(t, conn, time.Now(), "the machine")
+			s.requireServiceOut(t, token, "the ended account's token")
+		})
+	})
+}
+
+func clockOf(when time.Time) string { return when.UTC().Format("15:04:05.000") }
+
+func TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn(t *testing.T) {
+	t.Parallel()
+	requireCutOnceItGoesOn(t, newCutStand(t), 30*time.Second, false)
+}
+
+func TestFrozenMoveDoesNotWaitForItsCut(t *testing.T) {
+	t.Parallel()
+	requireCutOnceItGoesOn(t, newCutStandOn(t, frozenBuild()), frozenLoginAndSpare+2*time.Second, true)
+}
+
+// requireCutOnceItGoesOn has the server of two sessions stand still. PathEnded is whether every login by
+// their old path is over meanwhile, which a move goes by while the row is open.
+func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, pathEnded bool) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, hub := range s.hubs {
+			t.Logf("the log of %s:\n%s", hub.Name(), hub.Log())
+		}
+	})
+	stoppedHub, besideHub := s.serverWithoutSignIns(t)
+	s.sendFrom(t, besideHub)
+	type held struct {
+		pathSession
+		url, beside, token string
+		conn, again        *nats.Conn
+		signedInAgain      time.Time
+		to, from           *mail
+		mailAgain          nativeMail
+
+		asked  pathAsked
+		row    int64
+		closed time.Time
+	}
+	var sessions []*held
+	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), besideHub.URL()}, "websocket": {stoppedHub.WebSocketURL(), besideHub.WebSocketURL()}} {
+		p, token := s.legacySession(t, "ses_on_a_still_server_"+transport)
+		sessions = append(sessions, &held{pathSession: p, url: urls[0], beside: urls[1], token: token})
+	}
+	for _, session := range sessions {
+		session.conn = s.in(t, session.pathSession, session.url, session.token)
+		session.to, session.from = s.mailTo(t, session.pathSession, session.conn), s.mailFrom(t, session.pathSession, session.conn)
+	}
+
+	goOn := stoppedHub.Freeze(t)
+	stopped := time.Now()
+	t.Logf("%s %s stands still", clockOf(stopped), stoppedHub.Name())
+	requireStanding := func() {
+		t.Helper()
+		for _, session := range sessions {
+			if session.conn.IsClosed() {
+				t.Fatalf("UNKNOWN: the connection of %s ended %s after its server stood still, and not by a cut (%v)", session.name, time.Since(stopped), session.conn.LastError())
+			}
+		}
+	}
+	requireStanding()
+	var rows []int64
+	for _, session := range sessions {
+		session.asked = s.nextMove()
+		session.row = s.changePath(t, session.name, session.asked)
+		rows = append(rows, session.row)
+		t.Logf("%s the old path of %s has ended, by row %d", clockOf(time.Now()), session.name, session.row)
+	}
+	silent := map[string]float64{`reason="server_silent"`: float64(len(rows)), `reason="server_unnamed"`: 0, `reason="connection_stays"`: 0, `reason="kind_unknown"`: 0}
+	countedOnce := func() bool {
+		return !slices.ContainsFunc(s.overdue(t), func(counts map[string]float64) bool { return !maps.Equal(counts, silent) })
+	}
+	told := false
+	for time.Since(stopped) < still {
+		if open := s.openOf(t, rows); open != len(rows) {
+			t.Fatalf("%d of %d ends are open %s after the server stood still, want all", open, len(rows), time.Since(stopped))
+		}
+		if !told && countedOnce() {
+			told = true
+			t.Logf("%s each auth process has counted both ends as overdue for a silent server", clockOf(time.Now()))
+		}
+		testwait.Pause(500 * time.Millisecond)
+	}
+	if !countedOnce() {
+		t.Errorf("the overdue ends are counted as %v while the server stands still, want %v by each auth process", s.overdue(t), silent)
+	}
+	requireStanding()
+	for _, session := range sessions {
+		if status, answer := s.askOf(t, s.brokers[0], session.name, session.asked); status != http.StatusOK || answer["from_path_ended"] != pathEnded {
+			t.Errorf("the change of %s again = %d %v while its row is open, want 200 with from_path_ended %t", session.name, status, answer, pathEnded)
+		}
+	}
+	if pathEnded {
+		for _, session := range sessions {
+			token, told, problem := session.pathSession.token(t, s.brokers[0])
+			if told != "native" || problem != "" {
+				t.Fatalf("the new token of %s names the path %q and the problem %q, want native and none", session.name, told, problem)
+			}
+			session.signedInAgain = time.Now()
+			session.again = s.in(t, session.pathSession, session.beside, token)
+			session.mailAgain = s.nativeMail(t, session.pathSession, session.again)
+			t.Logf("%s %s is let in at %s by its new path, %s after the server stood still", clockOf(session.signedInAgain), session.name, besideHub.Name(), session.signedInAgain.Sub(stopped).Round(time.Millisecond))
+		}
+		if open := s.openOf(t, rows); open != len(rows) {
+			t.Errorf("%d of %d ends are open once their sessions are in again, want all", open, len(rows))
+		}
+	}
+
+	answered := s.door.nextListOf(stoppedHub.Name())
+	wentOn := time.Now()
+	goOn()
+	t.Logf("%s %s goes on", clockOf(wentOn), stoppedHub.Name())
+	for _, session := range sessions {
+		testwait.WithinPolling(t, time.Until(wentOn.Add(cutBound)), 5*time.Millisecond, "the connection of "+session.name+" to end once its server goes on", session.conn.IsClosed)
+		session.closed = time.Now()
+		t.Logf("%s the connection of %s is closed, %s after its server went on; the server's last word to it was %v",
+			clockOf(session.closed), session.name, session.closed.Sub(wentOn).Round(time.Millisecond), session.conn.LastError())
+	}
+	t.Logf("%s %s gave its first answer", clockOf(testwait.Receive(t, "the first answer of the server that stood still", answered)), stoppedHub.Name())
+	for _, session := range sessions {
+		s.awaitCutOf(t, session.row)
+		t.Logf("%s row %d is finished", clockOf(time.Now()), session.row)
+	}
+	if pathEnded {
+		for _, session := range sessions {
+			s.requireStays(t, session.again, session.signedInAgain, session.name)
+			session.mailAgain.requireFlows(t, session.name)
+		}
+	}
+	for _, session := range sessions {
+		for process, broker := range s.brokers {
+			for _, line := range recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + session.name}) {
+				t.Logf("auth process %d had %s end the connection of %s: %v, error %v", process, line["server"], session.name, line["outcome"], line["error"])
+			}
+		}
+		for _, hub := range s.hubs {
+			if conn, err := session.signInAt(hub.URL(), session.token); err == nil {
+				conn.Close()
+				t.Errorf("%s let %s in again by the token of its old path", hub.Name(), session.name)
+			} else if !errors.Is(err, nats.ErrAuthorization) {
+				t.Errorf("the sign-in of %s at %s by the token of its old path ended with %v, want the hub's refusal", session.name, hub.Name(), err)
+			}
+		}
+	}
+}
+
+func (s *cutStand) openOf(t *testing.T, rows []int64) int {
+	t.Helper()
+	return valueOf[int](t, s, `select count(*) from nats_cuts where number = any($1) and finished_at is null`, rows)
+}
+
+func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
+	t.Parallel()
+	s := newCutStandOn(t, frozenBuild())
+	s.startCutting(t, s.withEntries(twoLists()...)...)
+	stoppedHub, besideHub := s.serverWithoutSignIns(t)
+	s.sendFrom(t, besideHub)
+	var others []string
+	for _, hub := range s.hubs {
+		if hub != stoppedHub {
+			others = append(others, hub.Name())
+		}
+	}
+	t.Cleanup(func() { t.Logf("the log of %s:\n%s", stoppedHub.Name(), stoppedHub.Log()) })
+	type held struct {
+		pathSession
+		url, beside, token      string
+		conn, again             *nats.Conn
+		signedIn, signedInAgain time.Time
+		mailAgain               nativeMail
+	}
+	var sessions []*held
+	for transport, urls := range map[string][2]string{"tcp": {stoppedHub.URL(), besideHub.URL()}, "websocket": {stoppedHub.WebSocketURL(), besideHub.WebSocketURL()}} {
+		p := s.session(t, "ses_with_another_list_"+transport)
+		token, told, problem := p.token(t, s.brokers[0])
+		if told != "native" || problem != "" {
+			t.Fatalf("the first token of %s names the path %q and the problem %q, want native and none", p.name, told, problem)
+		}
+		sessions = append(sessions, &held{pathSession: p, url: urls[0], beside: urls[1], token: token})
+	}
+	for _, session := range sessions {
+		session.signedIn = time.Now()
+		session.conn = s.in(t, session.pathSession, session.url, session.token)
+	}
+	goOn := stoppedHub.Freeze(t)
+	stopped := time.Now()
+	t.Logf("%s %s stands still", clockOf(stopped), stoppedHub.Name())
+	requireStanding := func() {
+		t.Helper()
+		for _, session := range sessions {
+			if session.conn.IsClosed() {
+				t.Fatalf("UNKNOWN: the first connection of %s ended %s after its server stood still (%v)", session.name, time.Since(stopped), session.conn.LastError())
+			}
+		}
+	}
+	requireStanding()
+	for _, session := range sessions {
+		session.token = session.tokenWithAnotherList(t, s.brokers[1], "projects")
+	}
+	looks := map[string]*listLook{}
+	testwait.UntilPolling(t, 500*time.Millisecond, "the other list of each session to be let in", func() (int, bool) {
+		in := 0
+		for _, session := range sessions {
+			if session.again != nil {
+				in++
+				continue
+			}
+			asked := time.Now()
+			conn, err := session.signInAt(session.beside, session.token)
+			if err == nil {
+				t.Cleanup(conn.Close)
+				session.again, session.signedInAgain = conn, asked
+				if took := time.Since(session.signedIn); took < frozenLoginAndSpare {
+					t.Errorf("%s was let in with another list %s after its first login, want no sooner than %s", session.name, took, frozenLoginAndSpare)
+				}
+				continue
+			}
+			if !s.wasRefused(err) {
+				t.Fatalf("the sign-in of %s with another list ended with %v, want in or refused", session.name, err)
+			}
+			if look := s.lookOf(t, session.name); look != nil {
+				if first := looks[session.name]; first != nil && first.generation != look.generation {
+					t.Errorf("the look for %s became another one while its server stood still", session.name)
+				}
+				looks[session.name] = look
+			}
+		}
+		return in, in == len(sessions)
+	})
+	for _, session := range sessions {
+		t.Logf("%s is let in at %s with another list %s after its first login; the last look for it was %+v",
+			session.name, besideHub.Name(), session.signedInAgain.Sub(session.signedIn).Round(time.Millisecond), looks[session.name])
+		if look := looks[session.name]; look == nil || look.finished || !slices.Equal(look.second, others) {
+			t.Errorf("the last look for %s was %+v, want one that is not finished, with both answers of the two other servers alone", session.name, look)
+		}
+		session.mailAgain = s.nativeMail(t, session.pathSession, session.again)
+	}
+	requireStanding()
+	requireNoRow := func(when string) {
+		t.Helper()
+		if rows := valueOf[int](t, s, `select count(*) from nats_cuts`); rows != 0 {
+			t.Errorf("%d ends are stored %s, want none", rows, when)
+		}
+	}
+	requireNoRow("once the other list is in")
+	for process, counts := range s.overdue(t) {
+		for reason, count := range counts {
+			if count != 0 {
+				t.Errorf("process %d counts %v ends as overdue for %s, want none for a look", process, count, reason)
+			}
+		}
+	}
+
+	wentOn := time.Now()
+	goOn()
+	t.Logf("%s %s goes on", clockOf(wentOn), stoppedHub.Name())
+	for _, session := range sessions {
+		testwait.WithinPolling(t, time.Until(wentOn.Add(cutBound)), 5*time.Millisecond, "the first connection of "+session.name+" to end once its server goes on", session.conn.IsClosed)
+		t.Logf("%s the first connection of %s has ended, %s after its server went on; the server's last word to it was %v",
+			clockOf(time.Now()), session.name, time.Since(wentOn).Round(time.Millisecond), session.conn.LastError())
+	}
+	testwait.Pause(time.Second)
+	for _, session := range sessions {
+		s.requireStays(t, session.again, session.signedInAgain, session.name)
+		session.mailAgain.requireFlows(t, session.name)
+		for process, broker := range s.brokers {
+			if cuts := recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + session.name}); len(cuts) != 0 {
+				t.Errorf("auth process %d asked for the end of %s: %v, want the server alone to end the first connection", process, session.name, cuts)
+			}
+		}
+	}
+	requireNoRow("after the server went on")
+}
+
+func TestNothingFromAfterTheEndReachesASessionOnAServerThatIsCutOff(t *testing.T) {
+	t.Parallel()
+	s := newCutStand(t)
+	var sessions []pathSession
+	var conns []*nats.Conn
+	var mails []*mail
+	for transport, url := range map[string]string{"tcp": s.hubs[2].URL(), "websocket": s.hubs[2].WebSocketURL()} {
+		p, token := s.legacySession(t, "ses_on_a_lone_server_"+transport)
+		conn := s.in(t, p, url, token)
+		sessions, conns, mails = append(sessions, p), append(conns, conn), append(mails, s.mailTo(t, p, conn))
+	}
+	s.routes.takeAway(false)
+	alone := func() bool { return len(s.hubs[2].RoutedTo(t)) == 0 }
+	testwait.WithinPolling(t, soon, 50*time.Millisecond, "n3 to have no route to the other servers", alone)
+	for i, p := range sessions {
+		changed := time.Now()
+		s.changePath(t, p.name, s.nextMove())
+		sent := mails[i].sent.Load()
+		requireCutInTime(t, conns[i], changed, p.name)
+		if heard := mails[i].heard.Load(); heard > sent {
+			t.Errorf("%s heard message %d, and only %d were sent before its end was stored", p.name, heard, sent)
+		}
+	}
+	if !alone() {
+		t.Error("UNKNOWN: n3 has a route to another server again, so this run says nothing about a server that is cut off")
+	}
+	for process, broker := range s.brokers {
+		if unlabelled := scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_cut_unlabelled_total")[""]; unlabelled != 0 {
+			t.Errorf("process %d cut %v connections without a label, want none", process, unlabelled)
+		}
+	}
+}

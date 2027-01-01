@@ -7,6 +7,8 @@
 package cirecord
 
 import (
+	"context"
+
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
@@ -38,12 +40,17 @@ type (
 	MarksCursor     = cistore.MarksCursor
 	OverflowError   = cistore.OverflowError
 	VerifyStop      = cistore.VerifyStop
-	SummaryObserver = cistore.SummaryObserver
+	VerifyPlace     = cistore.VerifyPlace
 	Reader          = cistore.Reader
 	Writer          = cistore.Writer
+	WriterOption    = cistore.WriterOption
 )
 
 // Retirement is how Writer.RetireVerify retired a head's verify request.
+type Decision = cistore.Decision
+
+type HeldRecord = cistore.HeldRecord
+
 type Retirement = cistore.Retirement
 
 const (
@@ -53,6 +60,8 @@ const (
 )
 
 // RecordWait bounds one Record or RecordSuite of the listener's store as a whole.
+const DecisionNew = cistore.DecisionNew
+
 const RecordWait = cistore.RecordWait
 
 // Key is the key of a head's record in the CI state bucket.
@@ -69,8 +78,8 @@ func SummaryOf(s State) Summary {
 	return cistore.SummaryOf(s)
 }
 
-func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
-	return cistore.OpenReader(conn, js, opts...)
+func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
+	return cistore.OpenReader(ctx, conn, js, opts...)
 }
 
 func NewClientReader(client *bus.Client, opts ...cistore.ReaderOption) *cistore.ClientReader {

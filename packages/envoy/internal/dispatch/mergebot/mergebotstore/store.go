@@ -34,37 +34,15 @@ func (s *Store) WithEvents(broker *events.Broker) *Store {
 	return &Store{pool: s.pool, broker: broker}
 }
 
-const GroupRecordedEventType = "merge_bot.group_recorded"
-
-type GroupRecordedPayload struct {
-	Repo      string                `json:"repo"`
-	Group     uuid.UUID             `json:"group"`
-	Judgement int64                 `json:"judgement"`
-	PassAt    time.Time             `json:"pass_at"`
-	Mode      string                `json:"mode"`
-	Members   []GroupRecordedMember `json:"members"`
-	Waits     []GroupRecordedWait   `json:"waits"`
-}
-
-type GroupRecordedMember struct {
-	Number int `json:"number"`
-	Lower  int `json:"lower"`
-}
-
-type GroupRecordedWait struct {
-	Number int `json:"number"`
-	Behind int `json:"behind"`
-}
-
-func groupRecordedPayloadOf(g mergebot.Group) GroupRecordedPayload {
-	payload := GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
-		Members: make([]GroupRecordedMember, len(g.Members)), Waits: []GroupRecordedWait{}}
+func groupRecordedPayloadOf(g mergebot.Group) model.GroupRecordedPayload {
+	payload := model.GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
+		Members: make([]model.GroupRecordedMember, len(g.Members)), Waits: []model.GroupRecordedWait{}}
 	for i, member := range g.Members {
-		payload.Members[i] = GroupRecordedMember{Number: member.Number, Lower: member.Lower}
+		payload.Members[i] = model.GroupRecordedMember{Number: member.Number, Lower: member.Lower}
 	}
 	for _, left := range g.LeftOut {
 		if left.Reason == mergebot.LeftOutWaitsForLayer {
-			payload.Waits = append(payload.Waits, GroupRecordedWait{Number: left.Number, Behind: left.Behind})
+			payload.Waits = append(payload.Waits, model.GroupRecordedWait{Number: left.Number, Behind: left.Behind})
 		}
 	}
 	return payload
@@ -127,6 +105,7 @@ type leftOutRow struct {
 	Behind       int     `json:"behind,omitempty"`
 	Fact         string  `json:"fact,omitempty"`
 	OwnReadiness string  `json:"own_readiness,omitempty"`
+	NamesKnown   bool    `json:"names_known,omitempty"`
 }
 
 type verdictRow struct {
@@ -136,6 +115,7 @@ type verdictRow struct {
 	Fact          string `json:"fact,omitempty"`
 	Trunk         string `json:"trunk,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	Named         []int  `json:"named"`
 }
 
 type queueGroupRow struct {
@@ -164,12 +144,12 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
-		on conflict (repo) do nothing`, g.Repo); err != nil {
+	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, judgement) values ($1, 'judgement', 0)
+		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
 	}
 	var latest int64
-	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, g.Repo).Scan(&latest); err != nil {
 		return false, err
 	}
 	if latest > g.Judgement {
@@ -180,7 +160,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
 	}
 	if isJudgedPass {
-		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_marks set judgement = $2 where repo = $1 and kind = 'judgement'`, g.Repo, g.Judgement); err != nil {
 			return false, err
 		}
 	}
@@ -205,7 +185,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
 	}
 	verdicts := make([]verdictRow, len(g.Verdicts))
 	for k, v := range g.Verdicts {
@@ -225,8 +205,8 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
-			Actor: model.Actor{Kind: "system", ID: "merge-bot"}, Payload: groupRecordedPayloadOf(g)})
+		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
+			model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g)))
 		if err != nil {
 			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
 		}
@@ -262,7 +242,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
 	}
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))

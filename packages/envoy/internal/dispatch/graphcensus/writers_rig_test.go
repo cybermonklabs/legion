@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -164,9 +166,9 @@ func newWritersRig(t *testing.T) *writersRig {
 	rig.daemon = ciphertokentest.NewCaller(t)
 	tokenBroker := ciphertokentest.NewStubBroker(t)
 	tokenBroker.Says(sizingDaemonToken, ciphertoken.Introspection{
-		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + "SIZE", Person: "alice",
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"SIZE"},
-		Scope: ciphertoken.ScopeLegionStatus, ClientID: ciphertoken.ExchangeClientID,
+		Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + "SIZE", Person: "alice",
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"SIZE"},
+		Scope: cipheroauth.ScopeLegionStatus, ClientID: cipheroauth.ExchangeClientID,
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), Thumbprint: rig.daemon.JKT(),
 	})
 	verifier, err := ciphertoken.New(ciphertoken.Options{
@@ -237,8 +239,6 @@ func (r *writersRig) request(t *testing.T, method, target string, body any, logi
 	return r.requestForRun(t, "", method, target, body, login, want)
 }
 
-// requestForRun is request made for run, which it names in contracts.GoingRunHeader as a write
-// made for that run sends it (api's GoingCaller.Do); with no run it names none.
 func (r *writersRig) requestForRun(t *testing.T, run, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -340,7 +340,7 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	})
 }
 
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
+// sweepUntil runs usecases.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
 // A pass starts no statement past one interval (api's sweepStopped), so the interval is long
 // enough for a pass to reach the runs on a loaded machine.
@@ -351,7 +351,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
+		usecases.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
 	}()
 	defer func() {
 		stop()

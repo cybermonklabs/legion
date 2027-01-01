@@ -12,8 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,9 +69,9 @@ func TestOutsideTaskArchitectSessionRollout(t *testing.T) {
 		caller := ciphertokentest.NewCaller(t)
 		token := "test-daemon-" + project
 		broker.Says(token, ciphertoken.Introspection{
-			Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + project, Person: login,
-			ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Scope: ciphertoken.ScopeLegionStatus,
-			ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID,
+			Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + project, Person: login,
+			ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Scope: cipheroauth.ScopeLegionStatus,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID,
 			Thumbprint: caller.JKT(),
 		})
 		return func(r *http.Request) {
@@ -108,7 +109,7 @@ func TestOutsideTaskArchitectSessionRollout(t *testing.T) {
 		return "/api/v2/issues/" + created.Key
 	}
 	source, team, unclaimed := issue(sourceProject, "Original work"), issue(teamProject, "Executing team"), issue(teamProject, "No native grant")
-	call(enforce, person, http.MethodPut, "/api/v1/projects/"+sourceProject+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repo), http.StatusOK)
+	call(enforce, person, http.MethodPatch, "/api/v2/projects/"+sourceProject, fmt.Sprintf(`{"default_repository":%q}`, repo), http.StatusOK)
 	call(enforce, sourceDaemon, http.MethodPut, source+"/plans/"+uuid.NewString(),
 		`{"source":"default","generation":1,"tasks":[{"id":"legacy","role":"implementer"},{"id":"compat-current","role":"implementer"},{"id":"strict-current","role":"implementer"}]}`, http.StatusOK)
 	for _, path := range []string{team, unclaimed} {

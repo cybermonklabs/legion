@@ -45,7 +45,7 @@ func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envel
 
 func (b *recordingBus) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
 
-func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ string, _ func(string) string, published func(string, bool, bool, int)) (uint64, error) {
+func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
 	if err := b.PublishEachWithin(ctx, item, nil); err != nil {
 		return 0, err
 	}
@@ -62,7 +62,11 @@ func (b *recordingBus) PublishStoredOnceWithin(ctx context.Context, item contrac
 	return uint64(b.calls), nil
 }
 
-func (b *recordingBus) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
+func (b *recordingBus) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return b.PublishStoredEachWithin(ctx, item, "", privateKey, published)
+}
+
+func (b *recordingBus) CIStreamInfoWithin(context.Context, string) (bus.NotificationStreamState, error) {
 	return bus.NotificationStreamState{}, nil
 }
 

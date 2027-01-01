@@ -14,8 +14,10 @@ import (
 
 	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -55,7 +57,7 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
 
-var legionWaitingReasons = []any{nil, legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
+var legionWaitingReasons = []string{"", legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
 
 type legionPlan struct {
 	first   int
@@ -290,36 +292,34 @@ func (r *seedRun) writeLegion(ctx context.Context) error {
 	return nil
 }
 
-var legionObservationColumns = []string{"project", "issue_key", "field", "value", "observed_at"}
-
 func (r *seedRun) writeLegionObservations(ctx context.Context, project string) error {
 	if err := r.inBatches(ctx, "legion observations", len(r.legion.issues), legionBatchIssues,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			var rows [][]any
+			var rows []legionseed.Observation
 			for w := from; w < to; w++ {
-				rows = append(rows, r.legionObservationRows(project, w)...)
+				rows = append(rows, r.legionObservationRows(w)...)
 			}
-			return copyLegionObservations(ctx, tx, rows)
+			return writeLegionBatch(ctx, tx, project, rows)
 		}); err != nil {
 		return err
 	}
-	rows, err := r.legionProjectObservationRows(project)
+	rows, err := r.legionProjectObservationRows()
 	if err != nil {
 		return err
 	}
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return copyLegionObservations(ctx, tx, rows)
+		return writeLegionBatch(ctx, tx, project, rows)
 	})
 }
 
-func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+func writeLegionBatch(ctx context.Context, tx pgx.Tx, project string, rows []legionseed.Observation) error {
 	batch := &pgx.Batch{}
-	legion.QueueLockObservations(batch)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	var locks advisorystore.Batch
+	legion.QueueLockObservations(batch, &locks)
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return err
 	}
-	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
-	return err
+	return legionseed.Write(ctx, tx, project, rows)
 }
 
 func (r *seedRun) legionLife(w int) (time.Time, time.Time) {
@@ -330,7 +330,7 @@ func (r *seedRun) legionLife(w int) (time.Time, time.Time) {
 	return start, start.Add(seedSpan / 10)
 }
 
-func (r *seedRun) legionObservationRows(project string, w int) [][]any {
+func (r *seedRun) legionObservationRows(w int) []legionseed.Observation {
 	l := r.legion
 	key := r.plan.issues[l.first+w].Key
 	root := r.plan.issues[l.first+l.trees[l.issues[w].tree].root].Key
@@ -340,7 +340,7 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	claims := n * legionClaimShare / 100
 	others := n - claims
 	phases := others / 2
-	rows := make([][]any, 0, n)
+	rows := make([]legionseed.Observation, 0, n)
 	var other, phase, slot, wait, claim int
 	for j := range n {
 		at := start.Add(time.Duration(span*int64(j+1)/int64(n+1)) * time.Second)
@@ -378,7 +378,7 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 			field, value = claimObservation(legionRoles[role], claim-first, last-first)
 			claim++
 		}
-		rows = append(rows, []any{project, key, field, value, at})
+		rows = append(rows, legionseed.Observation{Issue: key, Field: field, Value: value, At: at})
 	}
 	for j := legionLateEvery - 1; j < len(rows); j += legionLateEvery {
 		rows[j-1], rows[j] = rows[j], rows[j-1]
@@ -399,7 +399,7 @@ func claimObservation(role string, at, total int) (field, value string) {
 
 const legionAdmissionCap = 6
 
-func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) {
+func (r *seedRun) legionProjectObservationRows() ([]legionseed.Observation, error) {
 	l := r.legion
 	var roots, open []string
 	for _, tree := range l.trees {
@@ -413,9 +413,9 @@ func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) 
 	from := r.plan.issues[l.first].CreatedAt
 	span := int64(legionNow.Sub(from) / time.Second)
 	blocks := r.sizes.LegionAdmissionBlocks
-	rows := make([][]any, 0, blocks+legionSettingsObservations)
-	rows = append(rows, []any{project, legion.AdmissionKey, legion.FieldSettings,
-		fmt.Sprintf(`{"admission_cap":%d}`, legionAdmissionCap), from})
+	rows := make([]legionseed.Observation, 0, blocks+legionSettingsObservations)
+	rows = append(rows, legionseed.Observation{Issue: legion.AdmissionKey, Field: legion.FieldSettings,
+		Value: fmt.Sprintf(`{"admission_cap":%d}`, legionAdmissionCap), At: from})
 	window := func(keys []string, offset, size int) []string {
 		taken := make([]string, 0, min(size, len(keys)))
 		for at := range min(size, len(keys)) {
@@ -437,7 +437,7 @@ func (r *seedRun) legionProjectObservationRows(project string) ([][]any, error) 
 			return nil, fmt.Errorf("encode admission block %d: %w", k, err)
 		}
 		at := from.Add(time.Duration(span*int64(k+1)/int64(blocks+1)) * time.Second)
-		rows = append(rows, []any{project, legion.AdmissionKey, legion.FieldAdmission, string(value), at})
+		rows = append(rows, legionseed.Observation{Issue: legion.AdmissionKey, Field: legion.FieldAdmission, Value: string(value), At: at})
 	}
 	return rows, nil
 }
@@ -489,21 +489,27 @@ var (
 
 type workflowAttribute struct {
 	name  string
-	value any
+	value json.RawMessage
 	text  string
 }
 
 func textAttribute(name, value string) workflowAttribute {
-	return workflowAttribute{name, value, value}
+	return workflowAttribute{name, jsonString(value), value}
 }
 
 func numberAttribute(name string, value int64) workflowAttribute {
-	return workflowAttribute{name, value, strconv.FormatInt(value, 10)}
+	text := strconv.FormatInt(value, 10)
+	return workflowAttribute{name, json.RawMessage(text), text}
 }
 
 func momentAttribute(name string, value time.Time) workflowAttribute {
 	formatted := value.UTC().Format(time.RFC3339Nano)
-	return workflowAttribute{name, formatted, formatted}
+	return workflowAttribute{name, jsonString(formatted), formatted}
+}
+
+func jsonString(value string) json.RawMessage {
+	encoded, _ := json.Marshal(value)
+	return encoded
 }
 
 type workflowNode struct {
@@ -512,7 +518,7 @@ type workflowNode struct {
 }
 
 func newWorkflowNode(kind, id string, writer []byte, writes []workflowWrite) (workflowNode, error) {
-	attributes := map[string]any{}
+	attributes := map[string]json.RawMessage{}
 	var tuples [][]any
 	for _, write := range writes {
 		for _, attribute := range write.attributes {
@@ -704,11 +710,14 @@ func (r *seedRun) legionFactsRow(project string, w int, tuples legionTupleCounts
 	if err != nil {
 		return nil, fmt.Errorf("encode the phase hours of %s: %w", issue.Key, err)
 	}
-	var closedAt, reason any
+	var closedAt *time.Time
+	var reason *string
 	if worked.open {
-		reason = legionWaitingReasons[w%len(legionWaitingReasons)]
+		if waiting := legionWaitingReasons[w%len(legionWaitingReasons)]; waiting != "" {
+			reason = &waiting
+		}
 	} else {
-		closedAt = end
+		closedAt = &end
 	}
 	depth, children := int32(1), int32(0)
 	if tree.root == w {

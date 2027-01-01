@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,16 +39,22 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_room_resident_bytes":           false,
 	"envoy_dispatch_room_append_queue_max_updates": false,
 	"envoy_dispatch_room_sync_sends_total":         false,
+	"envoy_dispatch_room_sync_drops_total":         false,
+	"envoy_dispatch_room_bus_sends_total":          false,
+	"envoy_dispatch_room_bus_drops_total":          false,
 	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
 	"envoy_dispatch_ci_unread_undated_heads":       false,
+	"envoy_dispatch_ci_receipts_set_aside":         false,
 	"envoy_dispatch_webhook_projection_seconds":    true,
 	"envoy_dispatch_access_lines_total":            false,
+	"envoy_dispatch_diagnostic_lines_total":        false,
 	"envoy_dispatch_db_table_bytes":                false,
 	"envoy_dispatch_db_index_bytes":                false,
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
+	"envoy_dispatch_github_snippet_wait_seconds":   true,
 }
 
-var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "table", "index"}
+var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index", "operation"}
 
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
@@ -56,6 +62,15 @@ var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-ses
 
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
+	t.Run("every registered database sampler series is covered", func(t *testing.T) {
+		registry := metrics.New()
+		store.NewDBSampler(nil, registry, store.DBSampleInterval, nil)
+		for _, series := range registry.Series() {
+			if _, covered := newSeries[series.Name]; !covered {
+				t.Errorf("the database sampler registers %s, but the bounded-label inventory does not cover it", series.Name)
+			}
+		}
+	})
 	dispatchSlots.reserve(t, 2)
 	small := newSeriesLabelSets(t, labelScale{projects: 1, issues: 3, sessions: 2, roles: 1, people: 1})
 	large := newSeriesLabelSets(t, labelScale{projects: 3, issues: 9, sessions: 5, roles: 3, people: 3})
@@ -79,9 +94,8 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 }
 
 var undrivenSeries = map[string]string{
-	"envoy_dispatch_ci_oldest_unread_head_seconds": "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
-	"envoy_dispatch_ci_unread_undated_heads":       "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
-	"envoy_dispatch_webhook_projection_seconds":    "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
+	"envoy_dispatch_ci_unread_undated_heads":    "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
+	"envoy_dispatch_webhook_projection_seconds": "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
 }
 
 var schemaSeries = map[string]bool{
@@ -92,10 +106,19 @@ var schemaSeries = map[string]bool{
 func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bool {
 	t.Helper()
 	database := storetest.Open(t)
+	cieventstest.ServeForTest(t, database.Pool)
 	ctx := testwait.Context(t)
 	for i := range scale.people {
 		if _, err := database.Pool.Exec(ctx, `insert into people (email) values ($1) on conflict do nothing`, labelsPerson(i)); err != nil {
 			t.Fatalf("seed a person: %v", err)
+		}
+	}
+	for i := range scale.issues {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ($1, $2, $3, 'check_run', $2, '', 0, $4, 1, $2, now() - interval '13 hours')`,
+			strings.ToLower(labelsProject(i%scale.projects))+"/labels", i+1, fmt.Sprintf("%040x", i+1), fmt.Sprintf("labels-receipt-%d", i)); err != nil {
+			t.Fatalf("seed a set-aside CI receipt: %v", err)
 		}
 	}
 	_, natsURL := testnats.Start(t)
@@ -156,13 +179,17 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	})
 	awaitDatabaseReads(t, process)
 	awaitOutbox(t, ctx, process, database)
-	return scrapeNewSeries(t, ctx, process.url("/metrics"))
+	text := scrapeMetrics(t, process)
+	if got := metricSample(t, text, store.CIReceiptsSetAsideMetric); got != float64(scale.issues) {
+		t.Errorf("%s = %v, want %d seeded receipts", store.CIReceiptsSetAsideMetric, got, scale.issues)
+	}
+	return scrapeNewSeries(t, text)
 }
 
 func awaitDatabaseReads(t *testing.T, process *dispatchProcess) {
 	t.Helper()
-	samples := []string{"\n" + store.DBSampledAtMetric + " ", "\n" + store.DBSizesReadAtMetric + " "}
-	testwait.Until(t, "the database sampler's and the size read's complete reads on /metrics", func() (string, bool) {
+	samples := []string{"\n" + store.DBSampledAtMetric + " ", "\n" + store.DBSizesReadAtMetric + " ", "\n" + store.CIReceiptsSetAsideMetric}
+	testwait.Until(t, "the database sampler's, event-fed CI receipts' and size read's complete reads on /metrics", func() (string, bool) {
 		answer, err := process.trySend(http.MethodGet, "/metrics", "", nil)
 		if err != nil {
 			return err.Error(), false
@@ -219,27 +246,14 @@ func createdKey(t *testing.T, body []byte) string {
 	return string(key[1])
 }
 
-func scrapeNewSeries(t *testing.T, ctx context.Context, url string) map[string]map[string]bool {
+func scrapeNewSeries(t *testing.T, text string) map[string]map[string]bool {
 	t.Helper()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("GET /metrics: %v", err)
-	}
-	defer response.Body.Close()
-	text, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("GET /metrics: %d %v", response.StatusCode, err)
-	}
 	bounds := map[string]bool{"+Inf": true}
 	for _, bound := range slices.Concat(metrics.DefaultBuckets, metrics.LimitBuckets) {
 		bounds[strconv.FormatFloat(bound, 'g', -1, 64)] = true
 	}
 	sets := map[string]map[string]bool{}
-	for line := range strings.Lines(string(text)) {
+	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue

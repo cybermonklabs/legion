@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -43,7 +45,7 @@ func issueTreePolicyAt(version, creatableSince int) issueTreePolicy {
 }
 
 func (policy issueTreePolicy) canIntroduce() bool {
-	return policy == issueTreeWritable || policy == issueTreeStaged && createStaged.Load()
+	return policy == issueTreeWritable || policy == issueTreeStaged && createsStaged()
 }
 
 // CanIntroduceQualifiedPlanNeed applies the document writer's schema gate to plan selection.
@@ -110,6 +112,106 @@ func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 
 func planNeedAttribute(blockType, name string, declared BlockAttributeSchema) bool {
 	return blockType == "plan_task" && name == "needs" && declared.IssueTreeCreatableSince > 0
+}
+
+const (
+	planServes             = "serves"
+	requirementNodeAddress = "dispatch://requirement/"
+)
+
+func planServesAttribute(blockType, name string) bool {
+	return blockType == "plan_task" && name == planServes
+}
+
+// RequirementNodeID is the id of the requirement node of a conversation tree that value addresses,
+// dispatch://requirement/<uuid> with the uuid as the store writes it.
+func RequirementNodeID(value string) (string, bool) {
+	id, addressed := strings.CutPrefix(value, requirementNodeAddress)
+	parsed, err := uuid.Parse(id)
+	return id, addressed && err == nil && parsed.String() == id
+}
+
+// ParseTypedBlockPointerValue reads raw as the block[] attribute name of a typed block of blockType
+// holds it, with the forms that attribute alone takes.
+func ParseTypedBlockPointerValue(blockType, name, raw string) ([]string, error) {
+	declared := active.Load().types[blockType].Attributes.Get(name)
+	return parseBlockPointerValue(raw, planNeedAttribute(blockType, name, declared), planServesAttribute(blockType, name))
+}
+
+type requirementNodePointer struct {
+	block, ref, id string
+}
+
+func requirementNodePointers(tree *Node) []requirementNodePointer {
+	var pointers []requirementNodePointer
+	held := make(map[string]struct{})
+	Walk(tree, func(node *Node) bool {
+		if !planServesAttribute(node.Type, planServes) {
+			return true
+		}
+		block := nulAsReplacement(node.ID())
+		if block != "" {
+			if _, repeated := held[block]; repeated {
+				return true
+			}
+			held[block] = struct{}{}
+		}
+		values, _ := stringSlice(node.Attrs.Block[planServes])
+		for _, value := range values {
+			if id, ok := RequirementNodeID(value); ok {
+				pointers = append(pointers, requirementNodePointer{block: block, ref: value, id: id})
+			}
+		}
+		return true
+	})
+	return pointers
+}
+
+// CheckRequirementNodes refuses a write whose plan tasks' serves name a requirement node that the
+// same task did not name in prior. This build reads such an address and adds none: it refuses every
+// new one, as it refuses a qualified need, unless the process creates what the next release creates
+// (CreateStagedForTest); the next release drops that condition. Past it, resolve is given the ids of
+// the new nodes, once, and answers the issue of the document written and the ids among them of the
+// requirements of that issue's conversation tree or of an issue above it, of whichever project, that
+// the writer may read. A node resolve does not hold is refused in the same words whatever the reason.
+func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue string, held map[string]bool, err error)) error {
+	named := make(map[[2]string]struct{})
+	for _, pointer := range requirementNodePointers(prior) {
+		named[[2]string{pointer.block, pointer.ref}] = struct{}{}
+	}
+	var introduced []requirementNodePointer
+	var ids []string
+	for _, pointer := range requirementNodePointers(tree) {
+		if _, unchanged := named[[2]string{pointer.block, pointer.ref}]; unchanged {
+			continue
+		}
+		introduced = append(introduced, pointer)
+		if !slices.Contains(ids, pointer.id) {
+			ids = append(ids, pointer.id)
+		}
+	}
+	if len(introduced) == 0 {
+		return nil
+	}
+	at := func(pointer requirementNodePointer) string {
+		return fmt.Sprintf("typed block %q %s attribute %q points at %s", "plan_task", TypedBlockIDAttribute(pointer.block), planServes, pointer.ref)
+	}
+	if !createsStaged() {
+		return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce a requirement of a conversation tree", ErrBlockPointer, at(introduced[0]))
+	}
+	issue, held, err := resolve(ids)
+	if err != nil {
+		return err
+	}
+	for _, pointer := range introduced {
+		switch {
+		case issue == "":
+			return fmt.Errorf("%w: %s; a document no issue holds names no requirement of a conversation tree", ErrBlockPointer, at(pointer))
+		case !held[pointer.id]:
+			return fmt.Errorf("%w: %s, which names no requirement of the conversation tree of %s or of an issue above it, or names a deleted one", ErrBlockPointer, at(pointer), issue)
+		}
+	}
+	return nil
 }
 
 func rolePlanTask(node *Node) bool {

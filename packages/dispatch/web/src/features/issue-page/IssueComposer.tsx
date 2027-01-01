@@ -59,21 +59,11 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 const KINDS: readonly OutlineKind[] = [
   {
     kind: "comment",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_comment_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_comment}</span>
-      </>
-    ),
+    label: { mark: CONTROL_LABELS.composer_comment_mark, words: CONTROL_LABELS.composer_comment },
   },
   {
     kind: "ask",
-    label: (
-      <>
-        <span aria-hidden="true">{CONTROL_LABELS.composer_question_mark}</span>
-        <span {...pageChrome}>{CONTROL_LABELS.composer_question}</span>
-      </>
-    ),
+    label: { mark: CONTROL_LABELS.composer_question_mark, words: CONTROL_LABELS.composer_question },
   },
 ];
 
@@ -293,6 +283,15 @@ function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void
   place.giveBack(landing.mayFocus);
 }
 
+function storedId(answer: unknown): string | undefined {
+  return typeof answer === "object" &&
+    answer !== null &&
+    "id" in answer &&
+    typeof answer.id === "string"
+    ? answer.id
+    : undefined;
+}
+
 interface LineAim {
   readonly author: Actor | undefined;
   readonly kind: NodeType;
@@ -405,8 +404,13 @@ function WriteLine({
         if (next === "ask" || next === "comment") writer.setKind(next);
         return undefined;
       }}
-      onSent={() =>
-        finish(writer, place, { mayFocus: place.sendFocus(), to: aim?.landsOn ?? "newest", under })
+      onSent={(answer) =>
+        finish(writer, place, {
+          made: storedId(answer),
+          mayFocus: place.sendFocus(),
+          to: aim?.landsOn ?? "newest",
+          under,
+        })
       }
       outline={look}
       owner={owner}

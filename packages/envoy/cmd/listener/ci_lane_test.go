@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -642,37 +643,51 @@ func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 	}
 }
 
-func TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal(t *testing.T) {
+// call of ENVOY_CI_EVENTS, keeps its start up and not ready, /livez 204 and /healthz 503
+// "starting", and serves no webhook: it names the refused read at ERROR at each try with the grant
+// it lacks, after a wait of 1 s and then 2 s, since every pod of the machine connects as one NATS
+// user and an exit would only send each into a crash loop. Once the hub gives the user the webhook
+// listener's grant, a later try reads the stream and the listener is ready.
+func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-listener-grant"
 	seed, public := testnats.User(t)
-	grant := natsgrant.Listener(machineID)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	}})
+	granted := func(grant natsgrant.Permissions) testnats.GrantedUser {
+		return testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+		}}
+	}
+	server := testnats.StartGranted(t, granted(natsgrant.Listener(machineID, storeWords)))
 	bustest.ProvisionURL(t, server.AdminURL, 1)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	held := ciEventsRow(t).Config()
+	held.Replicas, held.MaxBytes = 1, 1<<20
+	testnats.CreateStreamOn(t, admin, held)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), server.URL(), machineID,
 		append(ciLaneListenerEnv("ENVOY_CI_LANE=on"), bus.NkeySeedEnvVar+"="+seed)...)
-	testwait.Until(t, "the listener to end its start or open its webhooks", func() (string, bool) {
-		select {
-		case <-listener.Exited:
-			return "exited", true
-		default:
-		}
-		output := listener.Output.String()
-		if strings.Contains(output, "envoy-listener webhooks open") {
+	const while = "the NATS grant refused the read of " + ciLaneStreamName
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), ciEventsStreamRefusedLine, map[string]any{
+			"level": "ERROR", "stream": ciLaneStreamName, "grant": webhookListenerGrant, "subject": ciStreamInfoSubject})
+	}
+	testwait.Until(t, "the listener to name the refused read of "+ciLaneStreamName+" at two tries", func() (int, bool) {
+		requireLiveAndStarting(t, listener, while)
+		if output := listener.Output.String(); strings.Contains(output, "envoy-listener webhooks open") {
 			t.Fatalf("the listener opened its webhooks under a grant that holds no call of %s:\n%s", ciLaneStreamName, output)
 		}
-		return lastOutputLine(output), false
+		named := len(refusals())
+		return named, named >= 2
 	})
-	output := listener.Output.String()
-	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Errorf("the listener exited %d, want 1:\n%s", code, output)
+	for index, wait := range []string{"1s", "2s"} {
+		if record := refusals()[index]; record["retry_in"] != wait {
+			t.Fatalf("refusal %d = %v, want retry_in %s", index+1, record, wait)
+		}
 	}
-	if !strings.Contains(output, "$JS.API.STREAM.INFO."+ciLaneStreamName) {
-		t.Errorf("the listener's refusal names no $JS.API.STREAM.INFO.%s:\n%s", ciLaneStreamName, output)
-	}
+	requireLiveAndStarting(t, listener, while)
+	server.Regrant(t, granted(natsgrant.WebhookListener(machineID, storeWords)))
+	listener.waitHealthy(t)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -781,11 +796,12 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const copyStream = "ENVOY_CI_COPIES"
+			const copyStream = cievidence.CopiesStream
 			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: copyStream, Subjects: []string{"envoy.ci.copies.>"}})
 			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}})
 			listener := startCILaneListener(t, uri, "ci-copies-"+row.name, true, ciLaneListenerEnv(row.env...)...)
-			requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
+			delivery := uuid.NewString()
+			requireDelivered(t, listener, "workflow_job", delivery, recordedDelivery(t, "workflow_job-completed"))
 			if got := githubLaneSubjects(t, js); len(got) != 0 {
 				t.Fatalf("an unfollowed event stored notifications: %v", got)
 			}
@@ -795,13 +811,27 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 				if len(raw) != 0 || len(receipts) != 0 {
 					t.Fatalf("copying off stored %d raw messages and %d receipts", len(raw), len(receipts))
 				}
-			} else {
-				const receiptSubject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
-				if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
-					len(receipts) != 1 || receipts[0].Subject != receiptSubject || receipts[0].Header.Get("Nats-TTL") != "" || receipts[0].Header.Get("Nats-Msg-Id") != "" {
-					t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL and no Nats-Msg-Id", raw, receipts)
+				return
+			}
+			raw = slices.DeleteFunc(raw, func(msg *natsgo.RawStreamMsg) bool {
+				return strings.HasPrefix(msg.Subject, cievidence.CopiesFenceSubjectPrefix)
+			})
+			if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" ||
+				raw[0].Header.Get("Nats-TTL") != "" || envelopeIn(t, raw[0]).SourceEventID != delivery {
+				t.Fatalf("copying on stored %v; want one raw workflow job from delivery %s with no Nats-TTL", raw, delivery)
+			}
+			const receiptSubject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
+			for _, receipt := range receipts {
+				if receipt.Subject != receiptSubject || receipt.Header.Get("Nats-TTL") != "" || receipt.Header.Get(natsgo.MsgIdHdr) != "" {
+					t.Fatalf("receipt at stream sequence %d on %q: want %q with no Nats-TTL and no Nats-Msg-Id",
+						receipt.Sequence, receipt.Subject, receiptSubject)
 				}
 			}
+			info, err := js.StreamInfo(copyStream, testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("read %s: %v", copyStream, err)
+			}
+			requireCICopyReceiptPair(t, decodeCICopyReceipts(t, receipts), delivery, info.Created.UnixMicro(), raw[0].Sequence)
 		})
 	}
 }

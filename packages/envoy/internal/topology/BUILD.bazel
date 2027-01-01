@@ -25,14 +25,18 @@ go_library(
         "check.go",
         "create.go",
         "filestore.go",
+        "identity.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -42,10 +46,13 @@ go_test(
     srcs = [
         "create_test.go",
         "export_test.go",
+        "identity_test.go",
         "isolation_test.go",
         "presence_row_test.go",
+        "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
+        "waiting_items_row_test.go",
         "write_wait_test.go",
     ],
     args = [
@@ -65,6 +72,8 @@ go_test(
     })},  # keep
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

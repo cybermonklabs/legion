@@ -21,10 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -95,7 +98,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	var clientOptions []envoybustest.ConnectOption
+	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly(""))}
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, envoybustest.WithPublishAcknowledgementClock(acknowledgement))
 	}
@@ -105,6 +108,17 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
+}
+
+func newRoleRigAs(t *testing.T, adminURL, userURL, seed string) *roleRig {
+	t.Helper()
+	envoybustest.ProvisionStream(t, []string{adminURL}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{userURL}, envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect the outbox's client as the granted user: %v", err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	return newRoleRigOn(t, adminURL, client, testnats.Connect(t, adminURL))
 }
 
 // expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.
@@ -178,6 +192,11 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
+	r.registeredAt(t, holder, age)
+}
+
+func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
+	t.Helper()
 	record, err := json.Marshal(roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the record of %s: %v", holder, err)
@@ -189,6 +208,35 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, err := kv.Put(holder, record); err != nil {
 		t.Fatalf("register %s as last seen %s ago: %v", holder, age, err)
 	}
+}
+
+// registerThenClaim registers holder before it claims role, as a session's plugin does, so a reader
+// that the claim wakes finds holder live. It reports what failed, as claimUnder does.
+func (r *roleRig) registerThenClaim(holder, role string) error {
+	if err := r.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		return fmt.Errorf("register %s: %w", holder, err)
+	}
+	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
+	}
+	return nil
+}
+
+func (r *roleRig) lastStored(t *testing.T, subject string) contracts.Envelope {
+	t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stored, err := js.GetLastMsg(testnatsstream.NotificationsStream, subject)
+	if err != nil {
+		t.Fatalf("read the last message on %s: %v", subject, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil {
+		t.Fatalf("decode the last message on %s: %v", subject, err)
+	}
+	return item
 }
 
 // sessionBucket is the session bucket on the test's own connection, which these tests read and
@@ -210,6 +258,13 @@ func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim 
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
 	return claim
+}
+
+func (r *roleRig) release(t *testing.T, role, holder string) {
+	t.Helper()
+	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, envoystore.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
+	}
 }
 
 // countingDeps is the rig's dependencies with the outbox's two counters on a registry of its own,
@@ -271,24 +326,26 @@ func routedEvents(t *testing.T, database *store.Store, broker *events.Broker, ke
 	for index := range count {
 		written = append(written, model.Event{
 			IssueKey: new(key), Type: "message.created", Actor: actor,
-			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-%04x-%012d", 0x9c1e+index, number), IssueKey: new(key), Body: "for the role"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-%04x-%012d", 0x9c1e+index, number), IssueKey: new(key), Body: "for the role"}},
 		})
 	}
 	return appendEvents(t, database, broker, written...)
 }
 
-// silent fails t when anything arrives on subject before the test ends.
+// silent fails t when anything arrives on either form of subject before the test ends.
 func (r *roleRig) silent(t *testing.T, subject string) {
 	t.Helper()
-	arrived := subscribe(t, r.conn, subject)
-	t.Cleanup(func() {
-		flushSubscriber(t, r.conn)
-		select {
-		case message := <-arrived:
-			t.Errorf("%s carried %s, want nothing", subject, message.Data)
-		default:
-		}
-	})
+	for _, form := range contracts.TopicForms(subject) {
+		arrived := subscribe(t, r.conn, form)
+		t.Cleanup(func() {
+			flushSubscriber(t, r.conn)
+			select {
+			case message := <-arrived:
+				t.Errorf("%s carried %s, want nothing", form, message.Data)
+			default:
+			}
+		})
+	}
 }
 
 // receiver is a role holder's own subscription to its agent subject: it records every forward it
@@ -506,7 +563,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
 	forward := testwait.Receive(t, "the holder's forward", recv.arrived)
-	if forward.Topic != contracts.RoleTopicPrefix+role || forward.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) ||
+	if forward.Topic != subjectnamestest.RoleTopic(role) || forward.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) ||
 		forward.EventID != fmt.Sprintf("dispatch-%d", event.ID) {
 		t.Fatalf("the holder received topic %q dedupe key %q event id %q, want the role forward of event %d",
 			forward.Topic, forward.DedupeKey, forward.EventID, event.ID)
@@ -515,7 +572,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 		t.Fatal("the event was not published though the stream stored its forward")
 	}
 	attempts, failure, destinations := eventState(t, rig.database, event.ID)
-	if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if attempts != 0 || failure != nil || !slices.Contains(destinations, subjectnamestest.RoleTopic(role)) {
 		t.Fatalf("attempt_count %d, publish_error %v, published_destinations %v: want no attempt, no error and the role route recorded",
 			attempts, failure, destinations)
 	}
@@ -572,7 +629,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 		if publishedAt(t, rig.database, event.ID) == nil {
 			t.Fatalf("event %d was not published: attempt_count %d, publish_error %v", event.ID, attempts, failure)
 		}
-		if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+		if attempts != 0 || failure != nil || !slices.Contains(destinations, subjectnamestest.RoleTopic(role)) {
 			t.Fatalf("event %d: attempt_count %d, publish_error %v, published_destinations %v: want no attempt, no error and the role route recorded",
 				event.ID, attempts, failure, destinations)
 		}
@@ -655,7 +712,7 @@ func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
 		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept for its next holder", role, len(kept))
 	}
 	key := fmt.Sprintf("dispatch-%d", event.ID)
-	if kept[0].Topic != contracts.RoleTopicPrefix+role || kept[0].DedupeKey != key || kept[0].EventID != key {
+	if kept[0].Topic != subjectnamestest.RoleTopic(role) || kept[0].DedupeKey != key || kept[0].EventID != key {
 		t.Fatalf("the kept copy is topic %q dedupe key %q event id %q, want the envelope as its sender sent it under %q",
 			kept[0].Topic, kept[0].DedupeKey, kept[0].EventID, key)
 	}
@@ -811,6 +868,23 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
+	t.Run("at listener", func(t *testing.T) {
+		t.Parallel()
+		requireNoForwardToTheActor(t, nil)
+	})
+	t.Run("at service", func(t *testing.T) {
+		t.Parallel()
+		// Stored settles the event, so that only the list of requests tells one from none.
+		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
+		requireNoForwardToTheActor(t, served)
+		if asked := served.requests(); len(asked) != 0 {
+			t.Fatalf("the role service got %+v, want nothing for the actor's own event", asked)
+		}
+	})
+}
+
+func requireNoForwardToTheActor(t *testing.T, sender rolesend.Sender) {
+	t.Helper()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_actor"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
@@ -821,12 +895,14 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 		t.Fatalf("mark the event to notify: %v", err)
 	}
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	deps := rig.deps()
+	deps.RoleSender = sender
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("the holder's own event was not published")
 	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if _, _, destinations := eventState(t, rig.database, event.ID); !slices.Contains(destinations, subjectnamestest.RoleTopic(role)) {
 		t.Fatalf("published_destinations %v, want the role route counted as reached", destinations)
 	}
 	if copies := storedCopies(t, rig.client, contracts.LegacyAgentSubject(holder)); copies != 0 {
@@ -859,8 +935,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// The test's own server: seedRoleHolders' registries create the role and session buckets they
-	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
+	// Mark the connection so seedRoleHolders can create missing role and session buckets.
 	envoybustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")
@@ -880,7 +955,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		key := fmt.Sprintf("T-%d", i+1)
 		written[i] = model.Event{
 			IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", i+1), IssueKey: new(key), Body: "for the role"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", i+1), IssueKey: new(key), Body: "for the role"}},
 		}
 	}
 	seedRoleHolders(t, client, holders)
@@ -895,7 +970,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
 		if index == denied {
 			// A slow scan may retry; every denied forward must count exactly one attempt.
-			denials := counter.forSubject(event.ID, contracts.RoleTopicPrefix+fmt.Sprintf("lane-%02d", index))
+			denials := counter.forSubject(event.ID, subjectnamestest.RoleTopic(fmt.Sprintf("lane-%02d", index)))
 			if publishedAt(t, rig.database, event.ID) != nil || denials == 0 || attempts != denials || failure == nil ||
 				!strings.Contains(*failure, envoybustest.ErrPublishDenied.Error()) {
 				t.Fatalf("the denied holder's event: published %v, attempt_count %d, publish_error %q; want one attempt per denied send (%d)",
@@ -1034,6 +1109,25 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 		}
 	}()
 	return relayed
+}
+
+func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	sends := w.Sender.PublishBatchAsync(ctx, items)
+	relayed := make(chan envoybustest.BatchOutcome, 1)
+	go func() {
+		answered := <-sends.Outcome
+		relayed <- answered
+		for i, item := range items {
+			if _, legacy, _ := contracts.IssueEventKey(item.Subject); legacy {
+				continue
+			}
+			select {
+			case w.result <- topicAnswer{topic: item.Subject, err: envoybustest.BatchItemAnswer(i, answered)}:
+			default:
+			}
+		}
+	}()
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: relayed}
 }
 
 // Waiting on an earlier copy races the project acknowledgement against the forward's deadline.
@@ -1218,7 +1312,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	if len(forwards) != 1 {
 		t.Fatalf("%s was sent %d copies, want the route's one copy: %+v", holder, len(forwards), forwards)
 	}
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	if forwards[0].DedupeKey != want {
 		t.Fatalf("the role route's copy forwarded to %s, whose own mention failed, is keyed %q, want the mention's own key %q, which its host drops",
 			holder, forwards[0].DedupeKey, want)
@@ -1290,7 +1384,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 		t.Fatalf("the event whose only route is the unheld role was not published: attempt_count %d, publish_error %v",
 			attempts, failure)
 	}
-	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	handed := handedNow(t, recv, "the copy kept for a role the comment's second mentioned session claimed under the keep")
 	if handed.DedupeKey != want {
 		t.Fatalf("the handover carried %q to %s, whose own mention's send landed before its attempt failed, want that mention's own key %q, which its host drops",
@@ -1317,7 +1411,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 //
 // It is TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey with the mentions
 // delivered rather than failed, which is why the map the keep stores holds every settled
-// mention of the comment and not its failed ones alone (decideKeptIntentCopy,
+// mention of the comment and not its failed ones alone (decideRoleIntentCopy,
 // contracts.Envelope.MentionDedupeKeys).
 //
 // Nothing drains the lane here - no listener runs in this test - so the keep's handover is the
@@ -1368,7 +1462,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 		t.Fatalf("the event whose only route is the unheld role was not published: attempt_count %d, publish_error %v",
 			attempts, failure)
 	}
-	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	handed := handedNow(t, recv, "the copy kept for a role a session the comment mentioned claimed under the keep")
 	if handed.DedupeKey != want {
 		t.Fatalf("the handover carried %q to %s, whose own mention of the comment was delivered, want that mention's own key %q, which its host drops",
@@ -1418,7 +1512,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	const holder = "ses_claims_the_issue_and_holds_the_role"
 	const bystander = "ses_mentioned_by_name"
 	const unanswered = "role:unanswered-when-the-comment-was-written"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := subjectnamestest.RoleTopic(role)
 	holderSubject := contracts.LegacyAgentSubject(holder)
 
 	rig := newRoleRig(t)
@@ -1496,7 +1590,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 			released, firstReleased, holder)
 	}
 	_, _, reached := eventState(t, rig.database, comment.ID)
-	if slices.Contains(reached, holderSubject) || slices.Contains(reached, roleTopic) {
+	if slices.Contains(reached, holderSubject) || strings.Contains(strings.Join(reached, ","), contracts.RoleTopicPrefix) {
 		t.Fatalf("the comment reached %v, want neither %s nor %s among them: the role forward waits for the holder's live mention, and the claimant copy of the same holder is left to that very mention",
 			reached, holderSubject, roleTopic)
 	}
@@ -1596,11 +1690,11 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	const bystander = "ses_claims_the_other_issue"
 	const elsewhere = "ses_mentioned_on_the_other_issue"
 	target := "role:" + role
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := subjectnamestest.RoleTopic(role)
 	holderSubject := contracts.LegacyAgentSubject(holder)
 	mentionKey := func(commentID string) string {
 		return contracts.AgentSendDedupeKey(holder,
-			model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+			model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	}
 	// staged is that comment, with its mention's attempt in outcome, and another owner's
 	// comment beside it in the same batch, mentioning a session of its own and claimed by one

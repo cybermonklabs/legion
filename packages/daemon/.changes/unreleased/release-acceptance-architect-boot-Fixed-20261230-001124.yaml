@@ -1,0 +1,5 @@
+kind: Fixed
+body: After a project release, the next boot starts the released architect of a running root whose task stopped at acceptance.
+time: 2026-12-30T00:11:24Z
+custom:
+  Issue: INFRA-10280

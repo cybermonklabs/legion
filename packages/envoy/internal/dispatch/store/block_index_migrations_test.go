@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
 	beforeBlockGraph        = 120
 	lastBlockGrammarTrigger = 125
+	blockGrammarSeed        = 126
 )
 
 func documentBlockVersion(t *testing.T, store *Store, artifactID string) (*int, bool) {
@@ -45,6 +48,7 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	seedBlockIndexIssue(t, store)
 	doc := insertReturningID(t, store, `
@@ -207,9 +211,8 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 		t.Fatalf("age the raced comment: %v", err)
 	}
 
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
+	if err := store.MigrateThrough(ctx, blockGrammarSeed); err != nil {
+		t.Fatalf("migrate through %d: %v", blockGrammarSeed, err)
 	}
 
 	owed := assertOwedIn(t, store, "block_grammar_owed",

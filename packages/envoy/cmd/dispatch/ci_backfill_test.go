@@ -15,8 +15,8 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
@@ -37,7 +37,7 @@ func (r *backfillRig) recordGap() {
 	now := r.clock.Now().UTC()
 	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, 2, 9, $1, $2 from ci_event_positions where durable = $3 and worker = 0`,
-		now.Add(-90*time.Minute), now.Add(-30*time.Minute), bus.DispatchCICopiesPosition)
+		now.Add(-90*time.Minute), now.Add(-30*time.Minute), envoybustest.DispatchCICopiesPosition)
 }
 
 type heldStatus struct {
@@ -825,24 +825,134 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	}
 }
 
-// The status list a statuses-only backfill reads pages on until it has seen every context the
-// record holds, and that includes a context whose stored status the record withholds behind an
-// unanswered receipt (ci_copy_not_applied): its status is the one the run must read, so the read
-// that settles the receipt is not cut off on an earlier page.
-// Mutant: only stored statuses counted (the receipt-held context is not wanted; fails).
-func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
-	rig := newBackfillRig(t, backfillStart)
-	sha := backfillSHA(41)
-	rig.storeStatus(sha, "ci/shown", "success")
-	rig.storeStatus(sha, "ci/held", "success")
-	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
-		stream_epoch, raw_seq, received_at, raw_stream) values ($1, 1, $2, 'status', 0, 'ci/held', 0, 'held-delivery', 7, 3, now(), $3)`,
-		backfillRepo, sha, "ENVOY_CI_COPIES")
-	want, err := heldContexts(t.Context(), rig.db.Pool, backfillHead{repo: backfillRepo, sha: sha})
-	if err != nil {
-		t.Fatal(err)
+// The status backfill pages for the contexts the record serves when a receipt hides only a context
+// of its own spelling (ReadStatusBackfillContexts). A context hidden behind a receipt of its own
+// spelling is not wanted: the read stops at page 1 wherever its status lies, and the receipt stays
+// owed when that status is on page 2. One behind a receipt of another spelling is still wanted, so
+// the read goes on to page 2 to see it. Mutant: the paging set taken from Read, which hides a
+// context behind a receipt without case (the CI/HELD row stops at page 1; fails).
+func TestTheBackfillWantsAContextHeldBehindAReceiptOnlyUnderAnotherSpelling(t *testing.T) {
+	for _, row := range []struct {
+		receiptContext string
+		page           int
+		wantPages      []string
+	}{
+		{"ci/held", 1, []string{"1"}},
+		{"ci/held", 2, []string{"1"}},
+		{"CI/HELD", 2, []string{"1", "2"}},
+	} {
+		t.Run(fmt.Sprintf("receipt %s, status on page %d", row.receiptContext, row.page), func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.startIntake()
+			rig.github.installation("acme", 7, 15000)
+			sha := backfillSHA(41)
+			rig.openPR(41, sha)
+			rig.storeStatus(sha, "ci/shown", "success")
+			rig.storeStatus(sha, "ci/held", "success")
+			if _, err := rig.js.Publish("envoy.ci.copies.acme.widgets.status.success", []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+			rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+				stream_epoch, raw_seq, received_at, raw_stream, status_created_at, status_id)
+				select $1, 1, $2, 'status', 0, $6, 0, 'held-delivery', stream_epoch, 1, now(), $3, $4, 1
+				from ci_event_positions where durable = $5 and worker = 0`,
+				backfillRepo, sha, "ENVOY_CI_COPIES", time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), envoybustest.DispatchCICopiesPosition, row.receiptContext)
+			before, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, status := range before.Statuses {
+				if status.Context == "ci/held" {
+					t.Errorf("the served head exposes ci/held behind a receipt for %s", row.receiptContext)
+				}
+			}
+			statuses := statusContexts(101, func(n int) string {
+				if n == 100*(row.page-1)+1 {
+					return "ci/held"
+				}
+				return "ci/shown"
+			})
+			rig.github.head(sha, &fakeHead{statuses: statuses})
+			code, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
+			if code != 0 {
+				t.Fatalf("the backfill exited %d:\n%s", code, out)
+			}
+			if got := statusPages(rig.github.seen(), sha); !slices.Equal(got, row.wantPages) {
+				t.Errorf("status-list requests reached pages %v, want %v", got, row.wantPages)
+			}
+			head, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.receiptContext == "ci/held" && slices.ContainsFunc(head.Missing, func(g cievents.Gap) bool {
+				return g.Reason == cievents.GapCICopyNotApplied && g.Name == "ci/held"
+			}) != (row.page == 2) {
+				t.Errorf("after the read, missing = %+v, want receipt debt only when ci/held was on page 2", head.Missing)
+			}
+		})
 	}
-	if !want["ci/held"] || !want["ci/shown"] {
-		t.Errorf("the backfill wants contexts %v, want both ci/shown and ci/held, which an unanswered receipt withholds", want)
+}
+
+// The backfill's body keeps these bytes after dropping creator: every other field of RepoStatus,
+// members in name order, a large integer exact, false and empty texts present, and absent or null
+// fields omitted. The repair reader separately pins the explicit nulls of a GraphQL answer.
+func TestTheBackfillsStatusAnswerKeepsItsBytes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, listed, want string }{
+		{"every member", `{"id":9007199254740993,"node_id":"SC_1","url":"https://api.example/status/1","state":"SUCCESS",` +
+			`"target_url":"https://ci.example/?a=1&b=2","description":"","context":"ci/<a>","avatar_url":"https://ci.example/avatar",` +
+			`"created_at":"2026-12-20T00:00:00.123Z","updated_at":"2026-12-20T00:01:00Z","required":false,"creator":{"login":"checker","id":77}}`,
+			`{"statuses":[{"avatar_url":"https://ci.example/avatar","context":"ci/\u003ca\u003e","created_at":"2026-12-20T00:00:00.123Z",` +
+				`"description":"","id":9007199254740993,"node_id":"SC_1","required":false,"state":"SUCCESS",` +
+				`"target_url":"https://ci.example/?a=1\u0026b=2","updated_at":"2026-12-20T00:01:00Z","url":"https://api.example/status/1"}]}`},
+		{"no members", `{}`, `{"statuses":[{}]}`},
+		{"null members", `{"id":null,"node_id":null,"state":null,"description":null,"created_at":null,"target_url":null,"required":null}`, `{"statuses":[{}]}`},
+		{"zero members", `{"id":0,"state":"","description":"","required":false}`, `{"statuses":[{"description":"","id":0,"required":false,"state":""}]}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var status github.RepoStatus
+			if err := json.Unmarshal([]byte(row.listed), &status); err != nil {
+				t.Fatal(err)
+			}
+			body, err := statusAnswerBody(status)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != row.want {
+				t.Errorf("the answer's body = %s\nwant %s", body, row.want)
+			}
+		})
+	}
+}
+
+// ci-backfill reads its NATS credential through Dispatch's settings table: an empty seed file gets
+// the table's refusal, which names no path, and a blank seed, seed file or token file setting is set
+// but empty, each before the backfill asks GitHub anything.
+// Mutants: the connection reads the environment's credential (the refusal names the file's path;
+// fails); a blank setting read as unset (the backfill connects and reads; fails).
+func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
+	empty := writeFile(t, "empty.seed", "")
+	for name, row := range map[string]struct{ variable, value, want string }{
+		"an empty seed file":                        {"NATS_NKEY_SEED_FILE", empty, "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"},
+		"a blank seed file setting":                 {"NATS_NKEY_SEED_FILE", "   ", "NATS_NKEY_SEED_FILE is set but empty"},
+		"a blank seed":                              {"NATS_NKEY_SEED", "", "NATS_NKEY_SEED is set but empty"},
+		"a token file setting of white space alone": {"NATS_SERVICE_TOKEN_FILE", "   ", "NATS_SERVICE_TOKEN_FILE is set but empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.github.installation("acme", 7, 15000)
+			rig.env[row.variable] = row.value
+			code, out := rig.run("--steady-hour", "acme=10")
+			if code == 0 || !strings.Contains(out, row.want) {
+				t.Fatalf("the backfill with %s exited %d, want non-zero and %q:\n%s", name, code, row.want, out)
+			}
+			if strings.Contains(out, empty) {
+				t.Errorf("ci-backfill wrote the seed file's path %q:\n%s", empty, out)
+			}
+			if requests := rig.github.seen(); len(requests) != 0 {
+				t.Errorf("the refused backfill asked GitHub %v", requests)
+			}
+		})
 	}
 }

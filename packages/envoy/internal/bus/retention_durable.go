@@ -50,25 +50,30 @@ type retentionHold struct {
 
 var errRetentionDurableDiffers = errors.New("exists with filters or settings this build does not declare")
 
-func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamContext) error {
+func (c *Client) ensureRetentionDurable(ctx context.Context, js servedJetStream) error {
 	r, ok := js.(refusalReads)
 	if !ok {
 		r = c.readsOwnRefusals(c.Connection(), js)
 	}
 	if c.retention.confirmed.Load() {
-		_, err := r.ConsumerInfo(Stream, RetentionDurable, nats.Context(ctx))
+		_, err := readDurable(ctx, c.log(), r, RetentionDurable)
 		eventline.APIError("Client.ensureRetentionDurable", "CONSUMER.INFO", err)
 		if !errors.Is(err, nats.ErrConsumerNotFound) {
 			return err
 		}
 	}
-	_, err := r.createConsumer(ctx, Stream, RetentionDurableConfig())
+	info, err := readAgain(ctx, c.log(), RetentionDurable+" CONSUMER.CREATE", durableLimitOf(ctx), func() (*nats.ConsumerInfo, error) {
+		return r.createConsumer(ctx, Stream, RetentionDurableConfig())
+	})
 	eventline.APIError("Client.ensureRetentionDurable", "CONSUMER.CREATE", err)
 	var api *nats.APIError
 	if errors.As(err, &api) && api.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
 		return fmt.Errorf("the durable %s %w: %w", RetentionDurable, errRetentionDurableDiffers, err)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return awaitDurableLeader(ctx, c.log(), r, info)
 }
 
 func consumerFilters(cfg nats.ConsumerConfig) []string {
@@ -82,11 +87,11 @@ func consumerFilters(cfg nats.ConsumerConfig) []string {
 	return filters
 }
 
-func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
+func olderRetentionDurables(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
 	var older []*nats.ConsumerInfo
 	for generation := 1; generation < streamConfigGeneration; generation++ {
 		name := RetentionDurableName(generation)
-		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
+		info, err := readDurable(ctx, logger, js, name)
 		eventline.APIError("olderRetentionDurables", "CONSUMER.INFO", err)
 		if errors.Is(err, nats.ErrConsumerNotFound) {
 			continue
@@ -136,7 +141,7 @@ func uncoveredSubjects(subjects, covering []string) []string {
 	})
 }
 
-func (c *Client) ensureRetentionDurableLogged(ctx context.Context, js nats.JetStreamContext, info *nats.StreamInfo) (bool, error) {
+func (c *Client) ensureRetentionDurableLogged(ctx context.Context, js servedJetStream, info *nats.StreamInfo) (bool, error) {
 	err := c.ensureRetentionDurable(ctx, js)
 	switch {
 	case err == nil:
@@ -185,11 +190,11 @@ func leavesStreamAsItIs(ctx context.Context, info *nats.StreamInfo) bool {
 	return newerBuild(info) || leftToTheRetentionDurable(ctx, info)
 }
 
-func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStreamContext) error {
+func (c *Client) createRetentionDurableFirst(ctx context.Context, js servedJetStream) error {
 	if !c.makesRetentionSteps() {
 		return nil
 	}
-	info, err := readAgain(ctx, c.log(), Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	info, err := readNotificationStream(ctx, c.log(), js)
 	eventline.APIError("Client.createRetentionDurableFirst", "STREAM.INFO", err)
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return nil
@@ -204,17 +209,21 @@ func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStr
 	return err
 }
 
-func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, retire bool) error {
+func (c *Client) switchRetention(ctx context.Context, js servedJetStream, retire bool) error {
 	if !c.makesRetentionSteps() {
 		return nil
 	}
 	logger := c.log()
-	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	read := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
+	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
 	eventline.APIError("Client.switchRetention", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
-	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
+	ofThisBuild := func(info *nats.StreamInfo) bool {
+		return MetadataGeneration(info.Config.Metadata, streamGenerationKey) == streamConfigGeneration
+	}
+	if !ofThisBuild(info) {
 		return nil
 	}
 	if ours, err := c.ensureRetentionDurableLogged(ctx, js, info); !ours || err != nil {
@@ -224,7 +233,7 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if !retire && !switching {
 		return nil
 	}
-	older, err := olderRetentionDurables(ctx, js)
+	older, err := olderRetentionDurables(ctx, logger, js)
 	if err != nil {
 		return err
 	}
@@ -236,6 +245,13 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if !switching {
 		return nil
 	}
+	info, err = readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
+	if err != nil {
+		return err
+	}
+	if !ofThisBuild(info) {
+		return nil
+	}
 	covering := coveringFilters(older)
 	if uncovered := uncoveredSubjects(info.Config.Subjects, covering); len(uncovered) > 0 {
 		if !c.retention.uncoveredLogged.Swap(true) {
@@ -245,7 +261,8 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		return nil
 	}
 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if MetadataGeneration(current.Config.Metadata, streamGenerationKey) != streamConfigGeneration ||
+		if current.Config.Retention == nats.InterestPolicy ||
+			!ofThisBuild(current) ||
 			len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 {
 			return nats.StreamConfig{}, false
 		}
@@ -275,7 +292,7 @@ func (c *Client) HoldRetention() {
 	c.retention.enabled.Store(true)
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	if err := c.ensureStreamReported(lookOnce(), ctx, c.Connection(), c.JS(), atStart); err != nil && !c.stopped() {
+	if err := c.ensureStreamReported(lookOnce(), ctx, c.Connection(), c.servedJS(), atStart); err != nil && !c.stopped() {
 		c.warnRetentionStep("envoy nats stream not ensured once its retention durable was taken on; the keeper and the next reconnect try again", err)
 	}
 }

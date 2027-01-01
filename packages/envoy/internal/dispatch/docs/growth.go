@@ -1,6 +1,8 @@
 package docs
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -11,6 +13,7 @@ import (
 
 type growth struct {
 	before, after string
+	measured      func() pmdoc.DocumentSize
 	unchanged     bool
 	margin        *marginWatch
 	anchors       anchorWatch
@@ -29,15 +32,22 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weighRendering(g.before, g.after); err != nil {
-			return err
+		after := renderingOf(g.after)
+		if g.measured != nil {
+			after.measured = g.measured
+		}
+		if err := weigh(renderingOf(g.before), after); err != nil {
+			return &renderingRefusal{err}
 		}
 	}
 	return nil
 }
 
 func weighRendering(before, after string) error {
-	return weigh(renderingOf(before), renderingOf(after))
+	if err := weigh(renderingOf(before), renderingOf(after)); err != nil {
+		return &renderingRefusal{err}
+	}
+	return nil
 }
 
 type rendering struct {
@@ -78,7 +88,7 @@ func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) 
 
 type marginWatch struct {
 	marks *crdt.YMap
-	was   map[string]any
+	was   map[string]int
 }
 
 func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
@@ -89,9 +99,9 @@ func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 				continue
 			}
 			if watch.was == nil {
-				watch.was = map[string]any{}
+				watch.was = map[string]int{}
 			}
-			watch.was[key] = change.OldValue
+			watch.was[key] = marginText(change.OldValue)
 		}
 	})
 	return watch, stop
@@ -99,9 +109,9 @@ func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 
 func (w *marginWatch) refusal() error {
 	grew := 0
-	for key, was := range w.was {
+	for key, wasText := range w.was {
 		now, _ := w.marks.Get(key)
-		text, wasText := marginText(now), marginText(was)
+		text := marginText(now)
 		if text > maxMarginRecordBytes && text > wasText {
 			return fmt.Errorf("%w: a comment's margin record - its body, its replies and its suggestion's replacement - holds at most %s (%d bytes) of text, and this change would make one hold %d bytes (it held %d); shorten the comment or the suggestion, or start a new thread",
 				ErrDocumentTooLarge, binarySize(maxMarginRecordBytes), maxMarginRecordBytes, text, wasText)
@@ -225,16 +235,60 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
-func refuseUndecodable(fork *crdt.Doc) error {
-	var clocks uint64
-	for _, clock := range fork.StateVector() {
-		clocks += clock
+const parkedEncodeStructsPerItem = 2
+
+func needsDecodeCapCheck(fork *crdt.Doc) bool {
+	return fork.StructCount()+parkedEncodeStructsPerItem*fork.PendingStats().Items > maxUpdateItems
+}
+
+const itemCountAttempts = 3
+
+var errEditsOutranItemCount = errors.New("an edit landed after the last count of the document's items, before the server's own write")
+
+func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, rewrite liveRewrite, origin any) error {
+	log := doc.OpenUpdateLogWithoutBase()
+	defer log.Close()
+	for outrun := 0; outrun < itemCountAttempts; {
+		log.Drain()
+		schema := pmdoc.ServedSchema()
+		items := 0
+		_, err := doc.Speculate(doc.ClientID(), nil, rewrite.uncounted, crdt.WithEncodeStructCount(func(count int) { items = count }))
+		if schemaMovedFrom(schema) != nil {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if items > s.roomItemLimit {
+			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
+				ErrDocumentTooLarge, items, s.roomItemLimit)
+		}
+		s.serviceSeams.runAfterSettleItemsCounted()
+		err = doc.TransactE(func(transaction *crdt.Transaction) error {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("make the server's own write once its items were counted: %w", err)
+			}
+			if log.Pending() > 0 {
+				return errEditsOutranItemCount
+			}
+			return rewrite(transaction, func() error { return schemaMovedFrom(schema) })
+		}, origin)
+		switch {
+		case errors.Is(err, errEditsOutranItemCount):
+			outrun++
+		case !errors.Is(err, errSchemaMoved):
+			return err
+		}
 	}
-	if clocks <= maxUpdateItems {
+	return errEditsOutranItemCount
+}
+
+func refuseUndecodable(fork *crdt.Doc) error {
+	if !needsDecodeCapCheck(fork) {
 		return nil
 	}
 	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
+	if err := decodeStoredState(newDocumentCopy(), state); err != nil {
 		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
 			ErrDocumentTooLarge, maxUpdateItems)
 	}

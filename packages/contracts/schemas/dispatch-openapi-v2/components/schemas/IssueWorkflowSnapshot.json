@@ -15,7 +15,7 @@
     },
     "attempts": {
       "items": {
-        "$ref": "#/components/schemas/TaskAttempt"
+        "$ref": "#/components/schemas/WorkflowAttemptRead"
       },
       "type": "array"
     },
@@ -127,6 +127,17 @@
       "type": "integer"
     },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "tasks": {
@@ -137,6 +148,7 @@
     }
   },
   "required": [
+    "attempts",
     "status",
     "labeled",
     "parent",
