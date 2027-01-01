@@ -27,14 +27,22 @@ var (
 		"TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords",
 		"TestATimedOutItemRunsOnTheFirstHelper",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
+		"TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk",
 		"TestHiddenVectorsChangeNoFilteredCommentMeaningResult",
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
+		"TestHiddenVectorsChangeNoMeaningResultAfterADelete",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
+		"TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk",
+		"TestHiddenVectorsMadeReadableAppearInEachMeaningResult",
 	}
 	walkTwinHiddenUsers = []string{
+		"TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk",
 		"TestHiddenVectorsChangeNoFilteredCommentMeaningResult",
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
+		"TestHiddenVectorsChangeNoMeaningResultAfterADelete",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
+		"TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk",
+		"TestHiddenVectorsMadeReadableAppearInEachMeaningResult",
 	}
 	filteredBaseUsers = []string{
 		"TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss",

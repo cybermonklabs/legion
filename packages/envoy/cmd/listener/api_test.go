@@ -2982,11 +2982,13 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open legion agent registry: %v", err)
 	}
+	var logged logtest.Buffer
 	mux := http.NewServeMux()
-	registerV1Routes(mux, withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: newLegionAgentRegistry(legionAgents)}), "test-machine", logging.New("test"))
+	registerV1Routes(mux, withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: newLegionAgentRegistry(legionAgents)}), "test-machine", logging.NewWithWriter("test", &logged))
 
 	long := strings.Repeat("s", 5000)
 	longRole := strings.Repeat("r", 4100)
+	longest := strings.Repeat("s", 3<<20)
 	for _, tc := range []struct {
 		name, method, path, body string
 		want                     int
@@ -2994,6 +2996,10 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 		{"subscribe a long session id", http.MethodPost, "/v1/interests/subscribe", `{"session_id":"` + long + `","self_subscribed":true}`, http.StatusRequestEntityTooLarge},
 		{"subscribe a session id holding an empty token", http.MethodPost, "/v1/interests/subscribe", `{"session_id":"sess..x","self_subscribed":true}`, http.StatusBadRequest},
 		{"unsubscribe a long session id", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + long + `","topics":["notifications.agent.x"]}`, http.StatusRequestEntityTooLarge},
+		{"subscribe a session id that fills the body", http.MethodPost, "/v1/interests/subscribe", `{"session_id":"` + longest + `","self_subscribed":true}`, http.StatusRequestEntityTooLarge},
+		{"unsubscribe a session id that fills the body", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + longest + `","topics":["notifications.agent.x"]}`, http.StatusRequestEntityTooLarge},
+		{"unsubscribe a topic that fills the body", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + long + `","topics":["` + longest + `"]}`, http.StatusRequestEntityTooLarge},
+		{"unsubscribe topics that fill the body", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + long + `","topics":["x"` + strings.Repeat(`,"x"`, 1<<19) + `]}`, http.StatusRequestEntityTooLarge},
 		{"read a long session id's interests", http.MethodGet, "/v1/interests/" + long, "", http.StatusRequestEntityTooLarge},
 		{"remove a long session id's interests", http.MethodDelete, "/v1/interests/" + long, "", http.StatusRequestEntityTooLarge},
 		{"remove a long session id", http.MethodDelete, "/v1/sessions/" + long, "", http.StatusRequestEntityTooLarge},
@@ -3030,6 +3036,15 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 				t.Fatalf("the refusal left the connection %v (its round trip after the request: %v), want it connected", client.Conn.Status(), err)
 			}
 		})
+	}
+	lines := strings.Split(logged.String(), "\n")
+	for _, line := range lines {
+		if len(line) > 32<<10 {
+			t.Errorf("the log holds a line of %d bytes: %.200s", len(line), line)
+		}
+	}
+	if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "… (3145728 bytes)") }) {
+		t.Error("no line of the log says that it left out most of a text of 3 MiB")
 	}
 }
 

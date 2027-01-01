@@ -370,5 +370,5 @@ func holdTitle(t *testing.T, f *fixture, title string, refuse bool) pgx.Tx {
 
 func txPID(t *testing.T, tx pgx.Tx) int32 {
 	t.Helper()
-	return int32(tx.Conn().PgConn().PID())
+	return int32(store.BackendPID(tx))
 }

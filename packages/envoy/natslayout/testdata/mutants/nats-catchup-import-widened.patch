@@ -1,4 +1,4 @@
-# nats-catchup-import-widened: CATCHUP_STORE imports the input's first call widened at its last token, so its imports exceed the input.
+# nats-catchup-import-widened: CATCHUP_STORE imports a literal storage call widened at its last token.
 # package: ./natslayout/
 # must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
 # package: ./infra/core/
@@ -11,7 +11,7 @@
  	for _, c := range in.CatchupStorageCalls {
 -		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 +		call := c.Call
-+		if c.Call == in.CatchupStorageCalls[0].Call {
++		if !strings.ContainsAny(c.Call, "*>") {
 +			call = call[:strings.LastIndex(call, ".")] + ".>"
 +		}
 +		b.service(holder(targets[c.Target]), CatchupStoreAccount, call, catchupResponse(c))

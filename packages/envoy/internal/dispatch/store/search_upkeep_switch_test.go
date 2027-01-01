@@ -214,7 +214,7 @@ func TestAnOlderRegistrationThatWaitedForTheActivationLeavesItOn(t *testing.T) {
 		_, err := older.Pool.Exec(ctx, registerOlderProcess)
 		registered <- err
 	}()
-	if err, early := awaitBlockedBy(t, store, activation.Conn().PgConn().PID(), pid, registered); early {
+	if err, early := awaitBlockedBy(t, store, BackendPID(activation), pid, registered); early {
 		t.Fatalf("the older registration did not wait for the open activation: %v", err)
 	}
 	if err := activation.Commit(ctx); err != nil {
@@ -322,7 +322,7 @@ func TestPreparedWindowInvocationCrossesTheSwitchFunctionsBeforeItsProbe(t *test
 			switchWindowOwner, string(encoded))
 		written <- err
 	}()
-	if err, early := awaitBlockedBy(t, store, holder.Conn().PgConn().PID(), pid, written); early {
+	if err, early := awaitBlockedBy(t, store, BackendPID(holder), pid, written); early {
 		t.Fatalf("the window invocation did not wait inside its slot lock before the probe: %v", err)
 	}
 	requireSwitchText(t, store.Pool, "the issues lock taken inside the waiting window invocation", "true",
@@ -333,7 +333,7 @@ func TestPreparedWindowInvocationCrossesTheSwitchFunctionsBeforeItsProbe(t *test
 	}
 	requireSwitchText(t, store.Pool, "the window writer retained by the functions swap", preparedWriter, writerDefinition)
 	requireSwitchText(t, store.Pool, "the probe after the functions swap committed", "false", keptTriggersStand)
-	if err, early := awaitBlockedBy(t, store, holder.Conn().PgConn().PID(), pid, written); early {
+	if err, early := awaitBlockedBy(t, store, BackendPID(holder), pid, written); early {
 		t.Fatalf("the window invocation ended before its slot lock was released: %v", err)
 	}
 	if err := holder.Commit(ctx); err != nil {

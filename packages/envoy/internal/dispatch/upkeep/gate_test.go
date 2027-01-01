@@ -32,10 +32,10 @@ func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *test
 	db, err := store.Open(t.Context(), storetest.Empty(t))
 	must(t, err)
 	t.Cleanup(db.Pool.Close)
-	must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
+	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepMigrations))
 	f := &fixture{Store: db}
 	older := registerOlder(t, f)
-	must(t, db.MigrateThrough(t.Context(), beforeUpkeepSwitch))
+	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepSwitch))
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
 	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 	addMarks(t, f, 1)
@@ -291,12 +291,14 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	}
 	clients := []pgx.Tx{
 		open("a client"),
-		open(store.MaintenanceIndexBuildApplication),
+		open(store.IndexBuildApplication),
+		open(store.EarlierGraphBuildApplication),
 		open("a client with the graph builds' key", graphBuildsKey),
 		open(store.SearchIndexStepApplicationName),
 	}
 	autovacuum := open("an autovacuum worker")
-	open(store.MaintenanceIndexBuildApplication, graphBuildsKey)
+	open(store.IndexBuildApplication, graphBuildsKey)
+	open(store.EarlierGraphBuildApplication, graphBuildsKey)
 	open(store.SearchIndexStepApplicationName, stepLease)
 	treatAsAutovacuum(t, w, autovacuum)
 

@@ -1,0 +1,14 @@
+# nats-lists-each-sign-in-reads-its-group: each sign-in reads the ends of its group for itself
+# package: ./internal/catchup/lists/
+# must fail: TestASignInWaitsForItsGroupOnce
+--- a/packages/envoy/internal/catchup/lists/groups.go
++++ b/packages/envoy/internal/catchup/lists/groups.go
+@@ -58,7 +58,7 @@
+ 	}
+ 	ctx, cancel := c.WithTimeout(ctx, SignInWait)
+ 	defer cancel()
+-	read := g.flights.DoChan(strconv.FormatUint(group, 10), func() (any, error) {
++	read := g.flights.DoChan(strconv.FormatUint(seq, 10), func() (any, error) {
+ 		return nil, g.load(context.WithoutCancel(ctx), c, group, load)
+ 	})
+ 	select {
