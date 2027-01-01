@@ -23,6 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func (f fate) String() string {
+	return [...]string{handBack: "hand back", keep: "keep", giveUp: "give up"}[f]
+}
+
 func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 	t.Parallel()
 	refusal := func(code string) error { return &pgconn.PgError{Code: code, Message: "refused"} }

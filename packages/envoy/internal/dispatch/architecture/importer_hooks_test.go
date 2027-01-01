@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -235,6 +236,52 @@ func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
 	}
 }
 
+func TestSyncAcrossProcessesSerializesOnTheProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		fails bool
+	}{
+		{name: "projection", files: validFiles()},
+		{name: "failure_record", files: map[string]string{"broken.md": "---\ntitle: [\n---\nprose"}, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: tc.files})
+			_, importer, database := twoProcessesSending(t, branch.handler())
+			attempt := storetest.NewRunningStatements(store.OwnerLockStatement)
+			importer.store = storetest.TracedStore(t, database, attempt)
+
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction holding the project lock: %v", err)
+			}
+			defer holder.Rollback(ctx)
+			if err := store.LockOwner(ctx, holder, store.ProjectOwner("CORE")); err != nil {
+				t.Fatalf("hold the project lock: %v", err)
+			}
+			answered := syncInBackground(importer)
+			pid, early, answeredEarly := storetest.WaitForRunningQueuedBehind(t, holder, attempt, answered)
+			if answeredEarly {
+				t.Fatalf("the import answered %v while the project lock was held, want it queued", early.err)
+			}
+			t.Logf("the import's backend %d queued behind the project lock", pid)
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("release the project lock: %v", err)
+			}
+			answer := waitForSync(t, answered, "the import")
+			if tc.fails {
+				if answer.err == nil || answer.source.LastError == nil || *answer.source.LastError != capFailureMessage(answer.err) {
+					t.Fatalf("the import answered %+v, want a recorded source error", answer)
+				}
+			} else if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne {
+				t.Fatalf("the import answered %+v, want a successful projection at %s", answer, commitOne)
+			}
+		})
+	}
+}
+
 // Two processes' syncs of one source serialize: while A's read holds the source's claim and its
 // projection holds the lock of the source rows, B's sync waits on that lock, since its mark writes
 // the source's row, and never reaches the projection; once A's store commits and gives the claim
@@ -284,7 +331,7 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	}
 
 	answeredA := syncInBackground(a)
-	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
+	holder := testwait.Receive(t, "process A's projection to hold the source rows", held)
 	answeredB := syncInBackground(b)
 	pid, early, answered := storetest.WaitForRunningQueuedBehind(t, holder, markB, answeredB)
 	if answered {

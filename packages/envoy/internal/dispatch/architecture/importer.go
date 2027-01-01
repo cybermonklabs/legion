@@ -591,6 +591,9 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture import: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture import: %w", err)
+	}
 	locked, repos, moved, err := lockProjectSources(ctx, tx, source, claim)
 	if err != nil {
 		return model.ArchitectureSource{}, err
@@ -698,10 +701,11 @@ func (i *Importer) project(
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
 	}
+	committed := i.events.CommitReturned()
 	claim.stored, claim.answered = true, true
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
-		i.events.Publish(event)
+		i.events.PublishAt(committed, event)
 		flight.eventID = event.ID
 	}
 	i.storeComponentTrees(ctx, source.Project, parsed)
@@ -816,6 +820,9 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture failure record: %w", err)
+	}
 	locked, moved, err := lockSourceRow(ctx, tx, source, claim)
 	if err != nil {
 		return model.ArchitectureSource{}, err
@@ -869,10 +876,11 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
+	committed := i.events.CommitReturned()
 	claim.stored, claim.answered = true, notesAnswered
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
-		i.events.Publish(event)
+		i.events.PublishAt(committed, event)
 		flight.eventID = event.ID
 	}
 	return updated, nil

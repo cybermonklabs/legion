@@ -1983,7 +1983,7 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 					want = ErrStreamUnconfirmed
 					r.consumers.SetCreateFault(func(name string) error {
 						r.consumers.SetCreateFault(nil)
-						if _, err := r.consumers.upsert(ctx, name, r.consumers.freshConfig(name, session, held, SessionConsumerFilters(SessionOwnSubjects(session), filters)), "create"); err != nil {
+						if _, err := r.consumers.upsert(ctx, name, r.consumers.freshConfig(name, session, held, SessionConsumerFilters(SessionOwnSubjects(session), filters), 0), "create"); err != nil {
 							t.Errorf("create the candidate %s: %v", name, err)
 						}
 						return errors.New("the create's answer was lost")

@@ -47,9 +47,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 
 			for index, item := range tc.sends {
 				cfg := harness.config
-				cfg.dedupeCache, cfg.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
-				t.Cleanup(cfg.dedupeCache.Stop)
-				t.Cleanup(cfg.attemptCache.Stop)
+				cfg.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 				var forwardErr error
 				forwards := 0
 				cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
