@@ -25,7 +25,7 @@
     },
     "plans": {
       "items": {
-        "$ref": "#/components/schemas/PlanRecord"
+        "$ref": "#/components/schemas/PlanRecordWithTrees"
       },
       "type": [
         "array",

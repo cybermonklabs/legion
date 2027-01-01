@@ -190,8 +190,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads and the workflow read", Only: nil},
-	{Row: report.PlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
-	{Row: report.PlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
+	{Row: report.PlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan, the finished plans of a project and include=plan_facts of the issue lists", Only: nil},
+	{Row: report.PlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan, the finished plans of a project and include=plan_facts of the issue lists", Only: nil},
 	{Row: report.AttemptPlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
 	{Row: report.AttemptPlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
@@ -621,8 +621,9 @@ var storedTextReads = map[string]storedTextRead{
 		why:      "a past time answers none of the members that the drive asks for",
 	},
 	"GET /api/v2/projects/{key}/issues": {
+		also:     []string{"/api/v2/projects/$project/issues?include=plan_facts&status=done&limit=50"},
 		atTheCut: []string{"/api/v2/projects/$project/issues?limit=50"},
-		why:      "a past time answers no continued list, which the drive reads",
+		why:      "a page carries the plans of its issues on request alone, and a past time answers no continued list, which the drive reads",
 	},
 	"GET /api/v2/issues/{key}/tree": {
 		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan", "/api/v2/issues/$issue/tree?view=conversation"},
@@ -663,9 +664,10 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
 		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
-	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
+	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50", "/api/v2/issues?project=$project&include=plan_facts&status=done&limit=50"},
 		atTheCut: []string{"/api/v2/issues?project=$project&limit=50", "/api/v2/issues?advances=$priority&limit=50"},
 		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership; " +
+			"a page carries the plans of its issues on request alone; " +
 			"a past time answers no continued list, which the drive reads"},
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},

@@ -65,6 +65,7 @@ export interface DoneServer {
   older: boolean;
   readonly pages: URLSearchParams[];
   readonly projectReads: number[];
+  readonly trees: (string | null)[];
   readonly wholes: URLSearchParams[];
 }
 
@@ -94,7 +95,7 @@ export const pagesWithFacts = (server: DoneServer) =>
   server.pages.filter((params) => params.get("include") === "plan_facts");
 
 export function answerDoneReads(
-  initial: Partial<Omit<DoneServer, "pages" | "projectReads" | "wholes">> = {}
+  initial: Partial<Omit<DoneServer, "pages" | "projectReads" | "trees" | "wholes">> = {}
 ): DoneServer {
   const server: DoneServer = {
     access: "granted",
@@ -107,6 +108,7 @@ export function answerDoneReads(
     ...initial,
     pages: [],
     projectReads: [],
+    trees: [],
     wholes: [],
   };
   const refusal = (params: URLSearchParams) => {
@@ -164,6 +166,7 @@ export function answerDoneReads(
     http.get("/api/v2/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
       server.pages.push(params);
+      server.trees.push(request.headers.get("Dispatch-Trees"));
       if (params.has("include")) await server.hold.pages;
       if (server.older && (params.has("include") || params.get("sort") === "-closed_at")) {
         return Response.json({ code: "INVALID_QUERY", error: "unknown value" }, { status: 400 });

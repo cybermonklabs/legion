@@ -124,6 +124,7 @@ test("one page of Done is one request that brings the facts, and the next page i
     ["0", "50"],
     ["50", "50"],
   ]);
+  expect(new Set(server.trees), "no read of Done asks for trees").toEqual(new Set([null]));
 });
 
 test("a page of 100 is read in parts of 50", async () => {

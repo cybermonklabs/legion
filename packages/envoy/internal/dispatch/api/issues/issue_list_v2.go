@@ -33,10 +33,10 @@ import (
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
 	model.IssueEligibility
-	LastEventID *int64              `json:"last_event_id"`
-	Steps       *[]model.StepRecord `json:"steps,omitempty"`
-	StepCount   *int                `json:"step_count,omitempty"`
-	PlanFacts   *model.PlanFacts    `json:"plan_facts,omitempty"`
+	LastEventID *int64                   `json:"last_event_id"`
+	Steps       *[]model.StepRecord      `json:"steps,omitempty"`
+	StepCount   *int                     `json:"step_count,omitempty"`
+	PlanFacts   *legionkit.PlanFactsRead `json:"plan_facts,omitempty"`
 }
 
 type IssueListPageV2 struct {
@@ -102,7 +102,18 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 		}
 		reader.Resolve()
 	}
-	routing.WriteJSON(w, http.StatusOK, page)
+	if !include.planFacts {
+		routing.WriteJSON(w, http.StatusOK, page)
+		return
+	}
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+		for index := range page.Items {
+			if facts := page.Items[index].PlanFacts; facts != nil {
+				facts.ReadTrees(reader)
+			}
+		}
+	})
+	core.WriteTreesJSON(w, r, page)
 }
 
 const issueListViewerArgument = 18
@@ -169,7 +180,7 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	return nil
 }
 
-func issuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []string) (map[string]*model.PlanFacts, error) {
+func issuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []string) (map[string]*legionkit.PlanFactsRead, error) {
 	if _, err := tx.Exec(ctx, store.LocalSettingSQL, "plan_cache_mode", "force_custom_plan"); err != nil {
 		return nil, err
 	}
@@ -181,9 +192,9 @@ func issuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []str
 	if err != nil {
 		return nil, err
 	}
-	byKey := make(map[string]*model.PlanFacts, len(plans))
+	byKey := make(map[string]*legionkit.PlanFactsRead, len(plans))
 	for index, issue := range plans {
-		byKey[issue.Issue] = &facts[index]
+		byKey[issue.Issue] = legionkit.NewPlanFactsRead(facts[index])
 	}
 	return byKey, nil
 }

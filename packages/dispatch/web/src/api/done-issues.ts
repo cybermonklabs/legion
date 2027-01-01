@@ -39,7 +39,7 @@ async function readIssues(
     "/api/v2/issues",
     {},
     { ...query, project: [project] },
-    { signal }
+    { signal, trees: false }
   );
   return { items: items ?? [], total: total ?? 0 };
 }
