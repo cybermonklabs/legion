@@ -858,6 +858,41 @@ func TestStaleStackMembersAskTheMergeBotNothingAtASharedHead(t *testing.T) {
 	}
 }
 
+// TestAStaleStackFactKeepsTheBotsTakeOfALayerWhoseStackIsUnreadOutOfTheReplay: under a queue cap,
+// #2, the upper layer of stack 7 on #1, has a stack that is unread, and the merge bot has not said
+// whether it takes #2. Where the git worker answers #2's head clean on #1's head, the replay tries
+// whether the bot takes #2 once its stack is read. Where the worker answers that #2's stack is not
+// up to date at its head, #1's head is outside #2's history, so #2 cannot land until one of the two
+// heads moves, whatever its stack reads, and the replay does not try the bot's take of #2.
+// Fails where the stale fact keeps out of the replay only the take of a layer that may lend its
+// unread rank, and not the take that the read of the stack may make matter (mayTakeOnceStacked).
+func TestAStaleStackFactKeepsTheBotsTakeOfALayerWhoseStackIsUnreadOutOfTheReplay(t *testing.T) {
+	t.Parallel()
+	const take = "whether the merge bot takes #2"
+	for _, row := range []struct {
+		name  string
+		stale bool
+	}{
+		{"control: the stack is up to date at the head", false},
+		{"the stack is not up to date at the head", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := stackOverLayerOne()
+			if row.stale {
+				staleUpperLayer(&s, mergewindow.Answers{}, 2, 1)
+			}
+			a := answer(s, edge{"h3", "h1"})
+			if row.stale {
+				staleUpperLayer(&s, a, 2, 1)
+			}
+			if tried := mergewindow.ReplayedFacts(s, a, 3); slices.Contains(tried, take) == row.stale {
+				t.Fatalf("the replay for #3 tries %q; want %q among them: %t", tried, take, !row.stale)
+			}
+		})
+	}
+}
+
 // recordingBot is a merge bot view that takes each pull request it is asked about and records the
 // numbers it was asked about.
 type recordingBot struct {
