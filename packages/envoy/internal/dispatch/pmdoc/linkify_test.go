@@ -86,7 +86,7 @@ func addressLines(t *testing.T) []string {
 	t.Helper()
 	var lines []string
 	for _, address := range []string{"https://x.test/a", "HTTP://x.test", "www.x.test", "a.b@x.test", "_a@x.test"} {
-		lines = append(lines, address, "see "+address, address+" and "+address, address+"  ", "| "+address+" | b |", "é"+address+"é", "a\\"+address, strings.Replace(address, ":", "\\:", 1), strings.Replace(address, "@", "&#64;", 1))
+		lines = append(lines, address, "see "+address, address+" and "+address, address+"  ", "| "+address+" | b |", "é"+address+"é", "a\\"+address, strings.Replace(address, ":", "\\:", 1), strings.Replace(address, "/", "\\/", 1), strings.Replace(address, "@", "&#64;", 1))
 		for _, around := range []string{"()", "[]", "<>", "{}", `""`, "''", "``", "**", "__", "~~", "||", "“”", "«»"} {
 			pair := []rune(around)
 			lines = append(lines, string(pair[0])+address+string(pair[1]), "a"+string(pair[0])+address+string(pair[1])+"b "+address)
@@ -113,7 +113,8 @@ func TestNoWordThatHoldsAnAddressIsPassedOver(t *testing.T) {
 		source := []byte(line)
 		var sign addressSign
 		pc := parser.NewContext()
-		for asked := range source {
+		for index := range 2 * len(source) {
+			asked := min(index, 2*len(source)-1-index)
 			if c := source[asked]; asked > 0 && !util.IsPunct(c) && !util.IsSpace(c) {
 				continue
 			}
