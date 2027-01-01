@@ -609,6 +609,21 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
+	if w.taskIssues != nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) && !recorded.VerifiedClosedRoot() {
+		snapshot, err := w.taskIssues.workflowSnapshot(ctx, recorded.Key)
+		if err != nil && !dispatch.Missing(err) {
+			return nil, err
+		}
+		if snapshot.Issue == recorded.Key && snapshot.Project == recorded.Project && snapshot.Revision == upTo &&
+			snapshotRecoversTaskLifecycle(snapshot, recorded) {
+			todo := snapshotPersonTodo(snapshot)
+			if todo != nil && todo.Seq > recorded.LastDispatchSeq && recorded.TodoClearsHold(todo.Seq) {
+				return w.untakenEvents(ctx, []intake.IssueHint{
+					{Issue: recorded.Key, Kind: "issue.updated", Event: todo.ID, Revision: todo.Seq, Lifecycle: true},
+				})
+			}
+		}
+	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
 	if err != nil {
 		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped child: %w", recorded.Key, recorded.LastDispatchSeq, err)

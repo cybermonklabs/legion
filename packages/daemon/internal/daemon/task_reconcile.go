@@ -357,6 +357,11 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 					before = hint.Revision
 				}
 			}
+			if hint.Lifecycle && lifecycle != nil {
+				if todo := snapshotPersonTodo(snapshot); todo != nil && todo.ID == hint.Event && todo.Seq == hint.Revision {
+					before = hint.Revision
+				}
+			}
 		}
 		scan := missedStopScan{parentNotice: hint, readEvent: readEvent}
 		defer func() {
