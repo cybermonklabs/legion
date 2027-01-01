@@ -22,13 +22,12 @@ const PullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\
 // projectRepositoriesQuery is IssueRepoTerms over every issue of one project, of every status,
 // with the pull requests of those issues: each row a key, a repository in lower case (null where
 // an issue resolves to none) and whether the issue's walk ran out of depth. The first arm is each
-// issue and the repository it resolves to; the others name no issue, and are each pull request a
-// stored row attributes to an issue of the project, of any state (pull_request_heads, every one
+// issue and the repository it resolves to; the others name no issue, and are each pull request its
+// stored head attributes to an issue of the project, of any state (pull_request_heads, every one
 // Dispatch has seen, but a pull request of a fork's parent, whose head is another repository's
 // (pull_request_head_repository: head_repo, else read_via) and whose own repository the project
-// does not own, installed or not; and delivery_pull_requests, the merged ones, but one whose head
-// row is such a parent's or whose stored head repository is another), and each one an issue of the
-// project links (PullRequestURLPattern).
+// does not own, installed or not), and each one an issue of the project links
+// (PullRequestURLPattern).
 var projectRepositoriesQuery = `
 	with recursive subjects as (select key from issues where project_key = $1), ` + IssueRepoTerms + `
 	select i.key, lower(` + IssueRepoResolved + `), ` + IssueRepoTooDeep + `
@@ -38,13 +37,6 @@ var projectRepositoriesQuery = `
 	select '', lower(h.repo), false
 	from pull_request_heads h join issues i on i.key = h.issue_key
 	where i.project_key = $1 and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = lower(h.repo)
-	union all
-	select '', lower(d.repo), false
-	from delivery_pull_requests d join issues i on i.key = d.issue_key
-	where i.project_key = $1
-		and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
-			and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo))
-		and (d.attribution_head_repo is null or d.attribution_head_repo = '' or lower(d.attribution_head_repo) = lower(d.repo))
 	union all
 	select '', lower(link.part[1] || '/' || link.part[2]), false
 	from issue_external_links l

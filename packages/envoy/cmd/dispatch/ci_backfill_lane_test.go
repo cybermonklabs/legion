@@ -2,29 +2,27 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
-// activation by the database's clock (INFRA-7179 spec v26): before any activation, while the lane
+// activation by the database's clock: before any activation, while the lane
 // is suspended, and within 10 minutes of an activation it exits 2, names why and reads nothing; 11
 // minutes after the activation it runs.
-// Mutants: the wait not checked; a suspended lane admitted; no activation admitted.
 func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
 	rig.openPR(1, backfillSHA(1))
-	full := []string{"--steady-hour", "acme=5400"}
-	statusesOnly := []string{"--steady-hour", "acme=5400", "--statuses-only"}
 	refused := func(when, want string) {
 		t.Helper()
-		for _, args := range [][]string{full, statusesOnly} {
+		for _, args := range [][]string{nil, {"--statuses-only"}} {
 			code, out := rig.run(args...)
 			if code != 2 || !strings.Contains(out, want) {
 				t.Errorf("%s, `ci-backfill %s` exited %d, want 2 naming %q:\n%s", when, strings.Join(args, " "), code, want, out)
@@ -44,37 +42,8 @@ func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T)
 		values (3, 'activate', 'a3', 'd3', clock_timestamp() - interval '9 minutes', 0, 3, 'lane-control:3:a3', '{}')`)
 	refused("9 minutes after the activation", "a run starts more than 10m0s after the activation")
 	rig.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '11 minutes' where generation = 3`)
-	if code, out := rig.run(full...); code == 2 {
+	if code, out := rig.run(); code == 2 {
 		t.Errorf("11 minutes after the activation the run exited 2:\n%s", out)
-	}
-}
-
-func TestTheFullBackfillLeavesCompletionUnknownWhenAllHeadsAreUninstalled(t *testing.T) {
-	start := time.Now().UTC()
-	rig := newBackfillRig(t, start)
-	rig.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '1 hour' where generation = 1`)
-	sha := backfillSHA(1)
-	rig.openPR(1, sha)
-	rig.storeStatusAt(sha, "ci/build", "success", 101, start.Add(-2*time.Hour))
-	head, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
-	if err != nil || !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
-		return gap.Reason == cievents.GapHeadBeforeActivation
-	}) {
-		t.Fatalf("fixture must have an open head held before activation, got gaps %+v, error %v", head.Missing, err)
-	}
-
-	code, out := rig.run("--steady-hour", "acme=5400")
-	requests := rig.github.seen()
-	if len(requests) != 1 || requests[0].method != "GET" || requests[0].path != "/repos/acme/widgets/installation" {
-		t.Errorf("backfill sent %v, want one installation lookup for the uninstalled repository", requests)
-	}
-	var completed bool
-	if err := rig.db.Pool.QueryRow(t.Context(), `select backfill_completed_at is not null
-		from ci_lane_controls where generation = 1`).Scan(&completed); err != nil {
-		t.Fatalf("read the activation's full backfill marker: %v", err)
-	}
-	if completed || !strings.Contains(out, "UNKNOWN") {
-		t.Errorf("backfill exited %d with completion marker %t, want UNKNOWN and no marker:\n%s", code, completed, out)
 	}
 }
 
@@ -84,7 +53,6 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	rig.suspend(2, "cutover-prepare")
 	rig.activate(3, "cutover-tested")
 	activation := rig.moveLaneControl(3, time.Hour)
-	full := []string{"--steady-hour", "acme=5400"}
 	serve := func(generation int, want int) {
 		t.Helper()
 		var out bytes.Buffer
@@ -99,7 +67,7 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 			t.Fatalf("ci-backfill %v exited %d: %s", args, code, out)
 		}
 	}
-	run(full...)
+	run()
 	serve(3, 2)
 
 	rig.github.installation("acme", 7, 15000)
@@ -109,16 +77,91 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	if !rig.whole(head) {
 		t.Fatal("fixture must contain one whole open head, not empty backfill scope")
 	}
-	run("--steady-hour", "acme=5400", "--statuses-only")
+	run("--statuses-only")
 	serve(3, 2)
-	run(full...)
+	run()
 	serve(3, 0)
-	if requests := rig.github.seen(); len(requests) != 0 {
-		t.Errorf("the previously verified head should complete without GitHub requests, got %v", requests)
-	}
 
 	rig.suspend(4, "cutover-suspended")
 	rig.activate(5, "cutover-new-generation")
 	serve(3, 2)
 	serve(5, 2)
+}
+
+func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	open, owed, newer, older, former, gone := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
+	missing, refused := backfillSHA(7), backfillSHA(8)
+	rig.exec(`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`)
+	rig.exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('ACME-1', 'ACME', 1, 'Not done', '{"kind":"user","id":"alice"}', 'U')`)
+	rig.openPR(1, open)
+	rig.formerHead(1, former)
+	rig.mergedPR(2, older, backfillStart.Add(-48*time.Hour))
+	rig.mergedPR(3, newer, backfillStart.Add(-24*time.Hour))
+	rig.mergedPR(4, owed, backfillStart.Add(-72*time.Hour))
+	rig.exec(`update pull_request_heads set issue_key = 'ACME-1' where number = 4`)
+	rig.mergedPR(5, gone, backfillStart.Add(-72*time.Hour))
+	rig.exec(`update pull_request_heads set repo = 'gone/tools' where number = 5`)
+	rig.openPR(6, missing)
+	rig.github.head(missing, &fakeHead{refusal: "No commit found for SHA: " + missing})
+	rig.github.head(open, &fakeHead{runs: []map[string]any{fakeCheckRun(101, 11, open, "build", "completed", "success")}})
+	rig.github.onRequest = func(request backfillRequest) {
+		if !strings.Contains(request.path, owed) {
+			return
+		}
+		var recorded, applied bool
+		if err := testwait.InHelper(t.Name(), "the full backfill to be recorded before the first merged commit is answered", func() bool {
+			if err := rig.db.Pool.QueryRow(context.Background(), `select backfill_completed_at is not null,
+					exists (select 1 from ci_check_runs where head_sha = $1) from ci_lane_controls`, open).Scan(&recorded, &applied); err != nil {
+				t.Errorf("read whether the full backfill is recorded: %v", err)
+				return true
+			}
+			return recorded
+		}); err != nil {
+			t.Error(err)
+		}
+		if recorded && !applied {
+			t.Error("the full backfill was recorded before the open head's answer was applied")
+		}
+	}
+
+	code, out := rig.run()
+
+	if code != 0 {
+		t.Errorf("the backfill exited %d, want 0", code)
+	}
+	var order []string
+	for _, request := range tokenCalls(rig.github.seen(), "acme") {
+		for _, sha := range []string{open, owed, newer, older, former} {
+			if strings.Contains(request.path+request.query, sha) && !slices.Contains(order, sha) {
+				order = append(order, sha)
+			}
+		}
+	}
+	if want := []string{open, owed, newer, older, former}; !slices.Equal(order, want) {
+		t.Errorf("the run asked GitHub in the order %v, want %v", order, want)
+	}
+	for _, commit := range []string{"gone/tools " + gone, "acme/widgets " + missing} {
+		if want := "ci-backfill: GitHub answers not found: " + commit; !strings.Contains(out, want) {
+			t.Errorf("the run did not write %q", want)
+		}
+	}
+	var served bytes.Buffer
+	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}); code != 0 {
+		t.Errorf("ci-lane serve exited %d after the run, want 0:\n%s", code, served.String())
+	}
+
+	rig.openPR(7, refused)
+	rig.github.head(refused, &fakeHead{refusal: "Validation Failed"})
+	code, again := rig.run()
+	if code != 1 || strings.Contains(again, "ci-backfill: complete:") ||
+		!strings.Contains(again, "ci-backfill: not complete: 1 heads of open pull requests were not read") {
+		t.Errorf("with a head that GitHub refuses for another reason the run exited %d, want 1 and no full backfill:\n%s", code, again)
+	}
+	if t.Failed() {
+		t.Logf("the backfill wrote:\n%s", out)
+	}
 }

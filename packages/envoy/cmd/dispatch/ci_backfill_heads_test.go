@@ -27,16 +27,16 @@ func TestTheFullRunListsAMergedHeadByItsEventWhereItHasNoMergedAt(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	selection, err := listBackfillHeads(t.Context(), db.Pool, false, now)
+	heads, _, err := listBackfillHeads(t.Context(), db.Pool, false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	listed := map[string]bool{}
-	for _, h := range selection.owed {
+	for _, h := range heads {
 		listed[h.sha] = true
 	}
 	if !listed[recent] || listed[old] {
-		t.Fatalf("the full run listed %v; want the head merged 2 days ago by its event and not the one 31 days ago", selection.owed)
+		t.Fatalf("the full run listed %v; want the head merged 2 days ago by its event and not the one 31 days ago", heads)
 	}
 }
 
@@ -67,15 +67,15 @@ func TestTheFullBackfillListsOnlyStoredRepositoryKeys(t *testing.T) {
 		values ($1, 71, $2)`, parent, former); err != nil {
 		t.Fatal(err)
 	}
-	selection, err := listBackfillHeads(t.Context(), db.Pool, false, now)
+	heads, listed, err := listBackfillHeads(t.Context(), db.Pool, false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []backfillHead{
-		{parent, byHeadRepo}, {parent, byReadVia}, {"acme/own", own}, {parent, former}, {parent, merged},
+		{parent, byHeadRepo, true}, {parent, byReadVia, true}, {"acme/own", own, true}, {parent, former, false}, {parent, merged, false},
 	}
-	if selection.listed != len(want) || !sameHeads(selection.owed, want) {
-		t.Errorf("the full run listed %d repository and head pairs %v, want %v", selection.listed, selection.owed, want)
+	if listed != len(want) || !sameHeads(heads, want) {
+		t.Errorf("the full run listed %d repository and head pairs %v, want %v", listed, heads, want)
 	}
 }
 

@@ -278,7 +278,7 @@ func TestTheBackfillStep(t *testing.T) {
 		recorder := newBackfillCallerTransport(t, rig.github.url)
 		rig.network = recorder
 		seen, held, started := len(rig.github.seen()), rig.deliveries(), rig.clock.Now().UTC()
-		code, out := rig.run(append(args, "--steady-hour", "acme=5400")...)
+		code, out := rig.run(args...)
 		if code != 0 {
 			t.Fatalf("%s exited %d:\n%s", name, code, out)
 		}
@@ -291,14 +291,12 @@ func TestTheBackfillStep(t *testing.T) {
 				if caller != ciBackfillCaller {
 					t.Errorf("%s: %s counted under %q, want %q", name, request, caller, ciBackfillCaller)
 				}
-				if request != "GET /rate_limit" {
-					counted++
-				}
+				counted++
 			}
 		}
 		recorder.mu.Unlock()
 		if run.line.calls != counted || counted == 0 {
-			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw, GET /rate_limit left out", name, run.line.calls, counted)
+			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw", name, run.line.calls, counted)
 		}
 		own := ":" + strconv.FormatInt(started.UnixNano(), 10)
 		for key, delivery := range rig.deliveries() {
@@ -461,8 +459,8 @@ func TestTheBackfillReadsOnlyTheParentOfAForkPullRequest(t *testing.T) {
 		args         []string
 		wantRequests int
 	}{
-		{name: "full", wantRequests: 7},
-		{name: "statuses-only", args: []string{"--statuses-only"}, wantRequests: 4},
+		{name: "full", wantRequests: 6},
+		{name: "statuses-only", args: []string{"--statuses-only"}, wantRequests: 3},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			rig := newBackfillRig(t, time.Now().UTC().Truncate(time.Second))
@@ -488,8 +486,7 @@ func TestTheBackfillReadsOnlyTheParentOfAForkPullRequest(t *testing.T) {
 				fakeStatusAt(301, ciContext, "success", activation.Add(6*time.Minute), "ci-bot[bot]", 77),
 			}})
 
-			args := append([]string{"--steady-hour", "acme=5400", "--steady-hour", "contributor=5400"}, mode.args...)
-			code, out := rig.run(args...)
+			code, out := rig.run(mode.args...)
 			requests := rig.github.seen()
 			for _, request := range requests {
 				if strings.HasPrefix(request.path, "/repos/"+forkRepo+"/") ||
@@ -497,9 +494,8 @@ func TestTheBackfillReadsOnlyTheParentOfAForkPullRequest(t *testing.T) {
 					t.Errorf("backfill sent a GitHub request for the fork: %v", request)
 				}
 			}
-			if charged := countedRequests(requests); len(requests) != mode.wantRequests || len(charged) != mode.wantRequests-1 {
-				t.Errorf("backfill sent %d total requests and %d charged requests, want %d and %d for the parent alone: %v",
-					len(requests), len(charged), mode.wantRequests, mode.wantRequests-1, requests)
+			if len(requests) != mode.wantRequests {
+				t.Errorf("backfill sent %d requests, want %d for the parent alone: %v", len(requests), mode.wantRequests, requests)
 			}
 			if code != 0 {
 				t.Fatalf("backfill exited %d:\n%s", code, out)
@@ -538,7 +534,7 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 		{name: "installed repository under the same owner", installedSibling: true},
 		{name: "uninstalled fork still has a held record", heldFork: true},
 		{name: "statuses only skips a held uninstalled fork", heldFork: true, statusesOnly: true},
-		{name: "an installed head still held prevents completion", heldFork: true, lateHeld: true},
+		{name: "an installed head that arrives during the run stays held", heldFork: true, lateHeld: true},
 		{name: "installation lookup fails", wantExit: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -562,12 +558,11 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 				fakeStatusAt(101, ciContext, "success", statusAt, "ci-bot[bot]", 77),
 			}})
 
-			args := []string{"--steady-hour", "acme=5400"}
+			var args []string
 			wantSkip := tc.installedSibling || tc.heldFork
 			if wantSkip {
 				rig.openPRIn(uninstalled, 1, skippedSHA)
 				rig.github.failInstallationLookup(uninstalled, http.StatusNotFound)
-				args = append(args, "--steady-hour", "contributor=5400")
 			}
 			if tc.installedSibling {
 				rig.github.installation("contributor", 8, 15000)
@@ -578,7 +573,6 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 			}
 			if tc.wantExit != 0 {
 				rig.openPRIn(failedRepo, 1, backfillSHA(4))
-				args = append(args, "--steady-hour", "broken=5400")
 				rig.github.failInstallationLookup(failedRepo, http.StatusBadGateway)
 			}
 			if tc.statusesOnly {
@@ -617,7 +611,7 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 				from ci_lane_controls where generation = 1`).Scan(&completed); err != nil {
 				t.Fatalf("read the activation's full backfill marker: %v", err)
 			}
-			wantCompleted := tc.wantExit == 0 && !tc.statusesOnly && !tc.lateHeld
+			wantCompleted := tc.wantExit == 0 && !tc.statusesOnly
 			if code != tc.wantExit || completed != wantCompleted {
 				t.Fatalf("backfill exited %d with completion marker %t, want exit %d with marker %t:\n%s",
 					code, completed, tc.wantExit, wantCompleted, out)
@@ -629,8 +623,11 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 			}
 			if tc.wantExit == 0 {
 				wantHeld := 0
+				if tc.heldFork {
+					wantHeld++
+				}
 				if tc.lateHeld {
-					wantHeld = 1
+					wantHeld++
 				}
 				if got := lastLine(t, out).held; got != wantHeld {
 					t.Errorf("backfill reported %d open heads still held, want %d:\n%s", got, wantHeld, out)

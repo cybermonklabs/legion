@@ -2964,6 +2964,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatal("the reconcile pass read nothing of H5 from GitHub")
 		}
 		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, settledH5)
+		rig.awaitRecordProcessed(t, 70, settledH5)
 		rig.awaitDueMarks(t, rig.Issue, 1)
 		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
 			t.Fatalf("the reconcile's one write of #70's run at H5 with its suite's completion, and its settlement, left %d marks of %s, want 1", marks, rig.Issue)
@@ -3533,12 +3535,12 @@ func expiredAndRecovered(t *testing.T) {
 	reconciler.Pass(t.Context())
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
+	rig.awaitSettled(t, 70, settledH6)
+	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.awaitDueMarks(t, rig.Issue, 2)
 	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
 		t.Fatalf("the reconcile's write of the suite's workflow run, its one write of #70's run at H6 with the suite's completion, and the settlement left %d marks of %s, want 2", marks, rig.Issue)
 	}
-	rig.awaitSettled(t, 70, settledH6)
-	rig.awaitRecordProcessed(t, 70, settledH6)
 	wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 }
 
