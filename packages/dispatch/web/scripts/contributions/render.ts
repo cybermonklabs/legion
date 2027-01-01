@@ -160,8 +160,9 @@ function checkUnique(
     for (const contribution of contributions) {
       const value = contribution.fields[field];
       if (field === idField && typeof value !== "string") {
-        // A field of `fields` that the script could not read already has its error.
-        if (value !== undefined || kind.fields?.[field] === undefined) {
+        // A required field that the script could not read, or that is missing, already has its
+        // error from the reader.
+        if (value !== undefined || kind.fields?.[field] !== "required") {
           errors.push(
             `${describe(contribution)}: its ${kind.name} id, ${field}, is not a string literal`
           );
@@ -272,15 +273,23 @@ function writeIfChanged(path: string, text: string): boolean {
   return true;
 }
 
-/** Writes each generated module whose text changed; returns the paths it wrote. */
+/**
+ * Writes each generated module whose text changed, and removes each generated module of the
+ * directory that no kind writes any more; returns the paths it wrote or removed.
+ */
 export async function renderContributions(options: RenderOptions = {}): Promise<string[]> {
   const outDir = options.outDir ?? options.packageDir ?? PACKAGE_DIR;
   const { modules } = await renderIndex(options);
-  const written: string[] = [];
+  const changed: string[] = [];
   for (const [module, text] of modules) {
-    if (writeIfChanged(resolve(outDir, module), text)) written.push(module);
+    if (writeIfChanged(resolve(outDir, module), text)) changed.push(module);
   }
-  return written;
+  for (const file of listFiles(outDir, ".", (name) => name.endsWith(GENERATED_SUFFIX))) {
+    if (modules.has(file)) continue;
+    rmSync(resolve(outDir, file), { force: true });
+    changed.push(file);
+  }
+  return changed;
 }
 
 /** Each kind's `--print-sets` lines, sorted. */
@@ -299,15 +308,38 @@ export function cleanGenerated(packageDir = PACKAGE_DIR): string[] {
   return removed;
 }
 
-/** True when a file's name makes it a contribution file of one of the kinds, or a candidate for a call. */
-export function isContributionFile(kinds: readonly ContributionKind[], path: string): boolean {
-  return kinds.some((kind) => {
-    const find = kind.find;
-    if (find === undefined) return false;
-    return "suffix" in find
-      ? path.endsWith(find.suffix)
-      : /\.tsx?$/.test(path) && !path.endsWith(GENERATED_SUFFIX);
-  });
+/** What makes the dev server render again: the kinds' contribution files and the files they read. */
+export interface WatchTriggers {
+  /** The file suffixes of the kinds found by a suffix. */
+  readonly suffixes: readonly string[];
+  /** True when a kind is found by a call, so any `.ts` or `.tsx` file may hold a contribution. */
+  readonly anyScript: boolean;
+  /** The absolute paths of the files the kinds read (`reads`). */
+  readonly reads: readonly string[];
+}
+
+export function watchTriggers(
+  kinds: readonly ContributionKind[],
+  packageDir = PACKAGE_DIR
+): WatchTriggers {
+  const suffixes: string[] = [];
+  let anyScript = false;
+  for (const kind of kinds) {
+    if (kind.find === undefined) continue;
+    if ("suffix" in kind.find) suffixes.push(kind.find.suffix);
+    else anyScript = true;
+  }
+  const reads = kinds.flatMap((kind) => kind.reads ?? []).map((file) => resolve(packageDir, file));
+  return { anyScript, reads, suffixes };
+}
+
+/** True when a change to the file at `path` can change what the kinds write. */
+export function triggers(watch: WatchTriggers, path: string): boolean {
+  return (
+    watch.suffixes.some((suffix) => path.endsWith(suffix)) ||
+    (watch.anyScript && /\.tsx?$/.test(path) && !path.endsWith(GENERATED_SUFFIX)) ||
+    watch.reads.includes(resolve(path))
+  );
 }
 
 if (import.meta.main) {
@@ -315,18 +347,32 @@ if (import.meta.main) {
   const flags = args.filter((arg) => arg.startsWith("-"));
   const roots = args.filter((arg) => !arg.startsWith("-"));
   try {
-    const unknown = flags.filter((flag) => flag !== "--print-sets" && flag !== "--clean");
-    if (unknown.length > 0 || roots.length > 1 || (roots.length === 1 && flags.length > 0)) {
-      throw new Error(`usage: render.ts [--print-sets | --clean | <root>], not ${args.join(" ")}`);
+    const known = ["--print-sets", "--clean", "--triggers"];
+    const unknown = flags.filter((flag) => !known.includes(flag));
+    if (
+      unknown.length > 0 ||
+      flags.length > 1 ||
+      roots.length > 1 ||
+      (roots.length === 1 && flags.length > 0)
+    ) {
+      throw new Error(
+        `usage: render.ts [--print-sets | --clean | --triggers | <root>], not ${args.join(" ")}`
+      );
     }
     if (flags.includes("--clean")) {
       for (const file of cleanGenerated()) console.log(`removed ${file}`);
     } else if (flags.includes("--print-sets")) {
       const lines = await printSets();
       if (lines.length > 0) console.log(lines.join("\n"));
+    } else if (flags.includes("--triggers")) {
+      console.log(JSON.stringify(watchTriggers(await loadKinds())));
     } else {
-      const outDir = roots[0] === undefined ? undefined : resolve(roots[0], "packages", "dispatch");
-      for (const file of await renderContributions({ outDir })) console.log(`wrote ${file}`);
+      const outDir = resolve(
+        roots[0] === undefined ? PACKAGE_DIR : resolve(roots[0], "packages", "dispatch")
+      );
+      for (const file of await renderContributions({ outDir })) {
+        console.log(`${existsSync(resolve(outDir, file)) ? "wrote" : "removed"} ${file}`);
+      }
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

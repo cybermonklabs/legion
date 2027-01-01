@@ -20,6 +20,8 @@ import {
   printSets,
   renderContributions,
   renderIndex,
+  triggers,
+  watchTriggers,
 } from "../web/scripts/contributions/render";
 
 const RENDER = join(import.meta.dir, "..", "web", "scripts", "contributions", "render.ts");
@@ -108,6 +110,19 @@ describe("a kind found by a suffix", () => {
     });
     expect(await errorsOf(renderContributions({ kinds: [scope], packageDir: root }))).toEqual([
       'two scope contributions have the id "zz": web/src/features/one/zz.scope.ts (contribution) and web/src/features/two/zz.scope.ts (contribution)',
+    ]);
+  });
+
+  test("fails on a contribution with no id, also when the kind reads its id as optional", async () => {
+    const root = tree({
+      "web/src/features/a/a.scope.ts": 'export const contribution = { label: "A" };\n',
+    });
+    const optional: ContributionKind = { ...scope, fields: { id: "optional", label: "required" } };
+    expect(await errorsOf(renderContributions({ kinds: [optional], packageDir: root }))).toEqual([
+      "web/src/features/a/a.scope.ts (contribution): its scope id, id, is not a string literal",
+    ]);
+    expect(await errorsOf(renderContributions({ kinds: [scope], packageDir: root }))).toEqual([
+      "web/src/features/a/a.scope.ts: no id",
     ]);
   });
 
@@ -261,6 +276,38 @@ describe("writing the modules", () => {
     expect(() => statSync(join(root, "web/src/ids.generated.ts"))).toThrow();
   });
 
+  test("removes a generated module that no kind writes any more", async () => {
+    const root = tree({
+      "web/src/features/a/a.scope.ts": 'export const contribution = { id: "a", label: "A" };\n',
+      "web/src/keep.ts": "",
+    });
+    expect(await renderContributions({ kinds: [scope], packageDir: root })).toEqual([
+      "web/src/ids.generated.ts",
+    ]);
+    expect(await renderContributions({ kinds: [], packageDir: root })).toEqual([
+      "web/src/ids.generated.ts",
+    ]);
+    expect(() => statSync(join(root, "web/src/ids.generated.ts"))).toThrow();
+    expect(() => statSync(join(root, "web/src/keep.ts"))).not.toThrow();
+  });
+
+  test("names what makes the dev server render again: contribution files and the files the kinds read", () => {
+    const root = tree({});
+    const watch = watchTriggers([{ ...scope, reads: ["web/src/route-data.ts"] }, write], root);
+    expect(watch).toEqual({
+      anyScript: true,
+      reads: [join(root, "web/src/route-data.ts")],
+      suffixes: [".scope.ts"],
+    });
+    expect(triggers(watch, join(root, "web/src/features/a/a.scope.ts"))).toBe(true);
+    expect(triggers(watch, join(root, "web/src/route-data.ts"))).toBe(true);
+    expect(triggers(watch, join(root, "web/src/features/a/Page.tsx"))).toBe(true);
+    expect(triggers(watch, join(root, "web/src/ids.generated.ts"))).toBe(false);
+    expect(triggers(watchTriggers([scope], root), join(root, "web/src/features/a/Page.tsx"))).toBe(
+      false
+    );
+  });
+
   test("--clean removes the generated modules and nothing else", () => {
     const root = tree({
       "e2e/review.generated.ts": "",
@@ -297,8 +344,17 @@ describe("the review kind", () => {
     expect(text).toContain(
       'import { contributions as agentsReviews } from "../web/src/features/agents/agents.review";'
     );
+    expect([...text.matchAll(/^ {2}asRead\(([^,]+),/gm)].map((match) => match[1])).toEqual([
+      "inboxPageReviews[0]",
+      "agentsReviews[1]",
+      "agentsReviews[0]",
+      "shellReviews[0]",
+    ]);
     expect(text).toContain(
-      "= [\n  inboxPageReviews[0],\n  agentsReviews[1],\n  agentsReviews[0],\n  shellReviews[0],\n];"
+      'asRead(shellReviews[0], "web/src/features/shell/shell.review.ts: contributions[0]", { kind: "excluded", layers: undefined, name: "not-found", pattern: "*" }),'
+    );
+    expect(text).toContain(
+      'export type ReviewedName =\n  | "inbox"\n  | "agents"\n  | "zz-agents";'
     );
     expect(await printSets({ kinds: [reviewKind], packageDir: root })).toEqual([
       "review agents reviewed /agents scan",
@@ -342,5 +398,55 @@ describe("the review kind", () => {
     expect(await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }))).toEqual([
       'web/src/features/one/one.review.ts: one: pattern "/no-such-route" is no path of ROUTES (web/src/route-data.ts)',
     ]);
+  });
+
+  test("refuses an import type of any module but its kit's", async () => {
+    const root = tree({
+      "web/src/features/one/one.review.ts":
+        'type Surfaces = typeof import("@legion/contracts").DISPATCH_READING_SURFACES;\n' +
+        `export const contributions = [${entry("one", "/agents")}];\n`,
+    });
+    expect(await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }))).toEqual([
+      expect.stringMatching(
+        /^web\/src\/features\/one\/one\.review\.ts: imports @legion\/contracts: /
+      ),
+    ]);
+  });
+
+  test("gives each file an import name that is an identifier, also when two stems meet", async () => {
+    const root = tree({
+      "web/src/features/agents/review1.review.ts": `export const contributions = [${entry("one", "/agents")}];\n`,
+      "web/src/features/inbox/1.review.ts": `export const contributions = [${entry("two", "/")}];\n`,
+      "web/src/features/people/1.review.ts": `export const contributions = [${entry("three", "/people/:login")}];\n`,
+    });
+    expect(await renderContributions({ kinds: [reviewKind], packageDir: root })).toEqual([
+      "e2e/review.generated.ts",
+    ]);
+    const text = readFileSync(join(root, "e2e/review.generated.ts"), "utf8");
+    const names = [...text.matchAll(/^import \{ contributions as (\S+) \}/gm)].map(
+      (match) => match[1]
+    );
+    expect(names).toEqual(["review1Reviews", "review1Reviews2", "review1Reviews3"]);
+    const loaded = await import(join(root, "e2e/review.generated.ts"));
+    expect(loaded.reviewContributions.map((route: { name: string }) => route.name)).toEqual([
+      "two",
+      "one",
+      "three",
+    ]);
+  });
+
+  test("fails as the index loads when a file changes an entry after its literal", async () => {
+    const root = tree({
+      "web/src/features/agents/agents.review.ts":
+        `export const contributions = [${entry("one", "/agents")}];\n` +
+        '(contributions[0] as { name: string }).name = "agents";\n',
+    });
+    expect(await printSets({ kinds: [reviewKind], packageDir: root })).toEqual([
+      "review one reviewed /agents scan",
+    ]);
+    await renderContributions({ kinds: [reviewKind], packageDir: root });
+    await expect(import(join(root, "e2e/review.generated.ts"))).rejects.toThrow(
+      'web/src/features/agents/agents.review.ts: contributions[0]: name is "agents" as the file runs, not "one" as its literal reads'
+    );
   });
 });

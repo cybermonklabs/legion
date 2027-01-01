@@ -61,7 +61,7 @@ bun_output(
             "web/scripts/contributions/**/*.ts",
             "web/src/**/*.review.ts",
         ],
-        exclude = ["**/*.test.ts"],
+        exclude = ["**/*.test.ts"] + _GENERATED,
     ) + ["web/src/route-data.ts"],
     command = [
         "bun",
