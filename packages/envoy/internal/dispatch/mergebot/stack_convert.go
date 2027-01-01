@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -92,12 +93,14 @@ func (b *Bot) convertChain(ctx context.Context, store LandStore, reads LandReads
 	if len(stack.Open) == len(numbers) {
 		return false, nil
 	}
-	if made, err := store.StackConversionRecorded(ctx, repo, chain); err != nil || made {
-		if made {
-			log.Info("dispatch: merge bot: the bot made a GitHub stack of this chain at these heads before, and GitHub no longer holds the chain in one: a person unstacked it, so the bot makes none again until a head of the chain changes",
-				"stack", stack.Number, "open", stack.Open)
-		}
+	recorded, err := store.StackConversions(ctx, repo, chain[0])
+	if err != nil {
 		return false, err
+	}
+	if unstackedChain(recorded, chain, stack.Open) {
+		log.Info("dispatch: merge bot: the bot made a GitHub stack of this chain at these heads before, and GitHub no longer holds it: a person unstacked it, so the bot makes none again until a head of the chain changes",
+			"stack", stack.Number, "open", stack.Open)
+		return false, nil
 	}
 	head := ""
 	for i, m := range chain {
@@ -166,4 +169,22 @@ func conversionKey(repo string, chain []Member) string {
 		fmt.Fprintf(&key, " %d@%s", m.Number, m.Head)
 	}
 	return key.String()
+}
+
+func unstackedChain(recorded [][]Member, chain []Member, open []int) bool {
+	sameLayer := func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head }
+	for _, made := range recorded {
+		n := min(len(made), len(chain))
+		if n < 2 || !slices.EqualFunc(made[:n], chain[:n], sameLayer) {
+			continue
+		}
+		held := make([]int, n)
+		for i, m := range chain[:n] {
+			held[i] = m.Number
+		}
+		if !startsWith(open, held) {
+			return true
+		}
+	}
+	return false
 }

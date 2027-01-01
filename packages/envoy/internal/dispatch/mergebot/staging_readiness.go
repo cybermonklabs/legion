@@ -131,8 +131,9 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		gate = &admission
 	}
 	s := &seen.snapshot
-	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
-		return r, nil, nil
+	before := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp)
+	if !before.Ready && !before.awaitsStack {
+		return before, nil, nil
 	}
 	if !found && !peerPending {
 		return Readiness{}, nil, errNoWindowAdmission
@@ -144,6 +145,9 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	r := refusedOnMissingCIRecord(readyWithIssue(pr, results))
 	if r.Ready && peerPending {
 		return Readiness{}, nil, errPeerReadPending
+	}
+	if r.Ready && !before.Ready {
+		return before, results.GroupTargets, nil
 	}
 	return r, results.GroupTargets, nil
 }

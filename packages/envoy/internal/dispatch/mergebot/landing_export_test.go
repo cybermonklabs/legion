@@ -12,6 +12,13 @@ func RestartForTest(b *Bot) { b.swept, b.sweep = nil, nil }
 // to make a GitHub stack of before any group holds its upper layers (convertChains).
 func GroupConversionsForTest(g Group) [][]Member { return g.conversions }
 
+// UnstackedChainForTest is unstackedChain: whether a chain the bot recorded making a stack of
+// shares its bottom layers with chain at their heads while open, the stack's open layers, no longer
+// starts with them.
+func UnstackedChainForTest(recorded [][]Member, chain []Member, open []int) bool {
+	return unstackedChain(recorded, chain, open)
+}
+
 // Drain is the mode of a drain whose id is id.
 func Drain(id string) string { return ModeDrain + ":" + id }
 

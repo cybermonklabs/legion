@@ -14,6 +14,8 @@ var errPeerReadPending = errors.New("the window is waiting for facts that decide
 
 var errLandingWaits = errors.New("the landing waits for the next step")
 
+var errLandingAwaitsStack = errors.New("the layer waits for the review decision GitHub gives it only in a GitHub stack, which the landing makes")
+
 func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) (checks []GroupTargetCheck, named []int, err error) {
 	if pr.Number == 0 {
 		return nil, []int{}, fmt.Errorf("member #%d is absent from the latest window read", member.Number)
@@ -29,6 +31,8 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)
 	case err != nil:
 		return nil, nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
+	case !r.Ready && r.awaitsStack:
+		return checks, nil, fmt.Errorf("member #%d: %s: %w", member.Number, r.Fact, errLandingAwaitsStack)
 	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
 		fact, others := readinessFact(r)
 		return nil, others, fmt.Errorf("member #%d: %s: %w", member.Number, fact, errLandingWaits)

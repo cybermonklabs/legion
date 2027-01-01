@@ -194,8 +194,9 @@ with the fact `reviews`. A chain the bot made a stack of that does not land stay
 its layers' readiness, review decision and checks read as those of any GitHub stack, and a person
 can merge it or unstack it. The bot records each chain it made a stack of, with the head of each
 layer, in the database. After a person unstacks such a chain, the bot makes no stack of it again,
-also after a restart, until the head of one of its layers changes. Where GitHub refuses the stack,
-the bot asks again only at other heads, or after a restart.
+also after a restart, until the head of one of its layers changes: a layer added above the chain
+or taken off its top is no such change. Where GitHub refuses the stack, the bot asks again only at
+other heads, or after a restart.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a
@@ -831,8 +832,11 @@ each unit not merged yet it:
    for a new evaluation. It posts no success in that step.
    A chain made by hand on a trunk whose rules require a review is a GitHub stack before the bot
    stages it: the bot made it one when its layers waited only for that review decision
-   ([readiness](#readiness-and-issue-acceptance)). So the stack this step makes is that of a chain
-   on a trunk that requires no review.
+   ([readiness](#readiness-and-issue-acceptance)). Where that stack is gone at the landing, its
+   layers wait for the review decision again; such a layer neither stops nor holds the landing,
+   which makes the stack again in this step and waits for the window to read it. The exception is
+   a chain the bot made a stack of before the staging and a person then unstacked: the bot makes no
+   stack of it again at the same heads, and the landing stops.
    Before merging a unit of a chain made by hand, the bot checks whether the window read every
    tested layer in the same GitHub stack. If it did, the unit can proceed even when an upper layer
    outside the tested unit is still shown as unstacked.

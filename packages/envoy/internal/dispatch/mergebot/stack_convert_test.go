@@ -193,6 +193,27 @@ func TestMergeBotMakesAGitHubStackOfAChainThatWaitsOnlyForItsReviewDecision(t *t
 	}
 }
 
+// TestMergeBotLandingStopsWhereAPersonUnstackedAChainTheBotMadeAStackOf: where a person unstacks a
+// staged chain, which the bot made a GitHub stack of before the staging, before its merge, the
+// landing makes no stack of it again, merges nothing and stops.
+func TestMergeBotLandingStopsWhereAPersonUnstackedAChainTheBotMadeAStackOf(t *testing.T) {
+	t.Parallel()
+	r, g := newEarlyConversionRig(t, mergebot.ModeLand)
+	r.judge(t)
+	readConvertedStack(t, r, g)
+	r.judge(t)
+	r.finish(r.first(t), nil)
+	g.mu.Lock()
+	delete(g.stacks, 3)
+	g.mu.Unlock()
+	g.pending = 1
+	r.landSteps(t, g, 6)
+	if failure := landingFailure(t, r); landed(t, r) || !strings.Contains(failure, "a person unstacked [1 2 3]") || len(g.merges()) != 0 || len(stackWrites(g)) != 1 {
+		t.Fatalf("after a person unstacked the staged chain: landed=%t failure=%q merges=%v stack writes=%v; want the landing stopped for that, no merge and no stack made again",
+			landed(t, r), failure, g.merges(), stackWrites(g))
+	}
+}
+
 // TestMergeBotMakesNoGitHubStackEarlyOutsideLandMode: in stage, print and drain mode the bot makes
 // no GitHub stack of a chain whose layers made by hand wait for their review decision, and the group
 // leaves those layers out for that decision not read.
@@ -271,8 +292,9 @@ func TestMergeBotAChainItMadeAGitHubStackOfStaysOneThatDoesNotMerge(t *testing.T
 }
 
 // TestMergeBotMakesNoGitHubStackAgainOfAChainAPersonUnstacked: after a person unstacks a chain the
-// bot made a GitHub stack of, the bot makes no stack of that chain again, also after a restart,
-// until a head of the chain changes; then it makes one at the new heads.
+// bot made a GitHub stack of, the bot makes no stack of that chain again, also after a restart and
+// after a layer is added above it, until a head of the chain changes; then it makes one at the new
+// heads.
 func TestMergeBotMakesNoGitHubStackAgainOfAChainAPersonUnstacked(t *testing.T) {
 	t.Parallel()
 	r, g := newEarlyConversionRig(t, mergebot.ModeLand)
@@ -284,6 +306,8 @@ func TestMergeBotMakesNoGitHubStackAgainOfAChainAPersonUnstacked(t *testing.T) {
 	r.judge(t)
 	r.b = restartedBot(r)
 	r.judge(t)
+	addAwaitingLayer(r, g, 4)
+	r.judge(t)
 	if got := stackWrites(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) {
 		t.Fatalf("after a person unstacked the chain at the same heads the bot wrote the stack calls %v; want only the first", got)
 	}
@@ -294,9 +318,67 @@ func TestMergeBotMakesNoGitHubStackAgainOfAChainAPersonUnstacked(t *testing.T) {
 	g.pulls[3].head = "head-3b"
 	g.mu.Unlock()
 	awaitLayer(r, 3, "head-3b")
+	awaitLayer(r, 4, "head-4")
 	r.judge(t)
-	if got, want := stackWrites(g), []string{"create stack [1 2 3]", "create stack [1 2 3]"}; !slices.Equal(got, want) {
+	if got, want := stackWrites(g), []string{"create stack [1 2 3]", "create stack [1 2 3 4]"}; !slices.Equal(got, want) {
 		t.Fatalf("after #3's head changed the bot wrote the stack calls %v, want %v; logs=%s", got, want, r.logs.String())
+	}
+}
+
+func addAwaitingLayer(r *stagingRig, g *landingGitHub, number int) {
+	head := fmt.Sprintf("head-%d", number)
+	g.mu.Lock()
+	g.pulls[number] = &landingPull{head: head, base: fmt.Sprintf("branch-%d", number-1)}
+	g.mu.Unlock()
+	p := readyPull(number, 1)
+	p.Head, p.StackKnown, p.Rank.HasIssue = head, true, false
+	r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, p)
+	r.readiness.Evaluation.Admissions = append(r.readiness.Evaluation.Admissions, mergewindow.Admission{Number: number, Head: head})
+	awaitLayer(r, number, head)
+}
+
+// TestMergeBotReadsAChainItMadeAStackOfAsUnstackedOnlyWhereGitHubNoLongerHoldsIt: a chain the bot
+// recorded making a stack of counts as unstacked by a person where it shares at least its two lowest
+// layers, at their heads, with the chain at hand, and GitHub's stack no longer starts with those
+// layers.
+func TestMergeBotReadsAChainItMadeAStackOfAsUnstackedOnlyWhereGitHubNoLongerHoldsIt(t *testing.T) {
+	t.Parallel()
+	chain := func(layers ...string) []mergebot.Member {
+		var out []mergebot.Member
+		for _, l := range layers {
+			var m mergebot.Member
+			if _, err := fmt.Sscanf(strings.Replace(l, "@", " ", 1), "%d %s", &m.Number, &m.Head); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+	made := [][]mergebot.Member{chain("1@a", "2@b", "3@c")}
+	for _, row := range []struct {
+		name      string
+		recorded  [][]mergebot.Member
+		chain     []mergebot.Member
+		open      []int
+		unstacked bool
+	}{
+		{"the same chain in no stack", made, chain("1@a", "2@b", "3@c"), nil, true},
+		{"the same chain in its stack", made, chain("1@a", "2@b", "3@c"), []int{1, 2, 3}, false},
+		{"a layer added above, in no stack", made, chain("1@a", "2@b", "3@c", "4@d"), nil, true},
+		{"a layer added above the stack the bot made", made, chain("1@a", "2@b", "3@c", "4@d"), []int{1, 2, 3}, false},
+		{"the top layer taken off, in no stack", made, chain("1@a", "2@b"), nil, true},
+		{"a stack a person made of the two lowest layers", made, chain("1@a", "2@b", "3@c"), []int{1, 2}, true},
+		{"the top layer's head changed", made, chain("1@a", "2@b", "3@x"), nil, false},
+		{"the bottom layer's head changed", made, chain("1@x", "2@b", "3@c"), nil, false},
+		{"one layer shared", [][]mergebot.Member{chain("1@a", "2@x")}, chain("1@a", "2@b", "3@c"), nil, false},
+		{"nothing recorded", nil, chain("1@a", "2@b", "3@c"), nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := mergebot.UnstackedChainForTest(row.recorded, row.chain, row.open); got != row.unstacked {
+				t.Fatalf("recorded %v, chain %v, open %v: unstacked = %t, want %t", row.recorded, row.chain, row.open, got, row.unstacked)
+			}
+		})
 	}
 }
 
