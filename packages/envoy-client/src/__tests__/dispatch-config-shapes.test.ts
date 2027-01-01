@@ -46,7 +46,7 @@ beforeEach(() => {
       const text = await request.text();
       const body = text ? (JSON.parse(text) as Record<string, unknown>) : null;
       requests.push({ method: request.method, path, query: url.search, body });
-      const writer = body?.actor;
+      const writer = body?.["actor"];
       if (
         request.method !== "GET" &&
         (!writer ||
@@ -86,7 +86,7 @@ beforeEach(() => {
       }
       if (path === "/api/v2/settings/new-issue") {
         if (request.method === "PUT") {
-          newIssue = { label: String(body?.label), session: String(body?.session) };
+          newIssue = { label: String(body?.["label"]), session: String(body?.["session"]) };
         }
         if (request.method === "DELETE") {
           newIssue = { label: "environment", session: "env-session" };
@@ -119,8 +119,8 @@ beforeEach(() => {
       }
       const name = `${owner}/${repo}`;
       if (request.method === "PUT") {
-        table[name] = body?.branch as string;
-        return Response.json({ repo: name, branch: body?.branch });
+        table[name] = body?.["branch"] as string;
+        return Response.json({ repo: name, branch: body?.["branch"] });
       }
       if (request.method === "DELETE") {
         delete table[name];
@@ -139,7 +139,7 @@ async function run(...args: string[]) {
       ...bunCacheOff,
       HOME: home,
       XDG_CONFIG_HOME: join(home, "config"),
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
       DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN: fixtureSecret("dsp"),
       DISPATCH_STATE_DIR: home,
@@ -323,7 +323,7 @@ describe("config setting shapes through the CLI", () => {
     expect(
       requests
         .filter((request) => request.method !== "GET")
-        .map(({ method, path, body }) => ({ method, path, branch: body?.branch ?? null }))
+        .map(({ method, path, body }) => ({ method, path, branch: body?.["branch"] ?? null }))
     ).toEqual([
       { method: "PUT", path: `${base}/acme/widgets`, branch: "main" },
       { method: "DELETE", path: `${base}/acme/widgets`, branch: null },
