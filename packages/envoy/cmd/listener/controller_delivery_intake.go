@@ -289,6 +289,9 @@ func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contrac
 		return false
 	}
 	messageID := msg.Header.Get("Nats-Msg-Id")
+	if identifiedSessionNotice(sessionID, msg.Subject, messageID, item) {
+		return true
+	}
 	if strings.HasPrefix(messageID, deadLetterKeyPrefix) && item.EventID == id.Keyed(messageID) {
 		return strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
 	}
