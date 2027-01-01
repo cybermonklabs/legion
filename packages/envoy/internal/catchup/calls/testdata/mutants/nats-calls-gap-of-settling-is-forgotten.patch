@@ -3,7 +3,7 @@
 # must fail: TestWhatOneCallFindsForOneMailboxIsOneGap
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -120,14 +120,13 @@
+@@ -127,14 +127,13 @@
  	if right || err != nil && !errors.Is(err, lists.ErrBackup) {
  		return at, err
  	}
@@ -12,7 +12,7 @@
  	if err != nil {
  		return at, err
  	}
- 	if at, err = read(); err == nil && (ofAnotherLog(at.State) || turns(at.State)) {
+ 	if at, err = read(); err == nil && (ofAnotherLog(at.State) || at.State.Turning()) {
  		err = fmt.Errorf("%w: a replaced session's list has changed again since it was settled", lists.ErrChanged)
  	}
 -	at.Gap = settled.Gap
