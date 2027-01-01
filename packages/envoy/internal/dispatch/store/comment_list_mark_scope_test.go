@@ -594,6 +594,7 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	config := database.Pool.Config().ConnConfig
 	config.RuntimeParams[searchWriteStampsSetting] = "off"
 	config.RuntimeParams["track_functions"] = "pl"
+	config.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
 	seed, err := pgx.ConnectConfig(t.Context(), config)
 	if err != nil {
 		t.Fatalf("connect to seed unrelated comments: %v", err)
@@ -602,6 +603,14 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	mark("seed-connect")
 	growScopeUnrelatedComments(t, seed.Exec, 1, unrelated)
 	mark("grow-unrelated")
+	var planning string
+	if err := seed.QueryRow(ctx, `show plan_cache_mode`).Scan(&planning); err != nil {
+		t.Fatalf("read the scope seed connection's planning mode: %v", err)
+	}
+	if planning != "force_generic_plan" {
+		t.Fatalf("scope seed connection has plan_cache_mode %q, want force_generic_plan", planning)
+	}
+	t.Logf("scope-seed-plan rows=%d mode=%s", unrelated, planning)
 	if _, err := seed.Exec(ctx, `select pg_catalog.pg_stat_force_next_flush()`); err != nil {
 		t.Fatalf("flush seed function statistics: %v", err)
 	}
