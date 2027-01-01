@@ -15,17 +15,26 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 }
 
 var ownerlessEventTypes = []string{
-	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
-	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
-	"references.published", "step.recorded", "user_agent_state.updated",
+	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
 }
+
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+
+func recordParent(types []string) RowSecurityParent {
+	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
+}
+
+const recordIssueOn = " and p.key = t.payload ->> 'issue'"
 
 var judgedEventTypes = []string{
 	"access_group.changed", "architecture.sync_failed", "architecture.synced", "artifact.approved",
 	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
 	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
-	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "child.added", "child.removed",
+	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
+	"child.added", "child.removed",
 	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
@@ -282,7 +291,7 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)

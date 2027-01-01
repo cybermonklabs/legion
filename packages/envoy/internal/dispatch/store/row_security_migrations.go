@@ -584,6 +584,7 @@ func contentMigrationRegistry() RowSecurityList {
 		classes[name] = table
 	}
 	classes = beforeLaterStages(beforeIssueNames(classes))
+	delete(classes, "check_ins")
 	maps.Copy(classes, droppedTables)
 	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
@@ -635,10 +636,79 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 }
 
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
+	classes = beforeCheckIns(classes)
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
 		return kind == "node.changed" || kind == roleFailedEventType
-	}))
+	}), withoutCheckInEvents(ownerlessEventTypes))
 	classes["events"] = events
 	return classes
+}
+
+var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
+
+func beforeCheckIns(classes RowSecurityList) RowSecurityList {
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
+	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
+	classes["events"] = events
+	return classes
+}
+
+func withoutCheckInEvents(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
+}
+
+const checkInTableMigration = "20270101114856_check_ins"
+
+func checkInRowSecuritySQL() (string, error) {
+	const name = "check_ins"
+	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
+	statements, err := rowSecuritySQL(classes, []string{name})
+	if err != nil {
+		return "", err
+	}
+	policies, err := rowSecurityPolicySQL(classes, name)
+	if err != nil {
+		return "", err
+	}
+	return statements.Columns[name] + statements.Grants + statements.Stamps + policies, nil
+}
+
+const checkInRowSecurityStart = "-- The stored project of a check-in comes from its issue.\n"
+
+const checkInKeyFillDone = `
+-- Every row is stamped from the first insert, so there is no earlier row for the key fill.
+insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
+`
+
+const checkInEventsMigration = "20270101114857_events_check_in_judged"
+
+// RowSecurityCheckInEventsSQL renders the stamp that judges both check-in events.
+func RowSecurityCheckInEventsSQL() (string, error) {
+	const head = "-- " + checkInEventsMigration + ".up.sql: the stamp of events judges check_in.changed and check_in.reminded,\n" +
+		"-- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and\n" +
+		"-- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before\n" +
+		"-- gave each type that nobody judged to the readers of every project.\n" +
+		"--\n" +
+		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
+		"-- content stages made stay as they are.\n"
+	return eventsStampSQL(head, RowSecurityClasses)
+}
+
+// RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
+func RowSecurityCheckInEventsDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
+		"-- Run it only once no process serves a build that writes check-in events.\n"
+	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
+}
+
+func withRecordParent(parents from, types []string) from {
+	parents = slices.Clone(parents)
+	for index, parent := range parents {
+		if parent.Table == "issues" && strings.HasSuffix(parent.On, recordIssueOn) {
+			parents[index].On = recordParent(types).On
+		}
+	}
+	return parents
 }

@@ -2,8 +2,8 @@ package store
 
 import "slices"
 
-func eventsOfEveryProject(judged []string) string {
-	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or " + eventTypeOutside("t.type", judged)
+func eventsOfEveryProject(judged, ownerless []string) string {
+	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerless) + "]) or " + eventTypeOutside("t.type", judged)
 }
 
 func eventTypeOutside(column string, judged []string) string {
