@@ -86,7 +86,8 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
-	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// marks of its stopping pods (ListenerHandBackPrefix), the standby marks of its pods that
+	// delivered without a lease (ListenerStandbyPrefix) and its delivery ledger
 	// (ListenerLedgerPrefix). The listener opens it for the lease (cmd/listener) and keeps its keys
 	// 20 minutes past their last write (topology.ListenerStateMaxAge); no listener of this
 	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
@@ -263,6 +264,19 @@ func RefusalPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
+}
+
+// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
+// durable (ListenerDurable): the key `standby.<durable>.<holder boot>` is for a mark that a pod
+// which delivered without a lease writes when it stands by for the pod that holds the lease, named
+// for the boot that the lease record names. No listener of this build writes or reads one yet. In
+// the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, the holder's relays will wait for
+// that mark before they restart a session's consumer. By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's marks and of no other machine's,
+// and the MaxAge that listener gives the bucket removes a mark nobody reads. durable is spelled in
+// the key as listenerStateToken spells it.
+func ListenerStandbyPrefix(durable string) string {
+	return "standby." + listenerStateToken(durable) + "."
 }
 
 // ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
@@ -604,7 +618,7 @@ const (
 // than its frame's; the token is random so that no session can guess the subject of a request
 // made of another, since it is derived from nothing a session can see, and a session's grant
 // reads no other session's relay or control subject. A session's own grant, the one the NATS auth
-// service gives it (natsgrant.Session), publishes SessionReplies in place of every _INBOX.
+// service gives it (natsgrant.Session or natsgrant.NativeSession), publishes SessionReplies in place of every _INBOX.
 // subject, so a session on that grant can neither answer a request made of another session nor
 // guess the subject of one. The relay moves a frame only on a reply whose subject names the
 // session the frame was sent to (sessionRelays.onReply), and logs the first reply that names

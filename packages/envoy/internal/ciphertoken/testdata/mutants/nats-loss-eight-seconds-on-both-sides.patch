@@ -1,5 +1,5 @@
 # nats-loss-eight-seconds-on-both-sides: the broker gives an answer for eight seconds, and its readers use it for eight.
-# package: ./cmd/listener/
+# package: ./internal/dispatch/access/losshttp/
 # must fail: TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds
 --- a/packages/envoy/internal/cipher/oauthwire/oauthwire.go
 +++ b/packages/envoy/internal/cipher/oauthwire/oauthwire.go
