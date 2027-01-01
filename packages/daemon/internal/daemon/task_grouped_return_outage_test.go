@@ -251,6 +251,10 @@ func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, rec
 		join events related on related.xmin = accepted.xmin and related.issue_key = accepted.issue_key
 		where accepted.issue_key = $1 and accepted.type = $2
 			and accepted.payload = jsonb_build_object('run', $3::text, 'receipt', $4::text)
+			and not exists (
+				select from events other
+				where other.issue_key = accepted.issue_key and other.type = accepted.type and other.id <> accepted.id
+					and other.seq between least(related.seq, accepted.seq) and greatest(related.seq, accepted.seq))
 		order by related.seq desc`, receipt.Issue, report.Event, receipt.Run, receipt.ID)
 	if err != nil {
 		t.Fatal(err)
