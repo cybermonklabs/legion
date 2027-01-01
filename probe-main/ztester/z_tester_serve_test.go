@@ -210,22 +210,34 @@ func (z *zTrace) holdPage(name string) int {
 }
 
 // explainPage explains each statement of a held search by meaning two times on one connection, each step timed by itself.
-func (z *zTrace) explainPage(ctx context.Context, database *store.Store, name string) ([][]json.RawMessage, error) {
+func (z *zTrace) explainPage(ctx context.Context, database *store.Store, name string, once bool) ([][]json.RawMessage, error) {
 	z.mu.Lock()
 	halves := z.pages[name]
 	z.mu.Unlock()
 	if len(halves) == 0 {
 		return nil, fmt.Errorf("no search by meaning is held as %q", name)
 	}
-	found := [][]json.RawMessage{}
-	for _, kept := range halves {
-		plans, err := z.explainedTimes(ctx, database, kept, "explain (analyze, buffers, verbose, format json) ", 2)
-		if err != nil {
-			return nil, err
+	const explain = "explain (analyze, buffers, verbose, format json) "
+	found, failed := make([][]json.RawMessage, len(halves)), make([]error, len(halves))
+	if !once {
+		for at, kept := range halves {
+			if found[at], failed[at] = z.explainedTimes(ctx, database, kept, explain, 2); failed[at] != nil {
+				return nil, failed[at]
+			}
 		}
-		found = append(found, plans)
+		return found, nil
 	}
-	return found, nil
+	// Once, and the statements at the same time, as the search itself sends them.
+	var both sync.WaitGroup
+	for at, kept := range halves {
+		both.Add(1)
+		go func() {
+			defer both.Done()
+			found[at], failed[at] = z.explainedTimes(ctx, database, kept, explain, 1)
+		}()
+	}
+	both.Wait()
+	return found, errors.Join(failed...)
 }
 
 var zNumber = regexp.MustCompile(`\$[0-9]+`)
@@ -1148,7 +1160,7 @@ func TestTesterServe(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(trace.holdPage(r.URL.Query().Get("name")))
 	})
 	mux.HandleFunc("GET /_page", func(w http.ResponseWriter, r *http.Request) {
-		plans, err := trace.explainPage(r.Context(), database, r.URL.Query().Get("name"))
+		plans, err := trace.explainPage(r.Context(), database, r.URL.Query().Get("name"), r.URL.Query().Get("once") == "1")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
