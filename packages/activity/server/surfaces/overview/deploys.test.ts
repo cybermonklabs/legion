@@ -5,10 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   versionControlEnvironment,
   versionControlIdentity,
@@ -43,8 +40,19 @@ import {
 import { githubRepository, nextPage } from "./deploys-github";
 
 const tempRoot = memoryRoot({ need: 8 * 1024 * 1024 });
-const mirrorRoot = temporaryDirectory("activity-overview-mirrors", { root: tempRoot });
-const temp = temporaryDirectories("activity-overview-deploys", { root: tempRoot });
+/**
+ * The file's one directory: the mirrors `build` writes, and a directory for each row that needs
+ * one. Its afterAll removes it once, so no row waits for a process that removes its files.
+ */
+const fileRoot = temporaryDirectory("activity-overview-deploys", { root: tempRoot });
+let rowDirectories = 0;
+/** A new, empty directory for one row, inside the file's directory. */
+function rowDirectory(name: string) {
+  rowDirectories += 1;
+  const directory = join(fileRoot, `${name}-${rowDirectories}`);
+  mkdirSync(directory);
+  return directory;
+}
 const setupTimeoutMs = 20_000;
 const signal = new AbortController().signal;
 const widgets = "example/widgets";
@@ -138,8 +146,8 @@ let oneAppMirror: Built;
 beforeAll(async () => {
   const setupSignal = AbortSignal.timeout(setupTimeoutMs);
   [widgetsMirror, oneAppMirror] = await Promise.all([
-    build(mirrorRoot, widgets, ["alpha", "nested/beta"], setupSignal),
-    build(mirrorRoot, oneApp, ["alpha"], setupSignal),
+    build(fileRoot, widgets, ["alpha", "nested/beta"], setupSignal),
+    build(fileRoot, oneApp, ["alpha"], setupSignal),
   ]);
 }, 20_000);
 
@@ -449,7 +457,7 @@ test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as co
       },
     });
     const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: upstream.url.href });
-    const root = await temp();
+    const root = rowDirectory("preflight");
     const model = registerSurfaces(
       [
         {
@@ -886,7 +894,7 @@ test("a running build the mirror does not hold leaves every merge of its reposit
 });
 
 test("a walk that reaches a commit whose parent the mirror lacks leaves the repository not known", async () => {
-  const directory = join(temp(), "damaged.git");
+  const directory = join(rowDirectory("damaged"), "damaged.git");
   const commit = looseRepository(directory);
   const root = commit([], "root");
   const build = commit([root], "build");
@@ -1010,7 +1018,7 @@ test("a read model built by the first schema takes the new column and the step p
   const { mirrors, commits } = widgetsMirror;
   const commit = commits.alphaOnly ?? expect.unreachable();
   const staleDirs = JSON.stringify([]);
-  const path = join(temp(), "earlier-head.sqlite");
+  const path = join(rowDirectory("earlier-head"), "earlier-head.sqlite");
   const first = deploysMigrations[0] ?? expect.unreachable();
   // A read model of the head before the reader version: the first migration alone, recorded as
   // applied, with a changed-path row an older reader left behind.
