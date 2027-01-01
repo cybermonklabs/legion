@@ -13,10 +13,18 @@ import {
 } from "./other-mailboxes";
 import type { Entry } from "./row";
 import { countAtHost, ingestPage, queueGaps } from "./session-delivery";
+import { fullPageAnswered } from "./session-full-record";
 import { hearEarly, hearRemovals } from "./session-lost";
 import { forgetOwnMail, leaveMailboxes, movedStore } from "./session-moves";
 import { defer, fit, hearHere, settleRead } from "./session-settle";
-import { type Attempt, type Queued, type Session, type Turn, update } from "./session-state";
+import {
+  type Attempt,
+  type Queued,
+  type Session,
+  type Turn,
+  update,
+  withoutFullPage,
+} from "./session-state";
 
 const MOST_STORES = 16;
 
@@ -39,6 +47,10 @@ export function pageAnswered(
   attempt: Extract<Attempt, { kind: "mail" }>,
   page: SessionMailPage
 ): void {
+  if (page.gaps_full) {
+    fullPageAnswered(turn, attempt, page);
+    return;
+  }
   const { call, read, words } = attempt;
   const { follows, lanes, mailbox, name } = turn.state;
   const old = mailbox.store;
@@ -58,17 +70,16 @@ export function pageAnswered(
     defer(turn, attempt, lanes.mail);
     return;
   }
-  const isNormal = next.kind === "page" && !page.gaps_full;
   const isMoving = old !== next.state.store;
   const before = { mailbox: next.state, others: turn.state.others };
   const named = nowRead(isMoving ? beginAnew(before, read.moment - 1) : before, {
     sessions: page.through.keys(),
-    words: isNormal ? words : -1,
+    words: next.kind === "page" ? words : -1,
     isWhole: (page.more_mailboxes ?? 0n) === 0n,
     readsFrom: read.moment - 1,
   });
   const taken =
-    next.state.store === page.mailbox_id && !page.gaps_full
+    next.state.store === page.mailbox_id
       ? takeOthersPage(named, read, page, { ...turn, keep, tries: mailbox.tries })
       : { state: named, copies: [] };
   const copies = firstOfEach(page.copies, [...taken.copies, ...next.copies]);
@@ -79,7 +90,6 @@ export function pageAnswered(
   const isUnasked = ({ message_id: id }: SessionMailCopy): boolean =>
     !putAside.has(id) && !asked.entries.some(({ key, since }) => key === id && since !== undefined);
   const isWaitNamed = page.retry_after_ms !== undefined;
-  const givenAgain = page.gaps_full ? [] : page.given_again;
   const furthest = turn.state.furthest.get(page.mailbox_id) ?? new Map<string, bigint>();
   const further = [...page.through].flatMap(([of, { seq }]) =>
     seq > (furthest.get(of) ?? 0n) ? [[of, seq] as const] : []
@@ -88,7 +98,7 @@ export function pageAnswered(
   const isProgress =
     isFurther ||
     copies.some(isUnasked) ||
-    bringsNew(turn.state.again, givenAgain) ||
+    bringsNew(turn.state.again, page.given_again) ||
     (isWaitNamed && !hasMoreToRead(next.state));
   settleRead(turn, attempt, next.kind === "page" && isProgress);
   const attempts = turn.state.attempts.map((open) =>
@@ -112,10 +122,11 @@ export function pageAnswered(
       next.gaps.length > 0 || call > (turn.state.gapDemand ?? Infinity)
         ? undefined
         : turn.state.gapDemand,
+    full: withoutFullPage(turn.state.full),
     hostPause: undefined,
   });
   if (isMoving) movedStore(turn);
-  if (!page.gaps_full) update(turn, { again: takeGiven(turn.state.again, call, givenAgain) });
+  update(turn, { again: takeGiven(turn.state.again, call, page.given_again) });
   countAtHost(turn, page.copies);
   const isNamed = page.through.size > 0;
   if (isNamed && !page.through.has(name)) forgetOwnMail(turn);

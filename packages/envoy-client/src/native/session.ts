@@ -105,6 +105,7 @@ export function newSession(inputs: {
     handledAnswered: null,
     putAside: new Map(),
     furthest: new Map(),
+    full: {},
     receipts: 0,
     lastHandledTold: false,
     atHost: new Map(),
@@ -234,6 +235,8 @@ function reset(turn: Turn, rights: boolean): void {
     },
     elsewhere: reconnectElsewhere(state.elsewhere),
     refusals: reconnectRefusals(state.refusals, turn.now),
+    full: {},
+    hasSignedIn: undefined,
   });
 }
 
