@@ -322,7 +322,10 @@ test("the header shows issue properties and opens its controls @phone", async ({
         assigneeTrigger(page, seeded.key),
         `Details draws no assignee at ${width} px`
       ).toBeVisible();
-      await expect(assigneeTrigger(page, seeded.key)).toHaveText("alice");
+      await expect(
+        assigneeTrigger(page, seeded.key).getByText("alice", { exact: true }),
+        `Details' assignee does not name alice at ${width} px`
+      ).toBeVisible();
       for (const [name, at, heard] of [
         [
           "the children's progress",
@@ -2233,10 +2236,10 @@ test("the header's menu gives the focus back to its control on Escape and after 
           "agents"
         );
         await page.keyboard.press("Enter");
-        await expect(
-          header.getByTestId("issue-following"),
-          `the menu's ${words} did not act at ${width} px`
-        ).toHaveCount(listed);
+        const following = header.getByTestId("issue-following");
+        const acted = `the menu's ${words} did not act at ${width} px`;
+        if (listed === 1) await expect(following, acted).toBeVisible();
+        else await expect(following, acted).toBeHidden();
         await expect(trigger).toHaveAttribute("aria-expanded", "false");
         await framesDrawn(page, 2);
         expect(
@@ -3987,6 +3990,7 @@ test("Pending changes stands left of Details open beside the new issue page, at 
       for (const width of [800, ...COLUMN_WIDTHS]) {
         await resizeTo(page, { height: 900, width });
         if (details === "open") await openDetails(page);
+        else await closeDetails(page);
         problems.push(
           ...(await columnProblems(
             page,

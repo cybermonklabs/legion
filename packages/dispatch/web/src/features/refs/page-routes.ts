@@ -135,16 +135,21 @@ export function issueTabForRoute(
 
 /**
  * What the new page opens for an address of an issue. One that names no part of the issue opens
- * Dashboard. The children have no tab there: they stand over the conversation.
+ * Dashboard. One that names an item by `?ask=` or `?comment=` opens as the item's own address does.
+ * The children have no tab there: they stand over the conversation.
  */
 export function openedOnNewPage(
   route: IssueRoute,
   { hash, search }: { readonly hash: string; readonly search: string }
 ): IssueRoute {
   if (route.kind === "children") return { key: route.key, kind: "conversation" };
+  const item = itemFromSearch(search);
+  if (route.kind === "issue" && hash === "" && item) {
+    return { id: item.id, key: route.key, kind: item.kind };
+  }
   const namesPart =
     hash !== "" ||
-    itemFromSearch(search) !== undefined ||
+    item !== undefined ||
     (new URLSearchParams(search).get("q") ?? "") !== "" ||
     treeRowOf(search) !== null;
   return route.kind === "issue" && !namesPart ? { key: route.key, kind: "dashboard" } : route;

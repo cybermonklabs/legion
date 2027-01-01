@@ -40,17 +40,28 @@ test("the new page opens the bare issue address on Dashboard, and an address tha
   for (const query of ["", "?issue_page=new", "?conversation=tree&issue_page=new", "?q="]) {
     expect(opened(`/issues/ACME-1${query}`), query).toBe("dashboard");
   }
-  for (const part of [
-    "?ask=a-1",
-    "?comment=c-1",
-    "?q=word",
-    "?conversation=tree&row=r-1",
-    "#b-1",
-  ]) {
+  for (const part of ["?q=word", "?conversation=tree&row=r-1", "#b-1", "?ask=a-1#b-1"]) {
     expect(opened(`/issues/ACME-1${part}`), part).toBe("issue");
   }
   expect(opened("/issues/ACME-1/spec")).toBe("spec");
   expect(opened("/issues/ACME-1/children")).toBe("conversation");
+});
+
+test("the new page opens an item the query names as the item's own address", () => {
+  const opened = (address: string) => {
+    const { hash, pathname, search } = new URL(address, "https://dispatch.test");
+    const route = parseIssuePath(pathname, search);
+    if (route === undefined) throw new Error(`${address} names no route`);
+    return openedOnNewPage(route, { hash, search });
+  };
+  expect(opened("/issues/ACME-1?ask=a-1")).toEqual({ id: "a-1", key: "ACME-1", kind: "ask" });
+  expect(opened("/issues/ACME-1?comment=c-1")).toEqual({
+    id: "c-1",
+    key: "ACME-1",
+    kind: "comment",
+  });
+  expect(opened("/issues/ACME-1?ask=a-1&comment=c-1").kind).toBe("issue");
+  expect(opened("/issues/ACME-1/spec?ask=a-1").kind).toBe("spec");
 });
 
 test("dispatch://<KEY>/dashboard and the tab's page read in text as no reference", () => {
