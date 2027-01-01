@@ -15,6 +15,7 @@ import (
 
 	"cloud.google.com/go/cloudsqlconn"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
@@ -28,7 +29,7 @@ func TestTheSessionProxysWriterTokenExchangeRecordsATLSHandshakeTimeout(t *testi
 	noConnectorGoroutineOutlives(t)
 	iam := &iamCredentialsFake{t: t}
 	host := tlstimeouttest.Silent(t)
-	dial := dialWithAWriterToken(t, handlerTransport{iam}, "https://"+host+"/v1/token")
+	dial := dialWithAWriterToken(t, roundtrip.Handler(iam), "https://"+host+"/v1/token")
 	if !tlstimeout.IsTimeout(dial.err) {
 		t.Errorf("Dial = %v, want net/http's TLS handshake timeout of the writer token's exchange", dial.err)
 	}

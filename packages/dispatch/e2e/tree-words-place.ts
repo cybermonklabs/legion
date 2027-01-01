@@ -38,12 +38,19 @@ export async function topOf(row: Locator): Promise<number> {
   return tenth(await row.evaluate((element) => element.getBoundingClientRect().top));
 }
 
-export async function writeUntilTwoLines(field: Locator): Promise<string> {
-  const one = (await wordsPlace(field)).height;
-  for (let count = 1; count <= WORDS.length; count += 1) {
-    const words = WORDS.slice(0, count).join(" ");
-    await field.fill(words);
-    if ((await wordsPlace(field)).height > one) return words;
+/** Types words into the field until it holds `lines` lines, and returns them. */
+export async function writeUntilLines(field: Locator, lines: number): Promise<string> {
+  const { height, line } = await wordsPlace(field);
+  const words = Array.from({ length: lines }, () => WORDS).flat();
+  for (let count = 1; count <= words.length; count += 1) {
+    const typed = words.slice(0, count).join(" ");
+    await field.fill(typed);
+    const grown = (await wordsPlace(field)).height;
+    if (grown >= height + (lines - 1) * line) return typed;
   }
-  throw new Error("the words never filled a second line");
+  throw new Error(`the words never filled ${lines} lines`);
+}
+
+export function writeUntilTwoLines(field: Locator): Promise<string> {
+  return writeUntilLines(field, 2);
 }
