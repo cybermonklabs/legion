@@ -39,7 +39,7 @@ func deviceLoginErrno(err error) string {
 			return name
 		}
 	}
-	return "an error"
+	return "qna qrorre"
 }
 
 func beatDeviceLoginLock(file *os.File, now time.Time) {

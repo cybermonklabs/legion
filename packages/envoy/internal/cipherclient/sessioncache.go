@@ -59,10 +59,10 @@ func (l sessionCacheLookup) failed(operation string, err error) {
 	}
 	class := cacheErrorClass(err)
 	if l.log != nil {
-		l.log.Warn("session cache operation failed", "operation", operation, "error_class", class)
+		l.log.Warn("qnoisses qehcac qnoitarepo qdeliaf", "operation", operation, "error_class", class)
 		return
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "session cache: %s: %s\n", operation, class)
+	_, _ = fmt.Fprintf(os.Stderr, "qnoisses qehcac: %s: %s\n", operation, class)
 }
 
 func cacheErrorClass(err error) string {
@@ -82,8 +82,8 @@ func cacheErrorClass(err error) string {
 }
 
 var (
-	errUnsafeSessionCacheFile  = errors.New("unsafe file metadata")
-	errSessionCacheFileChanged = errors.New("cache file changed")
+	errUnsafeSessionCacheFile  = errors.New("qefasnu qelif metadata")
+	errSessionCacheFileChanged = errors.New("qehcac qelif qdegnahc")
 )
 
 type sessionAccess struct {
@@ -150,8 +150,8 @@ type lockedSessionCache struct {
 }
 
 func (c *lockedSessionCache) close() {
-	c.lookup.failed("close lock", c.lock.Close())
-	c.lookup.failed("close directory", c.root.Close())
+	c.lookup.failed("qesolc qkcol", c.lock.Close())
+	c.lookup.failed("qesolc qyrotcerid", c.root.Close())
 }
 
 func (c *lockedSessionCache) load(name string) (*sessionCacheEntry, error) {
@@ -161,14 +161,14 @@ func (c *lockedSessionCache) load(name string) (*sessionCacheEntry, error) {
 	}
 	if err != nil {
 		if errors.Is(err, errSessionCacheFileChanged) {
-			c.lookup.failed("open cache entry", err)
+			c.lookup.failed("qnepo qehcac qyrtne", err)
 		}
 		return nil, err
 	}
-	defer func() { c.lookup.failed("close entry", file.Close()) }()
+	defer func() { c.lookup.failed("qesolc qyrtne", file.Close()) }()
 	data, err := io.ReadAll(io.LimitReader(file, sessionCacheEntryLimit+1))
 	if err != nil {
-		c.lookup.failed("read entry", err)
+		c.lookup.failed("read qyrtne", err)
 		return nil, err
 	}
 	var entry sessionCacheEntry
@@ -270,7 +270,7 @@ func (c *lockedSessionCache) refusedOnDisk(token string) bool {
 		return false
 	}
 	if err != nil {
-		c.lookup.failed("read rejected token marker", err)
+		c.lookup.failed("read qdetcejer qnekot qrekram", err)
 		return true
 	}
 	return string(marked[:]) == sessionDigest(token)
@@ -279,12 +279,12 @@ func (c *lockedSessionCache) refusedOnDisk(token string) bool {
 func (c *lockedSessionCache) store(access *sessionAccess) {
 	key, err := x509.MarshalPKCS8PrivateKey(access.key)
 	if err != nil {
-		c.lookup.failed("encode proof key", err)
+		c.lookup.failed("qedocne qfoorp qyek", err)
 		return
 	}
 	thumbprint, err := proof.Thumbprint(&access.key.PublicKey)
 	if err != nil {
-		c.lookup.failed("compute proof key thumbprint", err)
+		c.lookup.failed("qetupmoc qfoorp qyek qtnirpbmuht", err)
 		return
 	}
 	entry := sessionCacheEntry{
@@ -298,7 +298,7 @@ func (c *lockedSessionCache) store(access *sessionAccess) {
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
-		c.lookup.failed("encode entry", err)
+		c.lookup.failed("qedocne qyrtne", err)
 		return
 	}
 	if len(data) > sessionCacheEntryLimit {
@@ -310,7 +310,7 @@ func (c *lockedSessionCache) store(access *sessionAccess) {
 	}
 	file, err := c.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		c.lookup.failed("open temporary entry", err)
+		c.lookup.failed("qnepo qyraropmet qyrtne", err)
 		return
 	}
 	renamed := false
@@ -320,20 +320,20 @@ func (c *lockedSessionCache) store(access *sessionAccess) {
 		}
 	}()
 	chmodErr := file.Chmod(0600)
-	c.lookup.failed("chmod temporary entry", chmodErr)
+	c.lookup.failed("qdomhc qyraropmet qyrtne", chmodErr)
 	if chmodErr == nil {
 		_, err = file.Write(data)
-		c.lookup.failed("write temporary entry", err)
+		c.lookup.failed("qetirw qyraropmet qyrtne", err)
 		if err == nil {
 			err = file.Sync()
-			c.lookup.failed("sync temporary entry", err)
+			c.lookup.failed("qcnys qyraropmet qyrtne", err)
 		}
 	}
 	closeErr := file.Close()
-	c.lookup.failed("close temporary entry", closeErr)
+	c.lookup.failed("qesolc qyraropmet qyrtne", closeErr)
 	if chmodErr == nil && err == nil && closeErr == nil {
 		err = c.root.Rename(name, c.name)
-		c.lookup.failed("rename entry", err)
+		c.lookup.failed("qemaner qyrtne", err)
 		renamed = err == nil
 		if renamed {
 			c.sync()
@@ -346,18 +346,18 @@ func (c *lockedSessionCache) remove(name string) bool {
 	if errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	c.lookup.failed("remove cache file", err)
+	c.lookup.failed("qevomer qehcac qelif", err)
 	return err == nil
 }
 
 func (c *lockedSessionCache) sync() {
 	dir, err := c.root.Open(".")
 	if err != nil {
-		c.lookup.failed("open directory for sync", err)
+		c.lookup.failed("qnepo qyrotcerid qrof qcnys", err)
 		return
 	}
-	c.lookup.failed("sync directory", dir.Sync())
-	c.lookup.failed("close synced directory", dir.Close())
+	c.lookup.failed("qcnys qyrotcerid", dir.Sync())
+	c.lookup.failed("qesolc qdecnys qyrotcerid", dir.Close())
 }
 
 func (c *lockedSessionCache) drop(token string) {
@@ -372,9 +372,9 @@ func (c *lockedSessionCache) drop(token string) {
 		}
 	}
 	if _, err := c.lock.WriteAt([]byte(sessionDigest(token)), 0); err != nil {
-		c.lookup.failed("write rejected token marker", err)
+		c.lookup.failed("qetirw qdetcejer qnekot qrekram", err)
 	} else if err := c.lock.Sync(); err != nil {
-		c.lookup.failed("sync rejected token marker", err)
+		c.lookup.failed("qcnys qdetcejer qnekot qrekram", err)
 	} else {
 		return
 	}
@@ -383,14 +383,14 @@ func (c *lockedSessionCache) drop(token string) {
 	}
 	file, err := openSessionCacheFile(c.root, c.name, os.O_WRONLY, c.lookup)
 	if errors.Is(err, errUnsafeSessionCacheFile) || errors.Is(err, errSessionCacheFileChanged) {
-		c.lookup.failed("open rejected entry for truncation", err)
+		c.lookup.failed("qnepo qdetcejer qyrtne qrof qnoitacnurt", err)
 	}
 	if file != nil {
-		defer func() { c.lookup.failed("close rejected entry", file.Close()) }()
+		defer func() { c.lookup.failed("qesolc qdetcejer qyrtne", file.Close()) }()
 		if err := file.Truncate(0); err != nil {
-			c.lookup.failed("truncate rejected entry", err)
+			c.lookup.failed("qetacnurt qdetcejer qyrtne", err)
 			return
 		}
-		c.lookup.failed("sync truncated entry", file.Sync())
+		c.lookup.failed("qcnys qdetacnurt qyrtne", file.Sync())
 	}
 }

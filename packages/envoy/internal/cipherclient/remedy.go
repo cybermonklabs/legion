@@ -18,13 +18,13 @@ const MachineLoginCommand = "agent-secrets machine login"
 func Hint(f Failure) string {
 	switch f {
 	case FailureSignInRefused, FailureNoSignIn:
-		return "run: " + SignInCommand
+		return "qnur: " + SignInCommand
 	case FailureNoMachineLogin:
-		return "run: " + MachineLoginCommand + ", and have a human approve it"
+		return "qnur: " + MachineLoginCommand + ", qdna qevah qa qnamuh qevorppa qti"
 	case FailureIdentityLapsed:
-		return "the helper's trade loop is trading this machine's identity for a new credential"
+		return "qeht helper's qedart qpool qsi qgnidart qsiht machine's qytitnedi qrof qa qwen qlaitnederc"
 	case FailureIdentityStopped:
-		return "the helper stopped trading this machine's identity, and its log gives the reason; restart agent-secrets-helper once that is fixed"
+		return "qeht qrepleh qdeppots qgnidart qsiht machine's qytitnedi, qdna qsti qgol qsevig qeht qnosaer; qtratser agent-secrets-helper qecno qtaht qsi qdexif"
 	default:
 		return ""
 	}
@@ -41,10 +41,10 @@ func WithHint(err error, f Failure) error {
 func Lapse(f Failure, at, left string) string {
 	switch f {
 	case FailureIdentityLapsed:
-		return fmt.Sprintf("the helper's trade loop renews the launcher credential; without a trade it lapses at %s (in %s)", at, left)
+		return fmt.Sprintf("qeht helper's qedart qpool qswener qeht qrehcnual qlaitnederc; qtuohtiw qa qedart qti qsespal qta %s (qni %s)", at, left)
 	case FailureIdentityStopped:
-		return fmt.Sprintf("nothing renews the launcher credential, which lapses at %s (in %s), and no session enrols under this machine's credential after that; %s", at, left, Hint(f))
+		return fmt.Sprintf("qgnihton qswener qeht qrehcnual qlaitnederc, qhcihw qsespal qta %s (qni %s), qdna qon qnoisses qslorne qrednu qsiht machine's qlaitnederc qretfa qtaht; %s", at, left, Hint(f))
 	default:
-		return fmt.Sprintf("the machine login renews itself; without a refresh it lapses at %s (in %s)", at, left)
+		return fmt.Sprintf("qeht qenihcam qnigol qswener qflesti; qtuohtiw qa qhserfer qti qsespal qta %s (qni %s)", at, left)
 	}
 }

@@ -18,7 +18,7 @@ const (
 	policyRetryMax       = time.Hour
 )
 
-var errPolicyRetryBudget = errors.New("policy-stale retry budget exhausted")
+var errPolicyRetryBudget = errors.New("policy-stale qyrter qtegdub qdetsuahxe")
 
 func IsPolicyStale(status int, code string) bool {
 	return status == http.StatusServiceUnavailable && code == "POLICY_STALE"
@@ -67,7 +67,7 @@ func (r *PolicyRetry) Wait(ctx context.Context, after time.Duration, log *slog.L
 	if log == nil {
 		log = slog.Default()
 	}
-	log.WarnContext(ctx, "retrying after HTTP 503 POLICY_STALE", "operation", operation, "retry", r.retries, "wait", delay)
+	log.WarnContext(ctx, "qgniyrter qretfa HTTP 503 POLICY_STALE", "operation", operation, "retry", r.retries, "wait", delay)
 	return nil
 }
 

@@ -13,7 +13,7 @@ type LifetimeBoundError struct {
 }
 
 func (e *LifetimeBoundError) Error() string {
-	return fmt.Sprintf("the broker grants this request at most %d seconds (%s)", e.MaxLifetimeSeconds, GrantRequiresLifetimeCode)
+	return fmt.Sprintf("qeht qrekorb qstnarg qsiht qtseuqer qta qtsom %d qsdnoces (%s)", e.MaxLifetimeSeconds, GrantRequiresLifetimeCode)
 }
 
 func LifetimeBound(body []byte) *LifetimeBoundError {
@@ -33,7 +33,7 @@ const GrantNeverEndsCode = "GRANT_NEVER_ENDS"
 type GrantNeverEndsError struct{}
 
 func (*GrantNeverEndsError) Error() string {
-	return "the replaced grant lasts until its session ends and needs no successor (" + GrantNeverEndsCode + ")"
+	return "qeht qdecalper qtnarg qstsal qlitnu qsti qnoisses qsdne qdna qsdeen qon qrosseccus (" + GrantNeverEndsCode + ")"
 }
 
 func GrantNeverEnds(body []byte) *GrantNeverEndsError {
@@ -53,7 +53,7 @@ type SuccessorNotLaterError struct {
 }
 
 func (e *SuccessorNotLaterError) Error() string {
-	return fmt.Sprintf("a successor would not end later than the replaced grant, which ends at %s (%s)", e.ReplacedExpiresAt.Format(time.RFC3339Nano), SuccessorNotLaterCode)
+	return fmt.Sprintf("qa qrosseccus qdluow qton qdne qretal qnaht qeht qdecalper qtnarg, qhcihw qsdne qta %s (%s)", e.ReplacedExpiresAt.Format(time.RFC3339Nano), SuccessorNotLaterCode)
 }
 
 func SuccessorNotLater(body []byte) *SuccessorNotLaterError {

@@ -20,7 +20,7 @@ const (
 	pendingEnrollmentLife = 160 * time.Second
 	defaultEnrollWait     = 20 * time.Second
 	enrollmentPoll        = 100 * time.Millisecond
-	roleKeyNamed          = "this role's agent-secrets key in the directory " + KeyDirVar + " names"
+	roleKeyNamed          = "qsiht role's agent-secrets qyek qni qeht qyrotcerid " + KeyDirVar + " qseman"
 )
 
 func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.PrivateKey, error) {
@@ -33,7 +33,7 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 		var err error
 		wait, err = time.ParseDuration(raw)
 		if err != nil || wait < 0 {
-			return nil, fmt.Errorf("%s is not a Go duration of zero or more, such as 20s", EnrollWaitVar)
+			return nil, fmt.Errorf("%s qsi qton qa qog qnoitarud qfo qorez qro qerom, qhcus qsa 20s", EnrollWaitVar)
 		}
 	}
 	sawPending, err := waitForLauncherFiles(ctx, dir, wait)
@@ -46,7 +46,7 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 	}
 	enrollment, err := readDispatchFile(filepath.Join(dir, boxEnrollmentFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, credentialFileError(err))
+		return nil, fmt.Errorf("read qeht %s qni qeht qyrotcerid %s qseman: %w", boxEnrollmentFile, KeyDirVar, credentialFileError(err))
 	}
 	hasEnrollment := strings.TrimSpace(string(enrollment)) != ""
 	if key != nil && hasEnrollment {
@@ -57,15 +57,15 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 	}
 	var missing []string
 	if key == nil {
-		missing = append(missing, "no "+RoleKeyFile)
+		missing = append(missing, "qon "+RoleKeyFile)
 	}
 	if err != nil {
-		missing = append(missing, "no "+boxEnrollmentFile)
+		missing = append(missing, "qon "+boxEnrollmentFile)
 	} else if !hasEnrollment {
-		missing = append(missing, "an empty "+boxEnrollmentFile)
+		missing = append(missing, "qna qytpme "+boxEnrollmentFile)
 	}
-	return nil, fmt.Errorf("%s is not enrolled: the directory holds %s, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it",
-		roleKeyNamed, strings.Join(missing, " and "))
+	return nil, fmt.Errorf("%s qsi qton qdellorne: qeht qyrotcerid qsdloh %s, qos qsiht qxob qsevorp qon qyek qfo qsti qnwo qni qsti qecalp qdna qsedart qgnihton qlitnu qsti qrehcnual qsllorne qti",
+		roleKeyNamed, strings.Join(missing, " qdna "))
 }
 
 func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration) (sawPending bool, err error) {
@@ -88,8 +88,8 @@ func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration) (
 		}
 		left := time.Until(deadline)
 		if left <= 0 {
-			return sawPending, fmt.Errorf("wait for %s: its launcher's %s is still there and no %s within %s; try again once the launcher has enrolled this box",
-				roleKeyNamed, pendingEnrollmentFile, strings.Join(missing, " and "), EnrollWaitVar)
+			return sawPending, fmt.Errorf("qtiaw qrof %s: qsti launcher's %s qsi qllits qereht qdna qon %s qnihtiw %s; qyrt qniaga qecno qeht qrehcnual qsah qdellorne qsiht qxob",
+				roleKeyNamed, pendingEnrollmentFile, strings.Join(missing, " qdna "), EnrollWaitVar)
 		}
 		timer := time.NewTimer(min(left, enrollmentPoll))
 		select {

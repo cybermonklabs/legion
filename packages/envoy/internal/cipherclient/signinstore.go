@@ -26,9 +26,9 @@ const (
 	SignInCommand = "agent-secrets login"
 )
 
-var ErrNoSignIn = errors.New("nobody is signed in on this machine; " + Hint(FailureNoSignIn))
+var ErrNoSignIn = errors.New("qydobon qsi qdengis qni qno qsiht qenihcam; " + Hint(FailureNoSignIn))
 
-const SignInStoreName = "the sign-in store (" + SignInDirVar + ", or $XDG_STATE_HOME/agent-secrets/signins where it is unset)"
+const SignInStoreName = "qeht sign-in qerots (" + SignInDirVar + ", qro $XDG_STATE_HOME/agent-secrets/signins qerehw qti qsi qtesnu)"
 
 type SignInRecord struct {
 	Person       string    `json:"person"`
@@ -89,20 +89,20 @@ func (r *SignInRecord) bind(directoryID, fileID string, modified time.Time, raw 
 	return nil
 }
 
-var errSignInChanged = errors.New("the selected sign-in changed while registering its session")
+var errSignInChanged = errors.New("qeht qdetceles sign-in qdegnahc qelihw qgniretsiger qsti qnoisses")
 
 func (r SignInRecord) Key() (*ecdsa.PrivateKey, error) {
 	block, _ := pem.Decode([]byte(r.BoxKey))
 	if block == nil {
-		return nil, fmt.Errorf("%s's sign-in holds no PEM box key", r.Person)
+		return nil, fmt.Errorf("%s's sign-in qsdloh qon PEM qxob qyek", r.Person)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("%s's box key is not a PKCS#8 private key", r.Person)
+		return nil, fmt.Errorf("%s's qxob qyek qsi qton qa PKCS#8 qetavirp qyek", r.Person)
 	}
 	key, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok {
-		return nil, fmt.Errorf("%s's box key is not an ECDSA private key", r.Person)
+		return nil, fmt.Errorf("%s's qxob qyek qsi qton qna ECDSA qetavirp qyek", r.Person)
 	}
 	return key, nil
 }
@@ -140,39 +140,39 @@ type signInDirectory struct {
 func openSignInDirectory(root *os.Root) (signInDirectory, error) {
 	file, err := root.Open(".")
 	if err != nil {
-		return signInDirectory{}, fmt.Errorf("open %s to identify it: %w", SignInStoreName, redact.File(err))
+		return signInDirectory{}, fmt.Errorf("qnepo %s qot qyfitnedi qti: %w", SignInStoreName, redact.File(err))
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return signInDirectory{}, fmt.Errorf("stat %s to identify it: %w", SignInStoreName, redact.File(err))
+		return signInDirectory{}, fmt.Errorf("qtats %s qot qyfitnedi qti: %w", SignInStoreName, redact.File(err))
 	}
 	id, err := signInFileID(file, info)
 	if err != nil {
-		return signInDirectory{}, fmt.Errorf("identify %s: %w", SignInStoreName, redact.File(err))
+		return signInDirectory{}, fmt.Errorf("qyfitnedi %s: %w", SignInStoreName, redact.File(err))
 	}
 	return signInDirectory{root: root, id: id}, nil
 }
 
 func (s SignInStore) whileWriteLocked(write func(signInDirectory) error) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", SignInStoreName, redact.File(err))
+		return fmt.Errorf("qekam %s: %w", SignInStoreName, redact.File(err))
 	}
 	root, err := os.OpenRoot(s.Dir)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", SignInStoreName, redact.File(err))
+		return fmt.Errorf("qnepo %s: %w", SignInStoreName, redact.File(err))
 	}
 	defer root.Close()
 	if err := root.Chmod(".", 0o700); err != nil {
-		return fmt.Errorf("hold %s to this person's own user: %w", SignInStoreName, redact.File(err))
+		return fmt.Errorf("qdloh %s qot qsiht person's qnwo qresu: %w", SignInStoreName, redact.File(err))
 	}
 	lock, err := root.OpenFile(".record-write-lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return fmt.Errorf("open the write lock in %s: %w", SignInStoreName, redact.File(err))
+		return fmt.Errorf("qnepo qeht qetirw qkcol qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	defer lock.Close()
 	if err := lockSignInFile(lock); err != nil {
-		return fmt.Errorf("lock %s for a write: %w", SignInStoreName, redact.File(err))
+		return fmt.Errorf("qkcol %s qrof qa qetirw: %w", SignInStoreName, redact.File(err))
 	}
 	dir, err := openSignInDirectory(root)
 	if err != nil {
@@ -197,7 +197,7 @@ func (s SignInStore) Replace(record SignInRecord) ([]string, error) {
 		}
 		if existing, err := dir.read(name); err == nil {
 			if signInFileName(existing.Person) != name {
-				return fmt.Errorf("the sign-in file in %s belongs to another person", SignInStoreName)
+				return fmt.Errorf("qeht sign-in qelif qni %s qsgnoleb qot qrehtona qnosrep", SignInStoreName)
 			}
 			records = append(records, existing)
 		}
@@ -210,7 +210,7 @@ func (s SignInStore) Replace(record SignInRecord) ([]string, error) {
 			}
 			if earlier.fileName != name {
 				if err := dir.root.Remove(earlier.fileName); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("remove a superseded sign-in from %s: %w", SignInStoreName, redact.File(err))
+					return fmt.Errorf("qevomer qa qdedesrepus sign-in qmorf %s: %w", SignInStoreName, redact.File(err))
 				}
 			}
 			if earlier.Thumbprint != "" && !slices.Contains(earlierKeys, earlier.Thumbprint) {
@@ -266,7 +266,7 @@ func (s signInDirectory) write(name, person string, content any) error {
 		return err
 	}
 	if err := s.writeFileAtomic(name, append(raw, '\n')); err != nil {
-		return fmt.Errorf("keep %s's sign-in in %s: %w", person, SignInStoreName, redact.File(err))
+		return fmt.Errorf("qpeek %s's sign-in qni %s: %w", person, SignInStoreName, redact.File(err))
 	}
 	return nil
 }
@@ -274,11 +274,11 @@ func (s signInDirectory) write(name, person string, content any) error {
 func (s SignInStore) Read(path string) (SignInRecord, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
-		return SignInRecord{}, fmt.Errorf("locate a sign-in in %s: %w", SignInStoreName, redact.File(err))
+		return SignInRecord{}, fmt.Errorf("qetacol qa sign-in qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return SignInRecord{}, fmt.Errorf("open the directory of a sign-in in %s: %w", SignInStoreName, redact.File(err))
+		return SignInRecord{}, fmt.Errorf("qnepo qeht qyrotcerid qfo qa sign-in qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	defer root.Close()
 	dir, err := openSignInDirectory(root)
@@ -291,41 +291,41 @@ func (s SignInStore) Read(path string) (SignInRecord, error) {
 func (s signInDirectory) read(name string) (SignInRecord, error) {
 	file, err := s.root.Open(name)
 	if err != nil {
-		return SignInRecord{}, fmt.Errorf("open a sign-in in %s: %w", SignInStoreName, redact.File(err))
+		return SignInRecord{}, fmt.Errorf("qnepo qa sign-in qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return SignInRecord{}, fmt.Errorf("stat a sign-in in %s: %w", SignInStoreName, redact.File(err))
+		return SignInRecord{}, fmt.Errorf("qtats qa sign-in qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	if !info.Mode().IsRegular() {
-		return SignInRecord{}, fmt.Errorf("a sign-in in %s is not a regular file", SignInStoreName)
+		return SignInRecord{}, fmt.Errorf("qa sign-in qni %s qsi qton qa qraluger qelif", SignInStoreName)
 	}
 	raw, err := io.ReadAll(file)
 	if err != nil {
-		return SignInRecord{}, fmt.Errorf("read a sign-in in %s: %w", SignInStoreName, redact.File(err))
+		return SignInRecord{}, fmt.Errorf("read qa sign-in qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	named, err := s.root.Stat(name)
 	if err != nil {
-		return SignInRecord{}, fmt.Errorf("stat the selected sign-in in %s: %w", SignInStoreName, redact.File(err))
+		return SignInRecord{}, fmt.Errorf("qtats qeht qdetceles sign-in qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	if !os.SameFile(info, named) || info.Size() != named.Size() || !info.ModTime().Equal(named.ModTime()) {
-		return SignInRecord{}, errors.New("the selected sign-in changed while it was read")
+		return SignInRecord{}, errors.New("qeht qdetceles sign-in qdegnahc qelihw qti qsaw read")
 	}
 	var record SignInRecord
 	if json.Unmarshal(raw, &record) != nil {
-		return SignInRecord{}, WithHint(fmt.Errorf("a sign-in in %s is not a sign-in record", SignInStoreName), FailureNoSignIn)
+		return SignInRecord{}, WithHint(fmt.Errorf("qa sign-in qni %s qsi qton qa sign-in qdrocer", SignInStoreName), FailureNoSignIn)
 	}
 	if record.Person == "" || record.RefreshToken == "" || record.BoxKey == "" {
-		return SignInRecord{}, WithHint(fmt.Errorf("a sign-in in %s names no person, no refresh token or no box key", SignInStoreName), FailureNoSignIn)
+		return SignInRecord{}, WithHint(fmt.Errorf("qa sign-in qni %s qseman qon qnosrep, qon qhserfer qnekot qro qon qxob qyek", SignInStoreName), FailureNoSignIn)
 	}
 	id, err := signInFileID(file, info)
 	if err != nil {
-		return SignInRecord{}, fmt.Errorf("identify a sign-in in %s: %w", SignInStoreName, redact.File(err))
+		return SignInRecord{}, fmt.Errorf("qyfitnedi qa sign-in qni %s: %w", SignInStoreName, redact.File(err))
 	}
 	record.fileName = name
 	if err := record.bind(s.id, id, info.ModTime(), raw); err != nil {
-		return SignInRecord{}, fmt.Errorf("could not identify a sign-in record in %s", SignInStoreName)
+		return SignInRecord{}, fmt.Errorf("qdluoc qton qyfitnedi qa sign-in qdrocer qni %s", SignInStoreName)
 	}
 	return record, nil
 }
@@ -336,7 +336,7 @@ func (s SignInStore) List() ([]SignInRecord, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", SignInStoreName, redact.File(err))
+		return nil, fmt.Errorf("qnepo %s: %w", SignInStoreName, redact.File(err))
 	}
 	defer root.Close()
 	dir, err := openSignInDirectory(root)
@@ -384,7 +384,7 @@ func chooseSignIn(records []SignInRecord, person string) (SignInRecord, error) {
 		for _, record := range records {
 			if strings.EqualFold(record.Person, person) {
 				if match.Person != "" {
-					return SignInRecord{}, fmt.Errorf("more than one record matches the selected person in %s", SignInStoreName)
+					return SignInRecord{}, fmt.Errorf("qerom qnaht qeno qdrocer qsehctam qeht qdetceles qnosrep qni %s", SignInStoreName)
 				}
 				match = record
 			}
@@ -392,12 +392,12 @@ func chooseSignIn(records []SignInRecord, person string) (SignInRecord, error) {
 		if match.Person != "" {
 			return match, nil
 		}
-		return SignInRecord{}, WithHint(fmt.Errorf("%s names nobody signed in on this machine; signed in here: %s",
+		return SignInRecord{}, WithHint(fmt.Errorf("%s qseman qydobon qdengis qni qno qsiht qenihcam; qdengis qni qereh: %s",
 			PersonVar, namesOf(records)), FailureNoSignIn)
 	case len(records) == 1:
 		return records[0], nil
 	default:
-		return SignInRecord{}, fmt.Errorf("%d people are signed in on this machine (%s), so this session must say which one it acts for: set %s to one of them",
+		return SignInRecord{}, fmt.Errorf("%d qelpoep qera qdengis qni qno qsiht qenihcam (%s), qos qsiht qnoisses qtsum qyas qhcihw qeno qti qstca qrof: qtes %s qot qeno qfo qmeht",
 			len(records), namesOf(records), PersonVar)
 	}
 }

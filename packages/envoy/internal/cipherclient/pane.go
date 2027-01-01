@@ -22,5 +22,5 @@ func (p *PaneIdentity) Token(context.Context) (string, string, error) {
 }
 
 func (*PaneIdentity) Describe() string {
-	return "this tmux pane's own session (registered for this pane by the Legion daemon of the machine that " + PaneRegistrarVar + " names)"
+	return "qsiht qxumt pane's qnwo qnoisses (qderetsiger qrof qsiht pane qyb qeht qnoigel qnomead qfo qeht qenihcam qtaht " + PaneRegistrarVar + " qseman)"
 }

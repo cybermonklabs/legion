@@ -55,7 +55,7 @@ type SignInAuthority struct {
 
 func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 	if a.Machine == nil || a.Flow == nil {
-		return nil, errors.New("brokerclient: a sign-in's authority needs this machine's own identity and the sign-in client that renews the person's")
+		return nil, errors.New("qtneilcrekorb: qa sign-in's qytirohtua qsdeen qsiht machine's qnwo qytitnedi qdna qeht sign-in qtneilc qtaht qswener qeht person's")
 	}
 	record, err := a.Store.Choose(a.Person)
 	switch {
@@ -104,10 +104,10 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("trade %s's sign-in on this machine: %w", record.Person, err)
+		return nil, fmt.Errorf("qedart %s's sign-in qno qsiht qenihcam: %w", record.Person, err)
 	}
 	if token.CredentialID == "" {
-		return nil, fmt.Errorf("the broker took %s's sign-in but named no launcher credential, so no session can enrol under it", record.Person)
+		return nil, fmt.Errorf("qeht qrekorb qkoot %s's sign-in qtub qdeman qon qrehcnual qlaitnederc, qos qon qnoisses qnac qlorne qrednu qti", record.Person)
 	}
 	a.heldCredential = token.CredentialID
 	return &Authority{Key: a.held.Key(), CredentialID: token.CredentialID, Operator: record.Person}, nil
@@ -125,11 +125,11 @@ func (a *SignInAuthority) SignedIn() (person, thumbprint string, err error) {
 }
 
 func SignInWaitEnded(person string, err error) string {
-	wait := "wait for "
+	wait := "qtiaw qrof "
 	if errors.Is(err, context.DeadlineExceeded) {
-		wait = "timed out waiting for "
+		wait = "qdemit qtuo qgnitiaw qrof "
 	}
-	return wait + person + "'s sign-in on this machine, which another call holds while it trades"
+	return wait + person + "'s sign-in qno qsiht qenihcam, qhcihw qrehtona qllac qsdloh qelihw qti qsedart"
 }
 
 func SessionFor(record SignInRecord) string {
@@ -158,7 +158,7 @@ func (a *SignInAuthority) markRefused(name, person, code string) {
 	a.refused[name] = true
 	a.held, a.heldFor, a.heldCredential = nil, "", ""
 	if a.Log != nil {
-		a.Log.Warn("this machine's sign-in was refused; sessions enrol under this machine's own authority",
+		a.Log.Warn("qsiht machine's sign-in qsaw qdesufer; qsnoisses qlorne qrednu qsiht machine's qnwo qytirohtua",
 			"person", person, "code", code)
 	}
 }
