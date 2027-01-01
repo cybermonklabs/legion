@@ -131,6 +131,7 @@ done
   trap '' HUP INT QUIT TERM
   while sleep 1 2>/dev/null >&2 && kill -0 "$server" 2>/dev/null; do
     used=$(du -sm -- "$memory" 2>/dev/null | cut -f 1) || true
+    say "sizes: $used MiB: $(du -m -- "$memory"/pg-*/base/* "$memory"/pg-*/pg_wal 2>/dev/null | awk '$1 > 4 {n = split($2, p, "/"); printf "%s=%s ", p[n], $1}')"
     if ((used > 2 * PG_SHM_MIB)); then
       say "stopped: its files take $used MiB of $shm, over twice the $PG_SHM_MIB MiB that it reserved ($knob in bazel/postgres/defs.bzl)"
       kill -KILL "$server"

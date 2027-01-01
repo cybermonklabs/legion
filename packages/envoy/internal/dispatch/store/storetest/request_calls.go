@@ -629,7 +629,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_read_project_rank_revisions(array['CAT'])`),
 	},
 	"dispatch_meaning_owners_queued": {
-		Rows:  []string{`insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('message_block', 'message/` + catalogueMessageID + `')`},
+		Rows:  []string{`insert into public.meaning_vectors_owner_repairs (kind, owner_id) values ('message_block', 'message/` + catalogueMessageID + `') on conflict do nothing`},
 		Calls: ownerCalls(`select public.dispatch_meaning_owners_queued('message_block')`),
 	},
 	"dispatch_message_search_keys": {

@@ -509,7 +509,7 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	p := seedPartitionedProject(t, db, "MVSNAP", 5)
-	const turned = `update embeddings set embedding = ('[' || $2::float8 || ',' || sqrt(1 - $2::float8 * $2::float8) || repeat(',0', 1534) || ']')::vector where kind = 'issue' and id = $1`
+	const turned = `update embeddings set embedded_at = now(), embedding = ('[' || $2::float8 || ',' || sqrt(1 - $2::float8 * $2::float8) || repeat(',0', 1534) || ']')::vector where kind = 'issue' and id = $1`
 	for n := 1; n <= 5; n++ {
 		execFixture(t, ctx, db, "turn a text from the query", turned, fmt.Sprintf("MVSNAP-%d", n), 0.1*float64(n))
 	}
