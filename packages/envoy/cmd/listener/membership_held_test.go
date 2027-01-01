@@ -191,7 +191,7 @@ func TestAPIAuthDoesNotKeepAFallbackWhileDispatchIsAnswering(t *testing.T) {
 	var askedWhileHeld atomic.Int32
 	var armed atomic.Bool
 	dispatchFront := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if armed.Load() && r.URL.Path == "/api/v1/access/person" {
+		if armed.Load() && r.URL.Path == "/api/v2/access/person" {
 			if askedWhileHeld.Add(1) == 1 {
 				close(askStarted)
 			}

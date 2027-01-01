@@ -535,10 +535,14 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 		t.Fatalf("standing before the hold note = %+v (found %t, %v), want a saved not-held answer", standing, found, err)
 	}
 
-	f.loses(t, wire.AccessLoss{Person: person, Held: true})
+	note := lossOf(wire.AccessLoss{Person: person, Held: true})
+	note[0].RecordedAt = standing.AsOf.Add(-time.Second)
+	if err := f.provider.EndLost(t.Context(), note); err != nil {
+		t.Fatal(err)
+	}
 	heldStanding, found, err := standingStore.PersonStanding(t.Context(), person)
-	if err != nil || !found || !heldStanding.Held || heldStanding.AsOf.Before(standing.AsOf) {
-		t.Errorf("standing after the hold note = %+v (found %t, %v), want a saved hold dated at least %v", heldStanding, found, err, standing.AsOf)
+	if err != nil || !found || !heldStanding.Held || !heldStanding.AsOf.Equal(standing.AsOf) {
+		t.Errorf("standing after the delayed hold note = %+v (found %t, %v), want a saved hold at the later time %v", heldStanding, found, err, standing.AsOf)
 	}
 	d.standIn.SetDown(true)
 	again := d.restarted(d.standIn.URL, nil).keepsIn(f.fixture)
@@ -563,8 +567,12 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 
 	d.standIn.SetDown(false)
 	d.pastCache()
+	asked := d.askedAboutPeople()
 	status, body = f.exchange(t, form, key)
 	expectTrade(t, "the trade after Dispatch answers not held", status, body, http.StatusOK, "", "")
+	if d.askedAboutPeople() <= asked {
+		t.Error("the trade after Dispatch returned did not read the person's standing live")
+	}
 	awaitKept(t, d)
 	released, found, err := standingStore.PersonStanding(t.Context(), person)
 	if err != nil || !found || released.Held || !released.AsOf.After(heldStanding.AsOf) {
