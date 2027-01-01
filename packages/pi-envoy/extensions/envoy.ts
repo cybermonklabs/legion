@@ -213,7 +213,11 @@ import {
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
-import type { HandedOn, SessionMailHarness } from "@legion/envoy-client/host/session-mail-host";
+import type {
+  HandedOn,
+  SessionMailHarness,
+  StoppedMessage,
+} from "@legion/envoy-client/host/session-mail-host";
 import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
 import { createToldSilences } from "@legion/envoy-client/host/session-outage";
 import type {
@@ -411,6 +415,7 @@ import {
   StopUnreadError,
   stopOutcome,
   tellUnmarkedWithdrawn,
+  type UntoldStopsHost,
   type UntoldWithdrawals,
   type UntoldWithdrawalsHost,
   untoldStops,
@@ -6731,6 +6736,20 @@ function installDelivery(
     },
   });
 
+  const stopsUntoldIn = (
+    session: string,
+    records: RecordRuntime,
+    owner: () => SubagentMailOwner,
+    wasUnnamed: UntoldStopsHost["wasUnnamed"] = () => false
+  ): UntoldWithdrawals =>
+    untoldStops({
+      ...untoldHost(session, records, owner),
+      view: records.view,
+      now: () => Date.now(),
+      wasUnnamed,
+      notKnown: OMP_STOP_NOT_KNOWN,
+    });
+
   let savesUntoldLogged = false;
   const createRelay = (
     id: string,
@@ -6898,11 +6917,14 @@ function installDelivery(
       missing: undefined,
       isMoved: false,
       attachedEpoch: undefined,
-      tellUntold: untoldWithdrawals(
-        view,
-        Date.now(),
-        untoldHost(id, records, () => owner)
-      ),
+      tellUntold:
+        view.native.connectedAt === undefined
+          ? untoldWithdrawals(
+              view,
+              Date.now(),
+              untoldHost(id, records, () => owner)
+            )
+          : stopsUntoldIn(id, records, () => owner),
     };
     return owner;
   };
@@ -7101,7 +7123,7 @@ function installDelivery(
     saveRepeatedFollows,
     handOnNative,
     nativeRemovals,
-    untoldHost,
+    stopsUntoldIn,
     createRelay,
     tellUntold,
     subscribeRelay,
@@ -7289,6 +7311,14 @@ function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): Withdra
   const named = new Set(attempts.filter(isNewest).map(({ id }) => id));
   const names = [...named].slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
   return { attempts, names };
+}
+
+function bothWithdrawn(one: WithdrawnAttempts, other: WithdrawnAttempts): WithdrawnAttempts {
+  const names = [...new Set([...one.names, ...other.names])];
+  return {
+    attempts: [...one.attempts, ...other.attempts],
+    names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages),
+  };
 }
 
 function takeBack(owner: Relay | undefined, input: PendingDispatchInput): void {
@@ -8341,25 +8371,36 @@ function installAgentStream(
           if (hasEnded || context?.isIdle?.() === true) settleAgentStreamTurn();
         });
     };
-    const native = nativeOf(vars);
-    if (native !== undefined) {
-      let isAborted = true;
-      const stopped = native.session.stop().then(
+    let isAborted = true;
+    const stoppedNatively = (
+      ends: Promise<readonly StoppedMessage[]>,
+      teller: SubagentMailOwner | undefined,
+      unnamed?: Set<string>
+    ): Promise<WithdrawnAttempts> =>
+      ends.then(
         (messages) => {
           const { attempts, names } = withdrawnNatively(messages);
-          stop.withdrawn = () => ({ attempts, names: isAborted ? names : [] });
           const unsure = messages.filter(({ end }) => end === "not-known");
           for (const { delivery } of unsure) {
-            native.unnamedStops.add(handledAttemptKey(delivery.id, delivery.attempt));
+            unnamed?.add(handledAttemptKey(delivery.id, delivery.attempt));
           }
-          if (unsure.length > 0) tellUntold(native);
+          if (unsure.length > 0 && teller !== undefined) tellUntold(teller);
+          return { attempts, names: isAborted ? names : [] };
         },
-        (error: unknown) =>
+        (error: unknown) => {
           logger.warn("envoy: a Stop could not take this session's messages back", {
             error: messageFor(error),
             sessionID: session,
-          })
+          });
+          return NOTHING_WITHDRAWN;
+        }
       );
+    const native = nativeOf(vars);
+    if (native !== undefined) {
+      const ends = native.session.stop();
+      const stopped = stoppedNatively(ends, native, native.unnamedStops).then((withdrawn) => {
+        stop.withdrawn = () => withdrawn;
+      });
       try {
         abortTurn();
         void stopped.then(closeWithdrawal);
@@ -8369,9 +8410,16 @@ function installAgentStream(
       }
       return;
     }
+    const unfinished = vars.way?.transport.stopUnfinished();
     const withdrawal = withdrawForStop(context, turn);
     const { owner, pressedAt } = withdrawal;
     stop.withdrawn = () => withdrawnAttempts(withdrawal);
+    const onNative =
+      unfinished &&
+      stoppedNatively(unfinished, owner).then((withdrawn) => {
+        const relayed = stop.withdrawn;
+        stop.withdrawn = () => bothWithdrawn(withdrawn, relayed());
+      });
     const taking = [...pendingInputsIn({ owner })].filter(
       (input) => input.state === "reserved" && input.takeEnded === undefined
     );
@@ -8394,9 +8442,11 @@ function installAgentStream(
       if (owner !== undefined) for (const input of taking) void saveStop(owner, input, pressedAt);
       const cards = unwritten.cardsStopped(session, stopSaver(owner, pressedAt));
       const { removed, unplaced } = withdrawal;
-      if (removed.length + unplaced.length + cards.length === 0) closeWithdrawal();
-      else void Promise.all([saved, ...cards]).then(closeWithdrawal);
+      if (onNative === undefined && removed.length + unplaced.length + cards.length === 0)
+        closeWithdrawal();
+      else void Promise.all([saved, onNative, ...cards]).then(closeWithdrawal);
     } catch (error) {
+      isAborted = false;
       void finishStopWithdrawal(turn, withdrawal, false);
       for (const input of taking) delete input.takeEnded;
       failStop(error);
@@ -9564,7 +9614,7 @@ function installSessionWays(
     enterAgentStream,
     takeNativeOrders,
     nativeRemovals,
-    untoldHost,
+    stopsUntoldIn,
     roleTopicFollows,
     registrationState,
     tmuxPlaces,
@@ -9710,13 +9760,12 @@ function installSessionWays(
       unnamedStops: new Set(),
       directMail: new Map(),
       passOver: async () => undefined,
-      tellUntold: untoldStops({
-        ...untoldHost(sessionID, records, () => mail),
-        view: records.view,
-        now: () => Date.now(),
-        wasUnnamed: ({ id, attempt }) => mail.unnamedStops.has(handledAttemptKey(id, attempt)),
-        notKnown: OMP_STOP_NOT_KNOWN,
-      }),
+      tellUntold: stopsUntoldIn(
+        sessionID,
+        records,
+        () => mail,
+        ({ id, attempt }) => mail.unnamedStops.has(handledAttemptKey(id, attempt))
+      ),
       registry: createNativeRegistry({
         sessionID,
         clientInstanceID: registrationState.clientInstanceID,
