@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -296,4 +297,90 @@ func TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares(t *testing
 			t.Fatalf("#20's head row after the owed read is at %s, want head-20, the fork's own pull request's", got.HeadSHA)
 		}
 	})
+}
+
+// TestTheWindowRepairsAParentsRowTheForksOwnPullRequestMatchesAfterA404 shows the fork's #40, whose
+// row holds the parent's pull request at the head, branch and base of the fork's own #40.
+//   - A link to the fork's #40 whose read GitHub answers not found (404), where the window lists #40
+//     and where it does not: the read stays owed, and holds #40 unread, and comes due again in a
+//     minute, as before (readLinkedHeads); its retry repairs the row.
+//   - No link, and the window's list newly shows the fork's own #40: the complete read repairs the
+//     row (windowHeadDisagrees), though no head fact differs. Where that repair read fails, the
+//     window holds #40 unread, as the row's issue is the parent's pull request's.
+func TestTheWindowRepairsAParentsRowTheForksOwnPullRequestMatchesAfterA404(t *testing.T) {
+	t.Parallel()
+	own := fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, 40)
+	for _, tc := range []struct {
+		name               string
+		link, listed, gone bool
+		reads              int
+	}{
+		{name: "a link, the window lists the fork's #40", link: true, listed: true, reads: 2},
+		{name: "a link, the window does not list the fork's #40", link: true, reads: 2},
+		{name: "no link, the window newly lists the fork's #40", reads: 1},
+		{name: "no link, the window newly lists the fork's #40, and the repair read fails", gone: true, reads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
+			nameTheParentsPullRequest(t, ctx, r.pool, 40)
+			if !tc.listed {
+				if _, err := r.pool.Exec(ctx, `delete from pull_request_window_facts where repo = $1 and number = 40`, forkRepo); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.link {
+				markLinks(t, ctx, r.pool, windowAttributor(), own)
+				if err := r.Refresh(ctx); err != nil {
+					t.Fatalf("the refresh after the link: %v", err)
+				}
+				wantLinkReadDueInAMinute(t, ctx, r.pool, forkRepo, 40)
+			}
+			fake.mu.Lock()
+			fake.pulls = []map[string]any{windowTestPull(40, "main"), windowTestPull(41, "main")}
+			if !tc.gone {
+				fake.rest[40] = windowRESTPullAt(40, "LINK-1: the work", "main", "head-40")
+			}
+			fake.mu.Unlock()
+			if tc.link {
+				if _, err := r.pool.Exec(ctx, `update pull_request_link_reads set due_at = clock_timestamp() - interval '1 second'
+					where repo = $1 and number = 40`, forkRepo); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Refresh(ctx); err != nil {
+					t.Fatalf("the refresh of the owed read: %v", err)
+				}
+			} else if err := r.Pass(ctx); err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			want := own
+			if tc.gone {
+				want = parentURL(40)
+			}
+			if row, stored := readParentRow(t, ctx, r.pool, forkRepo, 40); !stored || row.url != want {
+				t.Fatalf("after the window's read of the fork's #40 at the row's head, branch and base, (%s, 40) = %+v (stored %v), want its url %s",
+					forkRepo, row, stored, want)
+			}
+			if got := windowRESTReads(fake)[fmt.Sprintf("%s#%d", forkRepo, 40)]; got != tc.reads {
+				t.Fatalf("the window read the fork's #40 %d times, want %d", got, tc.reads)
+			}
+			if tc.link {
+				if linkReadOwed(t, ctx, r.pool, forkRepo, 40) {
+					t.Fatalf("after the read repaired the row, %s#40 still owes a link read", forkRepo)
+				}
+				return
+			}
+			var unread bool
+			if err := r.pool.QueryRow(ctx, `select coalesce($3 = any(unread) and unread_causes->>$3 like 'the read of its head row failed%', false)
+				from pull_request_window_facts where repo = $1 and number = $2`,
+				forkRepo, 40, mergewindow.UnreadState).Scan(&unread); err != nil {
+				t.Fatal(err)
+			}
+			if unread != tc.gone {
+				t.Fatalf("after the window's repair read of the fork's #40, its facts are unread for the failed read %v, want %v", unread, tc.gone)
+			}
+		})
+	}
 }

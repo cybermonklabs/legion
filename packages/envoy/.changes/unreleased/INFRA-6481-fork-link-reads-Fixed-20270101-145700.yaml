@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Where Dispatch stores the parent's pull request of a number under a fork's name (the App is
+  installed on the parent), the fork's merge window now repairs that row when it lists the fork's
+  own pull request of that number, also when the head, head branch and base that it lists are those
+  of the stored row; before, it tried only when one of those, or the merge bot's claim, differed.
+  Where that repair read fails, the window holds the pull request unread, also when the listed head
+  is the stored row's. The repair replaces the row only where the head row takes the write: a row
+  keeps its stored facts against an answer older than its own event. The read that an issue link
+  owes for such a number, where GitHub answers not found (404 or 410) and the window does not list
+  that number, is now logged at info, not as a warning; it stays owed and comes due each minute, as
+  before.
+time: 2027-01-01T14:57:00Z
+custom:
+    Issue: INFRA-6481

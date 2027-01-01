@@ -3020,9 +3020,9 @@ func (a *Attributor) servesWindow(repo string) bool {
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
-) (attributed bool, err error) {
+) (attributed, missing bool, err error) {
 	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: true, ownPullRequest: true})
-	return read.answered && read.head.AttributionComplete, err
+	return read.answered && read.head.AttributionComplete, errors.Is(read.refusal, ErrPullRequestNotFound), err
 }
 
 type headRefresh struct {
