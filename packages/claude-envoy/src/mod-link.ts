@@ -75,6 +75,7 @@ export class ModRequestNotSentError extends Error {
 
 interface ModRequestOptions {
   readonly timeoutMs?: number
+  readonly sessionId?: string | undefined
   readonly isStillAtWork?: () => Promise<boolean>
   readonly taken?: (olderEnds: number) => void
   readonly takenBy?: (holder: ModHolder) => void
@@ -311,8 +312,14 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const connectedListeners: (() => void)[] = []
   const givenUpListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
-  const seat = createModSeat(() => {
+  const seat = createModSeat((gone) => {
     for (const listener of givenUpListeners) listener()
+    for (const [id, { call, settle, taker, timer }] of pending) {
+      if (taker !== gone) continue
+      pending.delete(id)
+      clearTimeout(timer)
+      settle.reject(new ModRequestGoneError(`the mod that took ${call} is gone`))
+    }
   })
   const refusedMods = new Set<string>()
   const takenBatches = new Map<string, number>()
@@ -333,17 +340,6 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     seat.names(sessionId)
     for (const listener of sessionIdListeners) listener(sessionId)
     void look()
-  }
-
-  const givesUpGone = (): void => {
-    const gone = seat.holder
-    seat.givesUp()
-    for (const [id, { call, settle, taker, timer }] of pending) {
-      if (taker !== gone) continue
-      pending.delete(id)
-      clearTimeout(timer)
-      settle.reject(new ModRequestGoneError(`the mod that took ${call} is gone`))
-    }
   }
 
   const takeQueued = (): readonly ModRequest[] => {
@@ -681,7 +677,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       })
     })
   const timer = setInterval(() => {
-    if (seat.missedTwoLooks()) givesUpGone()
+    if (seat.missedTwoLooks()) seat.givesUp()
     void look()
   }, holdMs)
   timer.unref()
@@ -737,10 +733,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       if (present === undefined) {
         return Promise.reject(new ModRequestNotSentError("this session has no link to Claude Code"))
       }
-      const { timeoutMs = MOD_REQUEST_TIMEOUT_MS } = requestOptions
+      const { sessionId, timeoutMs = MOD_REQUEST_TIMEOUT_MS } = requestOptions
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
-      const request = { id, call, args } as ModRequest
+      const named = sessionId === undefined ? {} : { sessionId }
+      const request = { id, call, args, ...named } as ModRequest
       const reachesLimit = async (): Promise<void> => {
         const waiting = queued.indexOf(request)
         if (waiting !== -1) {

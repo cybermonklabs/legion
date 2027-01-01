@@ -535,7 +535,9 @@ test("two links at each other's sockets stay there and ask nobody, also where a 
   }
 })
 
-async function linkBetweenSockets() {
+async function linkBetweenSockets(
+  before: (link: ModLink) => Promise<void> = async () => undefined,
+) {
   const { passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
   const file = join(dir, "session-id")
@@ -554,6 +556,7 @@ async function linkBetweenSockets() {
   const posts = (mod: string, body: unknown) =>
     outcome(call(older, "POST", MOD_ROUTE_EVENTS, body, mod))
   await posts("mod-one", naming("s27"))
+  await before(link)
   await writeSessionHandoff(file, "s28")
   for (const look of ["a look at the file", "the next look, once that one has ended"]) {
     const before = reads
@@ -578,6 +581,20 @@ test("a link that turns its mod away closes the socket that it leaves, so that m
     poll: { value: { status: MOD_STATUS_TAKEN, body: expect.anything() } },
     isServed: false,
   })
+})
+
+test("a request that a mod took fails as soon as the link turns that mod away", async () => {
+  let answer: unknown
+  const { older } = await linkBetweenSockets(async (link) => {
+    void outcome(link.request("session.model", undefined)).then((ended) => {
+      answer = ended
+    })
+    const poll = await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}, "mod-one")
+    expect(polled(poll)).toHaveLength(1)
+  })
+  expect(answer).toBeUndefined()
+  await outcome(call(older, "POST", MOD_ROUTE_REQUESTS, {}, "mod-one"))
+  expect(answer).toEqual({ error: expect.any(ModRequestGoneError) })
 })
 
 test("a link that takes another mod at the socket that it leaves reads the events which that mod posts there", async () => {

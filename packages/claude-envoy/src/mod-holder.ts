@@ -37,7 +37,7 @@ export interface ModSeat {
   readonly answersPolls: () => void
 }
 
-export function createModSeat(givenUp: () => void): ModSeat {
+export function createModSeat(givenUp: (gone: ModHolder) => void): ModSeat {
   const nobody = (): Holder => ({
     name: undefined,
     session: undefined,
@@ -74,10 +74,11 @@ export function createModSeat(givenUp: () => void): ModSeat {
   }
 
   const givesUp = (): void => {
+    const gone = holder
     answersPolls()
-    holder.isGivenUp = true
+    gone.isGivenUp = true
     holder = nobody()
-    givenUp()
+    givenUp(gone)
   }
 
   return {

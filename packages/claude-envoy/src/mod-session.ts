@@ -157,6 +157,7 @@ export interface ModSessionOptions {
 }
 
 interface CommandRun {
+  readonly sessionId: string | undefined
   token: string
   rows?: Promise<string>
   claiming: boolean
@@ -207,6 +208,7 @@ interface WrittenMessage {
 interface OpenMessage {
   readonly name: string | undefined
   readonly messageId?: string
+  readonly sessionId?: string
   token?: string
   row?: string
   endsBefore?: number
@@ -331,7 +333,7 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   const commandRow = (uuid: string, content: readonly ModContentBlock[]): void => {
     if (claudeEchoedCommandLine(content) !== undefined) {
-      const claiming = commandRuns.find((waiting) => waiting.claiming)
+      const claiming = commandRuns.find((waiting) => waiting.claiming && !isOfOther(waiting))
       behindEcho = claiming
       if (claiming === undefined) return
       claiming.claiming = false
@@ -427,15 +429,23 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   let endsSeen = 0
+  let namedSession: string | undefined
+  const isOfOther = ({ sessionId }: { readonly sessionId?: string | undefined }): boolean =>
+    sessionId !== undefined && namedSession !== undefined && sessionId !== namedSession
   const open = new Set<OpenMessage>()
   const left = new Set<OpenMessage>()
   const endedRows = new Map<string, RowEnd>()
 
-  const opened = (name: string | undefined, messageId?: string): OpenMessage => {
+  const opened = (
+    name: string | undefined,
+    messageId?: string,
+    sessionId = options.sessionId?.(),
+  ): OpenMessage => {
     const message: OpenMessage = {
       end: Promise.withResolvers<MessageEnd>(),
       name,
       ...(messageId === undefined ? {} : { messageId }),
+      ...(sessionId === undefined ? {} : { sessionId }),
     }
     open.add(message)
     return message
@@ -471,11 +481,12 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   const observeEnds = (event: ModEvent): void => {
+    if (event.kind === "hello" || event.kind === "session-id") namedSession = event.sessionId
     if (event.kind === "session-end") {
       endsSeen += 1
       for (const message of open) {
         const { endsBefore } = message
-        if (endsBefore === undefined || endsBefore >= endsSeen) continue
+        if (endsBefore === undefined || endsBefore >= endsSeen || isOfOther(message)) continue
         open.delete(message)
         left.add(message)
       }
@@ -715,7 +726,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const as =
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
       if (answer.waits !== true) return as
-      card = opened(eventId ?? recordName)
+      card = opened(eventId ?? recordName, undefined, input.sessionId)
       card.endsBefore = endsBefore
       if (taker !== undefined) card.taker = taker
       if (answer.as === "row") waitForRow(card, answer.uuid)
@@ -762,7 +773,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       })
       if (answer.deny !== undefined) throw new Error(`the session refused a line: ${answer.deny}`)
       if (answer.waits !== true) return {}
-      line = opened(recordName)
+      line = opened(recordName, undefined, sessionId)
       line.endsBefore = endsBefore
       if (taker !== undefined) line.taker = taker
       if (answer.as === "row") waitForRow(line, answer.uuid)
@@ -803,7 +814,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     async deliver(input) {
       const { text, messageId, attempt, content, eventId, attribute, failed, recordRecovered } =
         input
-      const message = opened(eventId, messageId)
+      const message = opened(eventId, messageId, input.sessionId)
       const token =
         attribute &&
         attributed({
@@ -914,13 +925,14 @@ export function modSession(options: ModSessionOptions): ModSession {
     runsCommandRow,
     runsUnreadPrompt,
     async runCommand(command, args, dispatchLine) {
-      const run: CommandRun = { claiming: false, token: randomUUID() }
+      const sessionId = options.sessionId?.()
+      const run: CommandRun = { claiming: false, sessionId, token: randomUUID() }
       commandRuns.push(run)
       try {
         let result = await link.request(
           "command.run",
           { command, ...(args === "" ? {} : { args }), token: run.token },
-          { timeoutMs: COMMAND_TIMEOUT_MS },
+          { sessionId, timeoutMs: COMMAND_TIMEOUT_MS },
         )
         if (result.stopped === true) {
           if (dispatchLine === undefined || options.pane === undefined)
@@ -946,7 +958,11 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async fork(prompt) {
       const result = await link
-        .request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
+        .request(
+          "model.fork",
+          { prompt },
+          { sessionId: options.sessionId?.(), timeoutMs: FORK_TIMEOUT_MS },
+        )
         .catch((error: unknown) => {
           const isLate = error instanceof ModRequestLateError
           if (!isLate && !(error instanceof ModRequestGoneError)) throw error

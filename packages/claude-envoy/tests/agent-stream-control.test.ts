@@ -3379,6 +3379,29 @@ test("an adoption of a /clear moves a live view still on the id it left, and the
   live.runner.stop()
 })
 
+test("a view that an adoption moved shows nothing more of the session that the mod still reports", async () => {
+  const live = running()
+  live.mod.push(
+    { claudeVersion: "2.1.355", interactive: true, kind: "hello", sessionId: SESSION },
+    prompt("row-1", "first"),
+  )
+  await settle()
+  live.runner.sessionAdopted(SESSION, CLEARED)
+  live.mod.push(prompt("row-2", "late words of the old session"))
+  live.mod.moveSession(CLEARED)
+  live.mod.push(prompt("row-3", "words of the new session"))
+  await settle()
+
+  await live.control(CLEARED, watchRequest)
+  await live.control(CLEARED, replayRequest, "_INBOX.moved")
+  expect(
+    (live.answered("_INBOX.moved")?.frames ?? []).flatMap((frame) =>
+      frame.kind === "message" ? [textOf(frame.message)] : [],
+    ),
+  ).toEqual(["words of the new session"])
+  live.runner.stop()
+})
+
 test("an adoption moves no live view the mod already moved on, and adopting the id it is on changes nothing", async () => {
   const live = running()
   live.mod.moveSession(CLEARED)
