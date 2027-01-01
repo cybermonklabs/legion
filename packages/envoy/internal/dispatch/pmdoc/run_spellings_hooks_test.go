@@ -61,3 +61,32 @@ func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.
 		t.Errorf("the rendering reads back otherwise: %q, %v, %v", reading.misread().reason, refused, err)
 	}
 }
+
+//nolint:paralleltest // it replaces the process-wide inline readBackObserver.
+func TestRenderParsesTheSamePunctuationUnderEachReaderOnce(t *testing.T) {
+	part := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat(")_", 512)}}}
+	doc := &Node{Type: "doc", Children: []*Node{part}}
+	reads := 0
+	readBackObserver = func(string, inlineReader) { reads++ }
+	defer func() { readBackObserver = nil }()
+	one, err := Render(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads == 0 {
+		t.Fatal("rendering one paragraph did not exercise inline read-back")
+	}
+	wantReads := reads
+	reads = 0
+	doc.Children = append(doc.Children, part.Clone())
+	two, err := Render(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := one + "\n" + one; two != want {
+		t.Fatalf("rendered two paragraphs as %q, want %q", two, want)
+	}
+	if reads != wantReads {
+		t.Fatalf("two identical paragraphs used %d inline reads, one paragraph used %d", reads, wantReads)
+	}
+}
