@@ -48,22 +48,7 @@ func (s *Server) GoingCandidateRead(ctx context.Context, doer core.GoingDoer, ca
 			}
 			visibility = access.VisibilityArgument(viewer)
 		}
-		rows, err := s.Deps.Store.Pool.Query(ctx, `
-			select candidate.key from unnest($1::text[]) as candidate(key)
-			where `+access.IssueProjectClause("candidate.key", "$2"), keys, visibility)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		allowed := make(map[string]bool, len(keys))
-		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
-				return nil, err
-			}
-			allowed[key] = true
-		}
-		return allowed, rows.Err()
+		return (&PlanBackend{Q: s.Deps.Store.Pool, visibility: visibility}).VisibleIssues(ctx, keys)
 	}
 	return s.GoingReadCandidates(ctx, doer, name, raw, visible)
 }
