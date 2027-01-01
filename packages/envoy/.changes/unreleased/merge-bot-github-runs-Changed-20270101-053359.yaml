@@ -9,9 +9,7 @@ body: |-
   unreadable first attempt of another of the bot's runs at the same commit no longer stops the
   staging. A pass that binds the run lists the runs once. A staging tested on GitHub whose push
   run stays unfound, because the run listing cannot be read, now ends as stalled 30 minutes after
-  the push was sent. A staging tested on the build service now ends as stalled once every pass of
-  the bot has failed for 30 minutes and no build was seen to start, or the bot has nothing that
-  can read a build result. Before, such a staging had no end, and the bot tested nothing else.
+  the push was sent.
 time: 2027-01-01T05:33:59Z
 custom:
     Issue: INFRA-3663

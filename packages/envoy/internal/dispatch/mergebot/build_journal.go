@@ -197,15 +197,6 @@ func (r buildRunState) parts() []*buildJobState {
 	return parts
 }
 
-func (r buildRunState) started() bool {
-	for _, j := range r.jobs {
-		if j.admitted || len(j.workerJobs) > 0 || len(j.workerPods) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func foldBuildEvents(events []BuildEvent) buildRunState {
 	r := buildRunState{jobs: map[string]*buildJobState{}}
 	for _, e := range events {
