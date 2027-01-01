@@ -288,9 +288,15 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
+// WriteRecipients names whom the events ids of a write reach, as the reader that ctx carries, its
+// caller or its viewer, may see them. A context that carries neither answers for no reader, so it
+// hides nothing, as a read that holds no viewer hides no row.
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	caller, decided := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller)
+	if _, viewed := ctx.Value(RequestViewerKey{}).(*LazyViewer); !decided && !viewed {
+		return s.writeRecipientAudience(ctx, ids, nil)
+	}
 	return s.writeRecipientAudience(ctx, ids, func() (model.Viewer, error) {
-		caller, _ := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller)
 		if caller.Err != nil {
 			return model.Viewer{}, caller.Err
 		}
@@ -355,14 +361,17 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	if len(ids) == 0 {
 		return answer
 	}
+	reader := readViewer != nil
 	audienceViewer, carried := cachedViewerFrom(ctx, false)
 	var viewerErr error
-	if !carried {
+	if reader && !carried {
 		audienceViewer, viewerErr = readViewer()
 	}
 	if s.Deps.ResolveWriteDestinations == nil {
 		answer.Known = false
-		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
+		if reader {
+			answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
+		}
 		return answer
 	}
 	envoy, end := startedOnce(ctx, writeRecipientsWait)
@@ -371,7 +380,7 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	if resolveErr != nil {
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", resolveErr)
 	}
-	if carried && slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
+	if reader && carried && slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
 		event := selection.Event
 		return contracts.IsDispatchChildEvent(event.Type) ||
 			event.Project != "" && !audienceViewer.Reads(event.Project)
@@ -381,7 +390,7 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
 	answer.Known = resolveErr == nil && viewerErr == nil && !limited
-	if resolveErr != nil {
+	if reader && resolveErr != nil {
 		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
 	}
 	var hidden map[int64]bool
@@ -404,7 +413,7 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
 		child := model.StoredPayloadString(event.Event.Payload, contracts.DispatchChildKeyField)
-		if viewerErr != nil || !writeEventVisible(audienceViewer, event.Event.Project, event.Event.Type, child) {
+		if reader && (viewerErr != nil || !writeEventVisible(audienceViewer, event.Event.Project, event.Event.Type, child)) {
 			if hidden == nil {
 				hidden = make(map[int64]bool)
 			}

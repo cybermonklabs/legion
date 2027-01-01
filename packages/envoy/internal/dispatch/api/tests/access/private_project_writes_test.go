@@ -721,9 +721,12 @@ func committedIssueWriteSelections(ctx context.Context, q core.Queryer, ids []in
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.WriteEventDestinations, error) {
 		var event model.Event
-		var payload map[string]any
-		err := row.Scan(&event.ID, &event.IssueKey, &event.Project, &event.Type, &payload)
-		event.Payload = payload
+		var payload []byte
+		if err := row.Scan(&event.ID, &event.IssueKey, &event.Project, &event.Type, &payload); err != nil {
+			return model.WriteEventDestinations{}, err
+		}
+		decoded, err := model.DecodeEventPayload(event.Type, payload)
+		event.Payload = decoded
 		return model.WriteEventDestinations{Event: event}, err
 	})
 }

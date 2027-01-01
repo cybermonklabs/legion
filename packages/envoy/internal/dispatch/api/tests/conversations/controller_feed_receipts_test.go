@@ -27,9 +27,15 @@ func TestWriteAudienceHidesControllerFeedFromAnAllRowsViewer(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with a controller feed copy", nil)
 	ordinary := model.Event{IssueKey: &issue, Project: apitest.BrokerTestProject, Type: "issue.created"}
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select id from events where issue_key = $1 and type = 'issue.created'`, issue).Scan(&ordinary.ID); err != nil {
+	var stored []byte
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select id, payload from events where issue_key = $1 and type = 'issue.created'`, issue).Scan(&ordinary.ID, &stored); err != nil {
 		t.Fatalf("read the issue creation: %v", err)
 	}
+	payload, err := model.DecodeEventPayload(ordinary.Type, stored)
+	if err != nil {
+		t.Fatalf("decode the issue creation: %v", err)
+	}
+	ordinary.Payload = payload
 	feed := appendPrivateControllerCursor(t, rig.Database, rig.Served, apitest.BrokerTestProject, apitest.EventHead(t, rig.Database))
 	viewer := *model.ServerViewer
 	if !access.SeesEveryRow(viewer) {
