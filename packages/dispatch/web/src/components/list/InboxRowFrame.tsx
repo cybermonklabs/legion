@@ -103,7 +103,6 @@ export type ShortRowPart =
   | "kind"
   | "title"
   | "end"
-  | "handled"
   | "owner"
   | "text"
   | "after";
@@ -172,7 +171,6 @@ export function ShortRowFrame({
             <PriorityTag priority={priority} tooltip />
             <UrgencyBadge urgency={urgency} />
             <div className="flex min-w-0 grow items-baseline gap-2">
-              {children("handled")}
               {status === undefined ? null : (
                 <span
                   className="relative -mr-1 inline-flex h-5 shrink-0 items-center text-sm before:content-['\200b']"

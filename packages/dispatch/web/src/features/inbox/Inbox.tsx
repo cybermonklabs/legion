@@ -431,11 +431,10 @@ function AnsweredShortRow({
                 thread={answered.thread}
               />
             );
-          case "handled":
-            return phone ? null : <DoneActWords answered={answered} />;
           case "owner":
             return (
               <>
+                {phone ? null : <DoneActWords answered={answered} />}
                 <AskOwnerLink className="grow" owner={newest.owner} />
                 <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
                   {reference === undefined ? null : <CopyRefButton route={reference} />}
