@@ -5,7 +5,6 @@ import (
 	"context"
 	"log/slog"
 	"net"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,15 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stoppedTake stops a take's caller once the database has committed the take. The take then gets its
-// answer, or none, by answers.
+// stoppedTake stops a take's caller once the database has committed the take and answered it.
 type stoppedTake struct {
 	duty.Holds
-	stop    context.CancelFunc
-	answers bool
+	stop context.CancelFunc
 }
 
 func (s stoppedTake) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -33,12 +31,12 @@ func (s stoppedTake) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	if sql != duty.TakeHold {
 		return row
 	}
-	return stoppedRow{Row: row, take: s, ctx: ctx}
+	return stoppedRow{Row: row, stop: s.stop, ctx: ctx}
 }
 
 type stoppedRow struct {
 	pgx.Row
-	take stoppedTake
+	stop context.CancelFunc
 	ctx  context.Context
 }
 
@@ -46,36 +44,31 @@ func (r stoppedRow) Scan(dest ...any) error {
 	if err := r.Row.Scan(dest...); err != nil {
 		return err
 	}
-	r.take.stop()
-	if !r.take.answers {
-		<-r.ctx.Done()
-	}
+	r.stop()
 	return r.ctx.Err()
 }
 
 type unansweredConn struct {
 	net.Conn
 	stop context.CancelFunc
-	lost atomic.Bool
+	read []byte
 }
 
 func (c *unansweredConn) Read(into []byte) (int, error) {
 	for {
 		n, err := c.Conn.Read(into)
-		if bytes.Contains(into[:n], []byte("INSERT 0 1")) {
-			c.lost.Store(true)
-			c.stop()
-		}
-		if err != nil || !c.lost.Load() {
+		c.read = append(c.read, into[:n]...)
+		if err != nil || !bytes.Contains(c.read, []byte("INSERT 0 1")) {
 			return n, err
 		}
+		c.stop()
 	}
 }
 
 func unansweredTake(t *testing.T, database *store.Store, stop context.CancelFunc) duty.Holds {
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		dial := config.ConnConfig.DialFunc
+		dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
 		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial(ctx, network, address)
 			if err != nil {
@@ -97,7 +90,7 @@ func TestATakeWhoseCallerStopsKeepsNobodyFromTheName(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
 
-			db := duty.Holds(stoppedTake{Holds: database.Pool, stop: stop, answers: true})
+			db := duty.Holds(stoppedTake{Holds: database.Pool, stop: stop})
 			if !answers {
 				db = unansweredTake(t, database, stop)
 			}
@@ -146,7 +139,7 @@ func TestATakeWithoutAnAnswerLeavesALaterHoldAlone(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
 			overtaken := false
-			db := overtakenTake{Holds: stoppedTake{Holds: database.Pool, stop: stop}, overtake: func() {
+			db := overtakenTake{Holds: unansweredTake(t, database, stop), overtake: func() {
 				overtaken = true
 				lapsedExpiry(t, database)
 				mustTakeHold(t, database.Pool, later, tokenHoldOptions("later"))
@@ -218,14 +211,18 @@ func TestATakeWithoutAConnectionSendsNoLapse(t *testing.T) {
 		},
 		"the store's pool has none free": func(t *testing.T) duty.Holds {
 			pool := storetest.SingleConnection(t, storetest.Open(t)).Pool
-			lendOut(t, pool, 1)
+			conn, err := pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(conn.Release)
 			return pool
 		},
-		"the lease pool has none free": func(t *testing.T) duty.Holds {
-			pool := storetest.Open(t).Pool
-			leases := storetest.RawLeases(t, pool)
-			lendOut(t, leases, storetest.OpenedLeases(t, storetest.Leases(t, pool)).Config().MaxConns)
-			return leases
+		"the lease pool still waits for its first": func(t *testing.T) duty.Holds {
+			database, link := storetest.LinkedStore(t, storetest.Open(t), nil)
+			link.Freeze()
+			t.Cleanup(link.Restore)
+			return storetest.RawLeases(t, database.Pool)
 		},
 		"the store closed before its lease pool opened": func(t *testing.T) duty.Holds {
 			pool := storetest.Open(t).Pool
@@ -250,26 +247,13 @@ func TestATakeWithoutAConnectionSendsNoLapse(t *testing.T) {
 			opts := tokenHoldOptions("never sent")
 			opts.Logger = slog.New(slog.NewTextHandler(&lines, nil))
 
-			if hold, err := duty.TryHold(ctx, db, holdName, uuid.New(), opts); err == nil {
-				t.Fatalf("control: a take without a connection answered %v and no error", hold)
+			if hold, err := duty.TryHold(ctx, db, holdName, uuid.New(), opts); err == nil || ctx.Err() == nil {
+				t.Fatalf("control: a take without a connection answered %v, %v, and its caller stopped at the take: %t; want an error and true", hold, err, ctx.Err() != nil)
 			}
 			if db.lapses != 0 || lines.Len() != 0 {
 				t.Fatalf("a take that no connection carried sent %d lapses and logged %q; want neither", db.lapses, lines.String())
 			}
 		})
-	}
-}
-
-func lendOut(t *testing.T, pool interface {
-	Acquire(context.Context) (*pgxpool.Conn, error)
-}, connections int32) {
-	t.Helper()
-	for range connections {
-		conn, err := pool.Acquire(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(conn.Release)
 	}
 }
 
