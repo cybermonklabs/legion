@@ -72,7 +72,8 @@ A vector in `embeddings` of the kind `document` or `comment`, which Dispatch no 
 A search of an agent waits too: until the fill of `search_records` has started, its record has no `maker_key` while no session row names the agent's project.
 After that start, the record of a search by an agent session that has no row gets the project `*`, so that once something is hidden only a person who sees every project reads it, and that session.
 A row that names a source which nothing knows yet gets no mark and stays without keys, and the fill ends all the same.
-`unsourced` counts the marked rows, those records and the rows without keys, but not the rows that took the mark over from their source.
+In the tables of the command bar such a row is closed instead, because nobody can say what an answer about an issue that an unnamed agent held was made from, or what a run stored before runs noted their sources.
+`unsourced` counts the marked rows, those records and the rows without keys, but outside the tables of the command bar not the rows that took the mark over from their source.
 It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose fill counts none.
 Where two tables take keys from each other, it stays empty for the one that is filled first until the other one is done.
 Where it is not 0 at the end, the job also logs it, as `rows` in `dispatch: the key fill leaves rows without their source`.
@@ -116,7 +117,9 @@ A server of the release before this one records no session's use, and one of a l
 
 To run the fill, as the tables' owner:
 
-1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills;`: the fill has not begun while they say true and 0.
+1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where table_name not in ('check_ins', 'embedding_issue_sources', 'search_coverage_issues');`: the fill has not begun while they say true and 0.
+   The query leaves out three steps that are recorded as started and ended although the fill did not run them.
+   The migration of `check_ins` records its own, and the worker records the other two when it drops their tables with the older search upkeep.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 

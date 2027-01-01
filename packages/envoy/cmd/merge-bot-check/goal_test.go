@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,7 +66,13 @@ func checkGoalReplay(t *testing.T, g goalReplay, want fixtureCase) {
 	if pass := strings.Contains(g.stdout, "PASS"); pass != (want.code == 0) {
 		t.Errorf("exit %d and PASS printed %t: %s", g.code, pass, g.stdout)
 	}
-	failures, unknowns := g.faults("FAIL: "), g.faults("UNKNOWN: ")
+	judgeGoalFaults(t, g, g.faults("FAIL: "), g.faults("UNKNOWN: "), want)
+}
+
+// judgeGoalFaults judges the FAIL and UNKNOWN lines of a replay as want's exit asks: none for a
+// pass, one FAIL naming the fault for a failure, and only UNKNOWNs naming the fault for an unknown.
+func judgeGoalFaults(t *testing.T, g goalReplay, failures, unknowns []string, want fixtureCase) {
+	t.Helper()
 	switch want.code {
 	case 0:
 		if len(failures)+len(unknowns) != 0 {
@@ -90,6 +97,53 @@ func checkGoalReplay(t *testing.T, g goalReplay, want fixtureCase) {
 	}
 }
 
+// goalGitHubFail ends the FAIL of outcome (a) for a group GitHub tested: Dispatch records no run of
+// branch for it.
+func goalGitHubFail(branch string) string {
+	return fmt.Sprintf("no full run tested the new %s: Dispatch records no run of %s for a staging that GitHub tested, and GitHub's runs of %s test only the targets a change affects",
+		branch, branch, branch)
+}
+
+// checkGoalWeekReplay judges the replay g of the week r. Wherever goal reaches the outcomes of a
+// group GitHub tested, outcome (a) fails once with goalGitHubFail, whether or not its staging run
+// can be read, and the replay exits 1, also beside an UNKNOWN; the rest of the report is judged as
+// want says. A week that would pass otherwise must hold that FAIL; a week judged to fail or be
+// unknown before the outcomes are reached holds none. A week whose groups the build service
+// tested is judged as want says.
+func checkGoalWeekReplay(t *testing.T, r *goalRecord, g goalReplay, want fixtureCase) {
+	t.Helper()
+	if !slices.ContainsFunc(r.Stagings, func(s stagingRead) bool { return s.Tester != "build" }) {
+		checkGoalReplay(t, g, want)
+		return
+	}
+	github := goalGitHubFail(r.Branch)
+	failures := g.faults("FAIL: ")
+	i := slices.IndexFunc(failures, func(line string) bool { return strings.Contains(line, github) })
+	switch {
+	case i < 0 && want.code == 0:
+		t.Fatalf("a week GitHub tested reports no FAIL %q: exit %d: %s", github, g.code, g.report())
+	case i < 0:
+		checkGoalReplay(t, g, want)
+		return
+	case g.code != 1 || strings.Contains(g.stdout, "PASS"):
+		t.Fatalf("exit = %d with the FAIL %q, want 1 and no PASS: %s", g.code, github, g.report())
+	}
+	judgeGoalFaults(t, g, slices.Delete(failures, i, i+1), g.faults("UNKNOWN: "), want)
+}
+
+// goalOnlyGitHubFails reports whether g, a replay of a week into main, fails only outcome (a) of
+// a group GitHub tested, with no other FAIL and no UNKNOWN.
+func goalOnlyGitHubFails(g goalReplay) bool {
+	failures := g.faults("FAIL: ")
+	return g.code == 1 && len(failures) == 1 && strings.Contains(failures[0], goalGitHubFail(goalMainBranch)) && len(g.faults("UNKNOWN: ")) == 0
+}
+
+// goalFailsBesidesGitHub are the FAIL lines of g, a replay of a week into main, other than the
+// FAIL of outcome (a) for a group GitHub tested.
+func goalFailsBesidesGitHub(g goalReplay) []string {
+	return slices.DeleteFunc(g.faults("FAIL: "), func(line string) bool { return strings.Contains(line, goalGitHubFail(goalMainBranch)) })
+}
+
 func goalJSONRow(m map[string]any, key string, i int) map[string]any {
 	return m[key].([]any)[i].(map[string]any)
 }
@@ -105,15 +159,25 @@ func TestGoalFromFile(t *testing.T) {
 		fault string
 	}{
 		{"week", goalWeekRecord, nil, 0, ""},
-		{"median-2h06m", goalWeekRecord, goalMergedAt(goalAt(3*h + 6*m)), 1, "top-ranked 10% median wait 2h6m0s exceeds 2h"},
-		{"below-floor", goalWeekRecord, goalBelowFloor(0), 1, "merges a day"},
-		{"backlog-grew", goalWeekRecord, goalWaiting, 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
+		{"build-week", goalBuildWeekRecord, nil, 0, goalRunAfter + "the build service's run of main at landed-c, launched 2026-12-09T07:00:30Z, passed"},
+		{"build-week-median-2h06m", goalBuildWeekRecord, goalMergedAt(goalAt(3*h + 6*m)), 0, "median 2h6m0s, largest 2h6m0s (#1)"},
+		{"median-2h06m", goalWeekRecord, goalMergedAt(goalAt(3*h + 6*m)), 0, "median 2h6m0s, largest 2h6m0s (#1)"},
+		{"backlog-grew", goalWeekRecord, goalWaiting, 0, "ready pull requests not merged: 0 at the start; at each day's end: 1, 1, 1, 1, 1, 1, 1"},
 		{"cancelled-20pct", goalWeekRecord, func(r *goalRecord) {
 			for i, conclusion := range []string{"success", "success", "cancelled"} {
 				r.Runs = append(r.Runs, workflowRun{ID: int64(203 + i), Event: "push", Path: ".github/workflows/ci.yaml", HeadSHA: "staged-c", Attempt: 1, Status: "completed", Conclusion: conclusion, CreatedAt: goalAt(time.Duration(4+24*i) * h)})
 			}
-		}, 1, "1 of 5 group runs cancelled"},
+		}, 0, "group runs cancelled: 1 of 5 (20.0%)"},
 		{"new-failed-test", goalWeekRecord, goalFailedTest, 1, "added failed target //tests:new"},
+		{"new-failed-test-not-on-record", goalWeekRecord, goalFailedTest, 1, "added failed target //tests:new at input key " + strings.Repeat("1", 64) + ", which is not on main's record"},
+		{"new-failed-test-no-owner", goalWeekRecord, goalEdits(goalFailedTest, goalOnMainRecord("//tests:new", goalNewTestKey, "")), 1,
+			"added failed target //tests:new at input key " + strings.Repeat("1", 64) + ", and main's record names no owner of its fix"},
+		{"new-failed-test-on-a-later-record", goalWeekRecord, goalEdits(goalFailedTest, goalLaterMainRecord), 0,
+			"new failed test on main: //tests:new at input key " + strings.Repeat("1", 64) + ", added by landed commit landed-c, the last merge of staging 019b0234-1234-7000-8000-000000000001 (#1, #2, #3), owner of its fix on main's record: ACME-9"},
+		{"no-full-run-of-the-tree", goalWeekRecord, func(r *goalRecord) { r.Landed[0].EvidenceTree = "tree-other" }, 1,
+			"after staging 019b0234-1234-7000-8000-000000000001's last merge, commit landed-c, no full run tested the new main"},
+		{"no-full-run-pushed", goalWeekRecord, func(r *goalRecord) { r.Stagings[0].Pushes = []stagingPushRead{} }, 1,
+			"after staging 019b0234-1234-7000-8000-000000000001's last merge, commit landed-c, no full run tested the new main"},
 		{"empty-week", goalNoneReady, nil, 3, "no ready pull request"},
 		{"earlier-ready-head", goalWeekRecord, func(r *goalRecord) {
 			r.PullRequests[0].CreatedAt = goalAt(-28*h - 30*m)
@@ -121,10 +185,10 @@ func TestGoalFromFile(t *testing.T) {
 				Members: []goalMember{{Number: 1, Head: strings.Repeat("d", 40), Rank: r.Groups[1].Members[0].Rank}}}
 			r.Groups[1].Judgement = 3
 			r.Groups = slices.Insert(r.Groups, 1, old)
-		}, 1, "top-ranked 10% median wait 4h30m0s exceeds 2h"},
-		{"known-failure", goalWeekRecord, goalKnownFailure, 0, ""},
+		}, 0, "median 4h30m0s, largest 4h30m0s (#1)"},
+		{"known-failure", goalWeekRecord, goalKnownFailure, 0, "new failed test on main: //tests:new at input key " + strings.Repeat("1", 64) + ", added by landed commit landed-c"},
 		{"known-target-other-key", goalWeekRecord, goalEdits(goalFailedTest, goalFailingOnMain(strings.Repeat("2", 64))), 1, "//tests:new"},
-		{"incomplete-record", goalWeekRecord, goalMainRecord(func(m *mergebotgithub.MainRecord) { m.Complete = false }), 3, "main record is incomplete"},
+		{"incomplete-record", goalWeekRecord, goalEdits(goalFailedTest, goalMainRecord(func(m *mergebotgithub.MainRecord) { m.Complete = false })), 3, "main record is incomplete"},
 		{"failed-target-no-key", goalWeekRecord, goalFailedJob(goalFailedTargets()), 3, "has no failed input key"},
 		{"added-then-fixed", goalWeekRecord, goalEdits(goalFailedTest, func(r *goalRecord) {
 			r.Landed[0].Descendants = []runEvidence{{
@@ -136,35 +200,28 @@ func TestGoalFromFile(t *testing.T) {
 		{"before-records", goalWeekRecord, func(r *goalRecord) { r.PullRequests[0].CreatedAt = goalAt(-53 * h) }, 3, "#1 was created before the first recorded group"},
 		{"merged-before-window", goalWeekRecord, goalEdits(goalLandsTwo, func(r *goalRecord) { r.PullRequests[2].MergedAt = new(goalAt(-h)) }), 3, "#3 merge time is unreadable"},
 		{"merged-not-searched", goalWeekRecord, func(r *goalRecord) { r.Merged = []int{1, 2} }, 3, "#3 merged at 2026-12-09T07:00:00Z"},
-		{"judgement-order", goalWeekRecord, goalJudged(3, 4), 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
+		{"judgement-order", goalWeekRecord, goalJudged(3, 4), 0, "ready pull requests not merged: 0 at the start; at each day's end: 1, 1, 1, 1, 1, 1, 1"},
 		{"judgement-order-control", goalWeekRecord, goalJudged(4, 3), 0, ""},
 		{"member-no-journal-row", goalWeekRecord, goalWithoutReceipt(2), 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"},
-		{"partial-group-pass", goalWeekRecord, goalStopped, 0, ""},
-		{"partial-group-failed-test", goalWeekRecord, goalEdits(goalStopped, goalFailedTest), 1, "added failed target //tests:new"},
-		{"partial-group-run-unreadable", goalWeekRecord, goalEdits(goalStopped, goalNoStagingRun), 3, "the week's failed-test rule is UNKNOWN: staging 019b0234-1234-7000-8000-000000000001's merges #1, #2 have no readable evidence: its staging run cannot be read"},
+		{"partial-group-no-full-run", goalWeekRecord, goalStopped, 1,
+			"after staging 019b0234-1234-7000-8000-000000000001's last merge, commit landed-2, no full run tested the new main: its staging run 201 tested tree tree-c, and the new main has tree tree-landed-2; the group merged #1, #2 of its 3 members"},
+		{"partial-group-failed-test", goalWeekRecord, goalEdits(goalStopped, goalFailedTest), 1, "no full run tested the new main"},
+		{"partial-group-run-unreadable", goalWeekRecord, goalEdits(goalStopped, goalNoStagingRun), 3, "outcome (b) of staging 019b0234-1234-7000-8000-000000000001 is UNKNOWN: its merges #1, #2 have no readable evidence: its staging run cannot be read"},
 		{"found-done-by-person", goalWeekRecord, goalFoundDoneByPerson, 1, "added failed target //tests:new"},
 		{"admin-merge", goalWeekRecord, goalPersonMerge("sjawhar", goalPersonAccount), 0, ""},
-		{"stack-landed", goalWeekRecord, goalEdits(goalWeekBefore(0, 90, 91, 92), func(r *goalRecord) {
+		{"stack-landed", goalWeekRecord, func(r *goalRecord) {
 			three := &r.PullRequests[2]
 			three.Base, three.Stack, three.StackRead = "legion/ACME-2", &goalStack{Number: 40, Trunk: goalMainBranch}, true
 			goalCommitOf(r, "landed-c").Pulls[0].Base = "legion/ACME-2"
-		}), 0, ""},
-		{"merged-elsewhere-counted", goalWeekRecord, goalEdits(goalWeekBefore(0, 90, 91, 92), goalLandsTwo, func(r *goalRecord) {
-			three := &r.PullRequests[2]
-			three.Base, three.MergeCommitSHA, three.StackRead = "legion/ACME-1", "elsewhere-3", true
-		}, goalReadyThenDropped(4, goalMainBranch, nil)), 1, "merges a day 0.29 fall below the floor: 0.43"},
+		}, 0, ""},
 		{"target-elsewhere-ready", goalWeekRecord, goalEdits(goalMergedAt(goalAt(3*h+6*m)), func(r *goalRecord) {
 			r.PullRequests = append(r.PullRequests, pullRequest{Number: 6, Head: goalHead(6), Base: "release/1", StackRead: true, MergedBy: "sjawhar", MergedByType: goalPersonAccount,
 				CreatedAt: goalAt(20 * m), MergedAt: new(goalAt(90 * m)), MergeCommitSHA: "release-6"})
 			r.Merged = append(r.Merged, 6)
 			r.Groups[1].Members = append(r.Groups[1].Members, goalMember{Number: 6, Head: goalHead(6), Rank: goalRankOf(6, 1, "0")})
-		}), 1, "top-ranked 10% median wait 2h6m0s exceeds 2h (1 of 3 ready pull requests)"},
-		{"stack-layer-newly-ready", goalWeekRecord, goalEdits(goalWeekBefore(0, 90, 91, 92, 93), goalReadyThenDropped(7, "legion/ACME-6", &goalStack{Number: 41, Trunk: goalMainBranch})),
-			1, "merges a day 0.43 fall below the floor: 0.57"},
+		}), 0, "top-ranked 10%: 1 of 3 ready pull requests; wait from the first ready head to the merge: median 2h6m0s, largest 2h6m0s (#1)"},
 		{"merge-commit-of-another", goalWeekRecord, goalFastForward, 0, ""},
 		{"merge-by-another-app", goalWeekRecord, goalPersonMerge("sjawhar-agent[bot]", "Bot"), 3, "#5 merged into main at 2026-12-09T07:30:00Z as commit admin-c by sjawhar-agent[bot], an account of type Bot, and no receipt of the merge bot holds it"},
-		{"below-floor-queue-gap-33h", goalWeekRecord, goalBelowFloor(33 * h), 1, "merges a day 0.43 fall below the floor: 0.57"},
-		{"below-floor-queue-gap-23h", goalWeekRecord, goalBelowFloor(23 * h), 1, "merges a day 0.43 fall below the floor: 0.57"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -172,7 +229,7 @@ func TestGoalFromFile(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(r)
 			}
-			checkGoalReplay(t, replayGoal(t, r, nil), fixtureCase{tc.name, tc.code, tc.fault})
+			checkGoalWeekReplay(t, r, replayGoal(t, r, nil), fixtureCase{tc.name, tc.code, tc.fault})
 		})
 	}
 }
@@ -216,11 +273,9 @@ func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 			0, "1 take their rank from another"},
 		{"evidence-unreadable", goalFailedJob(nil), nil, 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"},
 		{"evidence-unreadable-file-absent", goalEdits(goalFailedJob(nil), func(r *goalRecord) { delete(r.Landed[0].Evidence.FailedTargets, "31") }), nil, 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"},
-		{"main-record-data-null", func(r *goalRecord) { r.Landed[0].Publications[0].Data = nil }, nil, 3, "landed commit landed-c record: main record has no read_through"},
-		{"main-record-data-absent", nil, func(m map[string]any) { delete(goalJSONRow(goalJSONRow(m, "landed", 0), "publications", 0), "data") },
+		{"main-record-data-null", goalEdits(goalFailedTest, func(r *goalRecord) { r.Landed[0].Publications[0].Data = nil }), nil, 3, "landed commit landed-c record: main record has no read_through"},
+		{"main-record-data-absent", goalFailedTest, func(m map[string]any) { delete(goalJSONRow(goalJSONRow(m, "landed", 0), "publications", 0), "data") },
 			3, "landed commit landed-c record: read main record artifact 701: artifact 701 has no recorded bytes"},
-		{"job-minutes-null", nil, func(m map[string]any) { m["job_minutes"] = nil }, 0, "runner job-minutes, the window: UNKNOWN (the job-minutes file names no repository: it is not job-minutes.sh's output)"},
-		{"job-minutes-absent", nil, nil, 0, "runner job-minutes, the window: UNKNOWN (no --job-minutes-file was given)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -228,7 +283,7 @@ func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(r)
 			}
-			checkGoalReplay(t, replayGoal(t, r, tc.raw), fixtureCase{tc.name, tc.code, tc.fault})
+			checkGoalWeekReplay(t, r, replayGoal(t, r, tc.raw), fixtureCase{tc.name, tc.code, tc.fault})
 		})
 	}
 }
@@ -241,14 +296,14 @@ func TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount(t *testing.T) {
 	g := replayGoal(t, r, nil)
 	for _, want := range []string{
 		"merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: #8 into scratch/i8778-base (commit landed-1, #1's merge)",
-		"merges into main on main's first-parent history at origin/main: 2 in the week before, 3 in the window",
+		"merges a day into main on main's first-parent history at origin/main, from 2026-12-09T05:00:00Z: 3, 0, 0, 0, 0, 0, 0",
 	} {
 		if !strings.Contains(g.stdout, want) {
 			t.Errorf("the report omits %q:\n%s", want, g.stdout)
 		}
 	}
-	if unknowns, failures := g.faults("UNKNOWN: "), g.faults("FAIL: "); len(unknowns)+len(failures) != 0 {
-		t.Errorf("unknown %q and failures %q; want none", unknowns, failures)
+	if !goalOnlyGitHubFails(g) {
+		t.Errorf("exit %d, unknown %q and failures %q; want only the FAIL %q", g.code, g.faults("UNKNOWN: "), g.faults("FAIL: "), goalGitHubFail(goalMainBranch))
 	}
 }
 
@@ -269,29 +324,130 @@ func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) 
 // If this test fails because it is brittle, delete it.
 func TestGoalJudgesTheWaitsWhenOnlyTheCountIsUnplaced(t *testing.T) {
 	t.Parallel()
-	r := goalWeekRecord(t)
+	r := goalBuildWeekRecord(t)
 	goalMergedAt(goalAt(3*time.Hour + 6*time.Minute))(r)
 	goalAddCommit(r, goalPushAt("d1d1d1d1d1d1", goalAt(24*time.Hour)))
 	g := replayGoal(t, r, nil)
 	report := g.report()
 	for _, want := range []string{
-		"FAIL: top-ranked 10% median wait 2h6m0s exceeds 2h (1 of 3 ready pull requests)",
+		"top-ranked 10%: 1 of 3 ready pull requests; wait from the first ready head to the merge: median 2h6m0s, largest 2h6m0s (#1)",
 		"UNKNOWN: commit d1d1d1d1d1d1 (committed 2026-12-10T05:00:00Z) on main's first-parent history at origin/main is the merge commit of no pull request",
 		"merges a day: UNKNOWN (main's first-parent history does not place every merge into main)",
-		"ready and not merged: 0 at the start, 0 at the end",
+		"ready pull requests not merged: 0 at the start; at each day's end: 0, 0, 0, 0, 0, 0, 0",
 	} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the report omits %q:\n%s", want, report)
 		}
 	}
-	if g.code != 1 || strings.Contains(report, "the population is UNKNOWN") || strings.Contains(report, "fall below the floor") {
-		t.Errorf("exit %d; want 1, the population judged and no floor judged:\n%s", g.code, report)
+	if g.code != 3 || strings.Contains(report, "the population is UNKNOWN") || strings.Contains(report, "FAIL: ") {
+		t.Errorf("exit %d; want 3, the waits reported and no FAIL:\n%s", g.code, report)
 	}
 }
 
-func TestGoalFromFileFailsTheStarvedTop(t *testing.T) {
+// goalLaterMainRecord adds a main record published after the week's landing whose failing_on_main
+// row names the new failed test and the owner of its fix: a failure goes on main's record after the
+// merge that adds it.
+func goalLaterMainRecord(r *goalRecord) {
+	later := r.Landed[0].Publications[0]
+	later.Publication.ID, later.Publication.CreatedAt = 703, goalAt(7*time.Hour)
+	later.Data = json.RawMessage(`{"version":1,"repository":"acme/widgets","read_from":"2026-12-01T00:00:00Z","read_through":"2026-12-09T11:59:00Z","complete":true,"confirmed_flaky":[],` +
+		`"failing_on_main":[{"target":"//tests:new","input_key":"` + goalNewTestKey + `","since_run":205,"owner":"ACME-9"}]}`)
+	r.Landed[0].Publications = append(r.Landed[0].Publications, later)
+}
+
+// The report of a recorded week gives the numbers a hand count of the record gives. The week is over
+// every limit the goal judged before v155: its top-ranked pull request waits 5h30m, one stays ready
+// and not merged, one build-service run in five ended with no result, and the week before merged
+// more a day. The build service tested the week's group, and its run of main after the last merge
+// passed, so both outcomes hold and the week passes.
+func TestGoalReportsTheNumbersAHandCountGives(t *testing.T) {
 	t.Parallel()
-	checkGoalReplay(t, replayGoal(t, goalTopStarvedRecord(), nil), fixtureCase{"top-starved", 1, "at the hourly reading of 2026-12-09T09:00:00Z #1 has waited 4h1m0s, over 4h"})
+	r := goalBuildWeekRecord(t)
+	goalMergedAt(goalAt(6*time.Hour + 30*time.Minute))(r)
+	goalWaiting(r)
+	// Four more build-service runs of pushes in the week; the one that ended with no result is not a
+	// cancelled run, and is counted on its own line.
+	for i, outcome := range []string{"passed", "passed", "none", "passed"} {
+		r.Stagings[0].Pushes = append(r.Stagings[0].Pushes, stagingPushRead{N: 2 + i, IntendedAt: goalAt(time.Duration(4+24*i) * time.Hour), Build: goalServiceRun(outcome)})
+	}
+	for _, number := range []int{92, 93, 94} {
+		goalAddCommit(r, goalCommitAt(number, goalAt(-7*24*time.Hour+time.Duration(number-89)*time.Minute)))
+	}
+	g := replayGoal(t, r, func(m map[string]any) { m["merged_before"] = []int{90, 91, 92, 93, 94} })
+	const want = `merges a day into main on main's first-parent history at origin/main, from 2026-12-09T05:00:00Z: 3, 0, 0, 0, 0, 0, 0
+window 2026-12-09T05:00:00Z to 2026-12-16T05:00:00Z: 4 ready pull requests; 0 take their rank from another of their records, their first ready record having none
+top-ranked 10%: 1 of 4 ready pull requests; wait from the first ready head to the merge: median 5h30m0s, largest 5h30m0s (#1)
+ready pull requests not merged: 0 at the start; at each day's end: 1, 1, 1, 1, 1, 1, 1
+group runs cancelled: 0 of 5 (0.0%)
+build-service group runs that ended with no result: 1 of 5 (20.0%)
+landed through the merge journal: staging 019b0234-1234-7000-8000-000000000001 merged #1, #2, #3; its last commit landed-c
+after staging 019b0234-1234-7000-8000-000000000001's last merge, commit landed-c, a full run tested the new main: the build service's run of main at landed-c, launched 2026-12-09T11:30:30Z, passed
+new failed tests on main: none
+PASS: goal
+`
+	if g.code != 0 || g.stdout != want || g.stderr != "" {
+		t.Fatalf("exit %d, stdout:\n%s\nstderr:\n%s\nwant exit 0, no stderr and stdout:\n%s", g.code, g.stdout, g.stderr, want)
+	}
+}
+
+// A week with no ready pull request reads UNKNOWN, and its report still gives the numbers it has.
+func TestGoalReportsTheNumbersOfAWeekWithNoReadyPullRequest(t *testing.T) {
+	t.Parallel()
+	g := replayGoal(t, goalNoneReady(t), nil)
+	const want = `merges a day into main on main's first-parent history at origin/main, from 2026-12-09T05:00:00Z: 0, 0, 0, 0, 0, 0, 0
+window 2026-12-09T05:00:00Z to 2026-12-16T05:00:00Z: 0 ready pull requests; 0 take their rank from another of their records, their first ready record having none
+group runs cancelled: 0 of 1 (0.0%)
+`
+	if g.code != 3 || g.stdout != want || g.stderr != "UNKNOWN: the window has no ready pull request\n" {
+		t.Fatalf("exit %d, stdout:\n%s\nstderr:\n%s\nwant exit 3, the one UNKNOWN and stdout:\n%s", g.code, g.stdout, g.stderr, want)
+	}
+}
+
+// A week whose top-ranked pull request waits the whole week passes when both outcomes hold. The
+// wait counts only the top-ranked pull requests that merged; #1, still waiting ready at the
+// window's end, is named as waiting, not given a wait.
+func TestGoalFromFileReportsTheStarvedTop(t *testing.T) {
+	t.Parallel()
+	g := replayGoal(t, goalTopStarvedRecord(), nil)
+	checkGoalReplay(t, g, fixtureCase{"top-starved", 0, "PASS: goal"})
+	for _, want := range []string{
+		"merges a day into main on main's first-parent history at origin/main, from 2026-12-09T05:00:00Z: 120, 120, 120, 120, 120, 100, 0",
+		"top-ranked 10%: 71 of 701 ready pull requests; wait from the first ready head to the merge, of the 70 merged: median 50m0s, largest 50m0s (#100); waiting ready, not merged: #1",
+		"ready pull requests not merged: 1 at the start; at each day's end: 1, 1, 1, 1, 1, 1, 1",
+		"group runs cancelled: 0 of 70 (0.0%)",
+		"new failed tests on main: none",
+	} {
+		if !strings.Contains(g.stdout, want) {
+			t.Errorf("the report omits %q:\n%s", want, g.stdout)
+		}
+	}
+}
+
+func TestGoalRefusesTheJobMinutesFlag(t *testing.T) {
+	t.Parallel()
+	g := replayGoal(t, goalWeekRecord(t), nil, "--job-minutes-file", "minutes.json")
+	if g.code != 2 || strings.Contains(g.stdout, "PASS") {
+		t.Fatalf("exit %d: %s; want exit 2, --job-minutes-file being no flag of goal", g.code, g.report())
+	}
+}
+
+func TestGoalHelpNamesTheTwoOutcomes(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"goal", "--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("help exit %d: %s%s", code, &stdout, &stderr)
+	}
+	help := stdout.String() + stderr.String()
+	for _, want := range []string{"with no limit", "Only two outcomes decide", "a full run tested the new branch", "with an owner of its fix", "no ready pull request"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help omits %q: %s", want, help)
+		}
+	}
+	for _, absent := range []string{"job-minutes", "at most 2 hours", "20%"} {
+		if strings.Contains(help, absent) {
+			t.Errorf("help gives %q: %s", absent, help)
+		}
+	}
 }
 
 func TestGoalFromIsTheCutoverTime(t *testing.T) {
@@ -321,18 +477,15 @@ func TestGoalFromIsTheCutoverTime(t *testing.T) {
 
 func TestGoalReplaySelectors(t *testing.T) {
 	t.Parallel()
-	const minutes = "capture/week-minutes.json"
-	record := goalWeekRecord(t)
-	withMinutesPath := func(m map[string]any) { m["job_minutes_file"] = minutes }
+	record := goalBuildWeekRecord(t)
 	for _, tc := range []struct{ name, flag, supplied, recorded string }{
 		{"from", "--from", "2026-12-09T06:00:00Z", "2026-12-09T05:00:00Z"},
 		{"days", "--days", "6", "7"},
 		{"main-ref", "--main-ref", "origin/trunk", "origin/main"},
 		{"reflog ref", "--main-ref", "HEAD@{10 minutes ago}", "origin/main"},
-		{"job-minutes-file", "--job-minutes-file", "other.json", minutes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := replayGoal(t, record, withMinutesPath, tc.flag, tc.supplied)
+			g := replayGoal(t, record, nil, tc.flag, tc.supplied)
 			t.Logf("exit %d, stderr %q", g.code, g.stderr)
 			if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: "+tc.flag) ||
 				!strings.Contains(g.stderr, `"`+tc.supplied+`"`) || !strings.Contains(g.stderr, `"`+tc.recorded+`"`) ||
@@ -342,115 +495,14 @@ func TestGoalReplaySelectors(t *testing.T) {
 		})
 	}
 	t.Run("recorded selectors", func(t *testing.T) {
-		g := replayGoal(t, record, withMinutesPath,
-			"--from", "2026-12-09T06:00:00+01:00", "--days", "7", "--main-ref", "origin/main", "--job-minutes-file", minutes)
+		g := replayGoal(t, record, nil, "--from", "2026-12-09T06:00:00+01:00", "--days", "7", "--main-ref", "origin/main")
 		checkGoalReplay(t, g, fixtureCase{"recorded selectors", 0, "PASS: goal"})
 	})
-	t.Run("unrecorded job-minutes path", func(t *testing.T) {
-		legacy := goalWeekRecord(t)
-		legacy.JobMinutes = goalJobMinutesFor(legacy, nil)
-		dir := t.TempDir()
-		minutesFile := filepath.Join(dir, "week-minutes.json")
-		if err := os.WriteFile(minutesFile, legacy.JobMinutes, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		want := fixtureCase{"unrecorded job-minutes path", 0, "runner job-minutes, the window: 900 over 30 runs"}
-		checkGoalReplay(t, replayGoal(t, legacy, nil), want)
-		saved := filepath.Join(dir, "replay.json")
-		g := replayGoal(t, legacy, nil, "--job-minutes-file", minutesFile, "--record", saved)
-		t.Logf("exit %d: %s", g.code, g.report())
-		checkGoalReplay(t, g, want)
-		data, err := os.ReadFile(saved)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var replayed goalRecord
-		if err := json.Unmarshal(data, &replayed); err != nil {
-			t.Fatal(err)
-		}
-		if replayed.JobMinutesFile != minutesFile {
-			t.Errorf("saved job_minutes_file = %q, want %q", replayed.JobMinutesFile, minutesFile)
-		}
-	})
-}
-
-func TestGoalReplayVerifiesJobMinutesFile(t *testing.T) {
-	legacy := goalWeekRecord(t)
-	legacy.JobMinutes = goalJobMinutesFor(legacy, nil)
-	dir := t.TempDir()
-	t.Chdir(dir)
-	var same bytes.Buffer
-	if err := json.Indent(&same, legacy.JobMinutes, "", "  "); err != nil {
-		t.Fatal(err)
-	}
-	different := goalJobMinutesFor(legacy, func(doc *goalJobMinutesDoc) {
-		doc.Windows[1].JobMinutes = new(int64(901))
-	})
-	for name, content := range map[string][]byte{" ": same.Bytes(), "different.json": different, "invalid.json": []byte("{")} {
-		if err := os.WriteFile(name, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, tc := range []struct {
-		name, path, want string
-		code             int
-		hasMinutes       bool
-	}{
-		{"different contents", "different.json", `--job-minutes-file="different.json" differs from job_minutes in --from-file="record.json"`, 3, true},
-		{"missing file", "missing.json", "--job-minutes-file missing.json cannot be read", 3, true},
-		{"invalid JSON", "invalid.json", "--job-minutes-file invalid.json is not JSON", 3, true},
-		{"one-space filename", " ", "runner job-minutes, the window: 900 over 30 runs", 0, true},
-		{"no embedded minutes", "missing.json", "runner job-minutes, the window: UNKNOWN (no --job-minutes-file was given)", 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			record := *legacy
-			if !tc.hasMinutes {
-				record.JobMinutes = nil
-			}
-			data, err := json.Marshal(record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile("record.json", data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			saved := filepath.Join(t.TempDir(), "saved.json")
-			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"goal", "--from-file", "record.json", "--job-minutes-file", tc.path, "--record", saved}, &stdout, &stderr)
-			g := goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()}
-			t.Logf("exit %d: %s", code, g.report())
-			if code != 2 {
-				data, err := os.ReadFile(saved)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var replayed goalRecord
-				if err := json.Unmarshal(data, &replayed); err != nil {
-					t.Fatal(err)
-				}
-				// A path is saved only when replay compared that file with the recorded minutes.
-				var wantPath string
-				if tc.code == 0 && tc.hasMinutes {
-					wantPath = tc.path
-				}
-				if replayed.JobMinutesFile != wantPath {
-					t.Errorf("saved job_minutes_file = %q, want %q", replayed.JobMinutesFile, wantPath)
-				}
-				if !bytes.Equal(replayed.JobMinutes, record.JobMinutes) {
-					var compact bytes.Buffer
-					if err := json.Compact(&compact, replayed.JobMinutes); err != nil || !bytes.Equal(compact.Bytes(), record.JobMinutes) {
-						t.Errorf("saved job_minutes changed: %s", replayed.JobMinutes)
-					}
-				}
-			}
-			checkGoalReplay(t, g, fixtureCase{tc.name, tc.code, tc.want})
-		})
-	}
 }
 
 func TestGoalReplayCacheSelectors(t *testing.T) {
 	t.Parallel()
-	record := goalWeekRecord(t)
+	record := goalBuildWeekRecord(t)
 	record.MainCacheWorkflow, record.MainCacheJob = "trunk-tests.yml", "Verify trunk"
 	for _, tc := range []struct {
 		name string
@@ -481,9 +533,8 @@ func TestGoalReplayCacheSelectors(t *testing.T) {
 func TestGoalReplayInvalidSelectors(t *testing.T) {
 	t.Parallel()
 	record := goalWeekRecord(t)
-	record.JobMinutesFile = "capture/week-minutes.json"
 	for _, arg := range []string{
-		"--from=", "--days=0", "--main-ref=", "--branch=", "--bot-login=", "--main-record-workflow=", "--job-minutes-file=",
+		"--from=", "--days=0", "--main-ref=", "--branch=", "--bot-login=", "--main-record-workflow=",
 	} {
 		t.Run(arg, func(t *testing.T) {
 			name, _, _ := strings.Cut(arg, "=")
@@ -568,15 +619,15 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 			late := r.Groups[1].PassAt.Add(2*time.Hour + 6*time.Minute)
 			r.PullRequests[2].MergedAt = &late
 			r.Landed[0].MergedAt = late
-		}, "top-ranked 10% median wait 2h6m0s exceeds 2h", ""},
-		{"a staging in flight makes its members ready", func(r *goalRecord) { r.Groups[1].Members = nil }, "", "3 ready pull requests; median wait 55m0s"},
+		}, "", "top-ranked 10%: 1 of 3 ready pull requests; wait from the first ready head to the merge: median 2h6m0s, largest 2h6m0s (#3)"},
+		{"a staging in flight makes its members ready", func(r *goalRecord) { r.Groups[1].Members = nil }, "", "3 ready pull requests; wait from the first ready head to the merge: median 55m0s, largest 55m0s (#1)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := goalWeekRecord(t)
 			tc.change(r)
 			g := replayGoal(t, r, nil)
-			faults := append(g.faults("FAIL: "), g.faults("UNKNOWN: ")...)
+			faults := append(goalFailsBesidesGitHub(g), g.faults("UNKNOWN: ")...)
 			if tc.fault == "" && len(faults) != 0 {
 				t.Fatalf("want a pass; got %q", faults)
 			}
@@ -632,10 +683,10 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 					goalJSONRow(goalJSONRow(m, "groups", 1), "left_out", 0)["own_readiness"] = tc.ownReadiness
 				}
 			})
-			failures, unknowns := g.faults("FAIL: "), g.faults("UNKNOWN: ")
+			failures, unknowns := goalFailsBesidesGitHub(g), g.faults("UNKNOWN: ")
 			switch tc.state {
 			case "ready":
-				if len(unknowns) != 0 || len(failures) != 1 || !strings.Contains(failures[0], "1 at the end") || !strings.Contains(g.stdout, "4 ready pull requests") {
+				if len(unknowns)+len(failures) != 0 || !strings.Contains(g.stdout, "at each day's end: 1, 1, 1, 1, 1, 1, 1") || !strings.Contains(g.stdout, "4 ready pull requests") {
 					t.Fatalf("#4 left out %s is not ready: failures %q, unknown %q, report %s", tc.reason, failures, unknowns, g.stdout)
 				}
 			case "not ready":
@@ -649,29 +700,6 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 				}
 			}
 		})
-	}
-}
-
-func TestGoalReadsTheJobMinutesFile(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	good, bad := filepath.Join(dir, "minutes.json"), filepath.Join(dir, "minutes.txt")
-	if err := os.WriteFile(good, []byte(`{"repo":"acme/widgets","windows":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(bad, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ path, content, reason string }{
-		{"", "", ""},
-		{good, `{"repo":"acme/widgets","windows":[]}`, ""},
-		{filepath.Join(dir, "missing.json"), "", "--job-minutes-file " + filepath.Join(dir, "missing.json") + " cannot be read"},
-		{bad, "", "--job-minutes-file " + bad + " is not JSON"},
-	} {
-		content, reason := goalReadJobMinutes(tc.path)
-		if string(content) != tc.content || !strings.HasPrefix(reason, tc.reason) || (tc.reason == "") != (reason == "") {
-			t.Errorf("%q read %q with reason %q; want %q and %q", tc.path, content, reason, tc.content, tc.reason)
-		}
 	}
 }
 
@@ -715,16 +743,17 @@ func TestGoalJudgesTheOperatorsBranchAndMergeBot(t *testing.T) {
 	week := func(t *testing.T) *goalRecord { return goalForOperator(goalWeekRecord(t), branch, bot) }
 	t.Run("the week passes and the report names the branch", func(t *testing.T) {
 		t.Parallel()
-		g := replayGoal(t, week(t), nil)
-		want := "merges into " + branch + " on " + branch + "'s first-parent history at origin/" + branch + ": 2 in the week before, 3 in the window"
-		checkGoalReplay(t, g, fixtureCase{"second operator", 0, want})
+		r := week(t)
+		g := replayGoal(t, r, nil)
+		want := "merges a day into " + branch + " on " + branch + "'s first-parent history at origin/" + branch + ", from 2026-12-09T05:00:00Z: 3, 0, 0, 0, 0, 0, 0"
+		checkGoalWeekReplay(t, r, g, fixtureCase{"second operator", 0, want})
 	})
 	t.Run("a merge the bot does not hold is unknown", func(t *testing.T) {
 		t.Parallel()
 		r := week(t)
 		goalWithoutReceipt(2)(r)
 		want := "#2 merged into " + branch + " at 2026-12-09T07:00:00Z as commit landed-2 by " + bot + ", and no receipt of the merge bot holds it"
-		checkGoalReplay(t, replayGoal(t, r, nil), fixtureCase{"no receipt", 3, want})
+		checkGoalWeekReplay(t, r, replayGoal(t, r, nil), fixtureCase{"no receipt", 3, want})
 	})
 	t.Run("a flag that differs from the record is unknown", func(t *testing.T) {
 		t.Parallel()
@@ -748,15 +777,28 @@ func TestGoalJudgesTheOperatorsBranchAndMergeBot(t *testing.T) {
 		t.Parallel()
 		t.Run("takes the flags", func(t *testing.T) {
 			t.Parallel()
-			g := replayGoal(t, week(t), goalWithoutOperator, "--branch", branch, "--bot-login", bot)
-			checkGoalReplay(t, g, fixtureCase{"flags alone", 0, "merges into " + branch + " on " + branch + "'s first-parent history"})
+			r := week(t)
+			g := replayGoal(t, r, goalWithoutOperator, "--branch", branch, "--bot-login", bot)
+			checkGoalWeekReplay(t, r, g, fixtureCase{"flags alone", 0, "merges a day into " + branch + " on " + branch + "'s first-parent history"})
+		})
+		t.Run("with the branch alone, takes the merge bot from its receipts", func(t *testing.T) {
+			t.Parallel()
+			r := week(t)
+			g := replayGoal(t, r, goalWithoutOperator, "--branch", branch)
+			checkGoalWeekReplay(t, r, g, fixtureCase{"branch alone", 0, "merges a day into " + branch + " on " + branch + "'s first-parent history"})
+		})
+		t.Run("with the branch alone, a merge no receipt holds names the merge bot its receipts give", func(t *testing.T) {
+			t.Parallel()
+			r := week(t)
+			goalWithoutReceipt(2)(r)
+			want := "#2 merged into " + branch + " at 2026-12-09T07:00:00Z as commit landed-2 by " + bot + ", and no receipt of the merge bot holds it"
+			checkGoalWeekReplay(t, r, replayGoal(t, r, goalWithoutOperator, "--branch", branch), fixtureCase{"no receipt, no bot login", 3, want})
 		})
 		for _, tc := range []struct {
 			name, want string
 			extra      []string
 		}{
 			{name: "with no flag at all", want: "--branch"},
-			{name: "with the branch alone", want: "--bot-login", extra: []string{"--branch", branch}},
 			{name: "with the bot alone", want: "--branch", extra: []string{"--bot-login", bot}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
