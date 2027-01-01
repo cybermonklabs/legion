@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Where the daemon's NATS connection closes for good in the moment that it begins to read a durable consumer, it handles the message in hand to its end before that reader ends.
+time: 2026-12-31T10:45:00Z
+custom:
+    Issue: INFRA-8526

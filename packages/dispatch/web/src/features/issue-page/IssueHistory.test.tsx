@@ -38,14 +38,17 @@ import {
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
+import { type EventPages, useEventFeed } from "../../api/event-feed";
+import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
+import { handoffsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   Comment,
@@ -61,6 +64,8 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -84,7 +89,6 @@ import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
-import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 const KEY = "CORE-1";
@@ -505,6 +509,11 @@ test("the line of a mention's delivery links its session only if the delivery fo
 
 const FOLLOWING = "default /issues/CORE-1/messages";
 
+interface DrawnHistory {
+  queryClient: QueryClient;
+  unmount: () => void;
+}
+
 function drawHistory(
   item: string | undefined,
   {
@@ -512,6 +521,7 @@ function drawHistory(
     cached,
     container,
     details,
+    eventFeed = false,
     published,
     visitMark = 99999,
     writer,
@@ -520,14 +530,12 @@ function drawHistory(
     cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
     details?: HeldDetails;
+    eventFeed?: boolean;
     published?: PublishedReferences;
     visitMark?: number;
     writer?: HeldWriter;
   } = {}
-): {
-  queryClient: QueryClient;
-  unmount: () => void;
-} {
+): DrawnHistory {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -565,12 +573,18 @@ function drawHistory(
   const { unmount } = render(
     <MemoryRouter initialEntries={at === undefined ? undefined : [at]}>
       <QueryClientProvider client={queryClient}>
+        {eventFeed ? <HistoryEventFeed /> : null}
         {details === undefined ? written : <ShellDetails held={details}>{written}</ShellDetails>}
       </QueryClientProvider>
     </MemoryRouter>,
     container === undefined ? {} : { container }
   );
   return { queryClient, unmount };
+}
+
+function HistoryEventFeed(): null {
+  useEventFeed();
+  return null;
 }
 
 interface HeldWriter {
@@ -604,19 +618,26 @@ function WhileDetailsOpen({ children }: { children: ReactNode }): ReactNode {
   return useMarginDrawer()?.open === true ? children : null;
 }
 
-function failLogRefetchThenFirstRead(
+const REFRESH_FAILED = "Could not refresh the activity. Showing what was last loaded.";
+
+const REFRESH_RETRY = "Retry loading the activity";
+
+async function failLogRefetchThenFirstRead(
   queryClient: QueryClient,
   entries: number,
   message?: string
 ): Promise<void> {
-  const key = HISTORY_LOG;
-  return failRefreshOverHeld({
-    client: queryClient,
-    held: "the log",
-    queryKey: key,
-    refresh: () => queryClient.refetchQueries({ queryKey: key }),
-    stillDrawn: () =>
-      expect(document.querySelectorAll("[data-event-seq]"), message).toHaveLength(entries),
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: HISTORY_LOG });
+  });
+  expect(
+    queryClient.getQueryState(HISTORY_LOG)?.status,
+    "the refresh of the log did not fail"
+  ).toBe("error");
+  expect(await screen.findByRole("button", { name: REFRESH_RETRY })).toBeDefined();
+  expect(document.querySelectorAll("[data-event-seq]"), message).toHaveLength(entries);
+  await act(async () => {
+    await queryClient.resetQueries({ queryKey: HISTORY_LOG });
   });
 }
 
@@ -624,13 +645,13 @@ function claimAgo(seq: number, ago: number): DispatchEvent {
   return { ...claim(seq), created_at: new Date(Date.now() - ago * 1000).toISOString(), id: seq };
 }
 
-function outlineEventAgo(seq: number, ago: number): DispatchEvent {
-  return { ...claimAgo(seq, ago), payload: {}, type: "child.status" } as DispatchEvent;
+function postEditAgo(seq: number, ago: number): DispatchEvent {
+  return { ...claimAgo(seq, ago), payload: { id: "c" }, type: "comment.edited" } as DispatchEvent;
 }
 
 function pageOf(entries: number, top: number, ago = 1): DispatchEvent[] {
   return Array.from({ length: 200 }, (_, index) =>
-    index < entries ? claimAgo(top - index, ago + index) : outlineEventAgo(top - index, ago + index)
+    index < entries ? claimAgo(top - index, ago + index) : postEditAgo(top - index, ago + index)
   );
 }
 
@@ -669,8 +690,15 @@ test("the address of an agents' turn older than the log's first page marks that 
   }
 });
 
-test("a failed read of the log once the history holds it keeps every entry it holds, and says no failure", async () => {
-  const { restore: restoreReads } = stubHistoryReads([claim(3), claim(2), claim(1)]);
+test("a failed refresh of the log keeps every entry the history holds, says so above them, and its Retry reads again", async () => {
+  let down = false;
+  let reads = 0;
+  const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+    reads += 1;
+    if (down) throw new Error("the log is down");
+    return options?.after === undefined ? [claim(3), claim(2), claim(1)] : [];
+  });
+  const user = userEvent.setup();
   let unmount: (() => void) | undefined;
 
   try {
@@ -678,30 +706,59 @@ test("a failed read of the log once the history holds it keeps every entry it ho
     unmount = drawn.unmount;
     await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3));
 
-    const failing = spyOn(api, "getIssueEvents").mockRejectedValue(new Error("the log is down"));
-    try {
-      await act(async () => {
-        await drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG });
-      });
-      expect(failing).toHaveBeenCalled();
-      expect(
-        document.querySelectorAll("[data-event-seq]"),
-        "a failed read of the log erased the history it held"
-      ).toHaveLength(3);
-      expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.status, "the refetch did not fail").toBe(
-        "error"
-      );
-      expect(
-        screen.queryByRole("alert"),
-        "a failed refetch said a failure over the entries it held"
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
-        "a failed refetch offered a Retry over the entries it held"
-      ).toBeNull();
-    } finally {
-      failing.mockRestore();
-    }
+    down = true;
+    await act(async () => {
+      await drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG });
+    });
+    expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.status).toBe("error");
+    expect(
+      document.querySelectorAll("[data-event-seq]"),
+      "a failed read of the log erased the history it held"
+    ).toHaveLength(3);
+    const line = await screen.findByRole("alert");
+    expect(line, "a failed refresh did not say so over the entries it held").toHaveTextContent(
+      REFRESH_FAILED
+    );
+    const list = screen.getByRole("list", { name: CONTROL_LABELS.history_list });
+    expect(
+      line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the failed refresh's line is not above the entries"
+    ).toBeTruthy();
+
+    down = false;
+    const before = reads;
+    await user.click(within(line).getByRole("button", { name: REFRESH_RETRY }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(reads, "the failed refresh's Retry did not read the log again").toBeGreaterThan(before);
+    expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3);
+  } finally {
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("an issue with nothing in its history says so, as Activity does", async () => {
+  const { restore: restoreReads } = stubHistoryReads([]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    expect(await screen.findByText("No activity yet.")).toBeDefined();
+    expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull();
+  } finally {
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("a history that holds an entry does not say it holds none", async () => {
+  const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(1));
+    expect(screen.queryByText("No activity yet.")).toBeNull();
   } finally {
     unmount?.();
     restoreReads();
@@ -1751,7 +1808,7 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
 
 test("the next page's Retry whose last page adds no entry hands the focus to the control above where it stood", async () => {
   const firstPage = pageOf(PAGE_SIZE, 400);
-  const lastPage = [outlineEventAgo(10, 300), outlineEventAgo(9, 301)];
+  const lastPage = [postEditAgo(10, 300), postEditAgo(9, 301)];
   let down = true;
   const reads = [
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
@@ -2418,7 +2475,7 @@ test("on a phone, a reply sent from a turn of a thread under the history's first
 test("on a phone, a reply sent from a turn of a thread older than the first page of a log read anew opens Details, reads on to that thread and focuses the reader's new turn there, wholly in Details' view", async () => {
   const drawnBefore = Array.from({ length: 10 }, (_, index) => claimAgo(20 - index, index + 1));
   const readAnew = Array.from({ length: 200 }, (_, index) =>
-    (index < 30 ? claimAgo : outlineEventAgo)(220 - index, (index + 1) / 200)
+    (index < 30 ? claimAgo : postEditAgo)(220 - index, (index + 1) / 200)
   );
   await landPhoneReply({
     historyDrawn: "Details opened again without reading the log on to the thread the reply answers",
@@ -2793,6 +2850,39 @@ test("a handoff's opened fields are not read again when every read of the page i
     unmount?.();
     near.restore();
     bodies.mockRestore();
+  }
+});
+
+test("a handoff's fields are read once it nears the box that scrolls the history now, after the box that held the history stopped scrolling", async () => {
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue(bodiesOf("Second pass"));
+  handoffsRead().mockResolvedValue([listedHandoff("handoff-1", 0)]);
+  const { restore: restoreReads } = stubHistoryReads([]);
+  const page = document.body.appendChild(document.createElement("div"));
+  page.style.overflowY = "auto";
+  const details = page.appendChild(document.createElement("div"));
+  details.style.overflowY = "auto";
+  const drawn = drawHistory(undefined, { container: details });
+
+  try {
+    const user = userEvent.setup();
+    const fold = await screen.findByRole("button", { name: CONTROL_LABELS.hide_fields });
+    details.style.overflowY = "visible";
+    await user.click(fold);
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.show_fields }));
+    expect(bodies).not.toHaveBeenCalled();
+
+    await act(async () => {
+      for (const element of near.observed()) near.away(element, 1, page);
+    });
+    expect(await screen.findByText("Second pass")).toBeInTheDocument();
+  } finally {
+    drawn.unmount();
+    drawn.queryClient.clear();
+    page.remove();
+    near.restore();
+    bodies.mockRestore();
+    restoreReads();
   }
 });
 
@@ -3274,6 +3364,43 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
+  test("T1b: a run's agent links to its recorded session as Steps does, and a session named . or .. or one the reader cannot open stays plain text and is never requested", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue({
+      ...stepsOf([
+        stepRecord({ id: "recorded", session: "omp:recorded" }),
+        stepRecord({ attempt: 2, id: "dot", session: "." }),
+        stepRecord({ attempt: 3, id: "dots", session: ".." }),
+        stepRecord({ attempt: 4, id: "unavailable", session: "omp:missing" }),
+      ]),
+      conversation_sessions: ["omp:recorded"],
+    });
+    const agent = (id: string) => {
+      const field = runEntry(id).querySelector<HTMLElement>('[data-step-field="agent"] dd');
+      if (field === null) throw new Error(`run ${id} draws no agent`);
+      return field;
+    };
+    const fetches = spyOn(globalThis, "fetch");
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      await waitFor(() => expect(drawnRuns()).toHaveLength(4));
+      expect(
+        within(agent("recorded")).getByRole("link", { name: "legion-core-core-1-implementer" })
+      ).toHaveAttribute("href", "/agents/omp%3Arecorded/live");
+      for (const id of ["dot", "dots", "unavailable"]) {
+        expect(within(agent(id)).queryByRole("link"), `the agent of run ${id}`).toBeNull();
+        expect(agent(id).textContent).toBe("legion-core-core-1-implementer");
+      }
+      await titleLookupsStarted();
+      expect(requestsNaming(fetches.mock.calls, "omp:missing")).toEqual([]);
+    } finally {
+      unmount?.();
+      fetches.mockRestore();
+      restoreReads();
+    }
+  });
+
   test("T2: the handoff a run reports is drawn open in its entry", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(
@@ -3329,19 +3456,28 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
-  test("T2b: a handoff the daemon wrote for a step names the step's session after the daemon", async () => {
+  test("T2b: a handoff links its recorded session only when the issue's Steps answer allows it, and never requests the other", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
-    stepsRead().mockResolvedValue(stepsOf([]));
+    stepsRead().mockResolvedValue({
+      ...stepsOf([]),
+      conversation_sessions: ["fedcba9876543210"],
+    });
     handoffsRead().mockResolvedValue([
       {
         ...listedHandoff("by-daemon", 60),
         author: { id: "legion-daemon:LEG", kind: "session", proven: true },
         step_session: "fedcba9876543210",
       },
+      {
+        ...listedHandoff("missing-step", 45),
+        author: { id: "legion-daemon:LEG", kind: "session", proven: true },
+        step_session: "omp:missing-handoff",
+      },
       listedHandoff("by-session", 30, 2),
     ]);
     const near = installIntersectionObserver();
     const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+    const fetches = spyOn(globalThis, "fetch");
     let unmount: (() => void) | undefined;
     try {
       unmount = drawHistory(undefined).unmount;
@@ -3354,8 +3490,13 @@ describe("the history is the issue's one timeline", () => {
       );
       expect(step, "the daemon's handoff names no step session").not.toBeNull();
       expect(step?.textContent?.startsWith(`${CONTROL_LABELS.handoff_for_step} `)).toBe(true);
-      expect(step?.querySelector("[data-agent-name]")).not.toBeNull();
+      expect(step?.querySelector("a")).toHaveAttribute("href", "/agents/fedcba9876543210/live");
       expect(daemon?.querySelectorAll("[data-agent-name]")).toHaveLength(2);
+      const missing = document.querySelector('[data-handoff-step-session="omp:missing-handoff"]');
+      expect(missing?.querySelector("a")).toBeNull();
+      expect(missing).toHaveTextContent("omp:missing-handoff");
+      await titleLookupsStarted();
+      expect(requestsNaming(fetches.mock.calls, "omp:missing-handoff")).toEqual([]);
       expect(
         document
           .querySelector('[data-handoff-line="by-session"]')
@@ -3366,8 +3507,137 @@ describe("the history is the issue's one timeline", () => {
       unmount?.();
       near.restore();
       bodies.mockRestore();
+      fetches.mockRestore();
       restoreReads();
     }
+  });
+
+  test("an access revocation removes private handoff identities from open History and its event cache", async () => {
+    await onFakeClock(async () => {
+      setSystemTime(NOON);
+      const project = "PRIV";
+      const step = "omp:private-handoff-step";
+      const author = {
+        id: "private-handoff-author",
+        kind: "session",
+        origin: { session_title: "Private handoff author" },
+        project,
+      } as const;
+      const direct = { ...listedHandoff("direct", 10), author };
+      const daemon = {
+        ...listedHandoff("daemon", 20),
+        author: { id: "legion-daemon:CORE", kind: "session", proven: true } as const,
+      };
+      const recorded: DispatchEvent = {
+        ...claim(2),
+        actor: author,
+        payload: { handoff_id: direct.id, phase: direct.phase, version: direct.version },
+        project: "CORE",
+        type: "handoff.recorded",
+      };
+      const publicEvent = claim(1);
+      const hidden = { id: "dispatch", kind: "system" } as const;
+      const freshHandoffs = Promise.withResolvers<HandoffSummary[]>();
+      const freshEvents = Promise.withResolvers<DispatchEvent[]>();
+      let revoked = false;
+      handoffsRead().mockImplementation(async () =>
+        revoked ? freshHandoffs.promise : [direct, { ...daemon, step_session: step }]
+      );
+      stepsRead().mockImplementation(async () => ({
+        ...stepsOf([]),
+        conversation_sessions: revoked ? [] : [step],
+      }));
+      const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+        if (options?.after !== undefined) return [];
+        return revoked ? freshEvents.promise : [recorded, publicEvent];
+      });
+      const sockets = installFakeLiveSockets();
+      const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+      let drawn: DrawnHistory | undefined;
+      try {
+        drawn = drawHistory(undefined, { eventFeed: true });
+        const client = drawn.queryClient;
+        const identities = () => ({
+          authorIsDrawn: screen.queryByText(author.origin.session_title) !== null,
+          stepIsDrawn: document.querySelector(`[data-handoff-step-session="${step}"]`) !== null,
+          authorIsInEventLog:
+            client
+              .getQueryData<EventPages>(HISTORY_LOG)
+              ?.pages.some((page) => page.some((event) => event.actor.id === author.id)) === true,
+          identityIsInHandoffs:
+            client
+              .getQueryData<HandoffSummary[]>(handoffsQuery(KEY).queryKey)
+              ?.some((row) => row.author.id === author.id || row.step_session === step) === true,
+        });
+        await tick(25, 5);
+        expect(identities()).toEqual({
+          authorIsDrawn: true,
+          stepIsDrawn: true,
+          authorIsInEventLog: true,
+          identityIsInHandoffs: true,
+        });
+        expect(document.querySelector(`[data-handoff-step-session="${step}"] a`)).toHaveAttribute(
+          "href",
+          "/agents/omp%3Aprivate-handoff-step/live"
+        );
+
+        const socket = sockets.latest();
+        act(() => socket.open());
+        const { sub } = socket.subscribed("events");
+        const accessChanged: DispatchEvent = {
+          actor: { id: "alice", kind: "user" },
+          created_at: recorded.created_at,
+          id: 3,
+          issue_key: null,
+          notify: false,
+          payload: { change: "person_removed", project, visibility: "private" },
+          project,
+          seq: 0,
+          type: "project.access_changed",
+        };
+        revoked = true;
+        act(() => {
+          socket.receive({ replay_complete: true, since: "2", sub, type: "events_start" });
+          socket.receive({ event: accessChanged, id: "3", sub, type: "event" });
+        });
+        await tick(1);
+        const duringRefresh = identities();
+
+        await tick(MIN_REFETCH_INTERVAL_MS + 200);
+        await act(async () => {
+          freshHandoffs.resolve([{ ...direct, author: hidden }, daemon]);
+          freshEvents.resolve([{ ...recorded, actor: hidden }, publicEvent]);
+        });
+        await tick(1);
+        const concealed = {
+          authorIsDrawn: false,
+          stepIsDrawn: false,
+          authorIsInEventLog: false,
+          identityIsInHandoffs: false,
+        };
+        expect({ duringRefresh, afterRefresh: identities() }).toEqual({
+          duringRefresh: concealed,
+          afterRefresh: concealed,
+        });
+        expect(handoffEntryOf(direct.id)).toHaveTextContent("recorded the implement handoff");
+        expect(handoffEntryOf(daemon.id)).toHaveTextContent("recorded the implement handoff");
+        expect(
+          client
+            .getQueryData<EventPages>(HISTORY_LOG)
+            ?.pages.flat()
+            .map((event) => event.actor.id)
+        ).toEqual(["dispatch", publicEvent.actor.id]);
+      } finally {
+        if (drawn !== undefined) {
+          drawn.unmount();
+          liveSocketFor(drawn.queryClient).close();
+          drawn.queryClient.clear();
+        }
+        sockets.restore();
+        bodies.mockRestore();
+        restoreReads();
+      }
+    });
   });
 
   test("T3: runs that did not read: the failure line with Retry, and every other entry stays", async () => {
@@ -4457,7 +4727,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     what: "messages",
   },
   {
-    entry: "event:3",
+    entry: "event:2",
     key: ["asks", KEY],
     list: "listIssueAsks",
     notRefreshed: STATE_LINES.asks_not_refreshed,
@@ -4467,14 +4737,8 @@ const HISTORY_PARTS: HistoryPart[] = [
   },
 ];
 
-const FOLLOWED_APPROVAL = {
-  ...claim(3),
-  payload: { ask_id: "approval-own", subscriber: { id: "bob", kind: "user" } },
-  type: "ask.follower_added",
-} as unknown as DispatchEvent;
-
 function drawHistoryPart({ key, list, own }: HistoryPart) {
-  const { restore } = stubHistoryReads([FOLLOWED_APPROVAL, claim(2), claim(1)]);
+  const { restore } = stubHistoryReads([claim(2), claim(1)]);
   const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
   let drawn: ReturnType<typeof drawHistory> | undefined;
   return {
@@ -4607,7 +4871,6 @@ test.each(
       if (logLands) {
         (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mockResolvedValue([
           claim(4),
-          FOLLOWED_APPROVAL,
           claim(2),
           claim(1),
         ]);
@@ -4702,3 +4965,156 @@ test.each(
     }
   }
 );
+
+function pastTheRefetchInterval(): void {
+  setSystemTime(new Date(NOON.getTime() + MIN_REFETCH_INTERVAL_MS + 1));
+}
+
+function entryOf(element: Element | null): string | null {
+  return element?.closest("[data-history-entry]")?.getAttribute("data-history-entry") ?? null;
+}
+
+function drawnEntryIds(): (string | null)[] {
+  return drawnEntries().map((entry) => entry.getAttribute("data-history-entry"));
+}
+
+async function drawnPastFirstPage(): Promise<{
+  answer: () => void;
+  drawn: DrawnHistory;
+  gap: { first: DispatchEvent[]; lost: boolean };
+  reads: () => number;
+  restore: () => void;
+}> {
+  const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(300 - index, 300 + index));
+  const again = Promise.withResolvers<void>();
+  const gap = { first: pageOf(25, 600), lost: false };
+  let reads = 0;
+  const { restore } = stubHistoryReads(async (_key, options) => {
+    reads += 1;
+    if (gap.lost) await again.promise;
+    return options?.before === undefined ? [...gap.first] : [...olderPage];
+  });
+  const drawn = drawHistory(undefined);
+  await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+  await userEvent.click(screen.getByRole("button", { name: SHOW_MORE }));
+  await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+  return { answer: () => again.resolve(), drawn, gap, reads: () => reads, restore };
+}
+
+test("after the connection is lost, the history draws no entry read before, keeps the focus in its region, then reads again the pages the reader had, draws the same entries with the same count under Show more, and puts the focus back on its entry", async () => {
+  const { answer, drawn, gap, reads, restore } = await drawnPastFirstPage();
+  try {
+    const shownBefore = drawnEntryIds();
+    const moreBefore = screen.getByRole("button", { name: SHOW_MORE }).textContent;
+    const focusedEntry = entryOf(document.activeElement);
+    expect(focusedEntry, "Show more handed the focus to no entry").not.toBeNull();
+    const readsBefore = reads();
+
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveAttribute("role", "status");
+    expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveClass(pageQuietText);
+    expect(screen.getByText(ANSWER_LINES.loading_history)).not.toHaveClass(textMutedOnCanvas);
+    expect(drawnEntries(), "an entry read before the connection was lost is still drawn").toEqual(
+      []
+    );
+    expect(
+      screen.getByTestId("issue-history").contains(document.activeElement),
+      "the focus left the history"
+    ).toBe(true);
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(drawnEntryIds()).toEqual(shownBefore);
+    expect(screen.getByRole("button", { name: SHOW_MORE }).textContent).toBe(moreBefore);
+    expect(reads() - readsBefore, "the history read a page more than once").toBe(2);
+    expect(entryOf(document.activeElement)).toBe(focusedEntry);
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test("after the connection is lost, an entry that the read again does not bring back leaves the focus on the history's heading", async () => {
+  const { answer, drawn, gap, restore } = await drawnPastFirstPage();
+  try {
+    const focusedEntry = entryOf(document.activeElement);
+    expect(focusedEntry, "Show more handed the focus to no entry").not.toBeNull();
+    gap.first = pageOf(PAGE_SIZE, 600);
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(drawnEntryIds()).not.toContain(focusedEntry);
+    expect(document.activeElement).toBe(
+      within(screen.getByTestId("issue-history")).getByRole("heading", {
+        name: CONTROL_LABELS.history,
+      })
+    );
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test("after the connection is lost with the focus on Show more, the focus moves to the history's heading and stays there after the read", async () => {
+  const { answer, drawn, gap, restore } = await drawnPastFirstPage();
+  try {
+    const more = screen.getByRole("button", { name: SHOW_MORE });
+    act(() => more.focus());
+    expect(more).toHaveFocus();
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    const heading = within(screen.getByTestId("issue-history")).getByRole("heading", {
+      name: CONTROL_LABELS.history,
+    });
+    expect(document.activeElement, "the focus fell to the page with Show more").toBe(heading);
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(document.activeElement).toBe(heading);
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test("after the connection is lost with the focus on the Retry of a page that failed, the focus moves to the history's heading and stays there after the read", async () => {
+  const again = Promise.withResolvers<void>();
+  const gap = { lost: false };
+  const { restore } = stubHistoryReads(async (_key, options) => {
+    if (options?.before !== undefined) throw new Error("the log's older page is down");
+    if (gap.lost) await again.promise;
+    return pageOf(25, 600);
+  });
+  const drawn = drawHistory(undefined);
+  try {
+    await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+    await userEvent.click(screen.getByRole("button", { name: SHOW_MORE }));
+    const history = screen.getByTestId("issue-history");
+    const retry = await within(history).findByRole("button", { name: CONTROL_LABELS.retry });
+    act(() => retry.focus());
+    expect(retry).toHaveFocus();
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
+    expect(document.activeElement, "the focus fell to the page with Retry").toBe(heading);
+
+    await act(async () => again.resolve());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(document.activeElement).toBe(heading);
+  } finally {
+    again.resolve();
+    drawn.unmount();
+    restore();
+  }
+});

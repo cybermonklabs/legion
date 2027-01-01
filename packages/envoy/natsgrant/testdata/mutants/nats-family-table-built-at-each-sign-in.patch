@@ -1,0 +1,14 @@
+# nats-family-table-built-at-each-sign-in: a sign-in builds the table of families again.
+# package: ./natsgrant/
+# must fail: TestASignInDoesNotBuildTheFamiliesAgain
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -258,7 +258,7 @@
+ 	// family does, so they are left out here once and not compared again for each family.
+ 	compared := p
+ 	compared.PublishDeny = slices.DeleteFunc(slices.Clone(p.PublishDeny), func(deny string) bool { return strings.HasPrefix(deny, jetStream) })
+-	for _, family := range sharedFamilies() {
++	for _, family := range protectedFamilies() {
+ 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
+ 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)
+ 		}

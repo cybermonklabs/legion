@@ -432,10 +432,11 @@ func (g *rulesGitHub) serveSuites(w http.ResponseWriter, r *http.Request, repo, 
 		id := fmt.Sprint(listed["id"])
 		suite, held := byID[id]
 		if !held {
-			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"]}
+			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"], "latest_check_runs_count": 0}
 			byID[id] = suite
 			suites = append(suites, suite)
 		}
+		suite["latest_check_runs_count"] = suite["latest_check_runs_count"].(int) + 1
 		switch {
 		case run["status"] != "completed":
 			suite["status"], suite["conclusion"] = "in_progress", nil
@@ -569,7 +570,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	listener := startRulesListener(t, natsURL)
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -1009,7 +1010,7 @@ func (s *rulesServer) importFrom(t *testing.T, project string) {
 
 func (s *rulesServer) importRepo(t *testing.T, project, repo, branch string) {
 	t.Helper()
-	s.process.call(t, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
+	s.process.call(t, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
 }
 
 type rulesResult struct {
@@ -1150,7 +1151,7 @@ func (s *rulesServer) project(t *testing.T, key, repo string) {
 	t.Helper()
 	s.process.createProject(t, key, "Results rules "+key)
 	if repo != "" {
-		s.process.call(t, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", encodedBody(t, map[string]string{"repo": repo}), http.StatusOK)
+		s.process.call(t, http.MethodPatch, "/api/v2/projects/"+key, encodedBody(t, map[string]string{"default_repository": repo}), http.StatusOK)
 	}
 }
 

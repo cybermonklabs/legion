@@ -17,6 +17,7 @@ func TestActorPilotSettingsRequireSingleProjectAndSession(t *testing.T) {
 	}{
 		{"one fixed session and project", valid, ""},
 		{"missing fixed session", binding + "=TEST=ada@example.com==cipher", "BROKER_ACTOR_PILOT"},
+		{"an owner that no context can carry", strings.Replace(valid, "=example-session=", "=Example_Session=", 1), "requires an owner"},
 		{"second project", valid + " " + binding + "=OTHER=ada@example.com=pilot-session=cipher", "requires one"},
 		{"second session", valid + " " + binding + "=TEST=ada@example.com=other-session=cipher", "requires one"},
 	} {

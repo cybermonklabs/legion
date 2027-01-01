@@ -1,0 +1,14 @@
+# nats-people-ends-account-end-leaves-its-own-time: a token that was made at the very time of its account's end is taken.
+# package: ./internal/cipher/ends/
+# must fail: TestAnEndedPodIsRefusedForEverAndAnAccountUntilItHasANewerToken
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -209,7 +209,7 @@
+ 
+ func (s Store) selectIsEnded() string {
+ 	return `select coalesce((select true from ` + s.table("nats_ended") + ` where kind = 'pod' and record = asked.pod), false)
+-		or coalesce((select ended_at >= asked.issued from ` + s.table("nats_ended") + ` where kind = 'service' and record = asked.account), false)
++		or coalesce((select ended_at > asked.issued from ` + s.table("nats_ended") + ` where kind = 'service' and record = asked.account), false)
+ 		from unnest($1::text[], $2::text[], $3::timestamptz[]) with ordinality as asked (pod, account, issued, place) order by place`
+ }
+ 

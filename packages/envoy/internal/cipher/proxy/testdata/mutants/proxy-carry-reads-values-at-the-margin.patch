@@ -1,0 +1,19 @@
+# proxy-carry-reads-values-at-the-margin: the watch of carried calls reads a grant's values as a
+# request does where the values held are spent by their time alone, and so mints a GitHub scope's
+# next token for a call that carries one already, with no request asking for it.
+# must fail: TestAWatchChecksAGrantWhoseTokenIsSpentAndMintsNothing
+# must fail: TestAnHourLongCarriedCallsWatchSendsGitHubNoRequest
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -366,7 +366,8 @@
+ 		return reading
+ 	}
+ 	if values {
+-		if reading.values, err = s.carriedValues(ctx, grant); err != nil {
++		// MUTANT: the watch reads the grant's values as a request does, at the margin too.
++		if reading.values, err = s.valuesFor(ctx, grant); err != nil {
+ 			reading.valuesCut = s.carryRead(ctx, "values", err)
+ 		}
+ 	}

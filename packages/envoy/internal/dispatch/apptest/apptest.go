@@ -1,10 +1,8 @@
 //go:build testhooks
 
-// Package apptest composes Dispatch's router over the module list of package app for a test. New
-// mounts it on a recording mux, with no database, an in-memory people store, header identity and
-// the test hooks on, so a test reads every route the server registers from the mounting itself.
-// RegisterModules mounts a test's own server over the list, Table is the composed routes, and
-// VisitsOf holds a walk to each route of its class.
+// Package apptest composes Dispatch's router over the module list of package app for a test: with
+// no database, an in-memory people store, header identity and the test hooks on, mounted on a
+// recording mux, so a test reads every route the server registers from the mounting itself.
 package apptest
 
 import (

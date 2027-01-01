@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -18,8 +17,30 @@ var findMarksAbsentKeys = []MarkRef{
 	{Type: "dispatchAsk", ID: ""},
 }
 
+func frozenMarkSpans(doc *Node, markType, id string) []Range {
+	var spans []Range
+	between := false
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type != "text" {
+			return true
+		}
+		if !nodeHasMarkID(node, markType, id) {
+			between = true
+			return true
+		}
+		if last := len(spans) - 1; last >= 0 && !between {
+			spans[last].To = end
+		} else {
+			spans = append(spans, Range{From: pos, To: end})
+		}
+		between = false
+		return true
+	})
+	return spans
+}
+
 func frozenFindMark(doc *Node, markType, id string) (Range, string, bool) {
-	spans := MarkSpans(doc, markType, id)
+	spans := frozenMarkSpans(doc, markType, id)
 	if len(spans) == 0 {
 		return Range{}, "", false
 	}
@@ -103,12 +124,12 @@ func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []M
 		if !ok {
 			continue
 		}
-		spans := MarkSpans(doc, key.Type, key.ID)
+		spans := frozenMarkSpans(doc, key.Type, key.ID)
 		if splits[key] != (len(spans) > 1) {
 			t.Errorf("%s: key %d (%s): ListMarks says split %t of a mark on %d places", name, index, key.Type, splits[key], len(spans))
 		}
 		if len(places[key]) != len(spans) {
-			t.Errorf("%s: key %d (%s): FindMarkPlaces found %d places, MarkSpans %d", name, index, key.Type, len(places[key]), len(spans))
+			t.Errorf("%s: key %d (%s): FindMarkPlaces found %d places, the frozen spans are %d", name, index, key.Type, len(places[key]), len(spans))
 		} else if !reflect.DeepEqual(places[key][0], hit) {
 			t.Errorf("%s: key %d (%s): FindMarkPlaces' first place is %v, FindMarks' %v", name, index, key.Type, places[key][0].Range, hit.Range)
 		} else {
@@ -319,54 +340,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 	})
 }
 
-func TestBlocksContainingGivesEachShortestGroupOfBlocksThatHoldsTheQuote(t *testing.T) {
-	t.Parallel()
-	mark := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}}
-	for _, row := range []struct {
-		name, quote string
-		blocks      []string
-		want        []string
-	}{
-		{name: "a run in one block", blocks: []string{"the blue"}, quote: "blue"},
-		{name: "no block holds it", blocks: []string{"bl", "ue"}, quote: "blue"},
-		{name: "the first block", blocks: []string{"blue", "red"}, quote: "blue", want: []string{"blue"}},
-		{name: "the last block, wider than the quote", blocks: []string{"red", "the blue!"}, quote: "blue", want: []string{"the blue!"}},
-		{name: "two blocks together", blocks: []string{"blue", "sky"}, quote: "blue sky", want: []string{"blue sky"}},
-		{name: "two blocks of four, two times", blocks: []string{"blue", "sky", "blue", "sky"}, quote: "blue sky", want: []string{"blue sky", "blue sky"}},
-		{name: "each of three blocks", blocks: []string{"blue", "blue", "blue"}, quote: "blue", want: []string{"blue", "blue", "blue"}},
-		{name: "a block that holds it alone, before a longer group", blocks: []string{"b b", "b"}, quote: "b b", want: []string{"b b"}},
-		{name: "a block that holds it alone, inside a longer group", blocks: []string{"b", "b b"}, quote: "b b", want: []string{"b b"}},
-		{name: "an empty block between", blocks: []string{"blue", "", "red"}, quote: "red", want: []string{"red"}},
-		{name: "behind a NUL", blocks: []string{"\x00", "blue"}, quote: "blue", want: []string{"blue"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			doc := &Node{Type: "doc"}
-			for _, text := range row.blocks {
-				block := &Node{Type: "paragraph"}
-				if text != "" {
-					block.Children = []*Node{{Type: "text", Text: text, Marks: []Mark{mark}}}
-				}
-				doc.Children = append(doc.Children, block)
-			}
-			key := MarkRef{Type: "proofComment", ID: "c1"}
-			runs := FindMarkPlaces(doc, []MarkRef{key})[key]
-			if len(runs) != 1 {
-				t.Fatalf("the marked blocks give %d runs, want one", len(runs))
-			}
-			var got []string
-			for _, group := range runs[0].BlocksContaining(row.quote) {
-				got = append(got, group.Quote)
-				if inRange := frozenQuote(doc, group.Range); inRange != group.Quote {
-					t.Errorf("the group %q lies at %v, which holds %q", group.Quote, group.Range, inRange)
-				}
-			}
-			if !reflect.DeepEqual(got, row.want) {
-				t.Errorf("the groups are %q, want %q", got, row.want)
-			}
-		})
-	}
-}
-
 type namedMarkdown struct {
 	name     string
 	markdown string
@@ -385,37 +358,6 @@ func corpusMarkdown(t testing.TB) []namedMarkdown {
 			t.Fatal(err)
 		}
 		documents = append(documents, namedMarkdown{name: filepath.Base(path), markdown: string(markdown)})
-	}
-	return documents
-}
-
-func anchorCorpusMarkdown(t *testing.T) []namedMarkdown {
-	t.Helper()
-	root := os.Getenv("PMDOC_ANCHOR_CORPUS")
-	if root == "" {
-		t.Skip("PMDOC_ANCHOR_CORPUS unset; point it at a directory of markdown documents")
-	}
-	var documents []namedMarkdown
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || filepath.Ext(path) != ".md" {
-			return err
-		}
-		markdown, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		documents = append(documents, namedMarkdown{name: name, markdown: string(markdown)})
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("read PMDOC_ANCHOR_CORPUS: %v", err)
-	}
-	if len(documents) == 0 {
-		t.Fatal("PMDOC_ANCHOR_CORPUS holds no *.md document")
 	}
 	return documents
 }
@@ -832,7 +774,7 @@ func anchorShapes(doc *Node) (split, crossing, sameTypeOverlaps int) {
 func TestFindMarksMatchesFindMarkOnCorpus(t *testing.T) {
 	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
-		for _, count := range []int{1, 6, 20} {
+		for _, count := range []int{1, 6, 12, 20, 47, 80} {
 			doc, err := Parse(document.markdown)
 			if err != nil {
 				t.Fatalf("%s: %v", document.name, err)
@@ -860,25 +802,6 @@ func TestFindMarksMatchesFindMarkOnRealSizeDocuments(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestFindMarksMatchesFindMarkOnAnchorCorpus(t *testing.T) {
-	t.Parallel()
-	for _, document := range anchorCorpusMarkdown(t) {
-		t.Run(document.name, func(t *testing.T) {
-			checked := 0
-			for _, count := range []int{12, 47, 80} {
-				doc, err := Parse(document.markdown)
-				if err != nil {
-					t.Logf("%s: skipped, Parse refused it (%T)", document.name, err)
-					return
-				}
-				refs := placeAnchorMarks(doc, count, int64(count))
-				checked += assertFindMarksMatchesOracle(t, fmt.Sprintf("%s at %d marks", document.name, count), doc, refs)
-			}
-			t.Logf("%s: %d marks checked", document.name, checked)
-		})
 	}
 }
 

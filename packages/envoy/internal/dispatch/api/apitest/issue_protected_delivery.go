@@ -21,3 +21,10 @@ func EnablePlannedBlockerDelivery(t *testing.T, database *store.Store) {
 		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
 		language sql immutable parallel safe as $$ select true $$`)
 }
+
+func DisablePlannedBlockerDelivery(t *testing.T, database *store.Store) {
+	t.Helper()
+	SeedExec(t, database, "restore the done-only blocker rule of before the cutover", `
+		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
+		language sql immutable parallel safe as $$ select false $$`)
+}

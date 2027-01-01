@@ -25,25 +25,13 @@
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
     "forced": {
-      "past": [
-        "ACME-2",
-        "ACME-3"
-      ]
+      "past": ["ACME-2", "ACME-3"]
     },
-    "labels": [
-      "lorem "
-    ],
+    "labels": ["lorem "],
     "number": 2415,
     "parent": null,
     "status": "triage",
-    "changed": [
-      "title",
-      "status",
-      "rank",
-      "priority",
-      "labels",
-      "repo"
-    ],
+    "changed": ["title", "status", "rank", "priority", "labels", "repo"],
     "project": "ACME",
     "assignee": null,
     "last_seq": 1,

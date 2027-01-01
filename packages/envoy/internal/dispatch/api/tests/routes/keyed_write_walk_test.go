@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,12 +42,12 @@ func keyedRestore(route core.ApiRouteForTest) bool {
 
 // An outage report is a computation by its kind, and the only one that stores rows.
 func keyedWrite(route core.ApiRouteForTest) bool {
-	return core.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
+	return usecases.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
 		route.Method == http.MethodPost && route.Pattern == "/api/v2/projects/{key}/legion-outages")
 }
 
 func keyedComputation(route core.ApiRouteForTest) bool {
-	return core.KeyedMethodForTest(route) && !keyedWrite(route)
+	return usecases.KeyedMethodForTest(route) && !keyedWrite(route)
 }
 
 // Test hooks are not served to clients that could retry a request.
@@ -354,7 +355,7 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	if external {
 		call.tour.Secrets.FailAfterChange()
 	}
-	first := call.tour.Serve(sent.WithContext(store.WithRequestWriteCommitObserver(sent.Context(), failed.step)))
+	first := call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), failed.step)))
 	rawRefused := call.State(t)
 	failedTables, failedProblem := failed.Result()
 	if failedProblem != nil {
@@ -569,7 +570,7 @@ func keyedInputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedSer
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
 	}
-	written, shared, answers := callerWrites(), callerTourWrites(), readCallerAnswers(t).byRow(t)
+	written, shared, answers := callerWrites(), callerTourWrites(testserver.TourSteps()), readCallerAnswers(t).byRow(t)
 	inputs := map[string][]keyedInput{}
 	for _, route := range routes {
 		name := apptest.RouteName(route)
@@ -648,7 +649,7 @@ func keyedCallerInput(route core.ApiRouteForTest, write callerRequest, answers m
 		name: "the callerWrites request as " + caller.id,
 		open: func(t *testing.T, servers *keyedServers) {
 			if servers.callers == nil {
-				servers.callers = newCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t))
+				servers.callers = newCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
 			}
 		},
 		make: func(t *testing.T, servers *keyedServers) keyedCall {
@@ -793,9 +794,9 @@ func keyedRewriteLogOf(t *testing.T, tour *testserver.RouteTour, route core.ApiR
 	if route.Method != http.MethodPost {
 		return nil
 	}
-	// The log names the /api/v1 pattern for a request at either version.
-	logged := strings.Replace(route.Pattern, "/api/v2/", "/api/v1/", 1)
-	if logged != "/api/v1/asks/{id}/rewrites" && logged != "/api/v1/asks/{id}/instructed-rewrites" {
+	// The log names the /api/v2 pattern for a request at either version.
+	logged := strings.Replace(route.Pattern, "/api/v1/", "/api/v2/", 1)
+	if logged != "/api/v2/asks/{id}/rewrites" && logged != "/api/v2/asks/{id}/instructed-rewrites" {
 		return nil
 	}
 	var project string
@@ -1012,6 +1013,8 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 		readSeq: readSeq,
 		// The table leaves out the foreign key, which would change what TRUNCATE does.
 		{"workflow_step_order", "edge"}: {"workflow_tuples", "seq"},
+		// A trigger gives each event its row here, under the event's own id and with no foreign key.
+		{"event_delivery_state", "id"}: {"events", "id"},
 	}
 	xids := map[keyedColumn]bool{}
 	for rows.Next() {
@@ -1065,7 +1068,7 @@ func (reads *keyedReads) refresh(t *testing.T) {
 		}
 		value, from := "to_jsonb(t)", apitest.DatabaseFingerprintRows(table)
 		switch table {
-		case "events", "message_deliveries", "comment_deliveries", "delivery_intents":
+		case "events", "event_delivery_state", "message_deliveries", "comment_deliveries", "delivery_intents":
 			value = "t.written"
 		case keyedSlots:
 			value, from = "t.written", keyedSlotRows
@@ -1139,9 +1142,12 @@ func (reads *keyedReads) mark(t *testing.T) map[string]string {
 
 func (reads *keyedReads) open(t *testing.T) {
 	t.Helper()
+	// The outbox takes rows out of event_delivery_queue and puts rows into event_delivery_publications as it
+	// sends, which no write waits for. Both follow from events and event_delivery_state, which are compared.
 	rows, err := reads.database.Pool.Query(t.Context(), `
 		select tablename from pg_tables where schemaname = 'public'
-		and tablename not in ('duty_holds', 'duty_lease_generations') order by tablename`)
+		and tablename not in ('duty_holds', 'duty_lease_generations', 'event_delivery_rollout',
+			'event_delivery_queue', 'event_delivery_publications') order by tablename`)
 	if err != nil {
 		t.Fatalf("list tables for the keyed comparison: %v", err)
 	}

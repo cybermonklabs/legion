@@ -220,7 +220,7 @@ export const HistoricalTreeBlockPinSchema = /* @__PURE__ */ lazySchema(
         version: sequence,
         ref: z.string(),
         text: z.string().optional(),
-        state: z.enum(["unchanged", "changed", "removed"]).optional(),
+        state: z.enum(["unchanged", "changed", "removed", "saved"]).optional(),
         removed_version: sequence.optional(),
       })
       .readonly()
@@ -251,6 +251,7 @@ export const HistoricalTreeGraphNodeSchema = /* @__PURE__ */ lazySchema(
         state: nodeState.optional(),
         visibility: z.enum(NODE_VISIBILITIES).optional(),
         text: z.string().optional(),
+        text_tree: DisplayTreeSchema.optional(),
         pin: HistoricalTreeBlockPinSchema.optional(),
       })
       .readonly()

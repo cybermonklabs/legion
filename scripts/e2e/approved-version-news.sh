@@ -175,6 +175,8 @@ control_compat() {
     control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
       'PlanRating: &rating, PlanReason: &reason\}' '}' \
       '^([[:space:]]*)rating, reason := ' '\1_, _ = '
+  [ -n "$(find "$tree/packages/envoy/internal/dispatch/api" -name 'route_api_v2_projects+post.go' -print -quit 2>/dev/null)" ] ||
+    control_adapt "$tree" - "the base's Dispatch serves no POST /api/v2/projects" '"/api/v2/projects"' '"/api/v1/projects"'
 }
 
 control_adapt() {
@@ -191,7 +193,7 @@ control_adapt() {
     found=no
     for file in "$driver_file" "$steps_file" "$seed_file"; do
       if grep -q -E "$from" "$tree/$file"; then
-        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
+        sed -i -E "s#$from#$to#g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
         found=yes
       fi
     done
@@ -546,7 +548,7 @@ pass
 
 if [ -n "$gateway_audience" ]; then
   begin gateway-token
-  gateway_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-gateway.XXXXXXXX")
+  gateway_tree=$(mktemp -d -p /dev/shm legion-e2e-approved-version-news-gateway.XXXXXXXX) || fail "could not make a private directory in /dev/shm for the identity token"
   key_file=$gateway_tree/key
   mint_gateway_token || fail "$gateway_said"
   refresh_gateway_token &

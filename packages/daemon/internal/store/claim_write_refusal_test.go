@@ -68,9 +68,6 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a generation no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
-		{"a tree epoch no bigint holds", func() error {
-			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.TreeEpoch = math.MaxUint64 })))
-		}, supervise.RuleBigintFit},
 		{"a serving generation no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingGeneration = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
@@ -275,6 +272,7 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 		"claims.deaths":                         claimWrite(func(c *supervise.Claim, v int) { c.Budgets.Deaths = v }),
 		"claims.prompt_failures":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptFailures = v }),
 		"claims.prompt_retires":                 claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptRetires = v }),
+		"claims.architect_exit_streak":          claimWrite(func(c *supervise.Claim, v int) { c.ArchitectExitStreak = v }),
 		"claims.uncertain_streak":               claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
 		"claims.plugin_contract":                claimWrite(func(c *supervise.Claim, v int) { c.PluginContract = v }),
 		"claims.plugin_relaunch_for":            claimWrite(func(c *supervise.Claim, v int) { c.PluginRelaunchFor = v }),

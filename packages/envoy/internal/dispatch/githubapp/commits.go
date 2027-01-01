@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) ([]byte, int, error) {
@@ -90,7 +91,7 @@ func checkRepositoryStatus(status int, body []byte, repoFull, target string) err
 // answer "does not hold" (compareNotAvailable). GitHub documents 422 as "Validation failed, or the
 // endpoint has been spammed", so a throttled compare carries the status of a commit it does not
 // have, and only the body tells them apart.
-var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
+var ErrCompareNotFound = githubreads.OfKind(githubreads.NotFound, errors.New("GitHub cannot compare the pair"))
 
 // CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
 // GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
@@ -539,15 +540,18 @@ type HeadWorkflowRun struct {
 	ID           int64  `json:"id"`
 	CheckSuiteID int64  `json:"check_suite_id"`
 	Event        string `json:"event"`
+	Name         string `json:"name"`
 	Path         string `json:"path"`
 	RunAttempt   int    `json:"run_attempt"`
 	RunStartedAt string `json:"run_started_at"`
+	Status       string `json:"status"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
 // PollResponseLimit, since each run carries its repository and its head repository whole, which
 // puts a full page past responseLimit. It takes of each run its id, its check suite's id, its
-// event, its workflow file and its attempt with that attempt's start. A check run and a check suite
+// event, its workflow file and its attempt with that attempt's start, status and last update. A check run and a check suite
 // name no workflow event; this listing is where GitHub pairs a suite with the event that started
 // its workflow. It gives each run's newest attempt alone. A token without Actions read is answered
 // 403, which is ErrRepositoryUnreadable as every 403 here is.

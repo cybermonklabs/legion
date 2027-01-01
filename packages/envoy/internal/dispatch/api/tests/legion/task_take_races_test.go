@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -193,7 +194,7 @@ func TestOutsideTakesOfChildWorkGrantOneTeamAndKeepItsProjectAndParent(t *testin
 	if holder.team != firstTeam {
 		t.Fatalf("the take queued first lost to %s", holder.name)
 	}
-	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the child's workflow",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the child's workflow",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.Issue != source.Issue.Key || len(workflow.Attempts) != 1 || workflow.Attempts[0].ID != grant.Attempt ||
 		workflow.Attempts[0].TeamIssue != first.Issue.Key || workflow.Attempts[0].TeamRun != firstTeam {
@@ -215,14 +216,15 @@ func TestAContributorsTakeAndTheSourceTeamsOwnTakeOfOneTaskGrantOneTeam(t *testi
 			testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 			parent, sibling := attachToNewParent(t, source)
 			sourceTeam := testserver.ActivateTaskTeam(t, source)
-			plan := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source team's plan grant",
+			plan := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source team's plan grant",
 				source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 			if plan == nil || plan.Attempt == "" || plan.TeamRun != sourceTeam {
 				t.Fatalf("the source team holds no plan grant: %+v", plan)
 			}
 			apitest.WantStatus(t, "the source team selects its plan", source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon, map[string]any{
 				"source": "default", "generation": 1, "plan_attempt": plan.Attempt, "architect_session": "session-architect",
-				"tasks": []map[string]any{{"id": "work", "role": "implementer"}, {"id": "unrelated", "role": "implementer"}},
+				"tasks": []map[string]any{{"id": "work", "role": "implementer"}, {"id": "unrelated", "role": "implementer"},
+					apitest.GraphTester("check", "work", "unrelated")},
 			}), http.StatusOK)
 			before := linksUnder(t, source, parent, sibling)
 			contributor, contributes := testserver.ActiveTaskTeam(t, source.RouteTour)

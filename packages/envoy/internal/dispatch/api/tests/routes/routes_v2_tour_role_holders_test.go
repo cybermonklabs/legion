@@ -8,7 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
@@ -93,7 +94,7 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored by-session set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
 	}
-	if answer := apitest.DecodeBody[core.IssueRoleHolderSetForTest](t, again); !testserver.SameRoleHolderSetAnswer(answer, stored) {
+	if answer := apitest.DecodeBody[legionkit.IssueRoleHolderSetForTest](t, again); !testserver.SameRoleHolderSetAnswer(answer, stored) {
 		t.Fatalf("the stored by-session set again answered %+v, want the set as it was stored, %+v", answer, stored)
 	}
 }

@@ -1,18 +1,23 @@
 package rerank
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -149,7 +154,7 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	}{
 		{name: "a complete order", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)), want: []int{2, 0, 3, 1}},
 		{name: "a partial order", status: http.StatusOK, body: string(rerankAnswer(3, 1)), want: []int{3, 1, 0, 2}},
-		{name: "an empty results list", status: http.StatusOK, body: `{"results":[]}`, want: []int{0, 1, 2, 3}},
+		{name: "an empty results list", status: http.StatusOK, body: `{"results":[]}`, err: "no results"},
 		{name: "a duplicate index", status: http.StatusOK, body: string(rerankAnswer(1, 0, 1)), err: "index 1 twice"},
 		{name: "an index past the inputs", status: http.StatusOK, body: string(rerankAnswer(0, 4)), err: "index 4 for 4 documents"},
 		{name: "a negative index", status: http.StatusOK, body: string(rerankAnswer(-1)), err: "index -1 for 4 documents"},
@@ -159,6 +164,9 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 			body: `{"results":[{"index":0,"pad":"` + strings.Repeat("x", azureResponseBodyLimit) + `"}]}`, err: "more than 1048576 bytes"},
 		{name: "malformed JSON", status: http.StatusOK, body: `{"results":[{"index":0,`, err: "decode"},
 		{name: "a body that is not JSON", status: http.StatusOK, body: "<html>" + secret + "</html>", err: "decode"},
+		{name: "a second JSON value after the answer", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)) + string(rerankAnswer(0, 1, 2, 3)), err: "decode"},
+		{name: "bytes after the answer", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)) + "\n<html>" + secret + "</html>", err: "decode"},
+		{name: "white space after the answer", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)) + " \r\n\t ", want: []int{2, 0, 3, 1}},
 		{name: "a 500", status: http.StatusInternalServerError, body: `{"message":"quoting ` + secret + `"}`, err: "HTTP 500"},
 		{name: "a 429", status: http.StatusTooManyRequests, body: `{"message":"quoting ` + secret + `"}`, err: "HTTP 429"},
 	} {
@@ -191,10 +199,10 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 		var calls atomic.Int64
 		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 		defer server.Close()
-		client := testAzureClient(t, server, AzureConfig{Tokens: staticTokens{err: errors.New("simulated sign-in failure")}})
+		client := testAzureClient(t, server, AzureConfig{Tokens: staticTokens{err: fmt.Errorf("simulated sign-in failure: %w", context.DeadlineExceeded)}})
 		order, err := client.Rerank(t.Context(), "q", fourInputs("text"))
-		if err == nil || order != nil || !strings.Contains(err.Error(), "simulated sign-in failure") {
-			t.Fatalf("Rerank = %v, %v; want no order and the sign-in failure", order, err)
+		if err == nil || order != nil || !strings.Contains(err.Error(), "simulated sign-in failure") || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Rerank = %v, %v; want no order and the sign-in failure, which wraps its cause", order, err)
 		}
 		if n := calls.Load(); n != 0 {
 			t.Errorf("Rerank called the service %d times after sign-in failed, want none", n)
@@ -313,6 +321,49 @@ func TestSelectedProviderCancellationAndRedirectRefusal(t *testing.T) {
 	})
 }
 
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAnEntraSignInServesTheRerankCallsThatFollowIt(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("assertion"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var exchanges, calls atomic.Int64
+	service := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		body := rerankAnswer(1, 0, 2, 3)
+		if strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/token") {
+			exchanges.Add(1)
+			body = []byte(`{"access_token":"` + testToken + `","expires_in":3600}`)
+		} else {
+			calls.Add(1)
+			if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+				t.Errorf("Authorization = %q, want the exchanged token", got)
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200", Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+	})}
+	tokens, err := embed.NewEntraTokenSource(embed.EntraConfig{
+		TenantID: "test-tenant", ClientID: "test-client", TokenFile: tokenFile, Scope: embed.DefaultEntraScope, HTTPClient: service,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewAzure(AzureConfig{Endpoint: "https://rerank.example.com", Deployment: "example-rerank", Tokens: tokens, HTTPClient: service})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if order, err := client.Rerank(t.Context(), "q", fourInputs("text")); err != nil || !reflect.DeepEqual(order, []int{1, 0, 2, 3}) {
+			t.Errorf("Rerank = %v, %v; want [1 0 2 3]", order, err)
+		}
+	}
+	if e, c := exchanges.Load(), calls.Load(); e != 1 || c != 2 {
+		t.Errorf("%d sign-ins and %d rerank calls, want 1 and 2", e, c)
+	}
+}
+
 func TestAzureRerankPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 	const token = "madeUpRerankToken0123"
 	client, err := NewAzure(AzureConfig{
@@ -381,4 +432,69 @@ func TestAzureIdentityAndRoute(t *testing.T) {
 	if got, want := client.url, "https://Example-Rerank.services.ai.azure.com/models/v1/rerank"; got != want {
 		t.Errorf("request URL = %q, want %q", got, want)
 	}
+	for endpoint, want := range map[string]string{
+		"https://Gateway.example/rerank-a":  "azure:gateway.example/rerank-a/Cohere-rerank-v4.0-pro",
+		"https://Gateway.example/rerank-a/": "azure:gateway.example/rerank-a/Cohere-rerank-v4.0-pro",
+		"https://Gateway.example/rerank-b":  "azure:gateway.example/rerank-b/Cohere-rerank-v4.0-pro",
+	} {
+		client, err := NewAzure(AzureConfig{Endpoint: endpoint, Deployment: "Cohere-rerank-v4.0-pro", Tokens: staticTokens{token: "t"}})
+		if err != nil {
+			t.Fatalf("NewAzure(%s): %v", endpoint, err)
+		}
+		if got := client.Identity(); got != want {
+			t.Errorf("the identity of %s is %q, want %q", endpoint, got, want)
+		}
+	}
+}
+
+// A failed call is an *Error that names its kind, and the status where the service answered one
+// outside 2xx: words a log line may hold in place of the error's text, which can hold the service's.
+func TestAFailedCallNamesItsKindAndStatus(t *testing.T) {
+	const planted = "planted-secret-word"
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		tokens     staticTokens
+		kind       Failure
+		want       int
+	}{
+		{name: "a 500", status: http.StatusInternalServerError, body: planted, kind: FailureHTTP, want: http.StatusInternalServerError},
+		{name: "a 429", status: http.StatusTooManyRequests, body: `{"message":"` + planted + `"}`, kind: FailureHTTP, want: http.StatusTooManyRequests},
+		{name: "a body that is not JSON", status: http.StatusOK, body: planted, kind: FailureDecode},
+		{name: "bytes after the answer", status: http.StatusOK, body: `{"results":[{"index":0}]}` + planted, kind: FailureDecode},
+		{name: "an answer past the bound", status: http.StatusOK,
+			body: `{"results":[{"index":0,"pad":"` + strings.Repeat(planted, azureResponseBodyLimit/len(planted)+1) + `"}]}`, kind: FailureTooLarge},
+		{name: "an order of no result", status: http.StatusOK, body: `{"results":[],"note":"` + planted + `"}`, kind: FailureAnswer},
+		{name: "a sign-in failure", tokens: staticTokens{err: errors.New("sign-in refused")}, kind: FailureSignIn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			cfg := AzureConfig{}
+			if tc.tokens.err != nil {
+				cfg.Tokens = tc.tokens
+			}
+			order, err := testAzureClient(t, server, cfg).Rerank(t.Context(), "q", fourInputs("text"))
+			var failed *Error
+			if order != nil || !errors.As(err, &failed) || failed.Kind != tc.kind || failed.Status != tc.want {
+				t.Fatalf("Rerank = %v, %#v; want no order and an *Error of kind %s and status %d", order, err, tc.kind, tc.want)
+			}
+			if strings.Contains(err.Error(), planted) {
+				t.Errorf("the error %q holds the service's words", err)
+			}
+		})
+	}
+	t.Run("a call that reaches no service", func(t *testing.T) {
+		client, err := NewAzure(AzureConfig{Endpoint: "http://" + testport.Refused(t), Deployment: "example-rerank", Tokens: staticTokens{token: testToken}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failed *Error
+		if _, err := client.Rerank(t.Context(), "q", fourInputs("text")); !errors.As(err, &failed) || failed.Kind != FailureTransport || failed.Status != 0 {
+			t.Fatalf("Rerank = %#v; want an *Error of kind %s and no status", err, FailureTransport)
+		}
+	})
 }

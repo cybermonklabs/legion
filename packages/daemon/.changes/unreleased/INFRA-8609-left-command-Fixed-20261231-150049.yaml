@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    In a pod, a stop no longer says that nothing of an agent's run is left while a command that the
+    launcher ran for the agent is still there. When the kernel held such a command for more than three
+    seconds after its kill, the launcher forgot it. In a microVM this was so for a program that runs
+    beside the agent.
+time: 2026-12-31T15:00:49Z
+custom:
+    Issue: INFRA-8609

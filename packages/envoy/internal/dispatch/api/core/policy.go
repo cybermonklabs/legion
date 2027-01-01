@@ -2,7 +2,9 @@ package core
 
 import (
 	"net/http"
+	"net/url"
 	"reflect"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
@@ -71,7 +73,7 @@ type Policy struct {
 	NoCommand               string
 	DataChecks              []DataCheck
 	Freshness               Freshness
-	Deadline                Deadline
+	Deadline                time.Duration
 	StatusChangeForm        bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
@@ -80,9 +82,6 @@ type Policy struct {
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
 type Freshness int
-
-// Deadline is how long a route's request may run. Its zero value is every route's today.
-type Deadline int
 
 // RefusalForm is the type of a row's word about the form of its refusals. Nothing reads the word:
 // the route's version and the rules that bind it decide the form (ApiRoute.RefusalFormForAPI).
@@ -94,12 +93,12 @@ const RefusalProblem RefusalForm = 1
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
-// the /api/v2 decoder reads, Queries holds each whole query the judge may send, as url.Values
-// encodes what the decoder read of it and "" for none. The judge is answered 401 on any other
-// query there, because a query key can name another document or ask for more of an issue or an ask.
+// the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
+// answered 401 on any other query there, because a query key can name another document or ask for
+// more of an issue or an ask.
 type JudgeAdmission struct {
 	Slug    string
-	Queries []string
+	Queries []url.Values
 }
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
@@ -133,7 +132,7 @@ func (row RouteRow) policy() Policy {
 		AbsentFields: row.AbsentFields,
 		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
 		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
-		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
+		Judge: row.Judge, PublisherReads: row.PublisherReads, ResultsScope: row.ResultsScope, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }
