@@ -175,7 +175,11 @@ func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, worke
 			}
 			released = append(released, fmt.Sprintf("%s (%s)", slot.Key, why))
 		case slot.RetroWorker:
-			kept = append(kept, fmt.Sprintf("%s (its worker %s works the retro after the close)", slot.Key, workers[slot.Key]))
+			why := fmt.Sprintf("its worker %s works the retro after the close", workers[slot.Key])
+			if slot.ContinueAfterClose {
+				why += ", and its production check continues after the close"
+			}
+			kept = append(kept, fmt.Sprintf("%s (%s)", slot.Key, why))
 		case slot.Role == string(claim.RoleRetro):
 			kept = append(kept, fmt.Sprintf("%s (the retro after the close uses it)", slot.Key))
 		case slot.ContinueAfterClose:
