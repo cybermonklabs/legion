@@ -129,6 +129,7 @@ A write to a project's object by a broker token of project scope `named`, or of 
 A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
 A results token writes for the project, so this check does not ask what the person of its entry sees.
 A Legion daemon's own token sees the project that it names in every read and every write, whoever the person of its entry is, and no other private project.
+A route that refuses a restricted member refuses the daemon whose entry names that member too.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
 A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
 A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.
