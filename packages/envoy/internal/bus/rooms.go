@@ -208,7 +208,37 @@ func newRooms(client *Client, seal RoomSeal) *Rooms {
 	return r
 }
 
-func (r *Rooms) Connected() bool { return r.client.Connected() }
+// RoomConnection is what one reading says of a process's connection for room messages.
+type RoomConnection int
+
+// The readings of a room connection. RoomRenewing is a connection that a planned renewal of its
+// login (natscred.Renewals) cut less than RoomRenewalLimit ago, and RoomCut every other one that is
+// not connected.
+const (
+	RoomCut RoomConnection = iota
+	RoomRenewing
+	RoomConnected
+)
+
+// RoomRenewalLimit is how long a planned renewal can keep a room connection away before it reads
+// RoomCut. At a renewal nats.go dials at once, and it waits a second before it dials again, so a
+// renewal that passes this limit is not about to end.
+const RoomRenewalLimit = 500 * time.Millisecond
+
+func (r *Rooms) Connection() RoomConnection { return r.client.roomConnection() }
+
+func (c *Client) roomConnection() RoomConnection {
+	c.connFlagMu.Lock()
+	defer c.connFlagMu.Unlock()
+	if c.connectedConn.Load() != nil {
+		return RoomConnected
+	}
+	cut := c.connReports[c.installedConn].renewalCut
+	if !cut.IsZero() && c.ownClock().Now().Sub(cut) < RoomRenewalLimit {
+		return RoomRenewing
+	}
+	return RoomCut
+}
 
 func (r *Rooms) ConnectionChanged() <-chan struct{} { return r.client.ConnectionChanged() }
 

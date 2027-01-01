@@ -363,6 +363,24 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"GET /api/v2/issues/{key}/close"},
 	},
+	"ReadVerificationCloseState": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			state, err := c.ReadVerificationCloseState(ctx, callIssue, callUUID)
+			if err != nil {
+				return err
+			}
+			if state.Verification == nil || len(state.Verification.Deliveries) != 1 {
+				return fmt.Errorf("expected one verification delivery, got %+v", state.Verification)
+			}
+			coverage := state.Verification.Deliveries[0].HasResult
+			if coverage == nil || *coverage {
+				return fmt.Errorf("expected explicit false result coverage, got %+v", state.Verification.Deliveries[0])
+			}
+			return nil
+		},
+		answer: map[string]any{"verification.deliveries.has_result": false},
+		routes: []string{"GET /api/v2/issues/{key}/close"},
+	},
 	"FoldCloseSequence": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			_, _, err := c.FoldCloseSequence(ctx, callIssue)
@@ -776,7 +794,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue lifecycle open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
@@ -801,6 +819,14 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
+		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
+		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},
+		"Dispatch may know the merge without its pull request": {
+			"IssueCloseCheckDelivery pull_request", "IssueCloseVerificationDelivery pull_request",
+		},
+		"an outstanding check may have no result for the delivery": {
+			"IssueCloseCheckDelivery result_id", "IssueOutstandingCheck result_id",
+		},
 		"one of the two answers of the route has it": {
 			"DeliveryRankDecision|DeliveryRankUnread bands first hidden_inputs holders rank_order rank_revisions read_set unread",
 			"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread",
@@ -952,9 +978,14 @@ var ownStructs = map[string][]string{
 	},
 	untilExported: {
 		"dispatch.Caller",
+		"dispatch.CloseBlocker",
+		"dispatch.CloseCheck",
+		"dispatch.CloseOutstandingCheck",
 		"dispatch.CloseRecord",
 		"dispatch.CloseRequest",
 		"dispatch.CloseState",
+		"dispatch.CloseVerification",
+		"dispatch.CloseVerificationDelivery",
 		"dispatch.IssuePullRequest",
 		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",

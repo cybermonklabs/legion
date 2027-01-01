@@ -1,4 +1,4 @@
-import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
+import { MD_CLEARANCE_FOR_28, Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef } from "react";
 
 import { useKeptWords } from "./kept-room";
@@ -57,7 +57,7 @@ export function Tabs<Id extends string>({
   const line = offRow === undefined ? "flex-wrap" : `relative ${noneInRow ? "flex-wrap" : ""}`;
   return (
     <TabRoot
-      className={`${compact ? "mb-0 md:any-pointer-coarse:mb-2" : "mb-3"} flex ${line} items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
+      className={`${compact ? "mb-0 md:any-pointer-coarse:mb-2" : "mb-3"} flex ${line} items-end gap-1 border-b border-border [overflow-anchor:none] ${MD_CLEARANCE_FOR_28}`}
       onValueChange={onSelect}
       ref={rowRef}
       value={activeTab}
