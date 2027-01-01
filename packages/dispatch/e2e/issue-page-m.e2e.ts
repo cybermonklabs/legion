@@ -4763,13 +4763,13 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
             table: table?.scrollWidth ?? 0,
           };
         });
+      let widths = { client: 0, scroll: 0, table: 0 };
       await expect
         .poll(async () => {
-          const { client, table } = await readWidths();
-          return table - client;
+          widths = await readWidths();
+          return widths.table - widths.client;
         }, `at ${size.width} px the table is no wider than Details, so the row proves nothing`)
         .toBeGreaterThan(0);
-      const widths = await readWidths();
       expect(
         widths.client,
         `at ${size.width} px the history has no box it scrolls in`
