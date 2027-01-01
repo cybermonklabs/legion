@@ -232,7 +232,7 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	sourceID, mergerID := source.ID, merger.ID
 	for _, check := range checks {
 		// recordCIFailure may grow w.Attempts, so each pass reads the source again.
-		if err := w.recordCIFailure(ctx, tx, slot, w.Attempt(sourceID), pull, check, facts.ci[check.ID], set.Serial); err != nil {
+		if err := w.recordCIFailure(ctx, tx, slot, w.Attempt(sourceID), pull, check, facts.ci[check.ID], set.Serial, false); err != nil {
 			return err
 		}
 	}
@@ -247,19 +247,38 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	return nil
 }
 
-// ReleaseMergerCI settles the CI of the work a generated or converted merger attempt merges once
-// no launched merger holds it, so a failure the merger held starts its fix (R7a). Each write that
-// retires a merger's launch calls it: the retirement itself, and the Open of the merger's closed
-// task. It returns the slug of the task whose fix started, or "".
-func (w *TaskWorkflow) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, run string) (string, error) {
-	source := w.MergedWork(w.Attempt(run))
-	if source == nil {
-		return "", nil
+// SettleHeldCI settles the CI, as SettleProducerCI does, of the work that a write can have
+// released: the work each generated or converted merger merges (MergedWork), and the kept result
+// of each task whose team holds no attempt (TaskResultAttempt). A required check that failed while
+// a merger held that work (mergerHolds), or at the head of a released task's kept result, then
+// starts its one fix (R7a). Each write that can end such a hold calls it: the retirement of a
+// merger's launch, the open of a closed task, a plan write, and a merger's report. It returns the
+// slug of each task whose fix started.
+func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	var ids []string
+	for i := range w.Attempts {
+		if source := w.MergedWork(&w.Attempts[i]); source != nil {
+			ids = unionTaskIDs(ids, []string{source.ID})
+		}
 	}
-	before := len(w.CIFailures)
-	task, key := source.Task, source.TaskKey
-	if err := w.SettleProducerCI(ctx, tx, source); err != nil || len(w.CIFailures) == before {
-		return "", err
+	for i := range w.Tasks {
+		if slot := &w.Tasks[i]; slot.Attempt == "" {
+			if kept := w.TaskResultAttempt(slot); kept != nil {
+				ids = unionTaskIDs(ids, []string{kept.ID})
+			}
+		}
 	}
-	return task, TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(key).ID})
+	var tasks, slots []string
+	for _, id := range ids {
+		source, before := w.Attempt(id), len(w.CIFailures)
+		task, key := source.Task, source.TaskKey
+		if err := w.SettleProducerCI(ctx, tx, source); err != nil {
+			return nil, err
+		}
+		if len(w.CIFailures) != before {
+			tasks = unionTaskIDs(tasks, []string{task})
+			slots = unionTaskIDs(slots, []string{w.Slot(key).ID})
+		}
+	}
+	return tasks, TaskReadinessChanged(ctx, tx, w.Plan, slots)
 }

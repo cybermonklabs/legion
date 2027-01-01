@@ -393,6 +393,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
+			caller: writer.CallerProject, author: actor,
 		}, eligibility)
 	} else {
 		eligibility = nil
@@ -546,6 +547,8 @@ type planSelection struct {
 	reasons        map[string]string
 	archives       map[string]workflowstore.TaskArchive
 	pullReads      taskPullReads
+	caller         core.ProjectTie
+	author         model.Actor
 }
 
 func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
@@ -582,6 +585,13 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
+	// A plan write that removes a merger, cancels a task or re-adds one can end a merger's hold or
+	// release a kept result, so a failure that the merger held starts its fix here.
+	settled, err := s.SettleHeldCI(ctx, tx, write.issue, write.caller, write.author)
+	if err != nil {
+		return nil, nil, err
+	}
+	eligibility = append(eligibility, settled...)
 	if write.previous.TaskForm() {
 		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected); err != nil {
 			return nil, nil, err

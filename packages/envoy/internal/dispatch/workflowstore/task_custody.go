@@ -646,14 +646,8 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
 		return result, false, err
 	}
-	for i := range w.FailureRounds {
-		r := &w.FailureRounds[i]
-		if slices.Contains(r.Members, slot.Attempt) && !slices.Contains(r.Released, slot.Attempt) {
-			r.Released = append(r.Released, slot.Attempt)
-			if err := w.saveFailureRound(ctx, tx, *r); err != nil {
-				return result, false, err
-			}
-		}
+	if err := w.releaseRoundMember(ctx, tx, slot.Attempt); err != nil {
+		return result, false, err
 	}
 	slot.Attempt, slot.ClosedAt = "", nil
 	w.setSlotResultAttempt(slot, kept)
@@ -662,6 +656,19 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	}
 	result.Launches = recorded
 	return result, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) releaseRoundMember(ctx context.Context, tx pgx.Tx, attempt string) error {
+	for i := range w.FailureRounds {
+		r := &w.FailureRounds[i]
+		if slices.Contains(r.Members, attempt) && !slices.Contains(r.Released, attempt) {
+			r.Released = append(r.Released, attempt)
+			if err := w.saveFailureRound(ctx, tx, *r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) acceptPersonTaskStop(ctx context.Context, tx pgx.Tx, end LaunchEnd, ended []LaunchEnd, requireBinding bool) error {

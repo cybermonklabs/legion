@@ -1019,6 +1019,17 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
+		// A merger's report ends its hold on the work it merges (mergerHolds), so a failure that the
+		// merger held and did not return starts its fix here.
+		if taskReport.workflow.MergedWork(taskReport.attempt) != nil {
+			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
+			if err != nil {
+				return nil, core.TaskWriteError(err)
+			}
+			for _, task := range tasks {
+				events = append(events, model.WorkflowTaskChanged.New(core.IssueOwner(write.Issue).Event(author), author, report.TaskChanged{Task: task}))
+			}
+		}
 		joinOwed := taskReport.Decision == report.TaskPass && core.HasJoinedMerge(taskReport.workflow)
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
 			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()

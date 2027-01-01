@@ -462,17 +462,11 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return opened, changed, err
 		}
-		var events []model.Event
-		for _, end := range input.Ended {
-			a := workflow.Attempt(end.Attempt)
-			if a == nil || !workflowstore.GeneratedMerger(a.TaskKey) && !workflowstore.ConvertedMerger(a) {
-				continue
-			}
-			released, err := s.ReleaseMergerCI(ctx, tx, workflow.Issue, a.ID, writer.CallerProject, writer.Actor)
-			if err != nil {
-				return nil, false, err
-			}
-			events = append(events, released...)
+		// The open retires the task's launches and can release a kept result, so a failure that a
+		// merger held, or one at the head of that result, starts its fix here.
+		events, err := s.SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor)
+		if err != nil {
+			return nil, false, err
 		}
 		return taskAnswerWithEvents{answer: opened, Events: events}, true, nil
 	})
