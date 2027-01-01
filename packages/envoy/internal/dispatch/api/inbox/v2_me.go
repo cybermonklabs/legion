@@ -124,8 +124,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field that only the marks of other kinds take is 400 INVALID_QUERY, which names it and those kinds, and a " +
 	"field that no kind takes is ignored. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
-	"an issue mark's actor naming a session other than the one the credential proved, or one a " +
-	"secrets-broker token proved last for another person, 403 " +
+	"an issue mark's actor naming a session other than the one the credential proved, or one that now acts for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
 func v2MarkIDs() *core.IdRoute {
