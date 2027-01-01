@@ -4,11 +4,17 @@ package launcher
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // TestLaunchReporterCapability runs the capability verifier on a fixture installation owned by the
@@ -153,6 +159,130 @@ func TestLaunchReporterCapability(t *testing.T) {
 			}
 		})
 	}
+}
+
+// launchOwnerHelperEnv holds the fixture directory and the file to give another owner, for the
+// helper copy of TestLaunchReporterRefusesAForeignOwnerInTheChain.
+const launchOwnerHelperEnv = "LEGION_TEST_LAUNCH_OWNER_HELPER"
+
+// launchOwnerNoMount is the helper's exit status where its mount namespace takes no mount, as in a
+// container whose security profile refuses mount.
+const launchOwnerNoMount = 3
+
+func init() { helperChildVariables = append(helperChildVariables, launchOwnerHelperEnv) }
+
+// launchForeignOwnerFiles are files deep in the checked chain whose bytes no digest pins, so a file of
+// the same kind and mode but of another owner is refused by the owner check alone: the compiled entry
+// in the entry's directory, the interpreter behind a link, and a helper in the installation's home.
+var launchForeignOwnerFiles = []string{"opt/omp/bin/omp.real", "usr/bin/python3.13", "opt/agent/session-home"}
+
+// TestLaunchReporterRefusesAForeignOwnerInTheChain checks the owner of each path the verifier walks,
+// not only the anchor's: an installation owned as expected but for one file deep in the chain is
+// refused, naming that file. Where the test may give a file to another user, the file is given to
+// user 65534 in place; elsewhere a copy of the test runs as root of a user and mount namespace of its
+// own, where the installation's owner is root, and binds a file of an owner that namespace does not
+// map over the fixture's file. Where neither can be done the case skips, and fails in GitHub Actions
+// (skipOutsideCI), as the cases that need a role's namespaces do.
+func TestLaunchReporterRefusesAForeignOwnerInTheChain(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chown := os.Lchown(probe, 65534, 65534) == nil
+	for _, name := range launchForeignOwnerFiles {
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			t.Parallel()
+			f := newLaunchFixture(t)
+			if chown {
+				t.Log(requireOnlyTheOwnerRefuses(t, f, name, func(path string) (uint32, error) {
+					return 65534, os.Lchown(path, 65534, 65534)
+				}))
+				return
+			}
+			helper := exec.Command(self, reentry(t, "TestLaunchOwnerHelper")...)
+			helper.Env = append(os.Environ(), launchOwnerHelperEnv+"="+f.dir+"\n"+name)
+			helper.WaitDelay = time.Second
+			helper.SysProcAttr = &syscall.SysProcAttr{
+				Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+				UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+				GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+				GidMappingsEnableSetgroups: false,
+			}
+			said, err := helper.CombinedOutput()
+			var exit *exec.ExitError
+			switch {
+			case err != nil && !errors.As(err, &exit):
+				skipOutsideCI(t, "no user and mount namespace for the copy of the test: %v", err)
+			case exit != nil && exit.ExitCode() == launchOwnerNoMount:
+				skipOutsideCI(t, "the copy of the test in a user and mount namespace can mount nothing there: %s", said)
+			case err != nil:
+				t.Fatalf("the copy of the test in a user namespace: %v\n%s", err, said)
+			}
+			t.Logf("the copy of the test in a user namespace:\n%s", said)
+		})
+	}
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestLaunchOwnerHelper(t *testing.T) {
+	plan := os.Getenv(launchOwnerHelperEnv)
+	if plan == "" {
+		return
+	}
+	dir, name, _ := strings.Cut(plan, "\n")
+	if err := privateMounts(); err != nil {
+		fmt.Println("make the mounts private:", err)
+		os.Exit(launchOwnerNoMount)
+	}
+	fmt.Println(requireOnlyTheOwnerRefuses(t, &launchFixture{dir: dir, owner: 0, entry: "/opt/agent/omp/omp"}, name, bindForeignOwned))
+	exitHelper(t)
+}
+
+// requireOnlyTheOwnerRefuses requires the fixture to verify, then gives one of its files another owner
+// and requires a refusal that names that file's owner. It returns what it saw.
+func requireOnlyTheOwnerRefuses(t *testing.T, f *launchFixture, name string, give func(string) (uint32, error)) string {
+	t.Helper()
+	if available, err := f.verify(t); !available || err != nil {
+		t.Fatalf("before %s has another owner: capability = %t, %v; want true", name, available, err)
+	}
+	owner, err := give(f.path(name))
+	if err != nil {
+		t.Fatalf("give %s another owner: %v", name, err)
+	}
+	if owner == f.owner {
+		t.Fatalf("%s still has the installation's owner %d", name, owner)
+	}
+	available, err := f.verify(t)
+	want := "launch reporter path /" + name + " has the wrong owner"
+	if available || err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("%s of owner %d, the installation's %d: capability = %t, %v; want a refusal naming %q", name, owner, f.owner, available, err, want)
+	}
+	return fmt.Sprintf("%s of owner %d, the installation's %d: refused: %v", name, owner, f.owner, err)
+}
+
+// bindForeignOwned binds a regular file of an owner the user namespace does not map over path, and
+// returns the owner path shows then.
+func bindForeignOwned(path string) (uint32, error) {
+	for _, candidate := range []string{"/usr/bin/true", "/bin/true"} {
+		var source unix.Stat_t
+		if err := unix.Stat(candidate, &source); err != nil || source.Uid == 0 || source.Mode&unix.S_IFMT != unix.S_IFREG {
+			continue
+		}
+		if err := unix.Mount(candidate, path, "", unix.MS_BIND, ""); err != nil {
+			return 0, err
+		}
+		var bound unix.Stat_t
+		if err := unix.Stat(path, &bound); err != nil {
+			return 0, err
+		}
+		return bound.Uid, nil
+	}
+	return 0, errors.New("neither /usr/bin/true nor /bin/true is a regular file of an owner this namespace does not map")
 }
 
 type launchCapabilityCheck struct {
