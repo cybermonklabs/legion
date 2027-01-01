@@ -134,7 +134,7 @@ func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 			t.Errorf("%s: GET %s links its next page at\n%s\nwant\n%s", row.name, row.sent, target, row.want)
 			continue
 		}
-		if link, want := continuation.NextLink(request.URL.EscapedPath(), values, testPageToken), "<"+row.want+`>; rel="next"`; link != want {
+		if link, want := continuation.NextLink(target), "<"+row.want+`>; rel="next"`; link != want {
 			t.Errorf("%s: GET %s answers the Link value %s, want %s", row.name, row.sent, link, want)
 		}
 		if !maps.EqualFunc(values, sentValues, slices.Equal[[]string]) {

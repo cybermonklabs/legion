@@ -138,6 +138,12 @@ func (s *Server) ReadRouteRosterOnArrival(ctx context.Context) (RouteRoster, err
 	return s.sendRouteRoster(ctx).Finish(ctx, s, false)
 }
 
+// WholeRouteRosterOnArrival is ReadRouteRosterOnArrival with no session marked: HideUnseenSessions
+// marks them in the snapshot of the caller's own read.
+func (s *Server) WholeRouteRosterOnArrival(ctx context.Context) (RouteRoster, error) {
+	return s.sendRouteRoster(ctx).whole(ctx, s, false)
+}
+
 func (s *Server) sendRouteRoster(ctx context.Context) *QueuedRouteRoster {
 	var b pgx.Batch
 	read := s.QueueRouteRoster(&b)
@@ -350,15 +356,17 @@ func (read *QueuedRouteRoster) Finish(ctx context.Context, s *Server, awaitStora
 	if err != nil {
 		return RouteRoster{}, err
 	}
-	return s.hideUnseenSessions(ctx, roster)
+	return s.HideUnseenSessions(ctx, s.Database(), roster)
 }
 
-func (s *Server) hideUnseenSessions(ctx context.Context, roster RouteRoster) (RouteRoster, error) {
+// HideUnseenSessions marks the sessions of a whole roster that the viewer whom ctx holds may not see,
+// read in q.
+func (s *Server) HideUnseenSessions(ctx context.Context, q Queryer, roster RouteRoster) (RouteRoster, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(roster.Sessions) == 0 {
 		return roster, nil
 	}
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), roster.byID, viewer)
+	seen, err := s.ProjectVisibleSessions(ctx, q, roster.byID, viewer)
 	if err != nil {
 		return RouteRoster{}, err
 	}

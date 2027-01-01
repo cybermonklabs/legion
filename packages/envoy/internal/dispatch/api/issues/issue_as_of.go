@@ -41,7 +41,7 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees boo
 	if read.Components.Mode == "explicit" {
 		asof.LeaveOut(ctx, "/components/ids", "/components/unknown")
 	}
-	tasks, err := s.tasksAtTheCut(ctx, []string{read.Key})
+	tasks, err := tasksAtTheCut(ctx, s.Deps.Store.Pool, []string{read.Key})
 	if err != nil {
 		return err
 	}
@@ -62,12 +62,12 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees boo
 	return s.AskReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
 }
 
-func (s *Server) issueSummariesAtTheCut(ctx context.Context, issues []*displaymodel.IssueSummary, at func(index int) string) error {
+func issueSummariesAtTheCut(ctx context.Context, q core.Queryer, issues []*displaymodel.IssueSummary, at func(index int) string) error {
 	keys := make([]string, len(issues))
 	for index, issue := range issues {
 		keys[index] = issue.Key
 	}
-	tasks, err := s.tasksAtTheCut(ctx, keys)
+	tasks, err := tasksAtTheCut(ctx, q, keys)
 	if err != nil {
 		return err
 	}
@@ -97,12 +97,12 @@ var tasksAtTheCutStatement = `
 		from issues i
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
-func (s *Server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
+func tasksAtTheCut(ctx context.Context, q core.Queryer, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {
 		return tasks, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, tasksAtTheCutStatement, keys)
+	rows, err := q.Query(ctx, tasksAtTheCutStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the primary documents' versions at the cut: %w", err)
 	}

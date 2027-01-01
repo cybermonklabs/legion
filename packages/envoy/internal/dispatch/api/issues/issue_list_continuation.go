@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,12 +54,12 @@ type issueContinuationRow struct {
 	projects []string
 }
 
-func newIssueContinuationRow(r *http.Request, owner string, sees []string) issueContinuationRow {
+func newIssueContinuationRow(r *http.Request, owner string) issueContinuationRow {
 	var id uuid.UUID
 	_, _ = rand.Read(id[:])
 	return issueContinuationRow{
 		id: id, owner: owner, route: r.Pattern, path: r.PathValue("key"),
-		filters: continuation.FilterDigest(core.SentQuery(r)), projects: sees,
+		filters: continuation.FilterDigest(core.SentQuery(r)),
 	}
 }
 
@@ -81,7 +82,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	if read.routeStatus == "" {
 		err := s.inContinuationSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
-			if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
+			if ctx, err = read.continuedSnapshotViewer(s, r, tx, &row); err != nil || read.holdsNothing() {
 				return err
 			}
 			var pageKeys []string
@@ -99,10 +100,14 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
-			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			func(tx pgx.Tx) (context.Context, error) {
 				var err error
-				if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
-					return nil, err
+				ctx, err = read.continuedSnapshotViewer(s, r, tx, &row)
+				return ctx, err
+			},
+			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+				if read.holdsNothing() {
+					return nil, nil
 				}
 				return readContinuedRouteCandidates(ctx, tx, read)
 			},
@@ -118,18 +123,16 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	var link string
+	var next string
 	if page.expires != nil {
-		link = continuedPageLink(r, continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires})
+		next = continuedPageTarget(r, continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires})
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page, nil), read.include, link)
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page, nil), read.include, next)
 }
 
-func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
-	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.include.inSnapshot() {
-		row.projects = viewer.Sees
-	}
+func (read *v2IssueListRead) continuedSnapshotViewer(s *Server, r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
+	ctx, viewer, err := read.snapshotViewer(s, r, tx)
+	row.projects = viewer.Sees
 	return ctx, err
 }
 
@@ -288,7 +291,7 @@ func readContinuedRouteCandidates(ctx context.Context, tx pgx.Tx, read v2IssueLi
 func keepRouteStatusList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, candidates []v2IssueRouteCandidate, roster core.RouteRoster, row issueContinuationRow) (continuedFirstPage, []string, error) {
 	kept := routeCandidateKeys(keptRouteCandidates(candidates, roster, read.routeStatus, 0))
 	page := continuedFirstPage{total: len(kept)}
-	pageKeys := core.PageOf(kept, read.page).Items
+	pageKeys := kept[:min(len(kept), read.page.Limit)]
 	if len(kept) > len(pageKeys) {
 		text, err := v2IssueListText(v2IssueListTextKey{continued: true, keptKeys: true})
 		if err != nil {
@@ -491,7 +494,7 @@ type laterIssuePage struct {
 	expires time.Time
 }
 
-func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, filters IssueFiltersV2, owner string) {
+func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2, owner string) {
 	token, err := continuation.DecodeToken(*filters.PageToken)
 	if err != nil {
 		core.WriteError(w, r, apicode.PageTokenInvalid, pageTokenInvalidMessage)
@@ -500,32 +503,27 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	include := issueListIncludesOf(filters.Include)
 	var page laterIssuePage
-	if include.inSnapshot() {
-		err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-			var err error
-			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
-				return err
-			}
-			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
-				return err
-			}
-			return addListedIssueFields(ctx, tx, page.items, include)
-		})
-	} else {
-		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
-	}
-	if err != nil {
+	if err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		var viewer model.Viewer
+		var err error
+		if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
+			return err
+		}
+		if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
+			return err
+		}
+		return addListedIssueFields(ctx, tx, page.items, include)
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.enrichIssueListV2(ctx, page.items, nil)
 	place := int(token.Place)
-	var link string
+	var next string
 	if end := place + len(page.items); end < page.total {
-		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: page.expires})
+		next = continuedPageTarget(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: page.expires})
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, core.PageQuery{Limit: filters.Limit, Offset: place}, nil),
-		include, link)
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, keyset.Page{Limit: filters.Limit, Offset: place}, nil), include, next)
 }
 
 func readLaterIssuePage(ctx context.Context, q core.Queryer, r *http.Request, token continuation.Token, owner string, viewer model.Viewer, filters IssueFiltersV2) (laterIssuePage, error) {
@@ -609,10 +607,10 @@ func inKeptOrder(summaries []issueListItemV2, keys []string) ([]issueListItemV2,
 	return ordered, true
 }
 
-func continuedPageLink(r *http.Request, next continuation.Token) string {
-	return continuation.NextLink(r.URL.EscapedPath(), core.SentQuery(r), next.Encode())
+func continuedPageTarget(r *http.Request, next continuation.Token) string {
+	return continuation.NextTarget(r.URL.EscapedPath(), core.SentQuery(r), next.Encode())
 }
 
-func changedAfterNextLink(r *http.Request, through int64) string {
-	return continuation.CursorLink(r.URL.EscapedPath(), core.SentQuery(r), "changed_after", strconv.FormatInt(through, 10))
+func changedAfterNextTarget(r *http.Request, through int64) string {
+	return continuation.CursorTarget(r.URL.EscapedPath(), core.SentQuery(r), "changed_after", strconv.FormatInt(through, 10))
 }

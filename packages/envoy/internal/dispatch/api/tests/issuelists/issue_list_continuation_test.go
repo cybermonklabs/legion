@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -713,7 +714,7 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	}
 }
 
-func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, routeStatus bool) {
+func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, routeStatus bool, names ...string) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isBeginStatement(s.Sent) })
 	commit := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isCommitStatement(s.Sent) })
@@ -731,7 +732,11 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 			}
 		}
 	}
-	if want = append([]string{transactionSettingsText}, want...); !slices.Equal(between, want) {
+	first := append([]string{access.VisibleProjectsSQL}, names...)
+	if routeStatus {
+		first = append(first, access.RosterSessionsSQL)
+	}
+	if want = slices.Concat(first, []string{transactionSettingsText}, want); !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
@@ -768,18 +773,19 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // read whole, in order, 250 to a chunk. A row that crosses a chunk lists more than 250 issues, and
 // a row that reads advances= without own=true lists an issue that gets the priority from an issue
 // above it. Each row reads the list once (requireOneRead): between its BEGIN and its COMMIT it
-// sends the key statement of its form, under route_status the statement that keeps the kept keys,
-// and the read by key, and no other, so no statement is the page statement of the list without
-// continuation=true, and under route_status it reads the roster once, before its BEGIN. The key
-// statement's plan reads each filter its form needs, priority= and advances= of the plain list from
-// the stored membership and of the other sets from each issue's parent chain, and nothing of a
-// filter its form leaves out (requireKeyStatementReads); a stored row's key statement that reads
-// priority= hashes the side of the stored rows its row's side names (requireStoredPrioritySide). No
-// statement reads a summary of a key past the page: no statement but the read by key names a
-// summary term, the read by key asks for the page's keys and no other, and its own rows read
-// through issues_pkey (issueScanReport's page_item scans) are at most the page's length. Every row
-// sends the same read by key, so one row of each page length explains it. For pages of 20 that row's
-// page holds claimed issues, whose newest event a read for their claim could read again.
+// reads the caller's access and the issues that ref= names, sends the key statement of its form,
+// under route_status the statement that keeps the kept keys, and the read by key, and no other, so
+// no statement is the page statement of the list without continuation=true, and under route_status
+// it reads the roster once, before its BEGIN. The key statement's plan reads each filter its form
+// needs, priority= and advances= of the plain list from the stored membership and of the other sets
+// from each issue's parent chain, and nothing of a filter its form leaves out
+// (requireKeyStatementReads); a stored row's key statement that reads priority= hashes the side of
+// the stored rows its row's side names (requireStoredPrioritySide). No statement reads a summary of
+// a key past the page: no statement but the read by key names a summary term, the read by key asks
+// for the page's keys and no other, and its own rows read through issues_pkey (issueScanReport's
+// page_item scans) are at most the page's length. Every row sends the same read by key, so one row
+// of each page length explains it. For pages of 20 that row's page holds claimed issues, whose
+// newest event a read for their claim could read again.
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
@@ -1026,7 +1032,11 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				inTransaction = append(inTransaction, texts["route_status_continued"])
 			}
 			inTransaction = append(inTransaction, byKeyText)
-			requireOneRead(t, "continuation=true", answer.statements, inTransaction, routeStatus)
+			var names []string
+			if r.query.Has("ref") {
+				names = []string{issuekit.ExternalLinkHoldersSQL}
+			}
+			requireOneRead(t, "continuation=true", answer.statements, inTransaction, routeStatus, names...)
 			requireKeyStatementReads(t, r.name, readKeyStatementPlan(t, database, texts[r.name]))
 			if r.stored && r.query.Has("priority") {
 				sent := slices.IndexFunc(answer.statements, func(s apitest.SpeedStatement) bool { return s.Sent == texts[r.name] })
@@ -2607,8 +2617,8 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 // personal token, whose first use the request records in agent_tokens.last_used_at, and by a
 // broker token under DPoP, whose proof the request records in dpop_proofs, each reads the first
 // page of GET /api/v2/projects/{key}/issues?continuation=true. The caller's own write comes
-// before the transaction's BEGIN, and between its BEGIN and its COMMIT the first statement turns
-// synchronous_commit off and every write is an insert into issue_continuations or
+// before the transaction's BEGIN, and between its BEGIN and its COMMIT the statement behind the
+// access read turns synchronous_commit off and every write is an insert into issue_continuations or
 // issue_continuation_keys (requireOneRead). Its negative control writes agent_tokens on the
 // page's own connection just before the key statement, inside the transaction, and requires
 // requireOneRead to fail naming that write.

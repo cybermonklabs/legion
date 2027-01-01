@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` read the caller's access, the rows, the
+  total and the details of a page from one database snapshot, in every form: now, at a past time, with
+  `changed_after`, and on each page of a list read with `continuation=true`.
+time: 2027-01-01T14:05:00Z
+custom:
+  Issue: INFRA-10462

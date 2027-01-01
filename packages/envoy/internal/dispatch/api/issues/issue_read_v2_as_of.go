@@ -78,7 +78,7 @@ func (s *Server) IssueReadV2AtTheCut(ctx context.Context, answer *IssueReadV2, t
 		documentkit.ApprovalGateAtTheCut(ctx, *answer.ApprovalGate, "")
 	}
 	if answer.Progress != nil {
-		tasks, err := s.tasksAtTheCut(ctx, []string{answer.Key})
+		tasks, err := tasksAtTheCut(ctx, s.Deps.Store.Pool, []string{answer.Key})
 		if err != nil {
 			return err
 		}

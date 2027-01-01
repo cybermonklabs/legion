@@ -218,7 +218,7 @@ func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issu
 		for index := range issues {
 			listed[index] = &issues[index]
 		}
-		if err := s.issueSummariesAtTheCut(r.Context(), listed, asof.ElementsOf(prefix)); err != nil {
+		if err := issueSummariesAtTheCut(r.Context(), s.Deps.Store.Pool, listed, asof.ElementsOf(prefix)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}

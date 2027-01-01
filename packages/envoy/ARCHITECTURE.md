@@ -973,6 +973,7 @@ The four share one module, which pins their dependency versions, and one image; 
   At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.
 
 - The ask lists, the Inbox and My threads show their rows, and the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) its recorded plans, by the access that chose them (`core.WithSnapshotViewer`, `core.SnapshotViewerOf`, `core.EventLogSelect`), because the caller's access can change after the request first read it.
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` read access, rows, total and details in one snapshot, at a past time too; the listener's answer about its sessions comes from outside it, and the access of the snapshot decides which of those sessions the page names.
 
 - A references read loads the nodes at the far ends of its edges in one round trip: `internal/dispatch/refs` queues one statement for each kind of node and sends them as one batch (`nodeRead`).
   So a loader queues exactly one statement, and what a node needs of another node, such as the parent of a lens, comes from that statement.

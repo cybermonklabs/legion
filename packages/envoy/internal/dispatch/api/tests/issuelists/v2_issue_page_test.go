@@ -432,9 +432,10 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement apitest
 // By sort=created, up and down, the first page and the page that the next of the one at that offset
 // names read issues_created_order, or issues_project_created_order, and no more entries than a first
 // page does: the place in page_token is where the scan starts. They are read under the plan made for
-// their arguments alone, which is the only one that the server asks for (PlainReadSettings): the
-// generic plan also tests the filter by status that the request leaves out, and these two indexes hold
-// no status.
+// their arguments alone, which is the only one that the server asks for: each of these requests
+// sends PlainReadSettings before its keys read. They are not read under the generic plan, since the
+// generic plan also tests the filter by status that the request leaves out, and these two indexes
+// hold no status.
 //
 // At the base, the page sends one statement, which gathers, sorts and counts every issue the
 // filters keep and reads the page's summaries beside them: it sends no keys read, and this test
@@ -489,6 +490,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 	}
 	for _, page := range pages {
 		target := page.target
+		sentBefore := len(rig.sent.Statements())
 		response, report := rig.measureRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
 		if items := len(apitest.DecodeV2IssueListPage(t, response).Items); items != limit {
 			t.Fatalf("%s (%s) answered %d issues, want a whole page of %d", page.name, target, items, limit)
@@ -509,6 +511,16 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 			t.Errorf("%s (%s) sent %v, want one read of the page's keys (a _keys text) and one count (a _count text); its scans of issues:\n%s",
 				page.name, target, sent, report.summary())
 			continue
+		}
+		if page.customPlan {
+			requested := rig.sent.Statements()[sentBefore:]
+			placeOf := func(sql string) int {
+				return slices.IndexFunc(requested, func(s storetest.SentStatement) bool { return strings.TrimSpace(s.SQL) == strings.TrimSpace(sql) })
+			}
+			if asked := placeOf(issues.PlainReadSettings); asked < 0 || asked > placeOf(keys[0].Sql) {
+				t.Errorf("%s (%s) asks for the plan made for its arguments at statement %d and reads its keys at statement %d, want PlainReadSettings before the keys: without it the server may read them under the generic plan, which this test does not judge",
+					page.name, target, asked, placeOf(keys[0].Sql))
+			}
 		}
 		bound := float64(page.offset + limit + 1)
 		for _, plan := range readV2StatementPlans(t, database, keys[0], settings...) {

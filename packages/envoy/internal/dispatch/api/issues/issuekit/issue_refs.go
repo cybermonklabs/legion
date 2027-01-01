@@ -67,10 +67,13 @@ func IssueRefKeysOn(ctx context.Context, q core.Queryer, ref string) ([]string, 
 	return externalLinkHolders(ctx, q, repo, number)
 }
 
-func externalLinkHolders(ctx context.Context, q core.Queryer, repo, number string) ([]string, error) {
-	rows, err := q.Query(ctx, `
+// ExternalLinkHoldersSQL reads the issues that hold a link to one of the addresses in its argument.
+const ExternalLinkHoldersSQL = `
 		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
-	`, externalURLs(repo, number))
+	`
+
+func externalLinkHolders(ctx context.Context, q core.Queryer, repo, number string) ([]string, error) {
+	rows, err := q.Query(ctx, ExternalLinkHoldersSQL, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
 	}

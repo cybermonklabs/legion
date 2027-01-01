@@ -150,27 +150,38 @@ func issueListV2AtCutQuery(k issueListV2AtCutKey) string {
 `
 }
 
-func (s *Server) answerIssueListV2AtCut(w http.ResponseWriter, r *http.Request, cut asof.Cut, order v2Order, shared []any, keys []string, page core.PageQuery, window keyset.Page) {
-	items, total, next, err := s.readIssueListV2AtCut(r.Context(), cut, order, shared, keys, page.Offset, window)
+func (s *Server) answerIssueListV2AtCut(w http.ResponseWriter, r *http.Request, cut asof.Cut, read v2IssueListRead) {
+	ctx := r.Context()
+	var items []issueListItemV2
+	var total int
+	var next *string
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		var err error
+		if ctx, _, err = read.snapshotViewer(s, r, tx); err != nil || read.holdsNothing() {
+			return err
+		}
+		items, total, next, err = readIssueListV2AtCut(ctx, tx, cut, read)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, page, next), issueListIncludes{}, "")
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }
 
-func (s *Server) readIssueListV2AtCut(ctx context.Context, cut asof.Cut, order v2Order, shared []any, keys []string, offset int, window keyset.Page) ([]issueListItemV2, int, *string, error) {
+func readIssueListV2AtCut(ctx context.Context, tx pgx.Tx, cut asof.Cut, read v2IssueListRead) ([]issueListItemV2, int, *string, error) {
 	items, total := []issueListItemV2{}, 0
-	var places []keyset.Place
-	arguments := append(slices.Clone(shared[:issueListV2SharedParameters]), keys, cut.Time(), window.Fetch(), offset)
-	arguments = append(arguments, order.keyset().Arguments(window.After)...)
-	more := false
-	err := s.QueryListingAtCut(ctx, issueListV2AtCutQueries[issueListV2AtCutKey{order: order, behind: window.After != nil}], arguments, func(rows pgx.Rows) error {
+	var last keyset.Place
+	arguments := append(slices.Clone(read.common), read.keys, cut.Time(), read.page.Fetch(), read.page.Offset)
+	arguments = append(arguments, read.order.keyset().Arguments(read.page.After)...)
+	follows := false
+	err := queryListingAtCut(ctx, tx, issueListV2AtCutQueries[issueListV2AtCutKey{order: read.order, behind: read.page.After != nil}], arguments, func(rows pgx.Rows) error {
 		actors := make(issuekit.ActorDecodeCache)
 		var row issueListRowV2
 		var inPage bool
 		var values []*string
-		targets := row.targets(&total, &more, &values, &inPage)
+		targets := row.targets(&total, &follows, &values, &inPage)
 		for rows.Next() {
 			row = issueListRowV2{}
 			if err := rows.Scan(targets...); err != nil {
@@ -183,26 +194,21 @@ func (s *Server) readIssueListV2AtCut(ctx context.Context, cut asof.Cut, order v
 			if err != nil {
 				return err
 			}
-			place, err := order.keyset().ReadPlace(values)
-			if err != nil {
+			if last, err = read.order.keyset().ReadPlace(values); err != nil {
 				return err
 			}
-			items, places = append(items, item), append(places, place)
+			items = append(items, item)
 		}
 		return rows.Err()
 	})
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("list the issues at the cut: %w", err)
 	}
-	if more {
-		places = append(places, nil)
-	}
-	_, next := keyset.Cut(window, places, placeItself)
 	summaries := make([]*displaymodel.IssueSummary, len(items))
 	place := asof.ElementsOf("/items")
 	for index := range items {
 		summaries[index] = &items[index].IssueSummary
 		asof.LeaveOut(ctx, place(index)+"/last_event_id")
 	}
-	return items, total, next, s.issueSummariesAtTheCut(ctx, summaries, place)
+	return items, total, read.page.Next(last, follows), issueSummariesAtTheCut(ctx, tx, summaries, place)
 }
