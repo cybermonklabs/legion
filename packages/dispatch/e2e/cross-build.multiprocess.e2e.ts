@@ -80,7 +80,13 @@ import {
   watchWrites,
 } from "./keyed-writes";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
-import { processLogLines, restoreProcesses, startProcess, stopProcess } from "./process-control";
+import {
+  processLogLines,
+  restoreAfterTerminalCase,
+  restoreProcesses,
+  startProcess,
+  stopProcess,
+} from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket, RefusedUpgradeRecord } from "./round-robin-proxy";
@@ -2336,6 +2342,9 @@ async function ageEarlierPageReads(page: Page): Promise<void> {
   );
 }
 
+// Set by the targets that run one returning-tab case each (packages/dispatch/BUILD.bazel).
+const terminalCase = process.env.DISPATCH_E2E_TERMINAL_CASE === "1";
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -2507,7 +2516,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     failure = { error };
   }
   await tearDown(failure, [
-    ["the reset of A and B", () => restoreProcesses()],
+    [
+      // On a stack whose one case this is, B stays stopped: no later case needs it again.
+      terminalCase
+        ? "the reset of Dispatch A after the stack's terminal case"
+        : "the reset of A and B",
+      () => (terminalCase ? restoreAfterTerminalCase("b") : restoreProcesses()),
+    ],
     [`the close of ${builds.a}'s context`, async () => await contexts.a?.close()],
     [`the close of ${builds.b}'s context`, async () => await contexts.b?.close()],
   ]);

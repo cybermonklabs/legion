@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { requireExecutedCases, runWithPrivateStack } from "./cross-build-driver";
+import {
+  requireExecutedCases,
+  requireOneTerminalCase,
+  runWithPrivateStack,
+} from "./cross-build-driver";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
 const driver = fileURLToPath(new URL("./cross-build-driver.ts", import.meta.url));
@@ -105,6 +109,23 @@ test("a successful browser exit cannot hide a skipped required case", () => {
   expect(() => requireExecutedCases({ expected: 1, skipped: 2 })).toThrow();
   expect(() => requireExecutedCases({ expected: 0, skipped: 0 })).toThrow();
   requireExecutedCases({ expected: 3, skipped: 0 });
+});
+
+test("a terminal-case target runs exactly one case exactly once", () => {
+  const spec = (title: string, ...results: number[]) => ({
+    title,
+    tests: results.map((count) => ({ results: Array.from({ length: count }, () => ({})) })),
+  });
+  expect(() => requireOneTerminalCase([])).toThrow();
+  expect(() => requireOneTerminalCase([{ specs: [spec("returning tab")] }])).toThrow();
+  expect(() => requireOneTerminalCase([{ specs: [spec("returning tab", 0)] }])).toThrow();
+  expect(() => requireOneTerminalCase([{ specs: [spec("returning tab", 2)] }])).toThrow();
+  expect(() =>
+    requireOneTerminalCase([
+      { specs: [spec("returning tab", 1)], suites: [{ specs: [spec("a later case", 1)] }] },
+    ])
+  ).toThrow(/a later case/);
+  requireOneTerminalCase([{ specs: [], suites: [{ specs: [spec("returning tab", 1)] }] }]);
 });
 
 test("a zero exit without reading the stack cannot pass", async () => {

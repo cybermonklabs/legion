@@ -246,6 +246,25 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       sendControl(res, 204);
       return;
     }
+    const terminal = /^\/restore-terminal\/(.*)$/.exec(pathname);
+    if (terminal !== null) {
+      const target = terminal[1] ?? "";
+      if (!isDispatchProcess(target)) {
+        sendControl(
+          res,
+          400,
+          `Unknown Dispatch process ${JSON.stringify(target)} in ${pathname}; expected "a" or "b".`
+        );
+        return;
+      }
+      if (body.trim() !== "") {
+        sendControl(res, 400, `POST ${pathname} takes no request body.`);
+        return;
+      }
+      await control.restoreAfterTerminalCase(target);
+      sendControl(res, 204);
+      return;
+    }
     const toggle = /^\/(stop|kill|start)(?:\/(.*))?$/.exec(pathname);
     if (toggle !== null) {
       const target = toggle[2] ?? "";
@@ -278,7 +297,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     sendControl(
       res,
       400,
-      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /kill/{a|b}, /start/{a|b} or /restore.`
+      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /kill/{a|b}, /start/{a|b}, /restore or /restore-terminal/{a|b}.`
     );
   };
 

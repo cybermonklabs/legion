@@ -58,6 +58,10 @@ export interface HarnessProcessControl {
   kill(target: DispatchProcess): Promise<void>;
   start(target: DispatchProcess, options?: StartProcessOptions): Promise<void>;
   restore(): Promise<void>;
+  // restore, except that it leaves `stopped` stopped when a case stopped it on purpose, and then
+  // refuses every later call: the stack serves no case after this one. Only a target that runs one
+  // case per stack (DISPATCH_E2E_TERMINAL_CASE=1) may call it.
+  restoreAfterTerminalCase(stopped: DispatchProcess): Promise<void>;
 }
 
 export interface Harness {
@@ -387,6 +391,17 @@ function createProcessControl(
     }
   };
 
+  // Set by restoreAfterTerminalCase: the stack's one case ended and no later case may use it.
+  let ended = false;
+  const open = (operation: string): void => {
+    if (ended) {
+      throw new Error(
+        `Cannot ${operation}: this stack's terminal case ended with restoreAfterTerminalCase, and ` +
+          "the stack serves no later case."
+      );
+    }
+  };
+
   const isAlive = (target: DispatchProcess): boolean => {
     const { current } = managedAs(target);
     return (
@@ -445,18 +460,49 @@ function createProcessControl(
     await notifyProxy("started", target);
   };
 
+  const restoreUnlocked = async (leaveStopped?: DispatchProcess): Promise<void> => {
+    for (const target of dispatchProcesses.slice(0, harnessProcessCount)) {
+      const state = managedAs(target);
+      // stopUnlocked clears current; a process that exited by itself keeps it and starts again.
+      if (target === leaveStopped && state.current === undefined) continue;
+      if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
+        await startUnlocked(target, undefined);
+      }
+    }
+  };
+
   return {
-    kill: (target) => serialized(() => stopUnlocked(target, true)),
+    kill: (target) =>
+      serialized(async () => {
+        open(`kill Dispatch ${target.toUpperCase()}`);
+        await stopUnlocked(target, true);
+      }),
     restore: () =>
       serialized(async () => {
-        for (const target of dispatchProcesses.slice(0, harnessProcessCount)) {
-          const state = managedAs(target);
-          if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
-            await startUnlocked(target, undefined);
-          }
-        }
+        open("restore Dispatch A and B");
+        await restoreUnlocked();
       }),
-    start: (target, startOptions) => serialized(() => startUnlocked(target, startOptions)),
-    stop: (target) => serialized(() => stopUnlocked(target)),
+    restoreAfterTerminalCase: (stopped) =>
+      serialized(async () => {
+        open("restore after a terminal case");
+        if (process.env.DISPATCH_E2E_TERMINAL_CASE !== "1") {
+          throw new Error(
+            `Cannot restore after a terminal case with Dispatch ${stopped.toUpperCase()} left ` +
+              "stopped: DISPATCH_E2E_TERMINAL_CASE is not 1, so a later case may need the stack."
+          );
+        }
+        ended = true;
+        await restoreUnlocked(stopped);
+      }),
+    start: (target, startOptions) =>
+      serialized(async () => {
+        open(`start Dispatch ${target.toUpperCase()}`);
+        await startUnlocked(target, startOptions);
+      }),
+    stop: (target) =>
+      serialized(async () => {
+        open(`stop Dispatch ${target.toUpperCase()}`);
+        await stopUnlocked(target);
+      }),
   };
 }

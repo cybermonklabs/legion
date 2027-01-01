@@ -164,6 +164,32 @@ export function requireExecutedCases(
   }
 }
 
+interface ReportSuite {
+  readonly specs: readonly {
+    readonly title: string;
+    readonly tests: readonly { readonly results: readonly unknown[] }[];
+  }[];
+  readonly suites?: readonly ReportSuite[];
+}
+
+// A target that runs one case per stack (DISPATCH_E2E_TERMINAL_CASE=1) leaves a Dispatch process
+// stopped after that case, so no second case and no retry may run on the stack.
+export function requireOneTerminalCase(suites: readonly ReportSuite[]): void {
+  const runs: string[] = [];
+  const walk = (suite: ReportSuite): void => {
+    for (const spec of suite.specs) {
+      for (const run of spec.tests) runs.push(`${spec.title} (${run.results.length} results)`);
+    }
+    for (const inner of suite.suites ?? []) walk(inner);
+  };
+  for (const suite of suites) walk(suite);
+  if (runs.length !== 1 || !runs[0]?.endsWith(" (1 results)")) {
+    throw new Error(
+      `cross-build-run: a terminal-case target runs exactly one case once, not ${JSON.stringify(runs)}`
+    );
+  }
+}
+
 if (import.meta.main) {
   const mode = process.env[supervisedStackVariable];
   if (mode !== "web" && mode !== "binary") {
@@ -261,6 +287,13 @@ if (import.meta.main) {
         `${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/playwright-report.json`
       ).json();
       requireExecutedCases(report.stats);
+    }
+    if (process.env.DISPATCH_E2E_TERMINAL_CASE === "1") {
+      const report = Bun.file(`${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/playwright-report.json`);
+      // A failed run that wrote no report fails already; any report it wrote is checked too.
+      if (process.exitCode === 0 || (await report.exists())) {
+        requireOneTerminalCase(((await report.json()) as JSONReport).suites);
+      }
     }
   }
 }

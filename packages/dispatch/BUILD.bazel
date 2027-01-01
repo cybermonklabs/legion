@@ -2122,6 +2122,13 @@ _CROSS_BUILD_EARLIER_PAGE = [
     "_stale_reconnect",
 ]
 
+# Each of these targets runs one case that stops Dispatch B and never starts it again, so the case is
+# the last one on its stack (DISPATCH_E2E_TERMINAL_CASE, e2e/cross-build-driver.ts).
+_CROSS_BUILD_TERMINAL = [
+    "_deleted_on_return",
+    "_returning_tab",
+]
+
 _CROSS_BUILD_PHASES = [
     (
         "",
@@ -2167,7 +2174,9 @@ _CROSS_BUILD_PHASES = [
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS[_CROSS_BUILD_RELEASE_PINS[build]],
         } | ({
             "DISPATCH_E2E_REQUIRE_ALL_CASES": "1",
-        } if suffix in _CROSS_BUILD_EARLIER_PAGE or suffix == "_safe_delete" else {}),
+        } if suffix in _CROSS_BUILD_EARLIER_PAGE or suffix == "_safe_delete" else {}) | ({
+            "DISPATCH_E2E_TERMINAL_CASE": "1",
+        } if suffix in _CROSS_BUILD_TERMINAL else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
