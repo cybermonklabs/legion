@@ -37,8 +37,8 @@ export function useListOpening<Row extends ListRow>({
         ? "list"
         : "reading";
   const phoneReading = mode === "reading";
-  useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
-  useSearchFocusAcrossLayouts(
+  const answerFocusBefore = useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
+  const searchFocusBefore = useSearchFocusAcrossLayouts(
     phonePage,
     searchRef,
     phoneSearching,
@@ -57,5 +57,5 @@ export function useListOpening<Row extends ListRow>({
     openId: paneSelection.paneId,
     viewRef: paneRef,
   });
-  return { keysOnShownRow, landOnRow, mode, phoneReading };
+  return { answerFocusBefore, keysOnShownRow, landOnRow, mode, phoneReading, searchFocusBefore };
 }

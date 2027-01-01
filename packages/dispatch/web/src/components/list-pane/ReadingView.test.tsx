@@ -16,22 +16,27 @@ function Card({ label }: { label: string }): ReactNode {
 
 function Split({ columns }: { columns: boolean }): ReactNode {
   const view = useRef<HTMLDivElement>(null);
-  useAnswerFocusAcrossInboxSplit(columns, "ask-1", view);
-  return columns ? (
+  const before = useAnswerFocusAcrossInboxSplit(columns, "ask-1", view);
+  return (
     <>
-      <aside>
-        <Card label="Answer beside the view" />
-      </aside>
-      <div ref={view}>
-        <Card label="Answer in the column" />
-      </div>
+      {before}
+      {columns ? (
+        <>
+          <aside>
+            <Card label="Answer beside the view" />
+          </aside>
+          <div ref={view}>
+            <Card label="Answer in the column" />
+          </div>
+        </>
+      ) : (
+        <section>
+          <div ref={view}>
+            <Card label="Answer in the reading view" />
+          </div>
+        </section>
+      )}
     </>
-  ) : (
-    <section>
-      <div ref={view}>
-        <Card label="Answer in the reading view" />
-      </div>
-    </section>
   );
 }
 

@@ -414,19 +414,20 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   useEffect(() => {
     ownSend.afterSelection();
   });
-  const { keysOnShownRow, landOnRow, mode, phoneReading } = useListOpening({
-    bulkBarRef: marks.bar,
-    bulkBarShown: marks.shown,
-    columns,
-    onOpen,
-    paneRef,
-    paneScroller,
-    paneSelection,
-    phonePage,
-    phoneSearching: search.searching,
-    searchRef: search.field,
-    setPhoneSearching: search.setSearching,
-  });
+  const { answerFocusBefore, keysOnShownRow, landOnRow, mode, phoneReading, searchFocusBefore } =
+    useListOpening({
+      bulkBarRef: marks.bar,
+      bulkBarShown: marks.shown,
+      columns,
+      onOpen,
+      paneRef,
+      paneScroller,
+      paneSelection,
+      phonePage,
+      phoneSearching: search.searching,
+      searchRef: search.field,
+      setPhoneSearching: search.setSearching,
+    });
   const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
     paneSelection.paneId,
     paneRef
@@ -767,6 +768,8 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       <>
         {columns ? null : head?.(list)}
         {columns ? frame(waiting, false) : waiting}
+        {answerFocusBefore}
+        {searchFocusBefore}
       </>
     );
   }
@@ -810,6 +813,8 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     <>
       {columns ? null : head?.(list)}
       {frame(listContent(list, placed), true)}
+      {answerFocusBefore}
+      {searchFocusBefore}
     </>
   );
 }

@@ -8,7 +8,7 @@ function Page({ phonePage, stop }: { phonePage: boolean; stop?: boolean }): Reac
   const search = useRef<HTMLInputElement>(null);
   const stopRef = useRef<HTMLButtonElement>(null);
   const [searching, setSearching] = useState(false);
-  useSearchFocusAcrossLayouts(
+  const before = useSearchFocusAcrossLayouts(
     phonePage,
     search,
     searching,
@@ -17,6 +17,7 @@ function Page({ phonePage, stop }: { phonePage: boolean; stop?: boolean }): Reac
   );
   return (
     <>
+      {before}
       <button type="button">Elsewhere</button>
       {phonePage ? (
         searching ? (
