@@ -13,6 +13,8 @@ A new test of a subject that has more than one goes to the one of its topic:
 |`issues`|an issue's fields, tree, links and steps|
 |`issuelists`|the lists of issues and their query plans|
 |`issuestate`|status changes, closes, claims and role holders|
+|`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
+|`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
 |`projects`|projects, priorities and ranks|
 |`rest`|the server beside its subjects: turns, rooms, sockets and answers|
 |`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|

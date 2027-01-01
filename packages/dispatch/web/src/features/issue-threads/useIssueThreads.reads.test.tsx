@@ -43,7 +43,7 @@ import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -2688,7 +2688,7 @@ test("under Agents, a lost connection takes only the handoffs out of the list un
     const row = await rowDrawn(`reply:${message.message.id}`);
     act(() => row.focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
     );
@@ -2717,7 +2717,7 @@ test("under Agents, an open handoff leaves the list with the others when the con
     const records = () => list.current.rows.map(entryRecord);
     expect(records()).toContain("handoff-5");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(records()).toEqual(AGENT_MESSAGES.map((thread) => thread.message.id));
     expect(list.current.pending).toBe(false);
 
@@ -2770,7 +2770,7 @@ for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.e
       drawThreads(client, `&section=agents${search}`);
       await rowDrawn("handoff:handoff-5");
 
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
       expect(screen.queryByText("Loading threads…")).toBeVisible();
       expect(screen.queryByText(empty)).toBeNull();
@@ -2824,7 +2824,7 @@ const ACCESS_GROUP_CHANGED = {
 } as DispatchEvent;
 
 const ACCESS_CHANGES = {
-  "the connection is lost": accessSensitiveReads,
+  "the connection is lost": lostConnectionReads,
   "an access group changes": eventRefreshTargets(ACCESS_GROUP_CHANGED, "alice"),
 };
 
@@ -2963,7 +2963,7 @@ test("under Agents, when the connection is lost and the open handoff's text cann
     await handoffSays("Written before");
     const head = paneHead();
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
     expect(paneHead()).toBe(head);
     expect(screen.queryByText("Written before")).toBeNull();
@@ -2986,7 +2986,7 @@ test("under Agents, when the connection is lost and neither the handoffs nor the
   try {
     await handoffSays("Written before");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load this thread.")).toBeVisible();
     expect(screen.queryByText("Written before")).toBeNull();
   } finally {
@@ -3006,7 +3006,7 @@ test("under Agents, while the page has no connection after a gap, the open hando
     const head = paneHead();
 
     act(() => onlineManager.setOnline(false));
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
     await afterFrameAndTasks();
     expect(screen.getByText("Loading handoff…")).toBeVisible();
@@ -4365,7 +4365,7 @@ for (const lost of ["read again", "not read again"] as const) {
       await waitFor(() => expect(handoffShown()).toBe(true));
 
       reads.mockImplementation(() => again.promise);
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() =>
         expect(document.querySelector(`[data-inbox-row="handoff:${newest.id}"]`)).toBeNull()
       );
