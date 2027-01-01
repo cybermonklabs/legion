@@ -109,15 +109,18 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 }
 
 func (s *Server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
-	return CarryViewer(s.RequestViewerOf, s.WriteAuthenticationError, next)
+	return CarryViewer(func(r *http.Request) (*http.Request, error) {
+		r, _, _, err := s.RequestViewerOf(r)
+		return r, err
+	}, s.WriteAuthenticationError, next)
 }
 
 // CarryViewer serves next with the request that viewerOf answers, which carries what its caller may see. It refuses no caller for that:
 // next judges each row that it gives. refuse answers a read that failed.
-func CarryViewer(viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
+func CarryViewer(viewerOf func(*http.Request) (*http.Request, error),
 	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, _, _, err := viewerOf(r)
+		r, err := viewerOf(r)
 		if err != nil {
 			refuse(w, r, err)
 			return

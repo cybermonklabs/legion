@@ -1362,7 +1362,7 @@ func TestASignInsLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T) {
 	release()
 }
 
-// A personal token's live upgrade is checked while its viewer gate's read waits, as a sign-in's
+// A personal token's live upgrade is checked while its viewer read waits, as a sign-in's
 // is: the token is revoked through A, B's clock moves a check at a time to the end of B's entry for
 // the token, whose check refuses it, and the upgrade is refused 401 TOKEN_REVOKED, what a request
 // with the token is answered.
@@ -1426,7 +1426,7 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsRoomReadWaits
 }
 
 // TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsPlanReadWaits holds only
-// managedPlanRoom after the sight and room gates. Removing the socket check after that read
+// managedPlanRoom after the viewer and room reads. Removing the socket check after that read
 // loses the expired credential's 401.
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsPlanReadWaits(t *testing.T) {
 	t.Parallel()
@@ -1488,7 +1488,7 @@ func documentUpgradeRefusedAtExpiry(t *testing.T, table, read string) {
 }
 
 // A personal token's live upgrade is checked while it waits in its read of whether its page's
-// build is retired (serveLiveSocket's retiredBuild), as while its viewer gate's read waits. The
+// build is retired (serveLiveSocket's retiredBuild), as while its viewer read waits. The
 // fleet serves one dashboard build, whose entry chunk the page names, so the read reaches
 // dashboard_builds, which nothing else reads or writes while the row holds it, and waits there
 // (holdLiveUpgradeRead). The token is revoked through A, B's clock moves a check at a time to the
@@ -1521,8 +1521,8 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsBuildReadWaits(t *testing.T)
 	release()
 }
 
-// A broker token's live socket is checked from its caller gate's resolution on, beside the sight
-// gate's viewer read, waking at the kept end U as an open socket does, so a revoke at the broker while that read
+// A broker token's live socket is checked from its caller gate's resolution on, beside the read of
+// its viewer, waking at the kept end U as an open socket does, so a revoke at the broker while that read
 // waits refuses the upgrade 401 BROKER_TOKEN_NOT_ACTIVE, what a request with the token is answered
 // (brokerTokenRefusal). The read waits (holdViewerGate) while the server's clock moves a check at a
 // time to U, where the check asks the broker, which answers that it no longer holds the token live.
@@ -1549,7 +1549,7 @@ func TestABrokerTokensLiveUpgradeIsCheckedAtItsKeptEndWhileItsViewerGateWaits(t 
 }
 
 // A broker token's check that has no answer from the broker by its deadline (the kept end U plus
-// CredentialCheck, brokerTokenStillLive) while the gate's viewer read waits refuses the upgrade
+// CredentialCheck, brokerTokenStillLive) while the viewer read waits refuses the upgrade
 // 500 INTERNAL, a fault of the server's, because no broker answer arrived before the check's
 // own deadline. The bound on a check (socketCheckBound) is an hour, so only that deadline ends
 // the check while the server's clock moves past it.
@@ -1579,7 +1579,7 @@ func TestALiveUpgradeWhoseBrokerCheckHasNoAnswerWhileItsViewerGateWaitsIsRefused
 	release()
 }
 
-// A check that passes its bound (socketCheckBound, short here) unanswered while the gate's viewer
+// A check that passes its bound (socketCheckBound, short here) unanswered while the viewer
 // read waits refuses the upgrade 500 INTERNAL, as a request whose read had no answer in time
 // is answered. The row stands in a check, set before the socket opens, that waits for its context.
 //
@@ -1606,7 +1606,7 @@ func TestALiveUpgradeWhoseCheckPassesItsBoundWhileItsViewerGateWaitsIsRefused500
 	release()
 }
 
-// A check beside the gate's viewer read that finds the caller still resolving costs a sound upgrade
+// A check beside the viewer read that finds the caller still resolving costs a sound upgrade
 // nothing. As in TestABrokerTokensLiveUpgradeIsCheckedAtItsKeptEndWhileItsViewerGateWaits, the
 // checks run to the kept end U with the read held, but there the broker answers live, keeping the
 // answer until U', U plus the answer's validity; the lock then goes, the upgrade answers 101, the

@@ -1141,7 +1141,7 @@ func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
 // socket's context (WhileCallerResolves), and the upgrade answers what the check found, not the read
 // it cut (WriteSocketRefusal). With no check's end held, as when the client went away, the read's
 // own error stands.
-func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+func (s *server) liveSocketViewer(r *http.Request) (*http.Request, error) {
 	liveUpgradeResolved(r)
 	return (&apiaccess.Server{Server: s.Server}).LiveSocketViewerOf(r)
 }
