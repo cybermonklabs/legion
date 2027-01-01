@@ -16,7 +16,7 @@ const SIGN_NAMES = {
 } as const satisfies Readonly<Record<AuthorName, string>>;
 
 function AuthorSign({ author }: { readonly author: AuthorName }) {
-  return <Sign className="size-3 shrink-0" name={SIGN_NAMES[author]} path={AUTHOR_SIGNS[author]} />;
+  return <Sign className="size-3.5 shrink-0" name={SIGN_NAMES[author]} path={AUTHOR_SIGNS[author]} />;
 }
 
 function LiveMark({
