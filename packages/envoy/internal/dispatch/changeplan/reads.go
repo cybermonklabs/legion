@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -147,7 +146,7 @@ func (r reads) Choose(ctx context.Context, source question.ReadSource, group age
 		return "", nil
 	}
 	words, _, _ := r.request.whole()
-	page := going.Page{Path: r.request.Path, Project: r.request.Project, Issue: r.request.Issue, Block: r.request.Block, Session: r.request.Session}
+	page := r.request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "read": held})
 	if err != nil {
 		return "", err
@@ -216,7 +215,7 @@ func (r reads) Fill(ctx context.Context, source question.ReadSource, operation s
 	words, said, _ := request.whole()
 	latest := issueKeys(request.Words)
 	request.Words = words
-	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
+	page := request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "read": read.Description})
 	if err != nil {
 		return nil, "", nil, err

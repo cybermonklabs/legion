@@ -141,7 +141,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	var onPage going.Page
 	if page != nil {
-		onPage = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block, Session: page.Session}
+		onPage = page.Page()
 	}
 	claimed.LineAnswers = a.S.GoingLines.Held(caller.Actor, claimed.Words, onPage, a.S.Clock().Now())
 	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "" ||

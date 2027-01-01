@@ -86,7 +86,6 @@ import { signedInLogin } from "../writes/write-store";
 import { AskHitStatus } from "./AskHitStatus";
 import { BarBox, BoxFoot } from "./BarBox";
 import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./NewIssueOffer";
-import { nextStep } from "./next-step";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
 import type { Opening } from "./opening";
@@ -787,13 +786,12 @@ function PaletteDialog({
   const canChange = capability?.can_change === true;
   const asks = canAnswer && canChange && configured === true && login !== undefined;
   const answered = useFirstLine({
-    asks: canChange && login !== undefined && !named,
+    asks: canChange && login !== undefined && !named && searchText.trim() !== "",
     context: scope.context,
     paused: pausedAt !== undefined,
     words: searchText,
   });
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
-  const fixedLine = nextStep(searchText, named);
   const newIssue = useNewIssueOffer({
     context: scope.context,
     login,
@@ -813,11 +811,8 @@ function PaletteDialog({
     words: searchText,
   });
   const drawnLine: FirstLine =
-    answered?.line === "file" && newIssue === undefined
-      ? scope.targets.project === undefined
-        ? "do"
-        : fixedLine
-      : (answered?.line ?? fixedLine);
+    answered?.line === "file" && newIssue === undefined ? "do" : (answered?.line ?? "search");
+  const deciding = answered?.deciding === true;
   const line = !named && kept?.words === searchText ? kept.line : drawnLine;
   const fileLeads = line === "file" && newIssue !== undefined;
   const changeBar = usePlanBar({
@@ -867,7 +862,12 @@ function PaletteDialog({
       row !== undefined && all.indexOf(row) === place && row !== lead && !secondRows.includes(row)
   );
   const answerAllowed =
-    queryEnabled && !keyOrTitle && listed && !fileLeads && changeBar.lead?.line !== "do";
+    queryEnabled &&
+    !keyOrTitle &&
+    listed &&
+    !fileLeads &&
+    !deciding &&
+    changeBar.lead?.line !== "do";
   const project = filters.project ?? "";
   const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
   cardInput.current.context = scope.context;
@@ -984,13 +984,15 @@ function PaletteDialog({
   const firstPick =
     exact !== -1
       ? exact
-      : lead === undefined || leadMarked
-        ? 0
-        : rows.length - footRows > 1
-          ? 1
-          : searchOut
-            ? -1
-            : 0;
+      : deciding && !leadMarked
+        ? -1
+        : lead === undefined || leadMarked
+          ? 0
+          : rows.length - footRows > 1
+            ? 1
+            : searchOut
+              ? -1
+              : 0;
   const leadFirst = leadMarked && exact === -1;
   const outranked =
     !active.picked &&
@@ -1008,10 +1010,9 @@ function PaletteDialog({
       : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  const stepWaits =
-    !active.picked &&
-    (waitingForQuery || (queryEnabled && search.isPending)) &&
-    (shownId === DO_OPTION_ID || shownId === ASK_OPTION_ID);
+  const nothingYet =
+    activeRow === undefined &&
+    (capabilityWaits || deciding || waitingForQuery || (queryEnabled && search.isPending));
   const highlightedQuery = shownId !== null || reranked ? listedQuery : "";
   if (shownId !== active.id || highlightedQuery !== active.hits) {
     setActive({
@@ -1162,17 +1163,15 @@ function PaletteDialog({
     } else if (event.key === "Enter" && (press !== "plain" || !event.shiftKey)) {
       event.preventDefault();
       if (event.repeat) return;
-      const offerWaits =
-        capabilityWaits && !active.picked && (line !== "search" || activeRow === undefined);
-      if (press === "plain" && (offerWaits || stepWaits) && searchText.length >= 2) {
-        keptEnter.current = true;
-      } else if (activeRow !== undefined) {
+      if (activeRow !== undefined) {
         selectRow(activeRow, press);
+      } else if (press === "plain" && nothingYet && searchText.length >= 2) {
+        keptEnter.current = true;
       }
     }
   };
   useEffect(() => {
-    if (!keptEnter.current || capabilityWaits || stepWaits) return;
+    if (!keptEnter.current || nothingYet) return;
     keptEnter.current = false;
     if (activeRow !== undefined) selectRow(activeRow);
   });
@@ -1189,6 +1188,13 @@ function PaletteDialog({
       ) : (
         <StepWords active={activeRow?.id === row.id} verb={row.step.verb} words={row.step.words} />
       )}
+      {deciding && row.id === ASK_OPTION_ID ? (
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 animate-pulse rounded-full bg-current opacity-40"
+          data-line-deciding=""
+        />
+      ) : null}
     </PaletteOption>
   );
   const leadActive = lead !== undefined && activeRow?.id === lead.id;

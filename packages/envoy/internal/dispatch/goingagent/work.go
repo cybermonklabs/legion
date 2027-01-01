@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -299,11 +300,27 @@ func passing(refusal *agentwire.Error) bool {
 	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
-func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
-	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+// runRequest is the run's request: its words, its person, the page with the issues ticked on it,
+// and each earlier turn with what came of it, so that an answered question or a finished change
+// reads as no open request.
+func (w *Work) runRequest() changeplan.Request {
+	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
-		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
-		asked.Selected = page.Issues
+		request.Page = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block, Session: page.Session}
+		request.Selected = page.Issues
+	}
+	for _, turn := range w.run.Earlier {
+		request.Earlier = append(request.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside,
+			Question: turn.Question})
+	}
+	return request
+}
+
+// asked is the run's request as the planner takes it, with the text the person selected in a
+// document where the person may read it.
+func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
+	asked := w.runRequest()
+	if page := w.run.Page; page != nil {
 		selection, err := w.selection(ctx, page)
 		if err != nil {
 			return changeplan.Request{}, err
@@ -311,10 +328,6 @@ func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
 		if selection != "" {
 			asked.Selection, asked.Blocks = selection, page.Blocks
 		}
-	}
-	for _, turn := range w.run.Earlier {
-		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside,
-			Question: turn.Question})
 	}
 	return asked, nil
 }

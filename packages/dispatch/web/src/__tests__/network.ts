@@ -7,6 +7,7 @@ import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
+import { standInLine } from "./line-stand-in";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -75,12 +76,11 @@ const shellHandlers: RequestHandler[] = [
       model_configured: false,
     } satisfies GoingCapability)
   ),
-  http.post("/api/v2/going-lines", () =>
-    Response.json(
-      { code: "NOT_FOUND", error: "no route POST /api/v2/going-lines" },
-      { status: 404 }
-    )
-  ),
+  http.post("/api/v2/going-lines", async ({ request }) => {
+    const body: unknown = await request.json();
+    const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
+    return Response.json(standInLine(typeof words === "string" ? words : ""));
+  }),
   http.get(
     "/api/v2/asks/:id/rewrites/stream",
     () =>

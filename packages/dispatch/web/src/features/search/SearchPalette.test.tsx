@@ -1039,7 +1039,7 @@ test("a query found inside an action's label lists the action below the hits, an
   }
 });
 
-test("while the search is in flight no action found inside its label is highlighted, so Enter runs nothing", async () => {
+test("while the search is in flight no action found inside its label is highlighted: Enter is kept and opens the hit that comes", async () => {
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = registerClose(ran);
@@ -1062,10 +1062,9 @@ test("while the search is in flight no action found inside its label is highligh
     expect(ran).toEqual([]);
 
     await act(async () => answer.resolve(searchAnswer([hit])));
-    await waitFor(() => expect(input).toHaveAttribute("aria-activedescendant", optionId(hit)));
-    expect(optionIds()).toEqual([optionId(hit), CLOSE_ROW]);
-    await user.keyboard("{Enter}");
-    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3")
+    );
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
@@ -1102,7 +1101,7 @@ test("a search that finds nothing still leaves an action found inside its label 
   }
 });
 
-test("an arrow pressed before the search answers reaches no action found inside its label", async () => {
+test("an arrow pressed before the search answers reaches no action found inside its label, and a kept Enter opens the hit that comes", async () => {
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = registerClose(ran);
@@ -1128,10 +1127,9 @@ test("an arrow pressed before the search answers reaches no action found inside 
     expect(ran).toEqual([]);
 
     await act(async () => answer.resolve(searchAnswer([hit])));
-    await waitFor(() => expect(optionIds()).toEqual([optionId(hit), CLOSE_ROW]));
-    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
-    await user.keyboard("{Enter}");
-    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3")
+    );
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
@@ -3335,7 +3333,7 @@ test("an exact title that reads as a change, entered before its search answers, 
     const input = screen.getByRole("combobox", { name: "Search" });
     await user.click(input);
     await user.paste("set the parser to P1");
-    expect(input).toHaveAttribute("aria-activedescendant", "search-option-do");
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
     expect(bar.search).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
     await tick(KEYSTROKE_DEBOUNCE_MS);
@@ -3348,7 +3346,7 @@ test("an exact title that reads as a change, entered before its search answers, 
   }
 });
 
-test("change words entered before their search answers plan the change once it answers with no title that is the words", async () => {
+test("change words entered before their search answers are kept, and plan the change once the server names the line Do", async () => {
   const user = userOnFakeClock();
   const bar = changingBar([]);
   const searched = Promise.withResolvers<void>();
@@ -3368,9 +3366,13 @@ test("change words entered before their search answers plan the change once it a
     expect(bar.sent.mock.calls).toEqual([]);
     await act(async () => searched.resolve());
     await tick(0);
-    expect(bar.sent.mock.calls.map(([request]) => request.body)).toEqual([
-      expect.objectContaining({ line: "do", words: "set the parser to P1" }),
-    ]);
+    expect(bar.sent.mock.calls).toEqual([]);
+    await tick(600, 50);
+    await waitFor(() =>
+      expect(bar.sent.mock.calls.map(([request]) => request.body)).toEqual([
+        expect.objectContaining({ line: "do", words: "set the parser to P1" }),
+      ])
+    );
     expect(screen.getByTestId("current-route").textContent).toBe("/");
   } finally {
     searched.resolve();
