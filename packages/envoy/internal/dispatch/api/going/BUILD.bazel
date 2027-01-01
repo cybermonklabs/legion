@@ -141,10 +141,12 @@ go_test(
     name = "going_test",
     size = "small",  # keep
     srcs = [
+        "going_agent_call_kinds_test.go",
         "going_line_answers_test.go",
         "going_plan_refusal_test.go",
     ],
     embed = [":going"],
+    embedsrcs = ["going_agent_call.go"],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
