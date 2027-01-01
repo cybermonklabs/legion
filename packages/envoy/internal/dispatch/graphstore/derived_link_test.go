@@ -40,8 +40,8 @@ func TestAWriterStatesALinkToWhatTheyDoNotSeeOnlyWhereTheServerDerivedIt(t *test
 	state := func(session string, derived bool) error {
 		own, author := IssueNode("OWN-1", "OWN", writer, at), SessionNode(session, writer, at, NoEvent)
 		write := PlanUncaused([]Node{own, author}, []Tuple{
-			{FromKind: KindIssue, FromID: own.ID, Kind: "mentions", ToKind: KindIssue, ToID: hidden.ID, At: at, Who: writer, Asserted: true},
-			{FromKind: KindIssue, FromID: own.ID, Kind: TupleAuthoredBy, ToKind: KindSession, ToID: session, At: at, Who: writer, Asserted: true},
+			{FromKind: KindIssue, FromID: own.ID, Kind: LinkMentions, ToKind: KindIssue, ToID: hidden.ID, At: at, Who: writer, Asserted: true},
+			{FromKind: KindIssue, FromID: own.ID, Kind: LinkAuthoredBy, ToKind: KindSession, ToID: session, At: at, Who: writer, Asserted: true},
 		})
 		write.Tuples[0].Derived = derived
 		return pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {

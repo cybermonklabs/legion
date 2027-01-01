@@ -22,7 +22,7 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	reserved := func(kind, id string) Node {
 		return Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: VisibilityAuthor, State: StateLive,
+			Type: NodeType{kind: kind, supertag: kind}, ID: id, Visibility: VisibilityAuthor, State: StateLive,
 			MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 		}
 	}
@@ -86,7 +86,7 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatalf("the transaction of the refused write does not commit, so the write sent a statement: %v", err)
 				}
-				requireNoNode(t, ctx, database, refused.node.Kind, refused.node.ID)
+				requireNoNode(t, ctx, database, refused.node.Type.Kind(), refused.node.ID)
 			})
 		}
 	}
@@ -94,7 +94,7 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 	t.Run("a node of the admitted kind, reserved for its author", func(t *testing.T) {
 		node := reserved(authorOnlyTestKind, "admitted")
 		writeNode(t, ctx, database, node)
-		held, found, err := ReadNode[authorOnlyTestAttributes](ctx, database.Pool, node.Kind, node.ID)
+		held, found, err := ReadNode[authorOnlyTestAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
 		if err != nil || !found || held.Visibility != VisibilityAuthor {
 			t.Fatalf("the admitted kind's node reads %+v (found %t, %v), want it reserved for its author", held, found, err)
 		}
@@ -103,7 +103,7 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 		node := reserved(KindComment, "55555555-5555-4111-8111-555555555555")
 		node.Visibility = VisibilityProject
 		writeNode(t, ctx, database, node)
-		held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID)
+		held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
 		if err != nil || !found || held.Visibility != VisibilityProject {
 			t.Fatalf("the project comment reads %+v (found %t, %v), want it written", held, found, err)
 		}
