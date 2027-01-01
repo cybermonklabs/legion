@@ -60,7 +60,7 @@ var waitingIndexSteps = []waitingIndexStep{
 		},
 		before:       "0 publications, indexed at none",
 		after:        "1 publications, indexed at 1",
-		afterAChange: "0 publications, indexed at none", idleOnAChange: true,
+		afterAChange: "1 publications, indexed at 2",
 	},
 	{
 		name: "windowDocument",
@@ -110,7 +110,7 @@ var waitingIndexSteps = []waitingIndexStep{
 		},
 		before:       "owed t, 0 windows",
 		after:        "owed f, 0 windows",
-		afterAChange: "owed f, 2 windows", idleOnAChange: true,
+		afterAChange: "owed f, 1 windows", idleOnAChange: true,
 	},
 	{
 		name: "windowItem",

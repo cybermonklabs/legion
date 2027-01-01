@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -27,7 +28,9 @@ func TestAnUnlockedRoomClosesWhileMoreThanEightRoomsWaitForLocks(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	// The holder and the test's own writes use other connections than the rooms, and the close of the free room
+	// needs more than the one that the waiting steps would leave of a smaller pool.
+	service, server := newTestServiceInstance(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns = heldRooms }))
 	storetest.StandInLineAtOnce(service.store)
 	places := service.store.Pool.TurnLimits().Places
 	if places >= heldRooms {

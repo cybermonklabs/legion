@@ -77,7 +77,10 @@ type preparedPass struct {
 	// cursor is the place of the version in the stored edits.
 	cursor int64
 	// read is where the stored document stood before the page was read.
-	read     DocumentStamp
+	read DocumentStamp
+	// late says that the page came from a load that another reader began before that, so it can be older
+	// than the version.
+	late     bool
 	markdown string
 	blocks   []pmdoc.BlockOffset
 	tree     *pmdoc.Node
@@ -637,7 +640,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 			return preparedPass{}, false, err
 		}
 	}
-	if pass.text == textAhead && !settles {
+	if pass.text == textAhead && !settles && !pass.late {
 		if err := s.readStoredVersion(ctx, q, &pass, stored); err != nil {
 			return preparedPass{}, false, err
 		}
@@ -665,7 +668,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 // stored edit after the version changed the text, so no older build's spelling explains a difference.
 func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering, changed bool) error {
 	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
-	pass.read = read
+	pass.read, pass.late = read, rendered.loaded.Version != 0 && rendered.loaded.Version < read.Version
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()

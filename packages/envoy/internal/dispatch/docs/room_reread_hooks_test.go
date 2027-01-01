@@ -911,11 +911,12 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 	t.Parallel()
 	const settlements = 8
 	for _, test := range []struct {
-		name   string
-		behind int
-		hold   func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork
+		name    string
+		behind  int
+		waiting int
+		hold    func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork
 	}{
-		{name: "eight read-only changes wait and more rooms are behind than the queue holds", behind: roomWorkLimit + 128,
+		{name: "eight read-only changes wait and more rooms are behind than the queue holds", behind: roomWorkLimit + 128, waiting: 6,
 			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
 				t.Helper()
 				storeIssueClosed(t, service.store, "DOC-2", true)
@@ -934,7 +935,8 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 				}
 				return roomWork{read: issueRead{at: time.Now()}}
 			}},
-		{name: "eight removals wait", behind: 1,
+		// Of the steps that wait for one owner, one waits in PostgreSQL.
+		{name: "eight removals wait", behind: 1, waiting: 1,
 			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
 				t.Helper()
 				for _, room := range rooms {
@@ -965,6 +967,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			deps := testServiceDeps(storetest.TracedStore(t, database, statements))
 			deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
 			service := newSeamService(t, deps)
+			storetest.StandInLineAtOnce(service.store)
 			server := newTestServer(t, service)
 			service.roomSlots.limit = 2 * roomWorkLimit * roomCharge(1<<10)
 			service.roomReread.work = roomwork.New(roomWorkLimit, mergeRoomWork, service.roomReread.perform)
@@ -1000,7 +1003,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			for _, room := range held {
 				service.roomReread.put(roomWorkKey{room: room}, waiting)
 			}
-			storetest.WaitForLockWaiters(t, settlement, 6)
+			storetest.WaitForLockWaiters(t, settlement, test.waiting)
 
 			committed, before := fake.Now(), len(statements.Statements())
 			if _, err := database.Pool.Exec(ctx, `
