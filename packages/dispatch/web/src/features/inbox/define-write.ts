@@ -10,10 +10,11 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { streamDraft } from "../../api/model-draft";
+import { signedInLogin } from "../../api/query-client";
 import { WriteBoundError } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { defineWriteKind } from "../writes/write-kind";
-import { signedInLogin, type Writes } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import type { DefinitionPlace } from "./ask-rewrite";
 
 export const DEFINE_BOUND_MS = 145_000;
