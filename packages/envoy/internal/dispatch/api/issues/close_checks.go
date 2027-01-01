@@ -103,8 +103,8 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 	return run.confirmClosingChecks(ctx, run.closing, run.counts)
 }
 
-func (run *StatusChangeRun) readAgainInGroup(key string) func(ctx context.Context) (*core.CloseCheckRead, error) {
-	return func(ctx context.Context) (*core.CloseCheckRead, error) {
+func (run *StatusChangeRun) readAgainInGroup(key string) func(ctx context.Context) (core.CloseRead, error) {
+	return func(ctx context.Context) (core.CloseRead, error) {
 		if err := run.confirmAgain(ctx, key); err != nil {
 			return nil, err
 		}
