@@ -884,14 +884,20 @@ function ReadersTree({
     [besidePost, lines]
   );
 
+  const reopens = useCallback(
+    (line: Line): boolean =>
+      line.stored === undefined ||
+      line.failed !== undefined ||
+      (unsaved(line) && !lines.sending.has(line.key)),
+    [lines.sending]
+  );
+
   const reopenLineAt = useCallback(
     (id: string) => {
       const line = lineOf.get(id);
-      if (line === undefined) return;
-      const waits = unsaved(line) && !lines.sending.has(line.key);
-      if (line.stored === undefined || line.failed !== undefined || waits) lines.reopen(line.key);
+      if (line !== undefined && reopens(line)) lines.reopen(line.key);
     },
-    [lineOf, lines]
+    [lineOf, lines, reopens]
   );
 
   const enter = useCallback(() => {
@@ -1236,14 +1242,15 @@ function ReadersTree({
     const selecting = window.getSelection()?.isCollapsed === false;
     pressedRow.current = id;
     if (press?.touch === true && onWords && !selecting) {
-      if (lineOf.has(id)) {
+      const line = lineOf.get(id);
+      if (line !== undefined && reopens(line)) {
         flushSync(() => {
           setSelected(id);
-          reopenLineAt(id);
+          lines.reopen(line.key);
         });
         return;
       }
-      if (row !== undefined && row.kind !== "answer" && mayEdit(row)) {
+      if (line === undefined && row !== undefined && row.kind !== "answer" && mayEdit(row)) {
         flushSync(() => startEdit(row));
         return;
       }
@@ -1299,13 +1306,22 @@ function ReadersTree({
   const places = siblingPlaces(items);
   const level = items === drawn || zoom === null ? null : placeFor(zoom);
   const lastAtLevel = places.siblings.get(level)?.at(-1) ?? null;
-  const lastLine = lastAtLevel === null ? undefined : lineOf.get(lastAtLevel);
+  const blank = (id: string | null | undefined): boolean => {
+    const line = id == null ? undefined : lineOf.get(id);
+    return line !== undefined && line.stored === undefined && holdsNoWords(line);
+  };
   const mayPostLast =
-    mayWrite &&
-    kindsAt(level).includes("post") &&
-    (lastLine === undefined || lastLine.stored !== undefined || !holdsNoWords(lastLine));
+    mayWrite && kindsAt(level).includes("post") && !blank(lastAtLevel) && !blank(items.at(-1)?.id);
   const writeLast = () =>
-    flushSync(() => setSelected(lines.open({ after: lastAtLevel, parent: level }, "post")));
+    flushSync(() => {
+      const before = liveNow.current;
+      setSelected(lines.open({ after: lastAtLevel, parent: level }, "post"));
+      if (before === null) return;
+      const edited = rowOfLineKey(before);
+      if (edited === undefined) leaveLine(before);
+      else leaveRow(edited);
+    });
+  const blankDepth = level === null ? 0 : (itemOf.get(level)?.depth ?? 0) + 1;
   const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
     const items: BulletItem[] = [];
     const beside = besidePost(row);
@@ -1473,9 +1489,7 @@ function ReadersTree({
                       })}
                     </KeptSelection>
                   </div>
-                  {mayPostLast ? (
-                    <TreeBlankLine depth={level === null ? 0 : 1} onWrite={writeLast} />
-                  ) : null}
+                  {mayPostLast ? <TreeBlankLine depth={blankDepth} onWrite={writeLast} /> : null}
                   <div aria-hidden data-tree-room="" ref={room} />
                 </div>
               </div>
