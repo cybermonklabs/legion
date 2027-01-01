@@ -675,22 +675,14 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 	if review.Report == nil || review.Report.ID != receipt.ID || review.Decision != report.TaskPass || review.Step != nil {
 		t.Fatalf("source workflow lost the review or discloses its private step: %+v", review)
 	}
-	type decision struct {
-		Generation uint64 `json:"generation"`
-		Task       string `json:"task"`
-		Attester   string `json:"attester"`
-		Step       string `json:"step"`
-		Attempt    int    `json:"attempt"`
-		Producer   string `json:"producer"`
-		Verdict    string `json:"verdict"`
+	if len(review.Inputs) != 1 || !review.Inputs[0].Attests || review.Inputs[0].Attempt != work {
+		t.Fatalf("the private review lost its original attested input: %+v", review.Inputs)
 	}
 	type projection struct {
-		PullAttestations []decision `json:"pull_attestations"`
+		PullAttestations []report.TaskPullAttestation `json:"pull_attestations"`
 	}
-	want := decision{Generation: 2, Task: "renamed", Attester: "review", Step: grant.Attempt, Attempt: 1, Producer: work, Verdict: "pass"}
-	got := apitest.DecodeBody[projection](t, own).PullAttestations
-	if len(got) != 1 || got[0] != want {
-		t.Errorf("source daemon has pull attestations %+v, want the retained producer decision %+v", got, want)
+	if got := apitest.DecodeBody[projection](t, own).PullAttestations; len(got) != 0 {
+		t.Errorf("the source daemon received new attestation write instructions: %+v", got)
 	}
 	for _, caller := range []testserver.TourCaller{taker.Daemon, foreign, testserver.TourPerson("alice")} {
 		if got := apitest.DecodeBody[projection](t, read(caller)).PullAttestations; len(got) != 0 {
