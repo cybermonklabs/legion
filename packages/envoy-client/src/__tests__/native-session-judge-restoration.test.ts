@@ -102,8 +102,12 @@ test("the sign-in waits for the save of a first list that the service knew, and 
     return b;
   };
   const waiting = knew();
+  waiting.isSaving = true;
   waiting.judge.rests(waiting.seen);
   expect(waiting.judge.faults).toEqual([]);
+  const silent = knew();
+  silent.judge.rests(silent.seen);
+  expect(silent.judge.faults).toContain(idle);
   const early = knew();
   early.send(nextStart);
   expect(early.judge.faults).toContain(hasty);

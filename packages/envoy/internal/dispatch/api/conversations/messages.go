@@ -150,9 +150,9 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	known, err := s.MayWriteToAgent(r.Context(), w, session)
+	ctx, known, err := s.MayWriteToAgent(r.Context(), w, session)
 	if err == nil && messageInput.InReplyTo != nil {
-		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
+		err = s.requireReadReplyParent(ctx, *messageInput.InReplyTo)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -163,7 +163,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		messageInput.SendRequestKey = &claim.Logical
 	}
-	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
+	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
