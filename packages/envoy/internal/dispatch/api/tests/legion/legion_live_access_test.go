@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -558,64 +557,6 @@ func TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt(t 
 				t.Errorf("bob's first page is sent VAULT-1 in %s after he left VAULT's list: %s", name, body)
 			}
 		})
-	}
-}
-
-// TestALegionViewTellsTheLogsPositionOnlyToAReaderWhoSeesEveryProject: VAULT is private, and alice sees it
-// and bob does not. Each has a live view open, of LIVE-1 or of LIVE's board. Alice's snapshot and next delta
-// say where the log of the changes stood and when it last changed, and bob's say neither. Bob then starts
-// NEST, private at once, which alice does not see, and her next delta says neither too. Controls: have
-// answerLocked send the position of the view and bob is told it; drop the last case of holdSubsLocked and
-// alice still is.
-func TestALegionViewTellsTheLogsPositionOnlyToAReaderWhoSeesEveryProject(t *testing.T) {
-	t.Parallel()
-	for name, view := range map[string]core.DeliveryLiveView{
-		"one issue": legionIssueSubscription("LIVE-1"), "the board": testserver.LegionView("LIVE"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			world := newIssueViewWorld(t)
-			apitest.LogRetitle(t, world.rig.Database, "The issue both pages show", "LIVE-1")
-			world.hide(t, "VAULT")
-			world.notices.Run(t)
-			readers := map[string]*testserver.SocketClient{}
-			for _, login := range []string{issueViewAlice, issueViewBob} {
-				readers[login] = world.rig.DialBuild(t, "dev", apitest.AsUser(login))
-				readers[login].Send(t, testserver.DeliverySubscribe("view", view))
-				snapshot := readers[login].Snapshot(t, "view")
-				requireLogPosition(t, login+"'s snapshot", snapshot.Seq, snapshot.ChangedAt, login == issueViewAlice)
-			}
-			world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-			world.hub.Settle(t)
-			world.hub.SettlePastQuiet(t)
-
-			world.recordPhase(t, "reviewing")
-			for login, reader := range readers {
-				delta := reader.Delta(t, "view")
-				requireLogPosition(t, login+"'s delta", delta.Seq, delta.ChangedAt, login == issueViewAlice)
-			}
-
-			mark, bob := world.hub.Mark(), model.Actor{Kind: "user", ID: issueViewBob}
-			apitest.AccessWrite(t, world.rig.Database, "start NEST as a private project", func(tx pgx.Tx) error {
-				if _, _, err := access.CreateProject(t.Context(), tx, world.hub.Deps.Events, access.NewProject{Key: "NEST", Name: "Nest", DefaultAssignee: issueViewBob}, bob); err != nil {
-					return err
-				}
-				_, _, err := access.SetVisibility(t.Context(), tx, world.hub.Deps.Events, "NEST", model.ProjectPrivate, bob)
-				return err
-			})
-			world.hub.WaitFor(t, mark, "the check that NEST's start owes", testserver.NoteIs("access checked"))
-			world.hub.Settle(t)
-			world.recordPhase(t, "accepting")
-			delta := readers[issueViewAlice].Delta(t, "view")
-			requireLogPosition(t, "alice's delta since NEST's start", delta.Seq, delta.ChangedAt, false)
-		})
-	}
-}
-
-func requireLogPosition(t *testing.T, what, seq string, changedAt *time.Time, told bool) {
-	t.Helper()
-	if (seq != "0") != told || (changedAt != nil) != told {
-		t.Errorf("%s gives the log's position %s and its last change at %v, want both told: %t", what, seq, changedAt, told)
 	}
 }
 

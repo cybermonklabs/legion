@@ -276,7 +276,7 @@ var (
 	//carry:part documents_codes.go
 	//carry:part search_codes.go
 
-	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest, "The Dispatch-Test-Model header names a test model, and the server runs without its test hooks or DISPATCH_TEST_MODELS does not list that model.")
+	TestModelRefused = v2Only("TEST_MODEL_REFUSED", http.StatusBadRequest, "The Dispatch-Test-Model header names a test model, and the server runs without its test hooks or DISPATCH_TEST_MODELS does not list that model.")
 )
 
 var (
@@ -304,7 +304,7 @@ var (
 var (
 	QueryKeyUnknown = both("QUERY_KEY_UNKNOWN", http.StatusBadRequest, "The query names a key the route does not declare; the answer names the key and every key the route declares. Nothing is read or written.")
 
-	PreconditionRequired = both("PRECONDITION_REQUIRED", http.StatusBadRequest, "A write that takes effect only over the state its caller read names no such state. An edit of a comment's body names no ETag in If-Match, or names *: name the ETag of the body the edit was made over. An upload replaces a document and names no version of it: read the document, and name its token as the document of the upload's precondition.")
+	PreconditionRequired = restatused("PRECONDITION_REQUIRED", http.StatusBadRequest, http.StatusPreconditionRequired, "The write takes effect only over the state its caller read, and the request names no revision of that state: for example an edit of a comment's body with no ETag in If-Match, or with *, or an upload that replaces a document and names no token of the version it replaces. The error names the operation and the revision it needs. Nothing is written.")
 
 	StateInvalid = both("STATE_INVALID", http.StatusBadRequest, "A body keyed by its state names no state, or one the route does not take; the error lists the states it takes.")
 )
