@@ -169,11 +169,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 
 - Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
-  An answer of the listener ends a saved unfollow, and a request ends a follow, only where the topic was not followed again since that removal, and the check and the change are one step.
+  A request ends a follow only where the topic was not followed again since that removal, and an answer of the listener ends a saved unfollow only where it was not followed again since the call was sent.
+  The check and the change are one step.
   A change takes its number when it is asked for, not when its turn comes.
   Oh My Pi can move to another session in the same process, so the numbers, the follows that wait and the late calls that can still come are kept apart for each session (`moveTo`).
   A session that continues another one, such as a fork, starts with the numbers of that one.
-  A removal keeps that number through each retry.
+  Each try of a removal reads the newest number when it is sent (`newest`), since an unsubscribe leaves after each subscribe asked for before it, so its answer also ends the debt of a newer unfollow from before that try.
   While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
   Two follows that still wait are left alone: one that the agent asked for after the person's request, and, where the request names `X.>`, one that names `X` itself.
   Neither keeps the topic: the request ends the follow that stands, and the one that waits follows the topic anew at its turn.
@@ -190,7 +191,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   `removalTopics` makes the list of an unsubscribe once, with the base of a wildcard and both spellings, and `removeTopics` leaves out what is followed again and sends nothing where nothing is left.
   A list that the client widened would take off a base that is still followed beside its wildcard, or bring one back that was unfollowed.
   A removal that the listener has not confirmed is a debt, and each host says for each kind of removal where that debt is saved or why it has none.
-  The listener's answer ends the debt of each topic that the call named, unless the topic was followed again since (`isFollowedAgain`).
+  The listener's answer ends each debt from before the call was sent, for each topic that the call named, unless the topic was followed again since (`isFollowedAgain`).
   A follow that only waits does not keep that debt, since it saves its own state when it is carried out.
   A topic that the call left out keeps its debt.
   The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
@@ -204,6 +205,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
   A running host takes such a topic out too, at a heartbeat.
   Claude Code takes out each topic that its own process does not follow, so also one that only another process of the session follows.
+  For the same reason an unsubscribe from `X.>` in one of its processes also ends an `X` that only another one asked for by name.
   Oh My Pi takes out only a topic that it removed itself, and only where a late call can have put it back (`expectLateCall`).
   That is so where a try of a registration that named the topic got no answer, a 5xx or a 408, and where a start took the topic off the row, since a killed process can have left a call on its way.
   It looks once, at its first registration at least 20 seconds after that try or start, when no such call can still arrive.
@@ -217,10 +219,6 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
-  A follow counts as later where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
-  Where the event names no readable time after 1970, the time at which its frame was stored counts.
-  The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
-  A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
   A removal event without an id ends no follow, and the log names its topics.
   It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
   The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.
@@ -244,6 +242,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Open requests are asked for at a start, after each gap, and at a connection three days after the last answer, since the relay keeps the notice for 72 hours.
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
+
+- A follow counts as later than a person's request where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
+  So a topic that the agent follows within two seconds after a person asked to remove it can still be ended by that removal, whichever of the two reaches the session first.
+  The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
+  Where the event names no readable time after 1970, the time at which its frame was stored counts.
+  The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
+  A time that lies ahead of the clock counts as now at the next follow of its topic, since the clock can have been set back.
+  A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
@@ -1388,6 +1394,7 @@ So another process's unfollow excuses a lost follow only where it was asked for 
 Each follow carries the event ids of the Dispatch removals that the session had saved when it was asked for (`taken`).
 A Dispatch removal goes by its event id and never by its process.
 It may end a follow only where the follow was made at most 2 s after the removal was stored, the session had not saved the removal when the follow was asked for, and an unsubscribe of the topic came after the follow.
+A removal for which the first two hold also excuses a follow that the host left out, whichever of the two reached the session first.
 So a call that a host sends again for a removal it took before excuses nothing, whichever process sends it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
 Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
