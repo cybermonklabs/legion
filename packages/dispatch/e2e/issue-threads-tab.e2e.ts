@@ -3019,13 +3019,13 @@ async function expectAgentsListTheirThreads(
     );
     await page.reload();
     const panel = page.locator("#issue-threads-panel");
-    await expect(panel.getByText("Couldn't load this issue's threads.")).toBeVisible();
+    await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
     await page.unroute(agentComments);
     await panel.getByRole("button", { exact: true, name: "Retry" }).click();
     await expect
       .poll(() => rowKeys(page), `the newest 20 rows come back after Retry ${at}`)
       .toEqual(keys.slice(0, 20));
-    await expect(panel.getByText("Couldn't load this issue's threads.")).toHaveCount(0);
+    await expect(panel.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
 
     await page.goto(threadsAt(seeded.key));
     await expect

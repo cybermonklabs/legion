@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -158,8 +158,7 @@ func TestACountThatFailsAtItsLastReadServesNothing(t *testing.T) {
 		kinds, err = reader.kinds(ctx)
 		return err
 	})
-	var sqlErr *pgconn.PgError
-	if !errors.As(err, &sqlErr) || sqlErr.Code != "42P01" || !strings.Contains(err.Error(), "count the pending deliveries and expired role copies") || kinds != nil {
+	if !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) || !strings.Contains(err.Error(), "count the pending deliveries and expired role copies") || kinds != nil {
 		t.Fatalf("the failed last read lost its cause or returned kinds: %v, %v", err, kinds)
 	}
 	if held := database.Pool.Stat().AcquiredConns(); held != 0 {
