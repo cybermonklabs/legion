@@ -228,12 +228,17 @@ _ENDED_RIGHTS_LIVE_TESTS = [
 _NATS_SETS_LIVE_TESTS = [
     "TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone",
     "TestANewServerWithoutALayoutLetsNobodyIn",
+    "TestAProgramTooOldForNativeStillRegisters",
+    "TestARefusalByTheListStoresNothing",
+    "TestASessionThatMovesSignsInOnTheOtherSet",
+    "TestASessionThatWasInIsRefusedOnceTheListChanges",
     "TestEachSetHasItsOwnLevel",
+    "TestEachSetLetsInItsOwnPaths",
     "TestNewServersThatRefuseTheServiceKeepNoPodOut",
-    "TestNoSessionGetsInOnTheNewServersYet",
     "TestOneSetAwayStopsNothingOnTheOther",
     "TestProgramsSignInOnBothSets",
     "TestTodaysStopStopsNobodyOnTheNewServers",
+    "TestWithoutTheListTodaysServersLetInBoth",
     "TestWithoutTheSettingTheBrokerHasOneSet",
 ]
 
@@ -500,6 +505,7 @@ go_test(
         "nats_hold_test.go",
         "nats_narrowing_test.go",
         "nats_sets_cut_test.go",
+        "nats_sets_sessions_test.go",
         "nats_sets_stand_test.go",
         "nats_sets_test.go",
         "natscallout_generation_multiprocess_test.go",
