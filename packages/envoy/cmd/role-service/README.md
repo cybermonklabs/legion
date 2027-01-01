@@ -319,7 +319,7 @@ So for one lost bucket there is one step: make it again, with the settings of th
   Where only a person can end that, the log says `nobody serves a group until a person writes its record with change-group --side`.
 
 The service does not start while both buckets are missing, or while one that is there has settings that could lose a record.
-While the first bucket does not answer, a new process does not start, because it cannot know whether the records are written yet.
+While the first bucket does not answer, a new process starts only if the second one gives a record of a group, also one of a later release, because such a record shows that the records are written.
 A process that has read a record from either bucket knows that they are, and opens its next connection then too.
 
 When both buckets are gone, or a key in both of them, no program writes the record again by itself:

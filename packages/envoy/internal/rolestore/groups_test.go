@@ -998,68 +998,91 @@ func recordsAreUnwritten(t *testing.T, r *rig) {
 
 func TestTheFirstStoreOfTheGroupsDoesNotAnswer(t *testing.T) {
 	r := start(t)
+	failing := testnats.AnswerStoreFailure(t, r.conn)
+	first := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+groupsStream)
+	copied := testnats.StartUnansweredRelayOn(t, first.URL(), "$JS.API.STREAM.INFO."+copyStream)
+	for _, row := range []struct {
+		what   string
+		before func(s *groupScene)
+		starts bool
+	}{
+		{"is empty", func(*groupScene) {}, false},
+		{"holds spoiled values alone", func(*groupScene) {
+			for _, key := range bothGroups {
+				r.spoil(t, copyStream, key, "an error")
+			}
+		}, false},
+		{"does not answer either", func(s *groupScene) {
+			s.writesBoth(onService(1))
+			copied.Misdirect(0, 1000, failing)
+		}, false},
+		{"gives the record of one group", func(s *groupScene) { s.writes(copyBucket, bus.RoleGroupRest, onService(1)) }, true},
+		{"gives a record of a later release", func(s *groupScene) { s.put(t, copyBucket, bus.RoleGroupRest, []byte(laterRelease)) }, true},
+		{"is missing", func(*groupScene) { rolestoretest.Delete(t, r.conn, copyStream) }, false},
+	} {
+		s := newGroupScene(t, r)
+		first.Misdirect(0, 1000, failing)
+		copied.Arm(0)
+		row.before(s)
+		for _, try := range []string{"first", "second"} {
+			if err := s.tries(copied.URL()); (err == nil) != row.starts || err != nil && !strings.Contains(err.Error(), firstBucket) {
+				t.Errorf("the second store %s, and the %s try to open the stores ends with %v; want them open: %t", row.what, try, err, row.starts)
+			}
+		}
+	}
+	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[copyStream])
+
 	s := newGroupScene(t, r)
 	s.writesBoth(onService(1))
-	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+groupsStream)
-	relay.Arm(1000)
-	if err := s.tries(relay.URL()); err == nil || !strings.Contains(err.Error(), firstBucket) {
-		t.Errorf("a new process opens the stores: %v, want an error, since the records can be unwritten", err)
+	first.Arm(1000)
+	if err := s.tries(first.URL()); err != nil {
+		t.Fatalf("a new process does not start by the second store while the first one is silent: %v", err)
 	}
-	relay.Arm(0)
-	if err := s.tries(relay.URL()); err != nil {
-		t.Fatal(err)
-	}
-	relay.Arm(1000)
-	if err := s.tries(relay.URL()); err != nil {
-		t.Errorf("a process that has read the first store does not open the stores over its next connection: %v", err)
-	}
-	s.reads("over the next connection", roleservice.SideService, roleservice.SideService, true)
+	s.reads("by the second store", roleservice.SideService, roleservice.SideService, true)
 
 	s = newProcess(t, r)
-	rolestoretest.Delete(t, r.conn, groupsStream)
-	relay.Arm(0)
-	if err := s.tries(relay.URL()); err != nil {
-		t.Fatal(err)
+	s.opens()
+	r.empty(t, copyStream)
+	first.Misdirect(0, 1000, failing)
+	if err := s.tries(first.URL()); err != nil {
+		t.Errorf("a process that has found the first store written does not open its next connection: %v", err)
 	}
-	s.reads("without the first store", roleservice.SideService, roleservice.SideService, true)
-	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
-	relay.Misdirect(0, 1000, testnats.AnswerStoreFailure(t, r.conn))
-	if err := s.tries(relay.URL()); err != nil {
-		t.Errorf("a process that serves by the copy does not open the stores over its next connection: %v", err)
-	}
-	s.reads("by the copy, over the next connection", roleservice.SideService, roleservice.SideService, true)
 }
 
 type twoStores struct {
 	*groupScene
-	relays [2]*testnats.UnansweredRelay
+	url    string
+	relays [2][2]*testnats.UnansweredRelay
 }
 
 func newTwoStores(t *testing.T, r *rig) *twoStores {
 	t.Helper()
-	p, url := &twoStores{groupScene: newProcess(t, r)}, r.cluster.Servers[0].URL()
+	p := &twoStores{groupScene: newProcess(t, r), url: r.cluster.Servers[0].URL()}
 	for i, bucket := range bothBuckets {
-		p.relays[i] = testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
-		url = p.relays[i].URL()
-	}
-	if err := p.tries(url); err != nil {
-		t.Fatal(err)
+		for j, call := range []string{"INFO", "MSG.GET"} {
+			p.relays[i][j] = testnats.StartUnansweredRelayOn(t, p.url, "$JS.API.STREAM."+call+".KV_"+bucket)
+			p.url = p.relays[i][j].URL()
+		}
 	}
 	return p
 }
 
 func (p *twoStores) hearsAlone(store int, failing string) {
 	p.hearsBoth()
-	if failing == "" {
-		p.relays[1-store].Arm(1000)
-		return
+	for _, relay := range p.relays[1-store] {
+		if failing == "" {
+			relay.Arm(1000)
+		} else {
+			relay.Misdirect(0, 1000, failing)
+		}
 	}
-	p.relays[1-store].Misdirect(0, 1000, failing)
 }
 
 func (p *twoStores) hearsBoth() {
-	for _, relay := range p.relays {
-		relay.Arm(0)
+	for _, store := range p.relays {
+		for _, relay := range store {
+			relay.Arm(0)
+		}
 	}
 }
 
@@ -1104,12 +1127,18 @@ func TestTwoProcessesReadTwoRecordsUnderOneNumber(t *testing.T) {
 				for i, p := range processes {
 					p.hearsAlone(i, c.away)
 					first.Go(func() {
+						if err := p.tries(p.url); err != nil {
+							t.Errorf("process %d does not start while %s alone answers: %v", i, bothBuckets[i], err)
+							return
+						}
 						if got, err := p.stores.Groups.Read(testwait.Context(t)); err != nil || got.Rest.Side != c.sides[i] {
 							t.Errorf("process %d, which hears %s alone, finds %+v (%v), want the side %d", i, bothBuckets[i], got, err, c.sides[i])
 						}
 					})
 				}
-				first.Wait()
+				if first.Wait(); t.Failed() {
+					return
+				}
 				stopped := func(when string) {
 					t.Helper()
 					for i, p := range processes {

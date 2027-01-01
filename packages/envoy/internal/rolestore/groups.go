@@ -79,6 +79,7 @@ func looksAt(conn *nats.Conn, seen *Seen, unfit func(bucket string, config jetst
 func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (groups, error) {
 	g := looksAt(conn, seen, unfit, signals, logger)
 	var away []error
+	var silent error
 	for _, store := range g.stores {
 		info, err := store.info(ctx)
 		switch {
@@ -90,10 +91,18 @@ func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roles
 				seen.groupsWritten.Store(true)
 			}
 			continue
-		case store.name == bus.RoleGroupsBucket && !bus.BucketMissing(err) && !seen.groupsWritten.Load() && !seen.found.Load():
-			return groups{}, fmt.Errorf("nobody can say whether the records of the groups are written yet: %w", err)
+		case store.name == bus.RoleGroupsBucket && !bus.BucketMissing(err):
+			silent = err
 		}
 		away = append(away, err)
+	}
+	if silent != nil && !seen.groupsWritten.Load() {
+		if len(away) < len(g.stores) {
+			g.stores[1].read(ctx, groupKeys)
+		}
+		if !seen.groupsWritten.Load() {
+			return groups{}, fmt.Errorf("nobody can say whether the records of the groups are written yet: %w", silent)
+		}
 	}
 	if len(away) == len(g.stores) {
 		return groups{}, errors.Join(away...)
@@ -213,6 +222,9 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 		if stored.found() {
 			s.seen.found.Store(true)
 		}
+		if stored.given() {
+			s.seen.groupsWritten.Store(true)
+		}
 		if err != nil && stored.Said != roles.GroupNewer {
 			stored.Said, stored.why = roles.GroupUnread, err
 		}
@@ -276,6 +288,10 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (st
 
 func (s storedGroup) found() bool {
 	return s.Group.Number > 0 || s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread
+}
+
+func (s storedGroup) given() bool {
+	return s.Group.Number > 0 || s.Said == roles.GroupGood || s.Said == roles.GroupNewer
 }
 
 func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
