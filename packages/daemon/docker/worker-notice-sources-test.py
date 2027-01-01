@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(dir=os.environ['TEST_TMPDIR']) as directory:
     with tarfile.open(runfile('WORKER_NOTICE_TAR')) as bundle:
         bundle.extractall(inputs, filter='data')
     shutil.copyfile('.omp-pin', work / 'omp-pin')
-    for package in ('codegraph', 'language-servers'):
+    for package in ('claude-code-acp', 'codegraph', 'language-servers'):
         destination = inputs / package
         destination.mkdir()
         shutil.copyfile(docker / package / 'package.json', destination / 'package.json')

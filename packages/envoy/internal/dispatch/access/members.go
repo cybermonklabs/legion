@@ -74,8 +74,9 @@ func (e *MemberOwns) Unwrap() error { return ErrMemberOwns }
 
 func (e *MemberOwns) Error() string { return e.Message(nil) }
 
-// Message is the refusal in words a caller reads, naming each project sees answers true for and
-// counting the rest, so it names no project the caller may not see; a nil sees names every one.
+// Message is the refusal in words a caller reads, naming each project sees answers true for. It says that
+// there are others in one text whatever their number, because the number of a person's hidden projects is
+// hidden too; a nil sees names every one.
 // Groups are named in full: a group belongs to no project.
 func (e *MemberOwns) Message(sees func(project string) bool) string {
 	var owned []string
@@ -83,11 +84,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 	if len(shown) > 0 {
 		owned = append(owned, "the projects "+strings.Join(shown, ", "))
 	}
-	switch hidden := len(e.Projects) - len(shown); {
-	case hidden == 1:
-		owned = append(owned, "1 project you do not see")
-	case hidden > 1:
-		owned = append(owned, fmt.Sprintf("%d projects you do not see", hidden))
+	if len(shown) < len(e.Projects) {
+		owned = append(owned, "one or more projects you do not see")
 	}
 	if len(e.Groups) > 0 {
 		owned = append(owned, "the groups "+strings.Join(e.Groups, ", "))
@@ -103,11 +101,13 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 //
 // A change to restricted takes, in the lock order every access write takes (the comment above
 // LockGroupName), the person's machine-login approval lock, then the owner lock of each project
-// they see as a full member (lockProjectsSeenAsFull), then their people row. It is refused with a
+// they see as a full member (lockProjectsSeenAsFull), then their people row, as a lock wait
+// (store.ExecLockWaitTag): an owner write holds that row for share (OwnerAllowed) through its whole
+// transaction, whose own lock waits wait past the role's default. It is refused with a
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
-// transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Each
-// project they no longer see once restricted stays, on every session tied to them, a project it
-// reached (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
+// transfer to them that committed meanwhile is read. Each project they no longer see once
+// restricted stays on the sessions tied to them as a project that they reached
+// (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
 // logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
@@ -129,13 +129,16 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 			return model.Member{}, err
 		}
 	}
-	var previous string
-	err = tx.QueryRow(ctx, `select member_kind from people where email = $1 for update`, login).Scan(&previous)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Member{}, ErrMemberNotFound
-	}
+	locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for update`, login)
 	if err != nil {
 		return model.Member{}, fmt.Errorf("lock a member's row: %w", err)
+	}
+	if locked.RowsAffected() == 0 {
+		return model.Member{}, ErrMemberNotFound
+	}
+	var previous string
+	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&previous); err != nil {
+		return model.Member{}, fmt.Errorf("read a member's kind: %w", err)
 	}
 	answer := model.Member{Email: login, MemberKind: string(kind)}
 	if model.MemberKind(previous) == kind {

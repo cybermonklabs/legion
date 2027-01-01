@@ -19,7 +19,7 @@ const origin = Date.UTC(2026, 11, 23);
 const signal = () => new AbortController().signal;
 // The migration row runs every migration on a SQLite file, so a busy shared disk would set its time.
 const temp = temporaryDirectories("activity-work-sums", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 2 * 1024 * 1024 }),
 });
 const population = `WITH RECURSIVE population(rowKey, host, session_id, from_at, to_at) AS (
   SELECT DISTINCT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),

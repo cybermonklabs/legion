@@ -1,18 +1,51 @@
 #!/usr/bin/env bash
+# read-limits.sh: the ask, Inbox, comment-thread and references reads of one Dispatch build, each
+# route at ten times production's rate or at 1 a second, judged against the read limits.
+#
+#   read-limits.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
+#   read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--duration <window>]
+#     [--dry-run]
+#     run the judged step against Dispatch built at <commit> of this checkout.
+#     --subscribers-commit C  judge the four subscriber routes when <commit> includes C; without it, or
+#                             with an empty C, they are driven and reported only.
+#     --duration W            the step's window, a whole number of s, m or h (default 30m). A window of
+#                             any other length gets no verdict from read-limits-verdict;
+#                             server-latency still judges each route.
+#     --dry-run               print the commands without starting the stack.
+#   read-limits.sh --list-routes MIX
+#     print the access-log patterns that MIX's "# route=" lines name.
+#   read-limits.sh --rate MIX
+#     print the generator's --requests for MIX, the sum of its routes' rates.
+#   read-limits.sh --preflight MIX READERS SUBSCRIBERS STEP_DIR
+#   read-limits.sh --finish-report RUN_DIR STEP_DIR VERDICT_EXIT STEP_EXIT STATISTICS_EXIT
+#     the run's own calls: the check of the seed and of each mix line, and the last line of verdict.md.
+#
+# Run it on an otherwise idle Linux machine, with a fresh LOADTEST_ROOT for each Dispatch commit. The
+# native PostgreSQL must supply contrib pg_stat_statements, and dd must support iflag=nocache.
+#
+# The run builds and starts the stack and seeds it with asks-census-2026-12-03.json. The step's reads
+# are routes-read-limits.txt's, sent by the logins of $LOADTEST_ROOT/seed-readers.txt, with no write and
+# no request warm-up. After the reset it verifies the seed and sends each mix line once: an answer
+# other than 200 refuses the step, but for a reported subscriber route's 503 ENVOY_UNAVAILABLE or
+# ENVOY_REFILLING. The listener then holds the sessions, interest rows and topics of
+# listener-census-2026-12-03.json for at least 20 minutes, and `stack.sh cold-restart` restarts
+# Dispatch and Postgres with an empty page cache just before the window.
+#
+# It writes $LOADTEST_ROOT/read-limits-<commit>-<UTC time>/: judged/ (the step directory, with
+# preflight.log and window-requests.txt), server-latency.md, pg-statements.csv, the build's route
+# indexes and verdict.md, which it prints. It exits 0 when every judged route passes, 1 when one
+# fails and 2 without a verdict. It also exits 1, and writes no verdict.md, when it stops before the
+# step: on a bad argument or commit, or a failed setup, start or seed of the stack.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
-
-usage() {
-  printf '%s\n' 'Usage: read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--duration <window>] [--dry-run]' \
-    'Run the judged read step (30 minutes unless --duration names another window) against Dispatch built at <commit>.' \
-    'Judge subscriber routes only when <commit> includes the supplied subscriber merge.' \
-    'A window under 30 minutes gets no verdict from read-limits-verdict; server-latency still judges each route.' \
-    'Use --dry-run with a commit to print the commands without starting the stack.'
-}
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 
 routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); print }' "$1"; }
 
@@ -91,8 +124,7 @@ if [ "${1:-}" = --rate ]; then
   rate_of "$2"
   exit
 fi
-if [[ ${1:-} = --help || ${1:-} = -h ]]; then usage; exit 0; fi
-[ "$#" -gt 0 ] || { usage >&2; exit 2; }
+[ "$#" -gt 0 ] || usage
 rev=$1
 shift
 merge_rev='' dry=false duration=30m

@@ -22,7 +22,7 @@ import {
   waitForRegistration,
 } from "./push-browser-fixture";
 import { type PushRig, pushTest } from "./push-rig";
-import { navigateInApp } from "./sends";
+import { openInboxFromRail } from "./rail";
 import { failBuildScript } from "./shell";
 
 declare global {
@@ -877,7 +877,8 @@ pushTest(
         await page.evaluate(() => {
           window.__dispatchPushSettingsLeft = true;
         });
-        await navigateInApp(page, "/");
+        await openInboxFromRail(page);
+        await expect(page.getByRole("region", { exact: true, name: "Inbox" })).toBeVisible();
         await expect(toggle).toHaveCount(0);
         await page.goBack();
         await expect(toggle).toHaveAttribute("aria-disabled", "true");
@@ -1013,7 +1014,7 @@ pushTest.describe("behind a cookie gate", () => {
         await expect(
           page.getByRole("status", { name: "A new version is available" })
         ).toBeVisible();
-        expect(responses.some((row) => row.path === "/api/v1/dashboard/builds")).toBe(true);
+        expect(responses.some((row) => row.path === "/api/v2/dashboard-builds")).toBe(true);
         expect(responses.filter((row) => row.fromWorker)).toEqual([]);
         const reload = page.waitForEvent("load");
         await failBuildScript(page);

@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer_id": {
+      "type": "string"
+    },
+    "approve_url": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

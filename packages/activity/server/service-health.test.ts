@@ -1,11 +1,14 @@
 import { expect } from "bun:test";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { apiRoutes } from "../shared/routes";
 import { processRow } from "./process-row";
 import { startService } from "./service.fixture";
 
-const directory = temporaryDirectories("activity-health");
+const directory = temporaryDirectories("activity-health", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 
 async function readStartIdentity(): Promise<string> {
   const service = await startService(directory());

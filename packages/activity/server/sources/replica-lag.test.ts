@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { replicaStatusUnavailable } from "../../shared/contract";
 import { openModel, type RefreshStep, surfacePreparation } from "../model";
 import { withSelection } from "../selection";
@@ -413,7 +413,7 @@ for (const state of lagStates) {
       },
     });
     const directory = projectionDenied
-      ? mkdtempSync(join(tmpdir(), "activity-replica-lag-"))
+      ? mkdtempSync(join(memoryRoot({ need: 4 * 1024 * 1024 }), "activity-replica-lag-"))
       : null;
     const path = directory === null ? ":memory:" : join(directory, "activity.sqlite");
     let model = openModel(path);
@@ -846,7 +846,9 @@ test("replica recovery clears only sources that stay available through the repla
 test.each(["coverage only", "legacy empty-surface notice"] as const)(
   "re-upgrade repairs a rollback publication with %s",
   async (legacy) => {
-    const directory = mkdtempSync(join(tmpdir(), "activity-rollback-"));
+    const directory = mkdtempSync(
+      join(memoryRoot({ need: 4 * 1024 * 1024 }), "activity-rollback-")
+    );
     const path = join(directory, "activity.sqlite");
     const missing = "events.session_invalidations";
     const member = { host, sessionId };

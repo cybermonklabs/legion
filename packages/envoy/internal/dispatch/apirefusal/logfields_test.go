@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -63,7 +65,7 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 	t.Parallel()
 	const canary = "sk-canary-7f3a9c-an-upstream-secret"
 	pgError := &pgconn.PgError{
-		Severity: "ERROR", Code: "23505", Message: canary, Detail: canary, Hint: canary, Where: canary,
+		Severity: "ERROR", Code: pgerrcode.UniqueViolation, Message: canary, Detail: canary, Hint: canary, Where: canary,
 		SchemaName: canary, ColumnName: canary, DataTypeName: canary, InternalQuery: canary,
 		ConstraintName: "issues_key_key", TableName: "issues",
 	}
@@ -92,12 +94,12 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 			if want := []string{"*fmt.wrapError", "*pgconn.PgError"}; !slices.Equal(fields["error_types"].([]string), want) {
 				t.Errorf("error_types = %v, want %v", fields["error_types"], want)
 			}
-			if fields["pg_code"] != "23505" || fields["pg_constraint"] != "issues_key_key" || fields["pg_table"] != "issues" {
+			if fields["pg_code"] != pgerrcode.UniqueViolation || fields["pg_constraint"] != "issues_key_key" || fields["pg_table"] != "issues" {
 				t.Errorf("fields = %v, want the SQLSTATE, the constraint and the table", fields)
 			}
 		}},
-		{"a Postgres error that names no constraint or table", &pgconn.PgError{Code: "57014", Message: canary}, func(t *testing.T, fields map[string]any) {
-			if fields["pg_code"] != "57014" {
+		{"a Postgres error that names no constraint or table", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: canary}, func(t *testing.T, fields map[string]any) {
+			if fields["pg_code"] != pgerrcode.QueryCanceled {
 				t.Errorf("fields = %v, want the SQLSTATE", fields)
 			}
 			if _, ok := fields["pg_constraint"]; ok {
@@ -147,6 +149,13 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 			}
 			if !slices.Equal(fields["sentinels"].([]string), []string{"context.DeadlineExceeded"}) {
 				t.Errorf("sentinels = %v, want the deadline", fields["sentinels"])
+			}
+		}},
+		{"a sign-in issuer's refusal", fmt.Errorf("exchange: %w", &oauth2.RetrieveError{ErrorCode: "invalid_client", ErrorDescription: "the client is not registered"}), func(t *testing.T, fields map[string]any) {
+			for key := range fields {
+				if key != "error_types" && key != "site" {
+					t.Errorf("the fields hold %s=%v, want the error's types and the site alone", key, fields[key])
+				}
 			}
 		}},
 		{"a cancelled context", fmt.Errorf("read: %w", context.Canceled), func(t *testing.T, fields map[string]any) {

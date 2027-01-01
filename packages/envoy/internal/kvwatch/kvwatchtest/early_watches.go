@@ -9,10 +9,12 @@ import (
 
 // EarlyWatches is a watch handle whose watches can deliver their end marker before a key the bucket
 // holds, as a watch does that is made while a write replaces a message. Before, where set, runs as each
-// watch is made, with how many were made since End.
+// watch is made, with how many were made since End. Stall has them deliver no end marker either, as a
+// watch does whose next message lies in a block that the stream's leader cannot open.
 type EarlyWatches struct {
 	jetstream.KeyValue
 	Before func(watch int)
+	Stall  bool
 
 	delivered []int
 	made      int
@@ -45,6 +47,12 @@ func (w *EarlyWatches) Watch(ctx context.Context, keys string, opts ...jetstream
 		held = append(held, entry)
 	}
 	updates := make(chan jetstream.KeyValueEntry, len(held)+1)
+	if w.Stall {
+		for _, entry := range held[:w.delivered[watch]] {
+			updates <- entry
+		}
+		return earlyWatch{KeyWatcher: watcher, updates: updates}, nil
+	}
 	for _, entry := range slices.Insert(held, w.delivered[watch], nil) {
 		updates <- entry
 	}

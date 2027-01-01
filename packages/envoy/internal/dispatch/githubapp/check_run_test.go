@@ -197,6 +197,57 @@ func TestCompleteCheckRunPatchesStatusConclusionAndOutput(t *testing.T) {
 	}
 }
 
+func TestCheckRunWritesSendTheirExactBodies(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		}
+		_, _ = fmt.Fprint(w, `{"id":4242}`)
+	})
+	client.now = func() time.Time {
+		return time.Date(2026, time.December, 29, 12, 0, 0, 987654321, time.FixedZone("", 2*60*60))
+	}
+	check := func(name string, err error, want string) {
+		t.Helper()
+		if got := fake.last(t).body; err != nil || got != want {
+			t.Errorf("%s sent %s, %v; want exactly %s", name, got, err, want)
+		}
+	}
+	for _, row := range []struct {
+		name string
+		run  CheckRunPost
+		want string
+	}{
+		{
+			"a completed run",
+			CheckRunPost{Name: "merge-window", HeadSHA: checkRunCommit, Conclusion: "failure", Title: "Held by #7", Summary: "a < b & c > d", ExternalID: "intent"},
+			`{"completed_at":"2026-12-29T10:00:00Z","conclusion":"failure","external_id":"intent","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-window","output":{"title":"Held by #7","summary":"a \u003c b \u0026 c \u003e d"},"status":"completed"}`,
+		},
+		{
+			"a completed run with every optional value empty",
+			CheckRunPost{Name: "merge-window", HeadSHA: checkRunCommit},
+			`{"completed_at":"2026-12-29T10:00:00Z","conclusion":"","external_id":"","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-window","output":{"title":"","summary":""},"status":"completed"}`,
+		},
+		{
+			"an in-progress run given a conclusion",
+			CheckRunPost{Name: "merge-bot", HeadSHA: checkRunCommit, Status: "in_progress", Conclusion: "failure", ExternalID: "intent"},
+			`{"external_id":"intent","head_sha":"0123456789abcdef0123456789abcdef01234567","name":"merge-bot","output":{"title":"","summary":""},"status":"in_progress"}`,
+		},
+	} {
+		_, err := client.CreateCheckRun(t.Context(), "installation-token", "acme", "web", row.run)
+		check("CreateCheckRun of "+row.name, err, row.want)
+	}
+	err := client.UpdateCheckRunOutput(t.Context(), "installation-token", "acme", "web", 4242, "Held by #8", "#9 waits for #8.")
+	check("UpdateCheckRunOutput", err, `{"output":{"title":"Held by #8","summary":"#9 waits for #8."}}`)
+	err = client.UpdateCheckRunOutput(t.Context(), "installation-token", "acme", "web", 4242, "", "")
+	check("UpdateCheckRunOutput with an empty output", err, `{"output":{"title":"","summary":""}}`)
+	err = client.CompleteCheckRun(t.Context(), "installation-token", "acme", "web", 4242, "failure", "CI failed", "see the run")
+	check("CompleteCheckRun", err, `{"completed_at":"2026-12-29T10:00:00Z","conclusion":"failure","output":{"title":"CI failed","summary":"see the run"},"status":"completed"}`)
+	err = client.CompleteCheckRun(t.Context(), "installation-token", "acme", "web", 4242, "", "", "")
+	check("CompleteCheckRun with every value empty", err, `{"completed_at":"2026-12-29T10:00:00Z","conclusion":"","output":{"title":"","summary":""},"status":"completed"}`)
+}
+
 func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/web/commits/"+checkRunCommit+"/check-runs" || r.URL.Query().Get("check_name") != "merge-bot" {
@@ -375,6 +426,8 @@ func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 	}
 }
 
+const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
+
 // StatusContextJSON asks for one context of one commit in one GraphQL request, a query that selects
 // the context by name and the query's own rateLimit cost, with its four variables, and answers
 // GitHub's whole JSON answer and status, a 502 included.
@@ -420,6 +473,10 @@ func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 			want := map[string]any{"owner": "acme", "name": "web", "oid": checkRunCommit, "context": "ci/marked"}
 			if !reflect.DeepEqual(sent.Variables, want) {
 				t.Fatalf("variables = %v, want %v", sent.Variables, want)
+			}
+			wantBody := `{"query":"` + statusContextQueryText + `","variables":{"context":"ci/marked","name":"web","oid":"0123456789abcdef0123456789abcdef01234567","owner":"acme"}}`
+			if got := fake.last(t).body; got != wantBody {
+				t.Fatalf("StatusContextJSON sent %s, want exactly %s", got, wantBody)
 			}
 		})
 	}

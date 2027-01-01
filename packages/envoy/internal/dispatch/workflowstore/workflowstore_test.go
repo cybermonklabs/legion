@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,23 +47,11 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	placement := report.Placement{Repository: repo, PullRequest: 1, Revision: corrected}
 	record := func(id int, head, name, state, conclusion string) {
 		t.Helper()
-		if _, err := pool.Exec(t.Context(), `
-			insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id,
-				app_slug, check_suite_id, status, conclusion, html_url, first_stored_at,
-				last_message_at, stream_seq, stream_epoch, delivery)
-			values ($1, 1, $2, $3, $4, 1, 'actions', 0, $5, $6, '', now(), now(), $1, 1, 'fixture')
-			on conflict (check_run_id) do update set status = excluded.status, conclusion = excluded.conclusion
-		`, id, repo, head, name, state, conclusion); err != nil {
-			t.Fatal(err)
-		}
+		storeCheckRun(t, pool, id, repo, head, name, state, conclusion)
 	}
 	assert := func(label, reason string, held bool, names ...string) {
 		t.Helper()
-		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected,
-			func(ctx context.Context, q store.Queryer, repo, head string) (ReviewCIEvidence, error) {
-				evidence, err := cievents.Read(ctx, q, repo, head)
-				return ReviewCIEvidence{Known: evidence.Known, Runs: evidence.Runs, Statuses: evidence.Statuses}, err
-			})
+		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected, readReviewEvidence)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -741,7 +728,7 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 	put(t, pool, startOf(later, second.Add(120*time.Millisecond)), minute(0))
 	put(t, pool, startOf(earlier, second.Add(100*time.Millisecond)), minute(1))
 
-	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1)
+	first, err := IssuesFirstStepReads(t.Context(), pool, []string{earlier.Issue}, nil, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,6 +740,7 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 
 func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testing.T) {
 	const orderVersion = 20261228222140
+	const aggregateViewsVersion = 20261229230807
 	ctx := t.Context()
 	versions, err := store.EmbeddedVersions()
 	if err != nil {
@@ -789,7 +777,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 	}
 	want := func(count int, firstID string) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -799,6 +787,10 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		}
 	}
 	want(2, late.ID)
+	if err := db.MigrateThrough(ctx, aggregateViewsVersion); err != nil {
+		t.Fatal(err)
+	}
+	want(2, late.ID)
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	want(2, first.ID)
@@ -806,12 +798,74 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		t.Fatal(err)
 	}
 	want(1, late.ID)
-	if _, err := pool.Exec(ctx, `truncate workflow_plan_cancellation_answers, workflow_tuples, workflow_nodes`); err != nil {
+	if _, err := pool.Exec(ctx, `truncate workflow_plan_cancellation_answers, workflow_nodes, workflow_tuples`); err != nil {
 		t.Fatal(err)
 	}
 	want(0, "")
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	want(1, late.ID)
+}
+
+func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
+	const previous = 20261229230807
+	const writerProjects = 20261231110022
+	ctx := t.Context()
+	db := storetest.OpenFrom(t, "before workflow step writer projects", func(dsn string) error {
+		old, err := store.Open(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer old.Pool.Close()
+		return old.MigrateThrough(ctx, previous)
+	})
+	private, public := implementer(uuid.NewString()), implementer(uuid.NewString())
+	seedIssues(t, db.Pool, "LEG", seededIssue{key: private.Issue, status: "triage"})
+	put(t, db.Pool, startOf(private, minute(1)), minute(1))
+	put(t, db.Pool, startOf(public, minute(2)), minute(2))
+	if _, err := db.Pool.Exec(ctx, `
+		update workflow_nodes set made_by = '{"kind":"session","id":"other-worker","act":{"session":"legion-daemon:HID"}}'
+		where kind = 'step' and id = $1`, private.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FillWorkflowStepOrder(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateThrough(ctx, writerProjects); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(t *testing.T, unfilled int) {
+		t.Helper()
+		var missing int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from workflow_step_order where issue = $1 and writer_projects is null`, private.Issue).Scan(&missing); err != nil {
+			t.Fatal(err)
+		}
+		if missing != unfilled {
+			t.Fatalf("the issue has %d unfilled steps, want %d", missing, unfilled)
+		}
+		for _, test := range []struct {
+			projects []string
+			count    int
+			first    string
+		}{
+			{[]string{"LEG"}, 1, public.ID},
+			{[]string{"LEG", "HID"}, 2, private.ID},
+		} {
+			read, err := IssuesFirstStepReads(ctx, db.Pool, []string{private.Issue}, nil, 1, nil, test.projects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runs := read[private.Issue]
+			if runs.Runs != test.count || len(runs.Steps) != 1 || runs.Steps[0].ID != test.first || runs.Steps[0].Attempt != 1 {
+				t.Errorf("projects %v: got %+v, want %d runs and first attempt %s", test.projects, runs, test.count, test.first)
+			}
+		}
+	}
+	t.Run("before fill", func(t *testing.T) { check(t, 2) })
+	if err := db.FillWorkflowStepOrder(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("after fill", func(t *testing.T) { check(t, 0) })
 }
 
 func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
@@ -830,11 +884,6 @@ func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
 	if _, _, err := PutStep(ctx, tx, first, daemon, minute(3)); err != nil {
 		t.Fatal(err)
 	}
-	written := make(chan error, 1)
-	go func() {
-		_, err := tryPut(pool, second, minute(3))
-		written <- err
-	}()
 	reader, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
@@ -842,7 +891,7 @@ func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
 	defer func() { _ = reader.Rollback(ctx) }()
 	read := func(q store.Queryer, want int) {
 		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1)
+		found, err := IssuesFirstStepReads(ctx, q, []string{first.Issue}, nil, 1, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -852,6 +901,11 @@ func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
 		}
 	}
 	read(reader, 0)
+	written := make(chan error, 1)
+	go func() {
+		_, err := tryPut(pool, second, minute(3))
+		written <- err
+	}()
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -867,74 +921,101 @@ func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {
 	read(pool, 2)
 }
 
-func TestTheFirstRunWaitsForTheOtherWriterBeforeOrderingTasks(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	ctx := testwait.Context(t)
+func TestDistinctStepWritesOnOneIssueCommitIndependently(t *testing.T) {
 	first := startOf(implementer(uuid.NewString()), minute(1))
 	second := startOf(implementer(uuid.NewString()), minute(3))
 	other := startOf(implementer(uuid.NewString()), minute(2))
-	other.Task = new("other")
-	put(t, pool, other, minute(4))
 
-	wantFirst := func(wantCount int, wantID string) {
-		t.Helper()
-		found, err := IssuesFirstStepReads(ctx, pool, []string{first.Issue}, nil, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs := found[first.Issue]
-		if runs.Runs != wantCount || len(runs.Steps) != 1 || runs.Steps[0].ID != wantID {
-			t.Fatalf("first run after ordering the competing tasks = %+v, want %s out of %d", runs, wantID, wantCount)
-		}
-	}
-	wantFirst(1, other.ID)
+	for _, scenario := range []struct {
+		name                string
+		taskA, taskB, taskC string
+		secondAtCapTwo      string
+	}{
+		{name: "same task", taskA: "default", taskB: "default", taskC: "other", secondAtCapTwo: second.ID},
+		{name: "different tasks", taskA: "alpha", taskB: "beta", taskC: "gamma", secondAtCapTwo: other.ID},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			pool := storetest.Open(t).Pool
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+			t.Cleanup(cancel)
+			runA, runB, runC := first, second, other
+			runA.Task, runB.Task, runC.Task = new(scenario.taskA), new(scenario.taskB), new(scenario.taskC)
 
-	hold, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+			beginWriter := func(run string) pgx.Tx {
+				t.Helper()
+				tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+				if err != nil {
+					t.Fatalf("begin run %s: %v", run, err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(ctx) })
+				return tx
+			}
+			stepIDs := func(steps []StepRead) []string {
+				ids := make([]string, 0, len(steps))
+				for _, step := range steps {
+					ids = append(ids, step.ID)
+				}
+				return ids
+			}
+			wantFirst := func(stage string, limit, wantCount int, wantIDs ...string) {
+				t.Helper()
+				found, err := IssuesFirstStepReads(ctx, pool, []string{runA.Issue}, nil, limit, nil, nil)
+				if err != nil {
+					t.Fatalf("%s: read with cap %d: %v", stage, limit, err)
+				}
+				runs := found[runA.Issue]
+				ids := stepIDs(runs.Steps)
+				if runs.Runs != wantCount || !slices.Equal(ids, wantIDs) {
+					t.Fatalf("%s: cap %d returned %v out of %d runs, want %v out of %d", stage, limit, ids, runs.Runs, wantIDs, wantCount)
+				}
+			}
+			wantAll := func(stage string, wantIDs ...string) {
+				t.Helper()
+				steps, err := IssueSteps(ctx, pool, runA.Issue)
+				if err != nil {
+					t.Fatalf("%s: read all runs: %v", stage, err)
+				}
+				if ids := stepIDs(steps); !slices.Equal(ids, wantIDs) {
+					t.Fatalf("%s: unbounded read returned %v, want %v", stage, ids, wantIDs)
+				}
+			}
+
+			txC := beginWriter("C")
+			if _, _, err := PutStep(ctx, txC, runC, daemon, minute(4)); err != nil {
+				t.Fatalf("write run C: %v", err)
+			}
+			if err := txC.Commit(ctx); err != nil {
+				t.Fatalf("commit run C: %v", err)
+			}
+			txA := beginWriter("A")
+			if _, _, err := PutStep(ctx, txA, runA, daemon, minute(4)); err != nil {
+				t.Fatalf("write run A: %v", err)
+			}
+			wantFirst("before B writes", 1, 1, runC.ID)
+			wantAll("before B writes", runC.ID)
+
+			txB := beginWriter("B")
+			if _, err := txB.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
+				t.Fatalf("set run B's lock timeout: %v", err)
+			}
+			if _, _, err := PutStep(ctx, txB, runB, daemon, minute(4)); err != nil {
+				t.Fatalf("write run B while A is uncommitted: %v", err)
+			}
+			if err := txB.Commit(ctx); err != nil {
+				t.Fatalf("commit run B while A is uncommitted: %v", err)
+			}
+			wantFirst("after B commits", 1, 2, runC.ID)
+			wantFirst("after B commits", 2, 2, runC.ID, runB.ID)
+			wantAll("after B commits", runC.ID, runB.ID)
+
+			if err := txA.Commit(ctx); err != nil {
+				t.Fatalf("commit run A: %v", err)
+			}
+			wantFirst("after A commits", 1, 3, runA.ID)
+			wantFirst("after A commits", 2, 3, runA.ID, scenario.secondAtCapTwo)
+			wantAll("after A commits", runA.ID, runC.ID, runB.ID)
+		})
 	}
-	defer func() { _ = hold.Rollback(ctx) }()
-	if _, _, err := PutStep(ctx, hold, first, daemon, minute(4)); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	holderPID, writerPID := int32(hold.Conn().PgConn().PID()), int32(writer.Conn().PgConn().PID())
-	written := make(chan error, 1)
-	go func() {
-		defer func() { _ = writer.Rollback(ctx) }()
-		_, _, err := PutStep(ctx, writer, second, daemon, minute(4))
-		if err == nil {
-			err = writer.Commit(ctx)
-		}
-		written <- err
-	}()
-	testwait.Eventually(t, "the second run's write to wait on the first run's transaction", func() bool {
-		select {
-		case err := <-written:
-			t.Fatalf("second run finished before the first released the count: %v", err)
-		default:
-		}
-		var blocked bool
-		if err := pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, holderPID, writerPID).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		return blocked
-	})
-	if err := hold.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-written:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	wantFirst(3, first.ID)
 }
 
 func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
@@ -978,7 +1059,7 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
 			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
 		}
-		columns := workflow.columns
+		columns := withoutWriterColumns(workflow.columns)
 		if pair.extra != "" {
 			if !slices.Contains(columns, pair.extra) {
 				t.Errorf("%s carries no %q among\n%v", pair.workflow, pair.extra, columns)
@@ -1276,6 +1357,14 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 			order by indexname
 		`),
 	}
+}
+
+// withoutWriterColumns leaves out who wrote a workflow node and for whom, which a priority node does not keep.
+func withoutWriterColumns(columns []string) []string {
+	return slices.DeleteFunc(columns, func(column string) bool {
+		name, _, _ := strings.Cut(column, " ")
+		return strings.HasPrefix(name, "writer_") || name == "recipient_project"
+	})
 }
 
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {

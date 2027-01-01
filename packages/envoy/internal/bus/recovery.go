@@ -75,9 +75,7 @@ func (c *Client) workThroughReconnects() {
 }
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
-	if c.closedHook != nil {
-		c.closedHook()
-	}
+	c.closedHookForTest()
 	c.connectionChanged()
 	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)
@@ -136,12 +134,18 @@ func (c *Client) closeStopped(nc *nats.Conn) {
 	}
 }
 
+type reconnectHook struct {
+	run            func(context.Context, *nats.Conn) error
+	succeededOn    *nats.Conn
+	succeededEvent uint64
+}
+
 func (c *Client) AddReconnectHook(hook func(ctx context.Context, conn *nats.Conn) error) {
 	if hook == nil {
 		return
 	}
 	c.reconnectHooksMu.Lock()
-	c.reconnectHooks = append(c.reconnectHooks, hook)
+	c.reconnectHooks = append(c.reconnectHooks, &reconnectHook{run: hook})
 	c.reconnectHooksMu.Unlock()
 }
 
@@ -154,8 +158,11 @@ func (c *Client) AddDisconnectHook(hook func()) {
 	c.reconnectHooksMu.Unlock()
 }
 
-func (c *Client) onDisconnect() {
+func (c *Client) onDisconnect(nc *nats.Conn) {
 	c.connectionChanged()
+	if nc != c.Connection() {
+		return
+	}
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.disconnectHooks)
 	c.reconnectHooksMu.Unlock()
@@ -220,7 +227,7 @@ func (c *Client) rewatch() error {
 		return nil
 	}
 	defer c.endHookRun()
-	if err := c.runReconnectHooks(conn); err != nil {
+	if err := c.runReconnectHooks(conn, events); err != nil {
 		if errors.Is(err, errRunSuperseded) {
 			return err
 		}
@@ -267,20 +274,33 @@ func (c *Client) reportSuperseded(err error) {
 	c.log().Info("envoy nats reconnect hooks superseded by a newer connection event", slog.String("name", c.name), slog.String("error", err.Error()))
 }
 
-func (c *Client) runReconnectHooks(conn *nats.Conn) error {
+func (c *Client) runReconnectHooks(conn *nats.Conn, events uint64) error {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.reconnectHooks)
 	c.reconnectHooksMu.Unlock()
 	ctx, cancel := c.whileConnected(conn)
 	defer cancel()
-	var hookErr error
+	var hookErrs []error
+	var succeeded []*reconnectHook
 	for _, hook := range hooks {
-		if hookErr = hook(ctx, conn); hookErr != nil {
+		if RunEnded(ctx, conn) {
 			break
 		}
+		if hook.succeededOn == conn && hook.succeededEvent == events {
+			continue
+		}
+		if err := hook.run(ctx, conn); err != nil {
+			hookErrs = append(hookErrs, err)
+		} else {
+			succeeded = append(succeeded, hook)
+		}
 	}
+	hookErr := errors.Join(hookErrs...)
 	if err := runSuperseded(ctx, conn); err != nil {
 		return errors.Join(err, hookErr)
+	}
+	for _, hook := range succeeded {
+		hook.succeededOn, hook.succeededEvent = conn, events
 	}
 	return hookErr
 }

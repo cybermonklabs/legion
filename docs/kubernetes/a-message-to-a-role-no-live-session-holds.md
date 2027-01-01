@@ -25,7 +25,7 @@ What Envoy keeps:
     After the hour, a refusal records the listener's reason on the failed attempt.
 
   - A kept copy that names no sender session and that Dispatch does not answer for can end without notice.
-    This can happen at its hour, on a delivery-mode refusal, or at a terminal key conflict.
+    This can happen at its hour, on a delivery-mode refusal, at a terminal key conflict, or when the copy that Envoy forwards to a holder is too large for the server.
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
@@ -35,31 +35,62 @@ What Envoy keeps:
 
 - A message published on a topic a stopped session follows reaches the session from its own consumer when it runs again, for as long as the stream keeps the message (72 hours), and Envoy keeps the session's own subscriptions for 30 days after its last registration.
 
-What the daemon's own messages do:
+What the daemon's own messages do without `role_service` in its `legion.yaml`:
 
 - The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
-  Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`); while the wake pacing holds the role's launch, the row waits for that launch and the hour does not end it.
-  A role whose claim failed to start is never published to, and the row ends at once.
-  The row is kept in the daemon's own database, so a daemon that restarts inside the hour delivers the message to a session that holds the role after the restart.
+  Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`).
+  The daemon tests that hour on the listener's answer: past it, a refusal of the message or no holder of the role ends the row.
+  No answer, an answer that cannot be read, or an error that refuses nothing (401, 421, 429 or any 5xx) does not.
+  So a row that is past its hour goes out at least once more, and its role gets the message if a session holds it by then.
+  The one exception is a role whose claim records a session that the daemon finds not holding it: the daemon sends nothing to it, and past the hour the row ends.
+  While the wake pacing holds the role's launch, the row waits for that launch and the hour does not end it.
+  The row is kept in the daemon's own database, so a daemon that restarts delivers the message to a session that holds the role after the restart.
+
+  A row ends without a send where its message has nothing left to do:
+
+  - The claim of the role failed to start, or is over.
+
+  - The work of the issue ended: the issue left the workflow, its root closed done, or a stop of its root reached it.
+    The work of a root whose tree the operator holds goes on.
+
+  - A new run or a next change of the issue started after the row was made, also where a merge that the daemon learned late dates that run back.
+
+  - A hook prompt: the role finished a run of its step that started after the hook fired, also where the step has started again since and the record still shows that it finished.
+    A role that works more than one task of the issue still gets the prompt, since the row does not say which task it is for.
+
+  - A phase-ended message: the parent no longer waits on its children.
+
+  Where the listener has decided nothing about a row that is past its hour, the daemon writes one `LEGION FLEET ALERT` with the case `role_send_overdue` for all such rows, once also after a restart.
+  `roles` is how many roles wait, `oldestRole` the one that has waited longest, `waitingSince` since when, and `lastAnswer` what it last got: `no_answer`, `unreadable`, the listener's own word such as `delivery_failed`, or an error such as `error_503`.
+  The alert closes once each such row has gone out, has ended, has got a refusal or is held by a project release.
+  A new start of the role closes it for no row, though the hour of that row then runs again from the ready of its session.
+  Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
+
   A row that a project release holds waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
   At that boot, a row for a role the release stopped and the boot starts again waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
-  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release ends at its first attempt after the boot.
+  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out after the boot, and ends once an attempt finds no holder or is refused.
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 
-- a hook prompt that ends undelivered is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it was not delivered and its words, and that no session received them.
+- a hook prompt that ends undelivered is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it ended and its words, and that no session received them.
+  Where an earlier attempt got no decision, the comment says that the daemon does not know whether a session received them.
   That comment is held for one hour from the first such end, and every prompt to the same role on the same issue that ends in that hour is added to it; the held comment is the outbox row itself, so a restart of the daemon inside the hour adds to the same comment.
   The prompt that opens such a comment also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the comment posts.
+  A prompt that the listener refuses for what it holds (400 or 413) ends at any age with an ERROR line, `outbox row's message is refused for what it holds and dropped`, and with no comment.
   A daemon of an earlier release ends the row at the `404` of a listener that refuses the keep, so the prompt is lost (`scripts/e2e/hook-prompt-two-builds.sh` proves both outcomes).
   Before a listener pin moves to such a listener, use the [daemon release gate instructions](../../packages/envoy/scripts/README.md#daemon-release-gatesh) to check the deployment with the commit that carries the waiting daemon.
   Move the pin only when the gate prints `GATE OPEN`.
 
-- a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with the log line `outbox phase-ended message finished undelivered: no live session holds the role` and a reason, and with no comment on the issue, since the role's next task from the daemon names its phase anyway;
+- a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with a log line and with no comment on the issue, since the role's next task from the daemon names its phase anyway.
+  The line is `outbox phase-ended message finished undelivered: ` and then `no live session holds the role`, `its last send was refused` or `the work it is about has ended`, with the reason in `why`.
+  Where an earlier attempt got no decision, it says `finished with no word whether it was delivered` in place of `finished undelivered`;
 
 - a kept prompt to an agent of a task goes to the claim of the worker on that agent's step, which can be another role's, as the planner's can work the implementer's step.
   The workflow writes one for an attestation: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
-  It ends with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no comment on the issue;
+  It ends with the log line of a phase-ended message, which starts with `outbox cap prompt` here, and with no comment on the issue;
 
-- a merge-queue removal message, which tells a merger that GitHub took its pull request out of the merge queue at the head the record holds and that the daemon's read found no merge or could not be made, and a merge forward's message wait in their rows until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/merge_queue_removal.go`), and end undelivered once the role's claim has failed to start.
-  The merge-queue removal message also ends once the issue has left `merging` at that head, and a merge forward's message once the merge forward no longer stands at the row's head;
+- a merge-conflict notice, which tells a role that its pull request conflicts with its base, waits in its row until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/conflict_notice.go`).
+  It ends undelivered once the role's claim has failed to start, or once the workflow no longer owes it, as when the conflict is gone;
 
-- the daemon's informational role message (`outbox.roleMessage`: a head's `CI settled` message, a design gate's move, an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
+- the daemon's informational role message (`outbox.roleMessage`: a design gate's move or an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
+
+With `role_service: true`, the role service keeps nothing for a role that nobody holds, and the daemon does what the list above says on that service's answers, with that service's alerts in place of `role_send_overdue` ([Sending role messages through the role service](sending-role-messages-through-the-role-service.md)).

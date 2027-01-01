@@ -82,6 +82,55 @@ test("each frame of the state, the replay and each history answer name what the 
   ]);
 });
 
+test("each piece of a picture names what the transcript comes from, or what the record it is read from does", async () => {
+  const picture = {
+    content: [{ data: "QUJD", mimeType: "image/png", type: "image" }],
+    role: "user",
+    timestamp: 1,
+  };
+  const secret = new Uint8Array(32);
+  const { host, published, stream } = session(FORK);
+  stream.attachHistory(
+    SESSION,
+    { read: () => materializedHistory<unknown>([picture]) },
+    undefined,
+    secret
+  );
+  stream.noteViewer();
+  stream.record(SUBJECT, picture, false);
+  const cursor = published
+    .flatMap((frame) => (frame.kind === "message" ? (frame.message.images ?? []) : []))
+    .at(0)?.cursor;
+  if (cursor === undefined) throw new Error("the message lists no picture");
+  const piece = async (from: AgentStreamPublisher) => {
+    const page = await from.history(SESSION, cursor);
+    return [page?.image?.data, page?.transcriptSources];
+  };
+  expect(await piece(stream)).toEqual(["QUJD", FORK]);
+  host.sources = UNTOLD;
+  expect(await piece(stream)).toEqual(["QUJD", UNTOLD]);
+
+  const asked = piece(stream);
+  stream.resetConversation();
+  host.sources = FORK;
+  expect(await asked).toEqual(["QUJD", UNTOLD]);
+
+  const { stream: record } = session(UNTOLD);
+  record.attachHistory(
+    SESSION,
+    {
+      read: () => ({
+        ...materializedHistory<unknown>([picture]),
+        transcriptSources: () => FORK,
+      }),
+    },
+    undefined,
+    secret
+  );
+  record.noteViewer();
+  expect(await piece(record)).toEqual(["QUJD", FORK]);
+});
+
 test("each change of the state that a viewer hears names what the transcript comes from", () => {
   const { host, stream, told } = session({ kind: "none" });
   stream.setConversation(SUBJECT, "first");

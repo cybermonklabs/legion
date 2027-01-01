@@ -14,6 +14,7 @@ import {
   type SubscribeResult,
   type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
+import { claimAgainReason } from "@legion/pi-shared/legion-claim-core";
 import {
   createRegistrationState,
   type DialLimit,
@@ -491,6 +492,33 @@ describe("the serial queues", () => {
     }
   });
 
+  test("a role claim whose move the queue abandoned is one to make again", async () => {
+    const { state, control } = createHarness();
+    control.open = "ses_a";
+    control.deadlineMs = 200;
+    const running = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    jest.useFakeTimers();
+    try {
+      const abandoned = state.roleMoves
+        .run(async () => {
+          running.resolve();
+          await held.promise;
+          return true;
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+      await running.promise;
+      jest.advanceTimersByTime(200);
+      expect(claimAgainReason(await abandoned)).toBeDefined();
+    } finally {
+      jest.useRealTimers();
+      held.resolve();
+    }
+  });
+
   test("a subscribe whose dial its task's session outran closes that dial and opens nothing", async () => {
     const { state, control, closedConnections, fakeConnection } = createHarness();
     control.open = "ses_a";
@@ -851,6 +879,24 @@ describe("refreshRegistration", () => {
     });
     expect(handBacks).toEqual([`${ALPHA}@ses_a`, `${ALPHA}@ses_a`]);
   });
+
+  for (const [held, wanted] of [
+    ["alpha", "_.alpha"],
+    ["_.alpha", "alpha"],
+  ] as const) {
+    test(`keeps an ended hold of ${held} for a session that wants the same role as ${wanted}`, async () => {
+      const { state, control, handBacks } = createHarness();
+      control.open = "ses_a";
+      state.recordClaimAfterDeadline(`${ROLE_TOPIC_PREFIX}${held}`, "ses_a");
+      const restored = await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(wanted);
+      });
+      expect(restored).toBe(true);
+      expect(state.heldRole()).toBe(held);
+      expect(handBacks).toEqual([]);
+    });
+  }
 
   test("leaves another session's abandoned hold where it is", async () => {
     const harness = createHarness();

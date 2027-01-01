@@ -44,7 +44,7 @@ func TestFlowReadingIsUnknownForEachExistingRule(t *testing.T) {
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := w.admission.Reconcile(ctx, tx, []intake.DispatchIssue{{Key: r.issue.Key, Seq: 20,
 					ResolvedRepo: r.issue.Repo, Title: r.issue.Title, Status: "in_progress", Rank: r.issue.Rank, HandedOver: true}},
-					100, intake.DispatchConsumerPosition{})
+					intake.BarrierAt(heldSource, 100), intake.DispatchConsumerPosition{})
 				return err
 			})
 		}},

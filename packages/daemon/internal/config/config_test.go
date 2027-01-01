@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -244,8 +243,8 @@ func defaultsFor(port int) Config {
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          30 * time.Minute,
 		GoalCheckInterval:       time.Hour,
+		StalledTreeNotice:       6 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
-		ConsumerNames:           consumernames.ModeFixed,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
 	}
@@ -2350,6 +2349,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
+		{key: "stalled_tree_notice_hours", line: "stalled_tree_notice_hours: 5.5", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
 		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
@@ -2635,8 +2635,6 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 func TestDaemonTLSConfiguration(t *testing.T) {
 	t.Parallel()
 	const files = "tls_cert_file: tls/server.pem\ntls_key_file: tls/server.key\n"
-	// The half-pair cases name an https daemon_url, so only the rule that the two keys come together
-	// can refuse them.
 	const https = "daemon_url: https://daemon.example.test:13370\n"
 	for _, tc := range []struct{ name, settings, missing string }{
 		{"key missing", https + "tls_cert_file: tls/server.pem\n", "tls_key_file"},

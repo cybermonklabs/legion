@@ -1,0 +1,14 @@
+# nats-proof-takes-any-jetstream: a jetstream with settings of its own, which no answer shows, is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_jetstream_with_limits
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_jetstream_that_is_true
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -51,7 +51,6 @@
+ 		}
+ 		others.keys(at, account, "exports", "imports", "jetstream", "mappings", "users")
+ 		if stream, set := account["jetstream"]; set && stream != "enabled" {
+-			others.add(at + ": jetstream")
+ 		}
+ 		others.imports(at, account["imports"], exported)
+ 		others.mappings(at, account["mappings"])

@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
+When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
+
 A list item in a priority description can start with a heading, also a heading that holds a line
 break. When Dispatch saves the description, the heading stays in its item.
 
@@ -50,7 +53,6 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
-In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
 In the document editor, Redo of a list key restores the caret to where the key left it.
 This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
@@ -66,11 +68,16 @@ A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
 
-To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
+In a document that takes text, `Tab` and `Shift+Tab` never leave the text.
+In a table they move to the next or the previous cell.
+Where they can move no item and no cell, nothing changes, and a line names the way out for a few seconds.
+This holds on a document's page, in an issue's Conversation row and in a priority description.
+
+To leave the text with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
-Outside a list, both keys move focus as before.
+In a document that you can only read, and outside a list in a writing box, `Tab` and `Shift+Tab` move the focus.
 The existing send and close keys do not change.
 
 ## Versions
@@ -90,6 +97,68 @@ Every version records how big it is stored: a document's markdown in bytes, as a
 issue's Artifacts tab and the project's Documents tab show each document's latest size beside its
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
+
+## A document that no longer opens: "document is outside the Proof schema"
+
+A document whose stored blocks break the editor's rules, such as a table cell without a paragraph,
+opens nowhere: the page shows this message, and a read or an edit answers `409 DOC_SCHEMA`. Its
+older versions still open. The answer of a document that is broken in this way holds the sentence "A
+person decides whether to replace the document". A `DOC_SCHEMA` without that sentence is a fault of
+the server (`500`): do not replace the document for it.
+
+**First try an ordinary edit with `dispatch doc-edit`.** It repairs a document whose only fault is a
+typed block with no id, and loses nothing (see
+[Document repair](/legion/dispatch/server/api-errors/#document-repair)). Where the edit is refused
+too, put the document's last whole version in its place.
+
+A person decides this, because the upload replaces the whole document:
+
+- What was typed after the version you choose is lost. If an open page still shows those words, copy
+  them first.
+- Check that the document is still broken just before you upload. An open page can have mended it,
+  and the upload would replace good text without asking.
+- Choose the newest version that is whole. In a damaged table one row is short.
+
+**In the web page,** for a document other than a spec: open it, choose **Show all versions** where
+some versions have no name, look at the newest ones under **Version**, and choose **Download
+version** for the one you want. Then choose **Upload** under the message, pick the file, and choose
+**Upload** again: the first one only opens the choice of a file.
+
+**With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
+
+1. List the versions, and save the one you choose:
+
+   ```bash
+   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug> |
+     jq -c '.versions | map([.number, .created_at, .size])'
+   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug>/versions/<N> |
+     jq -rj .markdown > last-good.md
+   ```
+
+2. Read `last-good.md`: it must hold the whole document, with the block of every ask in it, open and
+   answered.
+3. Run `dispatch doc-read --issue <KEY> --artifact <slug>`, and go on only if it still answers
+   `DOC_SCHEMA` with the sentence "A person decides whether to replace the document".
+4. Upload it. Name no token: with one, Dispatch refuses the upload.
+
+   ```bash
+   dispatch artifact --issue <KEY> --name <file name> --path last-good.md --force \
+     --summary 'Back to version <N>'
+   ```
+
+| Part | Afterwards |
+| --- | --- |
+| The text of the chosen version | There |
+| Words typed after it | Lost. What somebody typed in a page that was offline can come back when that page connects, so look through the document then |
+| Comments, their replies, and questions asked on a selection | There with their quotes, but no longer placed in the text |
+| Suggestions | There, but they can no longer be accepted |
+| Ask blocks, open and answered | There, in their places |
+| A person's approval | Kept where the text is exactly the approved version and the approval is still the newest decision (see [Approvals](#approvals)) |
+| An approval by the architect of the parent issue | Lost, also with the same text |
+| Links to a block | A link works where the Markdown names the block's id, as it does for an ask. Other blocks get new ids, so a link to one finds nothing |
+| The version history | There, with one version more |
+
+A rebuild does not mend such a document.
 
 ## Deleting a document
 
@@ -150,9 +219,14 @@ and that the exact effect shows only against the live document. An entry whose e
 shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
 document and add to it, the entry also offers **Apply to this document**: your browser saves the
 edits again as edits of the document as it is now, and sends them. **Discard** removes
-that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+that entry alone. **Discard** and **Apply to this document** are the only ways a saved entry goes;
 signing in or out removes none. A document whose page you have open shows the same line beside its
 connection.
+
+An entry can hold a copy of the whole document as it was before a rebuild. It says so, and it offers
+no **Apply to this document**, since that would add the old text beside the new: copy only what is
+missing. Where your browser could not save an edit, its entry says that only this tab holds it, and
+closing or reloading the tab loses it.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
@@ -198,6 +272,12 @@ also appear on the issue's Conversation tab, one card per thread, where a resolv
 under **Closed**.
 
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
+A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
+A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
+A picture that a document holds with a link keeps it.
+But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
+For now, the document editor stores a new picture without the link around it, and so does an upload or an edit of a document that holds no picture with a link.
+In a document that holds one, an upload or an edit keeps the link of a new picture too.
 
 ### Suggestions
 
@@ -221,7 +301,11 @@ answer, resolve, decline, close or reopen is that version's whole change, the ve
 the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
 of an open ask holds no `state`.
 
-A person's **Rewrite** of an ask block ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite)) is a new version of the document.
+[Rewrite](/legion/dispatch/inbox-and-asks/#rewrite) saves changes to an ask block in the document.
+If the block already matches the rewrite, Dispatch saves the pending edits it used.
+When the document settles, Dispatch adds a numbered version only if the content differs from the last version.
+If Dispatch cannot save a pending edit for the initial rewrite, the card shows **Rewrite failed**.
+If a later automatic refinement fails, the first rewrite stays in place.
 
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
@@ -248,11 +332,20 @@ with the approval state:
 
 Choose the chip to see the review history. Beside it:
 
-- **Approve** approves the latest version. When the approved version is out of date, the button
-  names the latest one, for example **Approve v13**.
-- **Request changes** asks you for a reason, which goes back to the agent.
+- **Approve** names the version your page shows. When the approved version is out of date, the
+  button says which one that is, for example **Approve v13**.
+- **Request changes** names that version too. It asks you for a reason, which goes back to the agent.
 
-The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
+If a new version is saved before Dispatch gets your review, Dispatch records nothing. The page says
+so, and the review stays in **Pending changes** with the reason you wrote, until you review the
+document again beside its title or choose **Discard**. Read the new version, then choose **Approve**
+or **Request changes** again. The same holds for a **Retry** of a review that Dispatch did not
+confirm. When a request covers several documents, this check is for the document whose header you
+used.
+
+On the page of an old version both buttons are unavailable. Open the current version to review it.
+
+The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
@@ -364,9 +457,11 @@ to open it for search alone.
 
 ![The search palette with actions for the current page above search results](/legion/media/dispatch/palette.png)
 
-Search covers issue titles, the latest text of every document, comments, asks and their answers,
-and messages. A query needs at least two characters and can be up to 1,000. You can use quotes for
-a phrase, `OR` between words, and `-` before a word to leave it out: `"merge queue" -draft`.
+Search covers issue titles, the latest text of every document, comments, asks and their answers, and
+messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
+project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
+up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
+out: `"merge queue" -draft`.
 
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes

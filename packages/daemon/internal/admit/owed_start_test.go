@@ -104,7 +104,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}, engine)
 
 	if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Admitted || again.Status != "in_progress" {
 		t.Fatalf("the re-admitted root = %#v, want generation 2 at admitted, in_progress", again)

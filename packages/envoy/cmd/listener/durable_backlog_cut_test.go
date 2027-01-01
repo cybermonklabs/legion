@@ -26,20 +26,21 @@ const (
 // only subscriber of the machine's durable vanishes mid-push: the messages already pushed come
 // back one ack wait later, and the rest follow as the next subscriber acks them.
 //
-// The listener's consumer policy makes that a server-version requirement. A push consumer's
-// delivery loop reads the end of the deliver subject's interest from a channel, which it does not
+// A listener build that limits its durable's deliveries makes that a server-version requirement, and
+// a rollback can bring one back, so the row's durables have the limit of such a build, 200
+// (aimBacklogCut). A push consumer's delivery loop reads the end of the deliver subject's interest from a channel, which it does not
 // read while it has messages to push and room under MaxAckPending, so the messages it pushes in
 // between reach a subject nothing holds. nats-server reports each of those writes undelivered
 // (`server/stream.go` internalLoop, `!didDeliver` -> `consumer.didNotDeliver`) and takes one off
 // that message's delivery count. Through v2.14.x the subtraction underflows a first delivery,
 // which has no count yet: v2.10.29's decDeliveryCount (`server/consumer.go:3533-3538`) writes
 // `o.rdc[sseq] -= 1` into a map of unsigned counts, leaving 2^64-1, so with MaxDeliver set
-// (durableMaxDeliver) hasMaxDeliveries (`:1738-1765`) drops the message at the ack wait with no
+// hasMaxDeliveries (`:1738-1765`) drops the message at the ack wait with no
 // redelivery and no advisory, and nothing brings it back. v2.15.0 fixed that subtraction, and
 // v2.15.1's decDeliveryCount (`server/consumer.go:4866-4883`) leaves a first delivery's count
 // alone, so the message comes back one ack wait later like every other outstanding message. That
 // is why the listener requires nats-server v2.15.0 or later (`cmd/listener/README.md`, "The
-// delivery lease"); on anything older this row fails with messages missing.
+// delivery lease"); with MaxDeliver set, on anything older this row fails with messages missing.
 //
 // A cut that lands once the durable has pushed its whole ack-pending ceiling is a miss of the
 // row's own setup, never a pass: nothing the server pushes after that reaches a deliver subject
@@ -158,6 +159,7 @@ func aimBacklogCut(t *testing.T, client *bus.Client, uri string, attempt int) (b
 	consumer := bus.ListenerDurable("box-backlog-cut-" + strconv.Itoa(attempt))
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: natsgo.NewInbox()}
 	applyListenerConsumerPolicy(&config)
+	config.MaxDeliver = 200
 	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create attempt %d's durable: %v", attempt, err)
 	}

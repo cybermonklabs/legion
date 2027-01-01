@@ -1,0 +1,7 @@
+kind: Added
+custom:
+  Issue: INFRA-7332
+body: |-
+  Export the full state, observed state and state-lane JSON Schemas from the daemon's
+  own Go types with legion-state-contract. Custom JSON representations are included
+  without changing the state API or publication bytes.

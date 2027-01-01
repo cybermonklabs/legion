@@ -7,7 +7,9 @@ import type { Sources } from "./sources/types";
 import { superviseWriter } from "./writer-process";
 
 // The writer migrates and publishes a SQLite file, so a busy shared disk would set the row's time.
-const temp = temporaryDirectories("activity-writer", { root: memoryRoot({ need: 1024 * 1024 }) });
+const temp = temporaryDirectories("activity-writer", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 const empty: Sources = {
   async *issues() {},
   async *memberships() {},

@@ -841,3 +841,8 @@ func TestRedeliveredNotesCannotRestoreTrimmedRunEvidence(t *testing.T) {
 		t.Fatalf("stored dropped runs = %v, want only the newer runs 101 and 102", got)
 	}
 }
+
+func droppedRun(h head, number string, id uint64) contracts.CIObservation {
+	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: number, SHA: h.sha, AppID: contracts.GithubActionsAppID,
+		CheckName: "tester", CheckRunID: id, SuiteID: "9000", Status: "completed", Conclusion: "success"}
+}

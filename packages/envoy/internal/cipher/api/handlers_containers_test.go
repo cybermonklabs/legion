@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -168,6 +170,30 @@ func TestEachContainerRefusalWritesNothing(t *testing.T) {
 		}
 		if strings.Contains(string(body), secretValue) {
 			t.Errorf("%s: the refusal quotes the value: %s", c.name, body)
+		}
+	}
+	for _, tail := range []string{"]", "}", "} garbage", `] {"value":"two"}`, "{}"} {
+		const path = "/v1/operator/containers/githubtoken.sami"
+		proven, err := proof.SignLauncher(samiKey, samiID, http.MethodPut, ts.URL+path, time.Now())
+		if err != nil {
+			t.Fatalf("proof.SignLauncher: %v", err)
+		}
+		request, err := http.NewRequest(http.MethodPut, ts.URL+path, strings.NewReader(`{"value":"`+secretValue+`"}`+tail))
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		request.Header.Set("Proof", proven)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("PUT %s: %v", path, err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil {
+			t.Fatalf("read the answer of PUT %s: %v", path, err)
+		}
+		if response.StatusCode != http.StatusBadRequest || decode[wireError](t, body).Code != "CONTAINER_BODY" {
+			t.Errorf("PUT %s with the tail %q after its body = %d %s, want 400 CONTAINER_BODY", path, tail, response.StatusCode, body)
 		}
 	}
 	for _, name := range []string{"githubtoken.sami", "github.sami", "githubtoken.mallory", "githubtoken.legion"} {

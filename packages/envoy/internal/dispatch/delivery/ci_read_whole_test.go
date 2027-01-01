@@ -115,6 +115,27 @@ func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
 	}
 }
 
+func TestAWholeReadIsAskedAndClearedWhateverTheCaseOfItsRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const stored = "Acme/Widgets"
+	head := sha("e")
+	storeWholeReadHead(t, ctx, pool, stored, 5, "open", head)
+
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 5, head}}); err != nil {
+		t.Fatalf("ask a whole read of %s#5 as %s: %v", stored, wholeReadRepo, err)
+	}
+	if asked, _ := wholeReadRow(t, ctx, pool, stored, 5); asked != head {
+		t.Fatalf("after a request as %s, %s#5 names %q, want its head %.7s", wholeReadRepo, stored, asked, head)
+	}
+	if err := ClearCIWholeRead(ctx, pool, wholeReadRepo, 5, head, 1); err != nil {
+		t.Fatalf("clear the request of %s#5 as %s: %v", stored, wholeReadRepo, err)
+	}
+	if asked, _ := wholeReadRow(t, ctx, pool, stored, 5); asked != "" {
+		t.Fatalf("after a clear as %s, %s#5 names %.7s, want no request", wholeReadRepo, stored, asked)
+	}
+}
+
 // HeadsAttributedTo answers each head with the commit its row's whole-read request names, "" for
 // none, and the row's count of such requests, in a writer's read of the stored rows and in a
 // read-only caller's read with its answers laid on, where a pull request whose head an answer moves

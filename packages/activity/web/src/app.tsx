@@ -18,7 +18,6 @@ import {
   useState,
 } from "react";
 import {
-  backdrop50,
   borderDefault,
   canvasText,
   kbdHint,
@@ -512,7 +511,7 @@ export function App({ registry = browserSurfaceRegistry() }: { registry?: Surfac
         >
           <DialogPopup
             placement="left"
-            backdropClassName={backdrop50}
+            backdrop={50}
             surface="none"
             initialFocus={closeRef}
             aria-label="Navigation"
