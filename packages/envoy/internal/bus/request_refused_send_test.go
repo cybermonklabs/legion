@@ -248,9 +248,9 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 				if refused == other {
 					recordOnce.Do(func() {
 						if own != nil {
-							client.onAsyncError(conn, own)
+							hearPublishRefusal(conn, own)
 						}
-						client.onAsyncError(conn, err)
+						hearPublishRefusal(conn, err)
 						close(recorded)
 					})
 				}
@@ -258,7 +258,7 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 			if row.atReply {
 				beforeReply := func() {
 					testwait.Receive(t, "the unrelated refusal to reach the pending request", recorded)
-					client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+					hearPublishRefusal(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 				}
 				client.replyWaitBegins.Store(&beforeReply)
 			}
@@ -279,18 +279,17 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 				t.Fatalf("the connection's last refusal = %v, want %s", conn.LastError(), other)
 			}
 			if row.atFlush || row.atReply {
-				if !errors.Is(got.err, ErrPublishDenied) || !errors.Is(got.err, nats.ErrPermissionViolation) ||
+				// The client has no address to dial a connection of its own, so it cannot send the request
+				// again alone, and the refusal it heard stays uncertain.
+				if !errors.Is(got.err, ErrPublishUncertain) || errors.Is(got.err, ErrPublishDenied) || !errors.Is(got.err, nats.ErrPermissionViolation) ||
 					!strings.Contains(got.err.Error(), subject) || strings.Contains(got.err.Error(), other) {
-					t.Fatalf("the request answered %v, want only the refusal of %s", got.err, subject)
+					t.Fatalf("the request answered %v, want ErrPublishUncertain naming only the refusal of %s", got.err, subject)
 				}
 			} else if got.err != nil || got.reply == nil || string(got.reply.Data) != "answer" {
 				t.Fatalf("the request beside another subject's refusal answered %v, %v, want its server reply", got.reply, got.err)
 			}
 			if err := ctx.Err(); err != nil {
 				t.Fatalf("the caller ended before the request answered: %v", err)
-			}
-			if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("the other subject's recorded refusal = %v, want it left for its own request", err)
 			}
 		})
 	}

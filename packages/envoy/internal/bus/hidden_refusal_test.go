@@ -469,9 +469,16 @@ func drawRefusal(t *testing.T, conn *nats.Conn, subject string) {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the refused message to %s: %v", subject, err)
 	}
-	if publishDenial(conn.LastError(), subject) == nil {
+	if !refusalOfSubject(conn.LastError(), subject) {
 		t.Fatalf("the connection's last error is %v, want the refusal of %s", conn.LastError(), subject)
 	}
+}
+
+// refusalOfSubject reports whether err is the server's refusal of a publish to subject, as nats.go
+// reports it.
+func refusalOfSubject(err error, subject string) bool {
+	refused, ok := publishRefusalOf(err)
+	return ok && refused == subject
 }
 
 type heldRefusal struct {
@@ -490,7 +497,7 @@ func holdRefusal(t *testing.T, conn *nats.Conn, subject string) *heldRefusal {
 func (refusal *heldRefusal) handle(t *testing.T) {
 	t.Helper()
 	refusal.release()
-	if got := testwait.Receive(t, "the client to handle the refusal of "+refusal.subject, refusal.handled); publishDenial(got, refusal.subject) == nil {
+	if got := testwait.Receive(t, "the client to handle the refusal of "+refusal.subject, refusal.handled); !refusalOfSubject(got, refusal.subject) {
 		t.Fatalf("the client handled %v, want the refusal of %s", got, refusal.subject)
 	}
 }
@@ -623,7 +630,7 @@ func (p *storedPublisher) publishRefused(t *testing.T) <-chan publishAnswer {
 	answered := p.publish(t)
 	testwait.Eventually(t, "the server to refuse the stored publish", func() bool {
 		last := conn.LastError()
-		return !SameError(last, before) && publishDenial(last, p.subject) != nil
+		return !SameError(last, before) && refusalOfSubject(last, p.subject)
 	})
 	return answered
 }

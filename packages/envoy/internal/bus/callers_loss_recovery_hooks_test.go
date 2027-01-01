@@ -180,12 +180,12 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 		seed, public := testnats.User(t)
 		hold := testnats.StartReplyHold(t, testnats.StartNkeyDenied(t, public, named))
 		t.Cleanup(hold.Restore)
-		reads := make(chan error, 4)
-		client, err := Connect([]string{hold.URL()}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithSignalledRecordRead(func(found error) { reads <- found }))...)
+		client, err := Connect([]string{hold.URL()}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 		if err != nil {
 			t.Fatalf("connect through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
+		handled := errorsHandled(t, client.Conn)
 		ctx := testwait.Context(t)
 		kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: watchRefusalBucket, Storage: nats.MemoryStorage})
 		if err != nil {
@@ -203,11 +203,9 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 		})
 		testwait.Receive(t, "the watch to reach its held construction", held.started)
 		refuse(t, client, named)
-		if found := testwait.Receive(t, "the watch's read of the record the refusal's signal woke", reads); found == nil {
-			t.Fatal("the watch's read of the record found no refusal, so its own create answers it and no release runs")
-		}
-		if err := testwait.Receive(t, "the refused watch's answer", watched); !errors.Is(err, ErrPublishDenied) {
-			t.Fatalf("the watch whose shape's create the grant refused answered %v, want ErrPublishDenied", err)
+		awaitHandledRefusal(t, handled, named)
+		if err := testwait.Receive(t, "the refused watch's answer", watched); !errors.Is(err, ErrPublishUncertain) {
+			t.Fatalf("the watch that heard the refusal of a create of its shape answered %v, want ErrPublishUncertain", err)
 		}
 		stops := heldNow(hold, jsAPI("CONSUMER.DELETE", "KV_"+watchRefusalBucket))
 		held.release()

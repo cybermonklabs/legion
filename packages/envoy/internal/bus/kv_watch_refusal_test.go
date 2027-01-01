@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -57,16 +56,28 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 	return h.hold(func() (jetstream.KeyWatcher, error) { return h.KeyValue.WatchFiltered(ctx, keys, opts...) })
 }
 
+// errorsHandled passes on each error of conn's error callback once the client has handled it: a
+// refusal it passes on has reached every send open on conn.
+func errorsHandled(t *testing.T, conn *nats.Conn) <-chan error {
+	t.Helper()
+	handle, passed := conn.ErrorHandler(), make(chan error, 16)
+	conn.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
+		handle(nc, sub, err)
+		passed <- err
+	})
+	return passed
+}
+
 func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error)) (*Client, *heldWatch, <-chan watchAnswer, <-chan error) {
 	t.Helper()
-	reads := make(chan error, 4)
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
-	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithSignalledRecordRead(func(found error) { reads <- found }))...)
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the client: %v", err)
 	}
 	t.Cleanup(client.Close)
+	handled := errorsHandled(t, client.Conn)
 	ctx := testwait.Context(t)
 	kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: watchRefusalBucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -88,7 +99,17 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 	case <-testwait.Context(t).Done():
 		t.Fatal("the watch had not reached its held construction by the test's deadline")
 	}
-	return client, held, watched, reads
+	return client, held, watched, handled
+}
+
+// awaitHandledRefusal waits until the client has handled the server's refusal of subject.
+func awaitHandledRefusal(t *testing.T, handled <-chan error, subject string) {
+	t.Helper()
+	for {
+		if got := testwait.Receive(t, "the client to handle the refusal of "+subject, handled); refusalOfSubject(got, subject) {
+			return
+		}
+	}
 }
 
 func refuse(t *testing.T, client *Client, subject string) {
@@ -164,7 +185,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 
 			t.Run("another consumer's create is refused", func(t *testing.T) {
 				t.Parallel()
-				client, held, answered, reads := startHeldWatch(t, other, watch.call)
+				client, held, answered, handled := startHeldWatch(t, other, watch.call)
 				refuse(t, client, other)
 				early := func(got watchAnswer) {
 					held.release()
@@ -176,18 +197,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					}
 					t.Fatalf("the watch answered %v before its own create was sent, on the refusal of another consumer's create", got.err)
 				}
-				testwait.Until(t, "the record to hold the server's refusal of "+other+" (the last read is whether it did)", func() (bool, bool) {
-					select {
-					case got := <-answered:
-						early(got)
-					default:
-					}
-					holds := client.holdsRefusal(other, time.Time{})
-					return holds, holds
-				})
-				if found := testwait.Receive(t, "the watch's read of the record the refusal's signal woke", reads); found != nil {
-					early(testwait.Receive(t, "the answer of the watch whose read took another consumer's refusal", answered))
-				}
+				awaitHandledRefusal(t, handled, other)
 				select {
 				case got := <-answered:
 					early(got)
@@ -202,40 +212,35 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					t.Fatalf("the watch answered a watcher its own construction did not build")
 				}
 				stopWatch(got.watcher)
-				if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
-					t.Fatalf("the record's refusal of %s, after the watch = %v, want it left there for the request that earned it", other, err)
-				}
 			})
 
 			t.Run("its own create is refused", func(t *testing.T) {
 				t.Parallel()
-				_, held, answered, reads := startHeldWatch(t, watch.own, watch.call)
+				_, held, answered, _ := startHeldWatch(t, watch.own, watch.call)
 				held.release()
 				got := testwait.Receive(t, "the answer of the watch whose own create the grant refuses", answered)
-				if !errors.Is(got.err, ErrPublishDenied) {
-					t.Fatalf("a watch whose own create the grant refuses = %v, want ErrPublishDenied", got.err)
+				// The watch's create names a consumer of its own choosing, which is not safe to send twice,
+				// so the refusal it hears stays uncertain: the bus cannot tell it from the refusal of
+				// another create of the same shape on the connection.
+				if !errors.Is(got.err, ErrPublishUncertain) || errors.Is(got.err, ErrPublishDenied) {
+					t.Fatalf("a watch whose own create the grant refuses = %v, want ErrPublishUncertain and no ErrPublishDenied", got.err)
 				}
 				if !watch.refused.MatchString(got.err.Error()) {
 					t.Fatalf("the refused watch = %v, want it to name the refusal of its own create (%s)", got.err, watch.refused)
-				}
-				select {
-				case found := <-reads:
-					if found == nil || !watch.refused.MatchString(found.Error()) {
-						t.Fatalf("the watch's read of the record its refusal's signal woke found %v, want the refusal of its own create (%s)", found, watch.refused)
-					}
-				default:
-					t.Fatalf("the refused watch answered %v with no read of the record its refusal's signal woke before it: it took the refusal only once its create's own wait ran out, not as the refusal arrived", got.err)
 				}
 			})
 
 			t.Run("a create of its own shape is refused", func(t *testing.T) {
 				t.Parallel()
-				client, held, answered, reads := startHeldWatch(t, watch.named, watch.call)
+				client, held, answered, handled := startHeldWatch(t, watch.named, watch.call)
 				refuse(t, client, watch.named)
+				awaitHandledRefusal(t, handled, watch.named)
 				var got watchAnswer
-				early := testwait.Receive(t, "the watch's read of the record the refusal's signal woke", reads) != nil
-				if early {
-					got = testwait.Receive(t, "the answer of the watch whose read took the refusal", answered)
+				early := false
+				select {
+				case got = <-answered:
+					early = true
+				default:
 				}
 				held.release()
 				if !early {

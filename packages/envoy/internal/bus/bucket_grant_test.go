@@ -180,7 +180,7 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	} {
 		c.logBucketRefusal(row.key)
 		c.logBucketRefusal(row.other)
-		_, _ = refusedAfter(c, func() []string { return []string{row.subject} }, func() (struct{}, error) {
+		_, _ = refusedAfter(c, &nats.Conn{}, func() []string { return []string{row.subject} }, func() (struct{}, error) {
 			return struct{}{}, row.err
 		})
 		if got := c.logBucketRefusal(row.key); got != row.answered {
@@ -194,7 +194,7 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	if c.hasBucketRefusalLog.Load() {
 		t.Fatal("the last marks were cleared, but the hot path still checks subjects")
 	}
-	_, _ = refusedAfter(c, func() []string {
+	_, _ = refusedAfter(c, &nats.Conn{}, func() []string {
 		t.Fatal("an answered key request built its subjects without any logged refusals")
 		return nil
 	}, func() (struct{}, error) { return struct{}{}, nil })
@@ -207,7 +207,7 @@ func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) 
 	update := bucketRequestKey{KnownSessionBucket, bucketStreamUpdate}
 	c.logBucketRefusal(info)
 	c.logBucketRefusal(update)
-	_, _ = refusedAfter(c, func() []string {
+	_, _ = refusedAfter(c, &nats.Conn{}, func() []string {
 		t.Fatal("an answered key request built its subjects while only stream refusals were logged")
 		return nil
 	}, func() (struct{}, error) { return struct{}{}, nil })

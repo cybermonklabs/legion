@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -214,28 +215,32 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 
 const refusedWait = 500 * time.Millisecond
 
-func refusedInTime(t *testing.T, relay *testnats.UnansweredRelay, owner *Client, what, subject string, call func() error) error {
+// refusedInTime runs call, whose own request to subject the grant refuses, until it ends on that
+// refusal rather than at its own wait. It wants want: ErrPublishDenied where the bus sends the request
+// again as the one publish of a connection of its own (definiteCall), which the relay counts as a second
+// send, and ErrPublishUncertain, after the one send, where the request is not safe to send twice.
+func refusedInTime(t *testing.T, relay *testnats.UnansweredRelay, what, subject string, want error, call func() error) error {
 	t.Helper()
+	sends := 1
+	if want == ErrPublishDenied {
+		sends = 2
+	}
 	return testwait.Until(t, "the "+what+" the grant refuses to end naming the refusal of "+subject, func() (error, bool) {
 		relay.Arm(0)
-		sentAt := time.Now()
+		before := relay.Sent()
 		called := runCall(func() (struct{}, error) { return struct{}{}, call() })
 		_, err := called.await(t, "the "+what+" the grant refuses to end, at its own wait")
-		refused := errors.Is(err, ErrPublishDenied)
 		switch {
-		case refused:
-		case unanswered(err):
-			testwait.Until(t, "the record of the refusal of "+subject+" that the "+what+" ended without", func() (bool, bool) {
-				held := owner.holdsRefusal(subject, sentAt)
-				return held, held
-			})
+		case errors.Is(err, want) && (want != ErrPublishUncertain || !errors.Is(err, ErrPublishDenied)):
+		case unanswered(err) && !errors.Is(err, ErrPublishUncertain):
+			return err, false
 		default:
-			t.Fatalf("the %s, whose own request %s the grant refuses, = %v, want ErrPublishDenied", what, subject, err)
+			t.Fatalf("the %s, whose own request %s the grant refuses, = %v, want %v", what, subject, err, want)
 		}
-		if sends := relay.Sent(); sends != 1 {
-			t.Fatalf("sends of %s = %d, want 1: the refused %s is sent once and names its refusal after its own wait", subject, sends, what)
+		if sent := relay.Sent() - before; sent != sends {
+			t.Fatalf("sends of %s = %d, want %d: the refused %s is sent once, and once more on a connection of its own where it is safe to send twice", subject, sent, sends, what)
 		}
-		return err, refused
+		return err, true
 	})
 }
 
@@ -278,20 +283,21 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 		name    string
 		refused string
 		short   bool
+		want    error
 		call    func(ctx context.Context, kv KeyValue) error
 	}{
-		{"watch", jsAPI("CONSUMER.CREATE", stream), false, func(ctx context.Context, kv KeyValue) error {
+		{"watch", jsAPI("CONSUMER.CREATE", stream), false, ErrPublishUncertain, func(ctx context.Context, kv KeyValue) error {
 			watcher, err := kv.WatchKeys(ctx, "key")
 			if err == nil {
 				_ = watcher.Stop()
 			}
 			return err
 		}},
-		{"put", "$KV." + bucket + ".key", true, func(_ context.Context, kv KeyValue) error {
+		{"put", "$KV." + bucket + ".key", true, ErrPublishUncertain, func(_ context.Context, kv KeyValue) error {
 			_, err := kv.Put("key", []byte("value"))
 			return err
 		}},
-		{"get", jsAPI("DIRECT.GET", stream, "$KV."+bucket+".key"), true, func(_ context.Context, kv KeyValue) error {
+		{"get", jsAPI("DIRECT.GET", stream, "$KV."+bucket+".key"), true, ErrPublishDenied, func(_ context.Context, kv KeyValue) error {
 			_, err := kv.Get("key")
 			return err
 		}},
@@ -306,7 +312,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 			var err error
 			if row.short {
 				short := shortWaitKeyValue(t, client.Conn, bucket)
-				err = refusedInTime(t, relay, client, row.name, row.refused, func() error { return row.call(ctx, short) })
+				err = refusedInTime(t, relay, row.name, row.refused, row.want, func() error { return row.call(ctx, short) })
 			} else {
 				kv, openErr := EnsureKeyValue(t.Context(), client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake), config)
 				if openErr != nil {
@@ -315,8 +321,8 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 				relay.Arm(0)
 				called := runCall(func() (struct{}, error) { return struct{}{}, row.call(ctx, kv) })
 				_, err = called.await(t, "the "+row.name+" the grant refuses to end")
-				if !errors.Is(err, ErrPublishDenied) {
-					t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
+				if !errors.Is(err, row.want) || row.want == ErrPublishUncertain && errors.Is(err, ErrPublishDenied) {
+					t.Fatalf("a %s the grant refuses = %v, want %v", row.name, err, row.want)
 				}
 			}
 			if want := `Permissions Violation for Publish to "` + row.refused; !strings.Contains(err.Error(), want) {
@@ -334,27 +340,16 @@ type refusingGetLegacy struct {
 }
 
 func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
-	sentAt := time.Now()
 	if err := l.conn.Publish(l.subject, nil); err != nil {
 		return nil, err
 	}
-	if err := testwait.InHelper("refusingGetLegacy.Get", "the record to hold the refusal of "+l.subject, func() bool {
-		return l.owner.holdsRefusal(l.subject, sentAt)
-	}); err != nil {
+	if err := l.conn.Flush(); err != nil {
 		return nil, err
 	}
-	return nil, nats.ErrTimeout
-}
-
-func (c *Client) holdsRefusal(subject string, sentAt time.Time) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, denial := range c.deniedPublishes[subject] {
-		if !denial.at.Before(sentAt) {
-			return true
-		}
+	if refused, ok := publishRefusalOf(l.conn.LastError()); !ok || refused != l.subject {
+		return nil, fmt.Errorf("the connection's last error after the flush is %v, want the refusal of %s", l.conn.LastError(), l.subject)
 	}
-	return false
+	return nil, nats.ErrTimeout
 }
 
 func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
@@ -372,14 +367,10 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 	if owner == nil {
 		t.Fatal("no client owns the connection, so nothing records the server's refusals")
 	}
-	sentAt := time.Now()
 	refusing := NewKeyValue(refusingGetLegacy{KeyValue: kv.Legacy(), conn: conn, owner: owner, subject: bare}, kv.WatchHandle(), kv.Streams())
 	_, err = refusing.Get("key")
-	if errors.Is(err, ErrPublishDenied) || !errors.Is(err, nats.ErrTimeout) {
+	if errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) || !errors.Is(err, nats.ErrTimeout) {
 		t.Fatalf("a Get that drew no answer beside a refusal of %s, which a Get never sends = %v, want its own nats.ErrTimeout", bare, err)
-	}
-	if denial := owner.deniedPublish(bare, sentAt); denial == nil {
-		t.Fatalf("the record holds no refusal of %s after the Get: the Get took it, or it was never recorded and this row holds nothing", bare)
 	}
 }
 
@@ -540,23 +531,9 @@ func refusalOfAnotherSubject(t *testing.T, relay *testnats.UnansweredRelay, owne
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publishes the server refuses: %v", err)
 	}
-	recorded := untilOrEnded(t, "both refusals of "+subject+" in the connection's record", ended, func() bool {
-		return owner.recordedDenials(subject, sentAt) >= 2
-	})
-	if !recorded || ended() {
+	last := conn.LastError()
+	if refused, ok := publishRefusalOf(last); !ok || refused != subject || ended() {
 		return sentAt, nil
 	}
-	return sentAt, owner.deniedPublish(subject, sentAt)
-}
-
-func (c *Client) recordedDenials(subject string, sentAt time.Time) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	recorded := 0
-	for _, denial := range c.deniedPublishes[subject] {
-		if !denial.at.Before(sentAt) {
-			recorded++
-		}
-	}
-	return recorded
+	return sentAt, last
 }

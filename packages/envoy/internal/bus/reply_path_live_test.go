@@ -55,16 +55,17 @@ func TestARefusalIsRecognisedByItsSubject(t *testing.T) {
 
 	const denied = "forbidden.subject"
 	conn := rp.client.Connection()
-	sent := time.Now()
 	if err := conn.Publish(denied, nil); err != nil {
 		t.Fatalf("publish to %s: %v", denied, err)
 	}
-	testwait.Until(t, "the client to record the server's denial of the publish to "+denied, func() (error, bool) {
-		err := rp.client.deniedPublish(denied, sent)
-		return err, err != nil
-	})
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the publish to %s: %v", denied, err)
+	}
 	if err := conn.LastError(); !errors.Is(err, nats.ErrPermissionViolation) {
 		t.Fatalf("the connection's last error after a denied publish is %v, want the denial", err)
+	}
+	if refused, ok := publishRefusalOf(conn.LastError()); !ok || refused != denied {
+		t.Fatalf("the connection's last error names the refusal of %q (%t), want %q", refused, ok, denied)
 	}
 	requireConfirmed(t, rp, "after a publish denial set the connection's last error")
 

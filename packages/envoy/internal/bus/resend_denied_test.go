@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -76,14 +77,18 @@ func TestAReplyThatIsNoStreamAnswerLeavesThePublishUnacknowledged(t *testing.T) 
 	}
 }
 
-func TestADenialNoticedAfterItsSendFailedKeepsOnlyAnEarlierSendsMark(t *testing.T) {
+// TestAHeardRefusalTheRepeatCannotPlaceLeavesAStoredPublishMaybeStored hears a refusal of the
+// publish's subject on its connection after its send went out, then ends the publish while its repeat on
+// a connection of its own still waits. The refusal can be another send's, and the stream can hold the
+// publish, so the publish answers maybe stored (ErrUnacknowledged) and uncertain, never denied.
+func TestAHeardRefusalTheRepeatCannotPlaceLeavesAStoredPublishMaybeStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		earlier bool
 	}{
 		{"after an earlier send that was stored and not acknowledged", true},
-		{"control: at the first send", false},
+		{"at the first send", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,23 +104,18 @@ func TestADenialNoticedAfterItsSendFailedKeepsOnlyAnEarlierSendsMark(t *testing.
 			}()
 			testwait.Receive(t, "the hold to withhold the first send's acknowledgement", held.Withheld())
 			if row.earlier {
-				before, _ := HookCoverage(client)
 				hold.Cut()
 				held = hold.Hold(subject)
 				hold.Restore()
 				testwait.Receive(t, "the hold to withhold the resend's acknowledgement", held.Withheld())
-				testwait.Eventually(t, "the client to count the reconnect, which clears the denials it holds", func() bool {
-					events, _ := HookCoverage(client)
-					return events > before
-				})
 			}
-			client.mu.Lock()
-			client.deniedPublishes = map[string][]publishViolation{subject: {{violation: nats.ErrPermissionViolation, at: time.Now()}}}
-			client.mu.Unlock()
+			hearPublishRefusal(client.Connection(), fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+			testwait.Quiet(t, "an answer to the publish while its repeat waits", answered, 200*time.Millisecond,
+				"the repeat on a connection of its own waits for its acknowledgement, which the hold withholds")
 			cancel()
 			err := testwait.Receive(t, "the publish to answer once its request ends", answered)
-			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnacknowledged) != row.earlier {
-				t.Fatalf("the publish answered %v, want ErrPublishDenied, and ErrUnacknowledged: %t", err, row.earlier)
+			if !errors.Is(err, ErrUnacknowledged) || !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
+				t.Fatalf("the publish answered %v, want ErrUnacknowledged and ErrPublishUncertain, and no ErrPublishDenied", err)
 			}
 		})
 	}

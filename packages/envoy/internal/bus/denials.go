@@ -194,6 +194,22 @@ func subjectIs(subject string) func(string) bool {
 	return func(refused string) bool { return refused == subject }
 }
 
+// builtOnce builds a send's subjects on their first use, and only then: only a refusal the send hears,
+// or a logged bucket refusal that its answer may clear, reads them, so a send on the hot path with
+// neither builds none.
+func builtOnce(subjects func() []string) (named func() []string, matches func(string) bool) {
+	named = sync.OnceValue(subjects)
+	return named, func(subject string) bool { return slices.Contains(named(), subject) }
+}
+
+// afterAnswerOf is afterAnswer of subjects that are built only where a bucket refusal is logged.
+func (c *Client) afterAnswerOf(subjects func() []string, err error) error {
+	if c == nil || !c.hasBucketRefusalLog.Load() {
+		return err
+	}
+	return c.afterAnswer(subjects(), err, false)
+}
+
 // arm starts the send's hearing: the bus gives its publish to nats.go now.
 func (p *openPublish) arm() {
 	if p == nil {
@@ -473,14 +489,15 @@ func refusedWhenArmed[T any](owner *Client, conn *nats.Conn, matches func(string
 // refusedAfter runs send on conn, open to refusals of subjects, and reads what it heard once send
 // returns: a call that went unanswered after a refusal of one of its subjects came in is uncertain.
 func refusedAfter[T any](owner *Client, conn *nats.Conn, subjects func() []string, send func() (T, error)) (T, error) {
+	named, matches := builtOnce(subjects)
 	if conn == nil {
-		return send()
+		value, err := send()
+		return value, owner.afterAnswerOf(named, err)
 	}
-	named := subjects()
-	p := openArmedOn(conn, subjectIn(named))
+	p := openArmedOn(conn, matches)
 	defer p.close()
 	value, err := send()
-	return value, owner.afterAnswer(named, outcomeBeside(p, err), false)
+	return value, owner.afterAnswerOf(named, outcomeBeside(p, err))
 }
 
 // refusedByContext runs send on conn, open to refusals of subjects, with a context that a refusal of
@@ -489,11 +506,12 @@ func refusedAfter[T any](owner *Client, conn *nats.Conn, subjects func() []strin
 // within send tells it what it showed (flushRead). A send whose answer a refusal ended, or that went
 // unanswered after one, is uncertain; an answer that came first wins.
 func refusedByContext[T any](owner *Client, ctx context.Context, conn *nats.Conn, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
+	named, matches := builtOnce(subjects)
 	if conn == nil {
-		return send(ctx)
+		value, err := send(ctx)
+		return value, owner.afterAnswerOf(named, err)
 	}
-	named := subjects()
-	p := openPublishOn(conn, subjectIn(named))
+	p := openPublishOn(conn, matches)
 	defer p.close()
 	sendCtx, cancel := context.WithCancelCause(withOpenPublish(ctx, p))
 	defer cancel(nil)
@@ -505,7 +523,7 @@ func refusedByContext[T any](owner *Client, ctx context.Context, conn *nats.Conn
 		}
 	}()
 	value, err := send(sendCtx)
-	return value, owner.afterAnswer(named, outcomeBeside(p, err), false)
+	return value, owner.afterAnswerOf(named, outcomeBeside(p, err))
 }
 
 // uncertainThatEnded is the refusal that ended ctx, a context of refusedByContext, or nil.
