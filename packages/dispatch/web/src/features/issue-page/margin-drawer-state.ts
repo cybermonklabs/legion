@@ -12,7 +12,6 @@ import { useFollowing } from "./slots/following";
 interface HeldOpen {
   readonly open: boolean;
   readonly owner: string | undefined;
-  readonly wide: boolean;
 }
 
 const SHUT = "shut";
@@ -26,8 +25,7 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
     (shut) => (shut ? SHUT : "open")
   );
   const [held, setHeld] = useState<HeldOpen | undefined>(undefined);
-  const current =
-    held !== undefined && held.owner === owner && held.wide === wide ? held : undefined;
+  const current = held !== undefined && held.owner === owner ? held : undefined;
   const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
   const readerClose = useRef<{
     closed: boolean;
@@ -55,7 +53,7 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
         if (cause === "automatic" && next && visit.closed) return;
         if (cause === "reader") visit.closed = !next;
         if (cause === "reader" && wide) setShutWhenWide(!next);
-        setHeld({ open: next, owner, wide });
+        setHeld({ open: next, owner });
       },
       setPage,
     }),
