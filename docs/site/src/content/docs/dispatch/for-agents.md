@@ -766,7 +766,8 @@ tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 `/api/v1` is deprecated. An answer of its routes
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`). Its routes go one by one, and a request under `/api/v1` that no
-route serves answers `410 API_V1_ENDED`, which says how to update the `dispatch` command
+route serves answers `410 API_V1_ENDED`, which names the call to make in its place where the server
+knows it, and says how to update the `dispatch` command
 ([HTTP API v1](/legion/dispatch/reference/api-v1/)). A request at a route that `/api/v2` has no longer
 answers `410 API_ROUTE_ENDED`, which names the route to use in its place, or says that none took it. The `dispatch` command still calls `/api/v1`
 at that release, and names itself and its release in its `User-Agent`

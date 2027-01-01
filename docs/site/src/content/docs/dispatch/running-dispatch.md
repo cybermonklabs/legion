@@ -2658,8 +2658,8 @@ browser's, so the access log names the web app by the fields that its page gives
 [`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
-`410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
-the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
+`410 API_V1_ENDED`. Its `error` names the request and, where the server knows it, the call to make in
+its place, points to `GET /api/v2` and says how to update the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
 the person to reload the page.
 
 A route of `/api/v2` that goes leaves a file in `packages/envoy/internal/dispatch/routes/v2/ended/`, and a
