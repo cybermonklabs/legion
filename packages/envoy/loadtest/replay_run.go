@@ -413,7 +413,7 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 	tr := &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, MaxIdleConnsPerHost: 4, IdleConnTimeout: replayActionDeadline}
 	defer tr.CloseIdleConnections()
 	ac := &api{base: base, token: token, client: &http.Client{Transport: tr}}
-	var state replayActionState
+	state := replayActionState{seedIDs: rr.ids}
 	ok := true
 	tracksDocument := turn != nil && act.Doc != ""
 	for _, stg := range act.Stages {
@@ -527,6 +527,7 @@ type replayActionState struct {
 	editedAt json.RawMessage
 	answerAt json.RawMessage
 	token    string
+	seedIDs  map[[2]string]string
 }
 
 func (s *replayActionState) observe(body []byte) {
@@ -623,6 +624,11 @@ func renderBody(v any, local map[replayRef]string, state *replayActionState) any
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		return state.answerAt
+	case replaySeededAnswerAt:
+		if at := state.seedIDs[[2]string{x.Ref.Kind, x.Ref.Logged}]; at != "" {
+			return at
+		}
+		return x.Recorded
 	case replayDocToken:
 		state.mu.Lock()
 		defer state.mu.Unlock()

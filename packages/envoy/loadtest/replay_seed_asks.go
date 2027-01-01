@@ -183,9 +183,19 @@ func (s *replaySeeder) answer(ctx context.Context, key string, docs map[string]*
 		if block != nil {
 			docBytes, docID = len(block.text), block.local
 		}
-		if _, err := s.write(ctx, seedWrite{kind: "answer", issue: key, docBytes: docBytes, docID: docID, step: "answer", logged: a.ID,
-			method: "POST", path: "/api/v1/asks/" + local + "/answer", w: w, body: jsonBody(body)}); err != nil {
+		written, err := s.write(ctx, seedWrite{kind: "answer", issue: key, docBytes: docBytes, docID: docID, step: "answer", logged: a.ID,
+			method: "POST", path: "/api/v1/asks/" + local + "/answer", w: w, body: jsonBody(body)})
+		if err != nil {
 			return err
+		}
+		if revision, ok := askRevisionRef(a.ID, a.Answer); ok {
+			at := responseField(written, "answer.at")
+			if at == "" {
+				return fmt.Errorf("seed answer %s: no answer.at in the response", a.ID)
+			}
+			if err := s.ids.put(ctx, revision.Kind, revision.Logged, at); err != nil {
+				return err
+			}
 		}
 	}
 	return s.ids.put(ctx, idAnswer, a.ID, local)

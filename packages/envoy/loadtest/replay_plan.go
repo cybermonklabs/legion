@@ -234,6 +234,11 @@ type replayPrevEditedAt struct{}
 
 type replayAnswerAt struct{}
 
+type replaySeededAnswerAt struct {
+	Ref      replayRef
+	Recorded time.Time
+}
+
 type replayDocToken struct{}
 
 type replayFile struct {
@@ -1121,10 +1126,14 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				if who == "" {
 					who = person
 				}
+				revision, _ := askRevisionRef(a.ID, a.WithdrawnAnswer)
+				expected := pl.replayedAnswerAt(a.ID, a.WithdrawnAnswer, replaySeededAnswerAt{
+					Ref: revision, Recorded: a.WithdrawnAnswer.At.UTC(),
+				})
 				act.Stages = [][]*replayReq{
 					{readAsk(who)},
 					{{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who,
-						Body: map[string]any{"state": "open", "expected_answer_at": pl.replayedAnswerAt(a.ID, a.WithdrawnAnswer, a.WithdrawnAnswer.At.UTC())}}},
+						Body: map[string]any{"state": "open", "expected_answer_at": expected}}},
 				}
 				break
 			}
