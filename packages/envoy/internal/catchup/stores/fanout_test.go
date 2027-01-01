@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const fanoutInfo = `{"config":{"metadata":{"envoy_stream_id":"fanout-a"}},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1"}}`
+const fanoutInfo = `{"config":{"name":"KV_envoy_fanout","metadata":{"envoy_stream_id":"fanout-a"}},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1"}}`
 
 type fanoutExchange struct {
 	subject string
@@ -154,7 +154,7 @@ func TestAnIndexedMissingFanoutRowIsNotAnEmptyRow(t *testing.T) {
 		t.Run(fmt.Sprint(listed), func(t *testing.T) {
 			index := fanoutInfo
 			if listed {
-				index = `{"state":{"subjects":{"$KV.envoy_fanout.newest.4.a":1}},"cluster":{"leader":"n1"}}`
+				index = `{"config":{"name":"KV_envoy_fanout"},"state":{"subjects":{"$KV.envoy_fanout.newest.4.a":1}},"cluster":{"leader":"n1"}}`
 			}
 			const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 			replies := []string{fanoutInfo, missing, index, fanoutInfo}

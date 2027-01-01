@@ -208,7 +208,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: this child's blocker waits ended, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
 	}
-	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
+	return nil
 }
 
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -269,14 +269,11 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 }
 
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
-	issues, err := e.store.Issues(ctx, tx)
+	issues, err := e.positionalBootIssues(ctx, tx)
 	if err != nil {
 		return err
 	}
 	for _, issue := range issues {
-		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
-			continue
-		}
 		scopes, err := e.scopes(ctx, tx, issue)
 		if err != nil {
 			return err

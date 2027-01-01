@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/bus/queue_subscriptions.go
 +++ b/packages/envoy/internal/bus/queue_subscriptions.go
-@@ -111,7 +111,7 @@
+@@ -107,7 +107,7 @@
  		_ = sub.Drain()
  		return errQueueEnded
  	}
--	if late, _ := heard.find(conn, refusesSubscription(sent.refusedBy)); late != nil {
-+	if late, _ := heard.find(conn, refusesSubscription(sent.refusedBy)); late != nil && subject == "" {
+-	late := heard.refused(conn, sent.refusedBy)
++	var late error
+ 	if late != nil {
  		q.drop(subject)
- 		return late
  	}

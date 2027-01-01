@@ -20,20 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-// jobs is a program that says that a background job ended where the scripted agent sends an update
-// with _meta.job, as package codex says it for Codex.
 type jobs struct {
 	agentrun.Program
 	*script
 	running *[]agentrun.Job
 }
 
-// script is what a test decides about a program with jobs, over all its runs. Untold is what the program
-// says of a job with the key untold when the runner asks, and asked counts how often it does. While unread
-// is set, nobody can read the conversation, and while unseen is set, no request to the model followed its last
-// message. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
-// jobs in took run instead of those that an update showed, as when Codex dies in the turn. With slow, a look for
-// the result that asks for no request after it lasts until slow is closed.
 type script struct {
 	slow   chan struct{}
 	took   []agentrun.Job
@@ -42,6 +34,7 @@ type script struct {
 	asked  atomic.Int64
 	unread atomic.Bool
 	unseen atomic.Bool
+	looked func()
 	silent bool
 }
 
@@ -128,25 +121,28 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 	}
 }
 
-func (p jobs) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.unread.Load() {
-		return false, errors.New("the disk is away")
+		return nil, errors.New("the disk is away")
 	}
 	if sought.Seen && p.unseen.Load() {
-		return false, nil
+		return nil, nil
 	}
 	if p.slow != nil && !sought.Seen && len(sought.Blocks) == 1 && sought.Blocks[0].Text.Text == result {
 		<-p.slow
 	}
-	return p.Program.Shows(conversation, sought)
+	places, err := p.Program.Shows(conversation, sought)
+	if sought.Seen && p.looked != nil {
+		p.looked()
+	}
+	return places, err
 }
 
 func (s *script) compacts(turn *agentruntest.Turn, takes time.Duration) agentruntest.Outcome {
-	unseen := s.unseen.Swap(false)
+	defer s.unseen.Store(s.unseen.Swap(false))
 	turn.Say("This is a summary.")
 	select {
 	case <-time.After(takes):
-		s.unseen.Store(unseen)
 		return agentruntest.Outcome{}
 	case <-turn.Done():
 		return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
@@ -157,7 +153,6 @@ func (r *rig) sendJob(job map[string]any) {
 	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"job": job}})
 }
 
-// jobsRun says which jobs of the agent run now.
 func (r *rig) jobsRun(names ...string) {
 	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"runs": append([]string{}, names...)}})
 }
@@ -180,7 +175,6 @@ func scripted(t *testing.T) (*rig, *script) {
 	return r, s
 }
 
-// wantHeld checks the jobs that a launcher after this one would find in the journal.
 func wantHeld(t *testing.T, r *rig, want ...string) {
 	t.Helper()
 	kept, err := r.readJournal()
@@ -214,7 +208,6 @@ func (r *rig) stopEnds(name string) {
 	r.sendJob(map[string]any{"id": "job:" + name, "name": "subagent " + name, "quiet": true})
 }
 
-// stopped runs the turn of a message, which a person stops. Before its end the stop ends the subagent One.
 func (r *rig) stoppedTurn() {
 	r.t.Helper()
 	play := r.agent.Play
@@ -257,7 +250,7 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 		wantHeld(t, r, "job:One", "job:Two")
 		for i, text := range []string{"/status", "Refused.", "Fail.", "Go on."} {
 			r.turn("m-"+strconv.Itoa(i), text)
-			if synctest.Wait(); text != "Fail." { // The next message comes before the runner looks for the lines.
+			if synctest.Wait(); text != "Fail." {
 				pass(time.Minute)
 			}
 		}
@@ -273,6 +266,27 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 				t.Errorf("the client sees %d times what the agent was told, %q, want once: %q", told, line, v.lines)
 			}
 		}
+	})
+}
+
+func TestAQuietJobThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		v := r.view("watch")
+		r.stoppedTurn()
+		pass(time.Minute)
+		v.wantStates("job:One")
+		r.agent.Unshown = true
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-2", "Go on.")
+		pass(time.Minute)
+		wantHeld(t, r)
+		v.wantStates("job:One", "saved")
 	})
 }
 
@@ -521,7 +535,7 @@ func TestAResultWhoseTurnBeganWhenTheLauncherDiedIsToldAsLost(t *testing.T) {
 			}
 			return turn.Reply("Done.")
 		}
-		r.turn("m-0", "Begin.").next() // The program has no conversation on the disk before that.
+		r.turn("m-0", "Begin.").next()
 		pass(time.Second)
 		r.jobEnds("job:call_1", result)
 		pass(time.Second)
@@ -557,7 +571,7 @@ func TestAResultGoesInAgainWhenItsOwnTurnDidNotShowIt(t *testing.T) {
 						hold = false
 						return turn.Hold()
 					}
-					time.Sleep(time.Second) // A conversation tells two turns apart by their milliseconds.
+					time.Sleep(time.Second)
 					return turn.Reply("Done.")
 				}
 				r.turn("m-0", "Begin.").next()
@@ -699,6 +713,70 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 	}
 }
 
+// The launcher can send the end of a job before the program began the turn of the prompt that the launcher sent. The
+// program then says that no turn runs.
+func TestAResultGoesIntoATurnThatTheProgramBeginsLate(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		idle, asked  int64
+		again, fails bool
+	}{
+		"it says once that no turn runs":            {idle: 1, asked: 2},
+		"it says so four times":                     {idle: 4, asked: 5},
+		"it says so four times, also in a new turn": {idle: 4, asked: 5, fails: true},
+		"it says so each time":                      {idle: 100, asked: 6, again: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				var asked atomic.Int64
+				r.agent.Steering = true
+				r.agent.Steered = func(string) string {
+					if asked.Add(1)%(tc.idle+1) != 0 {
+						return legionacp.OutcomePromptRequired
+					}
+					return legionacp.OutcomeInjected
+				}
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == result {
+						return turn.Reply("Done.")
+					}
+					turn.Show()
+					time.Sleep(2 * time.Minute)
+					if tc.fails && turn.Text() == "Do it." {
+						return agentruntest.Overloaded()
+					}
+					if !tc.again {
+						turn.Write(result)
+						time.Sleep(time.Second)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.turn("m-1", "Do it.").next()
+				r.jobEnds("job:call_1", result)
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.")
+				if got := asked.Load(); got != tc.asked {
+					t.Errorf("the launcher sent the result into the turn %d times, want %d", got, tc.asked)
+				}
+				pass(10 * time.Minute)
+				want := []string{"Do it."}
+				if tc.fails {
+					want = append(want, newTry)
+				}
+				if tc.again {
+					want = append(want, result)
+				}
+				wantPrompts(t, r, want...)
+				wantShown(t, r, result, 1)
+				wantHeld(t, r)
+			})
+		})
+	}
+}
+
 // Codex can write a message into the conversation at the very end of a turn, and ask the model nothing more.
 func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 	t.Parallel()
@@ -731,7 +809,7 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				r.jobEnds("job:call_1", result)
 				pass(time.Minute)
 				wantShown(t, r, result, 1)
-				wantHeld(t, r, "job:call_1")
+				wantHeld(t, r)
 				close(finish)
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", tc.next)
@@ -751,7 +829,7 @@ func TestAResultThatMeetsACompactionGetsOneTurn(t *testing.T) {
 	}{
 		"it came before":                        {want: []string{"/compact", unread}},
 		"it came before, and one more follows":  {again: true, want: []string{"/compact", unread, "/compact"}},
-		"it came before, and the launcher dies": {dies: true, want: []string{"/compact", lost}},
+		"it came before, and the launcher dies": {dies: true, want: []string{"/compact", unread}},
 		"it came before, and a person stops it": {stops: true, want: []string{"/compact"}},
 		"it comes during it":                    {late: true, want: []string{"/compact", result}},
 		"it comes during it, one more follows":  {late: true, again: true, want: []string{"/compact", result, "/compact"}},
@@ -794,7 +872,11 @@ func TestAResultThatMeetsACompactionGetsOneTurn(t *testing.T) {
 					r.jobEnds("job:call_1", result)
 				}
 				pass(30 * time.Second)
-				wantHeld(t, r, "job:call_1")
+				if tc.late {
+					wantHeld(t, r, "job:call_1")
+				} else {
+					wantHeld(t, r)
+				}
 				switch {
 				case tc.dies:
 					r.dies()

@@ -245,12 +245,10 @@ func (o *Outbox) OneAtATime() bool {
 // own NATS connection changing; a standby probing a connection that does not answer probes it
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
-// hold is lost, NATS is lost (natsLost) or ctx ends: every insert of events (a LISTEN on
-// events.EventsChannel, whose every new connection signals too, to catch up what it missed, and
-// Deps.Events, which needs no notification), this
-// process's own commits (the events broker, which still reaches the outbox while the LISTEN
-// connection redials), the NATS connection changing (the prompt resend of the events a lost
-// connection released), and the holder's one retry timer, armed to the earliest back-off due
+// hold is lost, NATS is lost (natsLost) or ctx ends: every commit of an event (Deps.Events, or
+// without it the notification of events.EventsChannel and, for this process's own commits, the
+// events broker), each new LISTEN connection, the NATS connection changing (the prompt resend of
+// the events a lost connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
 // a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
 // passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
@@ -286,8 +284,11 @@ func (o *Outbox) Run(ctx context.Context) {
 		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
 	}
 	wg.Go(func() { o.listen(ctx) })
-	wg.Go(func() { o.wakeOnCommits(ctx) })
-	wg.Go(func() { o.wakeOnLog(ctx) })
+	if o.deps.Events != nil {
+		wg.Go(func() { o.wakeOnLog(ctx) })
+	} else {
+		wg.Go(func() { o.wakeOnCommits(ctx) })
+	}
 	if o.deps.Publisher != nil {
 		changed := o.deps.Publisher.ConnectionChanged()
 		wg.Go(func() { o.wakeOnConnectionChange(ctx, changed) })
@@ -330,15 +331,20 @@ func (o *Outbox) signalStandby() {
 	}
 }
 
-// listen holds the outbox's LISTEN connection until ctx ends: an insert of events by any process
-// wakes the holder, an insert of delivery intents its intent pass, and the release of the
-// publisher hold the standby. Every new connection wakes all three, since a notification sent
-// while it had none is not reported.
+// listen holds the outbox's LISTEN connection until ctx ends: an insert of delivery intents by any
+// process wakes the holder's intent pass, and the release of the publisher hold the standby. An
+// insert of events wakes the holder only without Deps.Events, since a commit would otherwise wake it
+// twice. Every new connection wakes all three, since a notification sent while it had none is not
+// reported.
 func (o *Outbox) listen(ctx context.Context) {
+	channels := []string{intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel}
+	if o.deps.Events == nil {
+		channels = append(channels, events.EventsChannel)
+	}
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{events.EventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
+		Channels: channels,
 		OnConnected: func() {
 			o.signal()
 			o.signalRankOrders()

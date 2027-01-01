@@ -1554,42 +1554,94 @@ var errJudgedAdminSecret = errors.New("judged administrator's secret")
 // deny, restricted-member, before the judge spends a model call on it, and one Dispatch cannot
 // be asked about is the *projectaccess.MemberKindUncheckable it returns, which decides nothing.
 func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (policy.Decision, bool, bool, error) {
-	enr, err := m.enrollment(ctx, enrollmentID)
+	enr, err := m.policyEnrollment(ctx, enrollmentID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return policy.Decision{}, false, false, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
-		}
 		return policy.Decision{}, false, false, err
 	}
 	set := m.Policy.Get()
-	// The session's own rows first, so nothing stands between Dispatch's answers and the
-	// evaluation that decides on them (projectFacts, atDecision).
-	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(enr), enr, projectFacts{}, set, []string{name})
+	requester, err := m.readPolicyRequester(ctx, enr, set, []string{name})
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
-	// What Dispatch holds of the session's person and of a tagged name is read under the judge's
-	// bound on Dispatch on the machine's clock, whatever ctx the caller passed (judgeDispatch):
-	// these are the judge's first reads of Dispatch, and they share the judge's Dispatch phase
-	// when the judge asks.
-	reads, cancel := m.judgeDispatch(ctx)
-	restricted, err := m.restrictedOperator(reads, enr)
-	if err != nil {
-		cancel()
-		return policy.Decision{}, false, false, err
-	}
-	facts, err := m.projectFacts(reads, enr, []string{name}, set)
-	cancel()
-	if err != nil {
-		return policy.Decision{}, false, false, err
-	}
-	own.Restricted = restricted
-	requester := facts.requester(own)
 	decision, err := set.Evaluate(name, requester)
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
 	return decision, set.Withholds(requester, name), set.Secrets[name].PersonApprovesEveryRelease(), nil
+}
+
+// MayConfirmSecretVersion reports whether the session can get a value under a decision it can satisfy.
+func (m *Machine) MayConfirmSecretVersion(ctx context.Context, enrollmentID string, set *policy.Set, names []string) (bool, error) {
+	enr, err := m.policyEnrollment(ctx, enrollmentID)
+	if err != nil {
+		return false, err
+	}
+	requester, err := m.readPolicyRequester(ctx, enr, set, names)
+	if err != nil {
+		return false, err
+	}
+	var firstErr error
+	for _, name := range names {
+		decision, err := m.requestDecision(set, name, requester)
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		if decision.Reason == policy.ReasonRequesterGroupUnread {
+			firstErr = cmp.Or(firstErr, fmt.Errorf("cannot read requester group membership for %s: %s", name, decision.UnreadGroups))
+			continue
+		}
+		if set.Withholds(requester, name) {
+			continue
+		}
+		if decision.Outcome == policy.Approval {
+			err := record.CheckDecider(record.KindAgentSecret, decision.Approver, "", requester.Operator, set.Groups())
+			if err != nil {
+				if errors.Is(err, record.ErrApproverNotAdmittedNow) {
+					firstErr = cmp.Or(firstErr, err)
+				}
+				continue
+			}
+		} else if decision.Outcome != policy.Automatic {
+			continue
+		}
+		served := set.Secrets[name]
+		if err := m.azureApproval(requestedSecret{name: name, decision: decision.Outcome}, served, served.Type()); err == nil {
+			return true, nil
+		}
+	}
+	return false, firstErr
+}
+
+func (m *Machine) policyEnrollment(ctx context.Context, enrollmentID string) (enrollmentRow, error) {
+	enr, err := m.enrollment(ctx, enrollmentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return enrollmentRow{}, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
+	}
+	return enr, err
+}
+
+func (m *Machine) readPolicyRequester(ctx context.Context, enr enrollmentRow, set *policy.Set, names []string) (policy.Requester, error) {
+	// The session's own rows first, so nothing stands between Dispatch's answers and the
+	// evaluation that decides on them (projectFacts, atDecision).
+	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(enr), enr, projectFacts{}, set, names)
+	if err != nil {
+		return policy.Requester{}, err
+	}
+	// Membership and project facts share the judge's bound for Dispatch reads.
+	reads, cancel := m.judgeDispatch(ctx)
+	restricted, err := m.restrictedOperator(reads, enr)
+	if err != nil {
+		cancel()
+		return policy.Requester{}, err
+	}
+	facts, err := m.projectFacts(reads, enr, names, set)
+	cancel()
+	if err != nil {
+		return policy.Requester{}, err
+	}
+	own.Restricted = restricted
+	return facts.requester(own), nil
 }
 
 // JudgeRequestState answers the state a decision on recordID would meet now: the second

@@ -486,7 +486,7 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	parkBefore, parkAfter := rig.parkUntilIdleEnds(t, beforeWrite), rig.parkUntilIdleEnds(t, afterWrite)
 	var publishing *pgconn.PgConn
 	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) {
-		publishing = tx.Conn().PgConn()
+		publishing = store.ConnForTest(tx).PgConn()
 		parkBefore(publishing)
 	}
 	rig.test.publishWritten = func(context.Context, uint32) { parkAfter(publishing) }

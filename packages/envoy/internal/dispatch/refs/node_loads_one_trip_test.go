@@ -36,7 +36,7 @@ func oneRecordedConnection(t *testing.T, database *store.Store, parameters map[s
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 		maps.Copy(config.ConnConfig.RuntimeParams, parameters)
 	}).Pool
-	conn, err := pool.Acquire(t.Context())
+	conn, err := pool.AcquireJudged(t.Context())
 	if err != nil {
 		t.Fatalf("open the recorded connection: %v", err)
 	}

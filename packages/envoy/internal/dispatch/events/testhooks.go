@@ -56,14 +56,20 @@ func (r *EventStreamRelay) ClockForTest(c clock.Clock) { r.clock = c }
 
 // AroundReadForTest runs around before each read of the log and what it returns, where not nil, once
 // the read has ended, its retries included.
-func (r *EventStreamRelay) AroundReadForTest(around func() (ended func())) { r.aroundRead = around }
+func (r *EventStreamRelay) AroundReadForTest(around func() (ended func())) {
+	r.hooks.aroundRead = around
+}
 
 // AroundPageForTest runs before each page read, after any reset check, and its returned function
 // runs after the page read.
-func (r *EventStreamRelay) AroundPageForTest(around func() (ended func())) { r.aroundPage = around }
+func (r *EventStreamRelay) AroundPageForTest(around func() (ended func())) {
+	r.hooks.aroundPage = around
+}
 
 // AfterReadForTest runs after once each read has ended, with the horizon and the gap it left.
-func (r *EventStreamRelay) AfterReadForTest(after func(safe int64, gap Gap)) { r.afterRead = after }
+func (r *EventStreamRelay) AfterReadForTest(after func(safe int64, gap Gap)) {
+	r.hooks.afterRead = after
+}
 
 // WindowForTest is how long the relay coalesces notifications before it reads.
 func (r *EventStreamRelay) WindowForTest() time.Duration { return r.window() }

@@ -20,6 +20,7 @@ export const CREDENTIAL_ROUTES = [
   ["DELETE", "/api/v1/me/agent-tokens/{id}"],
   ["PATCH", "/api/v1/me/agent-tokens/{id}"],
   ["POST", "/api/v1/signins/{id}/revoke"],
+  ["DELETE", "/api/v2/agent-tokens/{id}"],
   ["DELETE", "/api/v2/credential-grants/{id}"],
   ["PUT", "/api/v2/credential-requests/{id}/state"],
   ["POST", "/api/v2/machine-login-lookups"],
@@ -164,6 +165,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempts.[].report.body",
+      "attempts.[].report.notice",
       "attempts.[].report.rating_reason",
       "attempts.[].report.reason",
       "attempts.[].report.summary",
@@ -181,6 +183,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempt.report.body",
+      "attempt.report.notice",
       "attempt.report.rating_reason",
       "attempt.report.reason",
       "attempt.report.summary",

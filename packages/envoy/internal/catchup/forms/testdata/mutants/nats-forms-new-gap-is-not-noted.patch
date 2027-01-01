@@ -1,0 +1,13 @@
+# nats-forms-new-gap-is-not-noted: a gap goes into the record without the word that it has been noted.
+# package: ./internal/catchup/forms/
+# must fail: TestEachNumberOfARecordComesBack
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -228,7 +228,6 @@
+ 	}
+ 	out := make([]stores.StoredGap, len(gaps))
+ 	for i, gap := range gaps {
+-		out[i].Noted = true
+ 		if at := slices.IndexFunc(stored, func(old stores.StoredGap) bool { return old.ID == gap.ID }); at >= 0 {
+ 			out[i] = stored[at]
+ 		}

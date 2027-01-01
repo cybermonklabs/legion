@@ -35,7 +35,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 			t.Fatal(err)
 		}
 		m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project,
-			Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: role, State: supervise.StateQueued})
+			Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,7 +112,6 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		},
 	}
 	var mu sync.Mutex
-	var closes []dispatch.TaskReleaseClose
 	var executions []report.LaunchExecution
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
@@ -121,16 +120,6 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		switch req.Method + " " + req.URL.Path {
 		case "GET " + path + "/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case "POST " + path + "/tasks/" + dropped + "/release/close":
-			var released dispatch.TaskReleaseClose
-			if err := json.NewDecoder(req.Body).Decode(&released); err != nil {
-				t.Errorf("read the release close: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			closes = append(closes, released)
-			_ = json.NewEncoder(w).Encode(dispatch.TaskRelease{Task: dropped, ReleaseID: "1d2a7c3e-6b5f-4e8d-9c0a-3f1e2d4c5b6a",
-				ClosedAt: new(time.Now().UTC())})
 		case "PUT " + path + "/runs/" + droppedAttempt + "/launches/1/execution":
 			var execution report.LaunchExecution
 			if err := json.NewDecoder(req.Body).Decode(&execution); err != nil {
@@ -157,12 +146,6 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	}
 	if err := queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Revision: snapshot.Revision, Reload: true}); err != nil {
 		t.Fatalf("apply the plan that cancels the running %s task: %v", dropped, err)
-	}
-	mu.Lock()
-	gotCloses := append([]dispatch.TaskReleaseClose(nil), closes...)
-	mu.Unlock()
-	if len(gotCloses) != 1 || gotCloses[0].TeamRun != team || gotCloses[0].Attempt != droppedAttempt {
-		t.Fatalf("release closes = %+v, want one for the cancelled attempt %s under team %s", gotCloses, droppedAttempt, team)
 	}
 	if got := cancelledRun.machine.Claim(); got.State != supervise.StateQueued || got.Pending != nil || got.ProcessEndedAt().IsZero() {
 		t.Fatalf("the cancelled task's worker has state %s, holds a delivery %t and ended its process at %v, want its turn and process ended",

@@ -36,8 +36,9 @@ The daemon's own production clients are named too: `natsauth.Connect` takes the 
 
 A JetStream `no_wait` pull asks the consumer's current pending count; it is not a read of the stream's store.
 nats-server stores a published message and sends its publish acknowledgement before its signal goroutine raises the matching consumer's pending count.
-A test that publishes messages and must then pull them makes a waiting pull for its batch and waits until the shared wait ends (`testwait.Context(t)`), not a `no_wait` pull or a fixed read timeout:
+A test that publishes messages and must then pull them makes a waiting pull for its batch and waits until `testnats.Context(t)` ends, not a `no_wait` pull or a fixed read timeout:
 a loaded machine may delay the signal after the acknowledgement without losing the stored messages.
+`testnats.Context(t)` ends before the test's deadline by `testwait.Margin()` or by half of the time left, whichever is less, and it reports a deadline also under `go test -timeout 0`.
 A test that reads a consumer's pending count (`NumPending`) after a publish waits until the count reaches the number it wants, then checks it exactly.
 A consumer created after the publish is counted from the store and needs no wait.
 A test whose claim is the `404 No Messages` answer of an empty consumer still uses `no_wait`.

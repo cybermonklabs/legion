@@ -159,7 +159,7 @@ func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
 	}
 	t.Run("another route", func(t *testing.T) {
 		before := string(rig.registry.Text(metric))
-		rig.timed(t, "/api/v1/whoami", "2xx", "/api/v1/whoami", "alice")
+		rig.timed(t, "/api/v2/me", "2xx", "/api/v2/me", "alice")
 		if after := string(rig.registry.Text(metric)); after != before {
 			t.Fatalf("another route changed the priorities series:\nbefore:\n%s\nafter:\n%s", before, after)
 		}

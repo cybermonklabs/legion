@@ -44,6 +44,6 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budge
 }
 
 const (
-	meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass"
+	meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits; trying again at the next pass"
 	meaningVectorIndexBuildHeldLine     = "dispatch: another session holds the meaning vector index build's advisory lock (another process's meaning vector index build, or a search index build); trying again at the next pass"
 )
