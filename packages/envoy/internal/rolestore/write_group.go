@@ -1,7 +1,6 @@
 package rolestore
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,12 +40,17 @@ type GroupWrite struct {
 }
 
 // GroupChange is what ChangeGroup changes. Each field without a value stays as it is, so a list of roles that is
-// empty and not nil takes every role out of the small group.
+// empty and not nil takes every role out of the small group. Of each time the latest counts, so an earlier one than a
+// store has changes nothing.
+//
+// Number is a higher number than the record gets by itself. It is for a process that has read a record with a number
+// that no store has any more and that the time has not reached.
 type GroupChange struct {
 	Side         roles.GroupSide
 	Roles        []string
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
+	Number       uint64
 }
 
 // CreateGroup writes the first record of a group, under bus.RoleGroupSmall or bus.RoleGroupRest. It writes nothing
@@ -55,7 +59,7 @@ type GroupChange struct {
 //
 // CreateGroup, ChangeGroup and ReplaceGroup are the only ways to write a group's record outside a move. They set
 // the number themselves: the time in seconds since 1970, or one more than the highest number that either store
-// has. They write nothing if the clock of the caller and that of the store differ by more than ten seconds, if the
+// has, if that is higher. They write nothing if the clock of the caller and that of the store differ by more than ten seconds, if the
 // first store gives no answer, if a store could lose a record by its settings, if a server lists a record that it
 // does not return, or if a later release wrote one. They need the rights to ask STREAM.INFO and STREAM.MSG.GET of
 // both streams and to publish the key in both. After any other error the record may be written, and the same call
@@ -68,6 +72,8 @@ func CreateGroup(ctx context.Context, conn *nats.Conn, key string, record roles.
 // ChangeGroup changes the record of a group on a stack that runs. It moves no role, since it carries no unread mail
 // and holds back no late write: it refuses another side than the record has, and another list of roles unless the
 // records of both groups name one side and no move is unfinished.
+//
+// It refuses a GroupChange.Number below the one that the record gets without it.
 //
 // Where no record counts (roles.JoinGroup), it writes a whole one if change names the side, and for the small group
 // the roles too. It refuses that where the second store gives no answer, and where one of two records comes from a
@@ -114,7 +120,7 @@ func (w groupWriter) create(ctx context.Context, key string, record roles.Group)
 			return GroupWrite{}, fmt.Errorf("%w: %s in bucket %s", ErrGroupExists, key, groupBuckets[i])
 		}
 	}
-	written, err := w.write(ctx, state, record)
+	written, err := w.write(ctx, state, record, 0)
 	if errors.Is(err, errOtherWriter) {
 		return GroupWrite{}, fmt.Errorf("%w: %w", ErrGroupExists, err)
 	}
@@ -130,7 +136,12 @@ func (w groupWriter) change(ctx context.Context, key string, change GroupChange)
 	if err != nil {
 		return GroupWrite{}, err
 	}
-	return w.write(ctx, state, record)
+	record.LeasesLostAt, record.RestoredAt = change.LeasesLostAt, change.RestoredAt
+	for _, stored := range state.read {
+		record.LeasesLostAt = rolelease.Latest(record.LeasesLostAt, stored.Group.LeasesLostAt)
+		record.RestoredAt = rolelease.Latest(record.RestoredAt, stored.Group.RestoredAt)
+	}
+	return w.write(ctx, state, record, change.Number)
 }
 
 func (s groupState) changed(change GroupChange) (roles.Group, error) {
@@ -147,8 +158,6 @@ func (s groupState) changed(change GroupChange) (roles.Group, error) {
 		}
 		record.Roles = change.Roles
 	}
-	record.LeasesLostAt = cmp.Or(change.LeasesLostAt, record.LeasesLostAt)
-	record.RestoredAt = cmp.Or(change.RestoredAt, record.RestoredAt)
 	return record, nil
 }
 
@@ -156,13 +165,10 @@ func (s groupState) anew(change GroupChange) (roles.Group, error) {
 	if err := s.secondIsSilent(); err != nil {
 		return roles.Group{}, err
 	}
-	record := roles.Group{Side: change.Side, Roles: change.Roles, LeasesLostAt: change.LeasesLostAt, RestoredAt: change.RestoredAt}
 	for _, stored := range s.read {
 		if !stored.Group.StartedAt.IsZero() {
 			return roles.Group{}, fmt.Errorf("one of the two records of %s comes from a move, and the next start of the program that moves the group repairs it", s.key)
 		}
-		record.LeasesLostAt = rolelease.Latest(record.LeasesLostAt, stored.Group.LeasesLostAt)
-		record.RestoredAt = rolelease.Latest(record.RestoredAt, stored.Group.RestoredAt)
 	}
 	missing := ""
 	switch {
@@ -171,7 +177,7 @@ func (s groupState) anew(change GroupChange) (roles.Group, error) {
 	case s.key == bus.RoleGroupSmall && change.Roles == nil:
 		missing = "its roles, also if it has none"
 	default:
-		return record, nil
+		return roles.Group{Side: change.Side, Roles: change.Roles}, nil
 	}
 	return roles.Group{}, fmt.Errorf("no record of %s counts: in bucket %s, %s; in bucket %s, %s. To write it again, name %s",
 		s.key, groupBuckets[0], s.read[0].differs(s.counts), groupBuckets[1], s.read[1].differs(s.counts), missing)
@@ -192,7 +198,7 @@ func (w groupWriter) replace(ctx context.Context, key string, record roles.Group
 	if err != nil {
 		return GroupWrite{}, err
 	}
-	return w.write(ctx, state, record)
+	return w.write(ctx, state, record, 0)
 }
 
 func outsideAMove(key string, record roles.Group) error {
@@ -225,11 +231,15 @@ func (w groupWriter) look(ctx context.Context, key string) (groupState, error) {
 	return state, nil
 }
 
-func (w groupWriter) write(ctx context.Context, state groupState, record roles.Group) (GroupWrite, error) {
+func (w groupWriter) write(ctx context.Context, state groupState, record roles.Group, number uint64) (GroupWrite, error) {
 	record.Number = uint64(w.now().Unix())
 	for _, stored := range state.read {
 		record.Number = max(record.Number, stored.Group.Number+1)
 	}
+	if number != 0 && number < record.Number {
+		return GroupWrite{}, fmt.Errorf("number %d is too low for the record of %s, which gets %d without it", number, state.key, record.Number)
+	}
+	record.Number = max(record.Number, number)
 	text, err := roles.EncodeGroup(state.key, record)
 	if err != nil {
 		return GroupWrite{}, err

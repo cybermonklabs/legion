@@ -92,6 +92,8 @@ func TestAGroupsRecordIsWrittenOutsideAMove(t *testing.T) {
 	t.Run("the first setup", func(t *testing.T) { firstSetup(t, r) })
 	t.Run("a create where something is there", func(t *testing.T) { createOverSomething(t, r) })
 	t.Run("a change", func(t *testing.T) { changeKeepsTheRest(t, r) })
+	t.Run("a change that names the number", func(t *testing.T) { changeNamesTheNumber(t, r) })
+	t.Run("a change where each store has a later time", func(t *testing.T) { changeKeepsTheLaterTimes(t, r) })
 	t.Run("a change that would move a role", func(t *testing.T) { changeMovesNoRole(t, r) })
 	t.Run("a change while a move is not finished", func(t *testing.T) { changeDuringAMove(t, r) })
 	t.Run("a change where no record counts", func(t *testing.T) { changeOfNothing(t, r) })
@@ -166,6 +168,49 @@ func changeKeepsTheRest(t *testing.T, r *rig) {
 
 	s.deletes(firstBucket, small)
 	s.wrote("a change where the first store has lost the record", s.changes(rolestore.GroupChange{RestoredAt: restored}), record, rolestore.CopyWritten)
+}
+
+func changeNamesTheNumber(t *testing.T, r *rig) {
+	s := newWriterScene(t, r)
+	ahead := s.began + 1000
+	record := onListener(ahead)
+	s.writesBoth(onListener(1))
+	s.writes(copyBucket, small, record)
+	named := func(number uint64) groupForm { return s.changes(rolestore.GroupChange{Number: number}) }
+	for _, low := range []uint64{1, s.began - 1, ahead} {
+		s.refuses("a number that the record passes by itself", named(low), r.cluster.URL(), nil)
+	}
+	s.refuses("a number that no record can have", named(1<<53), r.cluster.URL(), nil)
+	for _, number := range []uint64{ahead + 1, ahead + 1000} {
+		if got := s.wrote("a change of the number", named(number), record, rolestore.CopyWritten); got.Number != number {
+			t.Errorf("the record has the number %d, want %d", got.Number, number)
+		}
+	}
+	for _, bucket := range bothBuckets {
+		s.deletes(bucket, small)
+	}
+	s.refuses("a number that is in the past", s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}, Number: s.began - 1}), r.cluster.URL(), nil)
+	again := rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}, Number: ahead + 2000}
+	if got := s.wrote("a whole record with its number", s.changes(again), record, rolestore.CopyWritten); got.Number != again.Number {
+		t.Errorf("the whole record has the number %d, want %d", got.Number, again.Number)
+	}
+}
+
+func changeKeepsTheLaterTimes(t *testing.T, r *rig) {
+	early, late := time.UnixMilli(1_798_000_000_123).UTC(), time.UnixMilli(1_798_000_500_456).UTC()
+	for _, newer := range bothBuckets {
+		s := newWriterScene(t, r)
+		for _, bucket := range bothBuckets {
+			record := roles.Group{Side: roles.GroupListener, LeasesLostAt: early, RestoredAt: late, Number: 4}
+			if bucket == newer {
+				record = roles.Group{Side: roles.GroupListener, LeasesLostAt: late, RestoredAt: early, Number: 5}
+			}
+			s.writes(bucket, small, record)
+		}
+		want := roles.Group{Side: roles.GroupListener, LeasesLostAt: late, RestoredAt: late}
+		s.wrote("a change of another field", s.changes(rolestore.GroupChange{Roles: []string{}, Number: s.began + 1000}), want, rolestore.CopyWritten)
+		s.wrote("a change to earlier times", s.changes(rolestore.GroupChange{LeasesLostAt: early, RestoredAt: early}), want, rolestore.CopyWritten)
+	}
 }
 
 func changeMovesNoRole(t *testing.T, r *rig) {

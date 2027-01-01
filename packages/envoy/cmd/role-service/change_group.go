@@ -61,6 +61,7 @@ func readGroupChange(args []string, stdout io.Writer) (groupChange, error) {
 	storeLost := flags.Bool("store-lost", false, "note that another store was lost or has to be restored: the time is now")
 	side := flags.String("side", "", "the side of the group, `listener` or service, for a record that has to be written again since none counts; it moves no group; name the group")
 	list := flags.String("roles", "", "the roles of the small group, as `project.role` with a comma between two, or \"\" for none; refused while the two groups are on different sides; name the group")
+	number := flags.Uint64("number", 0, "a higher `number` for the record than it gets by itself, for a process that has read a higher one and follows no lower one; name the group")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stdout, "usage: %s %s [flags]\n\nChange the record that says who serves a group of roles, and keep what no flag names.\nIt takes the settings of the service. After it has noted a loss it waits %s, and then says that the store can be made.\n\n", name, changeGroup, roleservice.ActLimit)
@@ -72,7 +73,7 @@ func readGroupChange(args []string, stdout io.Writer) (groupChange, error) {
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	now := time.Now()
-	asked := groupChange{change: rolestore.GroupChange{Side: roles.GroupSide(*side)}}
+	asked := groupChange{change: rolestore.GroupChange{Side: roles.GroupSide(*side), Number: *number}}
 	if *leasesLost {
 		asked.change.LeasesLostAt = now
 	}
@@ -95,12 +96,12 @@ func readGroupChange(args []string, stdout io.Writer) (groupChange, error) {
 	switch {
 	case flags.NArg() > 0:
 		return groupChange{}, fmt.Errorf("unexpected argument %q", flags.Arg(0))
-	case !asked.notesALoss() && !given["side"] && !given["roles"]:
-		return groupChange{}, errors.New("say what changes: --leases-lost, --store-lost, --side or --roles")
+	case !asked.notesALoss() && !given["side"] && !given["roles"] && *number == 0:
+		return groupChange{}, errors.New("say what changes: --leases-lost, --store-lost, --side, --roles or --number")
 	case given["side"] && *side != string(roles.GroupListener) && *side != string(roles.GroupService):
 		return groupChange{}, fmt.Errorf("--side is %s or %s, not %q", roles.GroupListener, roles.GroupService, *side)
-	case given["side"] && !given["group"]:
-		return groupChange{}, errors.New("--side needs --group")
+	case (given["side"] || given["number"]) && !given["group"]:
+		return groupChange{}, errors.New("--side and --number need --group")
 	case given["roles"] && *group != "small":
 		return groupChange{}, errors.New("--roles needs --group small: the other group has no list")
 	}

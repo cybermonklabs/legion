@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -80,12 +81,13 @@ func TestTheCommandRefusesAChangeThatItCannotRead(t *testing.T) {
 		{"", "say what changes"},
 		{"--group small", "say what changes"},
 		{"--group all --store-lost", "small, rest or both"},
-		{"--side service", "--side needs --group"},
+		{"--side service", "--side and --number need --group"},
 		{"--group both --side moving", "listener or service"},
 		{"--group both --roles ACME.reviewer", "--roles needs --group small"},
 		{"--roles ACME.reviewer", "--roles needs --group small"},
 		{"--store-lost now", `unexpected argument "now"`},
-		{"--number 7", "number"},
+		{"--number 7", "--side and --number need --group"},
+		{"--group rest --number 0", "say what changes"},
 		{"--store-lost", "NATS_URLS is required"},
 	} {
 		var out, errs bytes.Buffer
@@ -147,6 +149,12 @@ func TestTheCommandChangesTheRecordsOnThreeServers(t *testing.T) {
 	errs.Reset()
 	require.Equal(t, 1, run(testwait.Context(t), []string{changeGroup, "--group", "small", "--side", "service"}, environ, out, errs))
 	require.Contains(t, errs.String(), "only the program that moves a group")
+	require.Equal(t, changed, storedGroup(t, conn, bus.RoleGroupSmall))
+
+	errs.Reset()
+	higher := changed.Number + 1_000_000
+	require.Zero(t, run(testwait.Context(t), []string{changeGroup, "--group", "small", "--number", strconv.FormatUint(higher, 10)}, environ, out, errs), errs.String())
+	changed.Number = higher
 	require.Equal(t, changed, storedGroup(t, conn, bus.RoleGroupSmall))
 
 	js, err := conn.JetStream(testnats.MaxWait(t))

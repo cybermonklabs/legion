@@ -227,6 +227,10 @@ envoy-role-service change-group --group rest --side listener
   Only the program that moves a group gives it another side.
   Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
 
+- `--number` gives the record a higher `number` than it gets by itself, and the command refuses one that is not higher.
+  Use it where a process has read a `number` above the present time, as one from a clock that was wrong, and both buckets have lost that record: the process follows no lower one until it starts again.
+  It needs `--group`.
+
 - `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or the two contradict each other.
   Name the side that served the group last, since with the wrong one the roles get two holders.
   The small group needs its `--roles` too, and `--roles ""` if it has none.
@@ -275,6 +279,9 @@ Those have steps of their own ("The two buckets of the groups' records").
 
 Each group's record lies under one key in two buckets, `envoy_role_groups` (the first) and `envoy_role_groups_copy` (the copy).
 The service reads both, and `roles.JoinGroup` says what counts:
+
+- Each write gives the record a higher `number`: the present time in seconds since 1970, or one more than the last one if that is higher.
+  So a record that is written after the loss of both buckets still has a higher one than each process has read.
 
 - The record with the higher `number` counts, and a record without a number is older than each one with a number.
   `leases_lost_at` and `restored_at` count from whichever bucket has the later time.
