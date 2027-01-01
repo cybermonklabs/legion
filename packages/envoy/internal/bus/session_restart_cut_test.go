@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -522,18 +524,6 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	if after := consumerInfo(t, consumers, session); !after.Created.Equal(before.Created) {
 		t.Fatalf("the consumer created at %s was made again at %s, want it left as it was", before.Created, after.Created)
 	}
-}
-
-func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
-	t.Helper()
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	consumers.ackWait = pastTheDeadline(t)
-	return owner, consumers
 }
 
 func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string, filters []string) SessionConsumerStart {
