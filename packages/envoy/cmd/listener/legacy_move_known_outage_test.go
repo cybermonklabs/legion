@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,10 +124,11 @@ func TestThroughAKnownSessionOutageAMoveRegistersOnlyWithTheEntrysKey(t *testing
 }
 
 // Through an outage of both the known-session store and the list that a registration's topics are
-// judged by, a registration that states a move renews the session only where the session's entry
-// names its key. Another Sandbox of the same person gets the store outage's 503 and leaves the
-// session's entry and presence record as they were. The moved pod under its own key renews both,
-// and so does the other Sandbox once its token states no move.
+// judged by, a registration that states a move renews the session only where the listener reads
+// the session's entry and it names the registration's key. Another Sandbox of the same person gets
+// the store outage's 503 and leaves the session's entry and presence record as they were, also
+// where the session's entry cannot be read. The moved pod under its own key renews both, and so
+// does the other Sandbox once its token states no move.
 func TestThroughADoubleOutageAMoveRenewsOnlyWithTheEntrysKey(t *testing.T) {
 	t.Parallel()
 	for _, listener := range storelessListeners {
@@ -157,12 +159,21 @@ func TestThroughADoubleOutageAMoveRenewsOnlyWithTheEntrysKey(t *testing.T) {
 
 			before := s.state(t, c)
 			other := keyHolder{key: ciphertokentest.NewCaller(t)}
-			answer := register(other, legacyMoveToken(t, c, s.id, other, legacy, "019a0000-1234-7000-8000-00000000000a", projects))
-			requireStoreMissing(t, answer, "another Sandbox's move through the outage")
-			if body := answer.Body.String(); !strings.Contains(body, listenerwire.CodeKnownRecordUnreadable) || !strings.Contains(body, session.ErrKnownSessionsUnavailable.Error()) {
-				t.Errorf("another Sandbox's move: answered 503 for another reason than the store outage: %s", strings.TrimSpace(body))
+			otherMove := legacyMoveToken(t, c, s.id, other, legacy, "019a0000-1234-7000-8000-00000000000a", projects)
+			for _, unread := range []bool{false, true} {
+				what, restore := "another Sandbox's move through the outage", func() {}
+				if unread {
+					what += ", where the session's entry cannot be read"
+					restore = c.rig.deps.sessions.SetStoredByWriterSeamForTest(s.id, session.SessionEntry{}, false, errors.New("the entry read does not answer"))
+				}
+				answer := register(other, otherMove)
+				restore()
+				requireStoreMissing(t, answer, what)
+				if body := answer.Body.String(); !strings.Contains(body, listenerwire.CodeKnownRecordUnreadable) || !strings.Contains(body, session.ErrKnownSessionsUnavailable.Error()) {
+					t.Errorf("%s: answered 503 for another reason than the store outage: %s", what, strings.TrimSpace(body))
+				}
+				requireSameState(t, s.state(t, c), before)
 			}
-			requireSameState(t, s.state(t, c), before)
 			renews := func(by keyHolder, token, what string) {
 				t.Helper()
 				since := s.state(t, c)
@@ -175,7 +186,7 @@ func TestThroughADoubleOutageAMoveRenewsOnlyWithTheEntrysKey(t *testing.T) {
 			}
 			renews(pod, moved, "the moved pod's registration through the outage")
 			plain := sessionAnswer(s.id, "sami@theorem.dev", other.key.JKT())
-			plain.Projects = projects
+			plain.Projects, plain.PersonPod, plain.SandboxUID = projects, true, "019a0000-1234-7000-8000-00000000000a"
 			c.rig.broker.Says("storeless-plain-token", plain)
 			renews(other, "storeless-plain-token", "another Sandbox's registration without a move")
 		})
