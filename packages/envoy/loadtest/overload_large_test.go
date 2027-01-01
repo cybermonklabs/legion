@@ -30,8 +30,8 @@ func TestTheLargeIssuesAreAsLargeAsTheOnesProductionReads(t *testing.T) {
 		got, want float64
 	}{
 		{"comments of an issue that is read", comments / largeCount, 952},
-		{"texts on a document that is edited or uploaded again", texts / largeCount, 21.3},
-		{"texts of a spec that is edited", specTexts / specs, 688},
+		{"texts on a document that is edited or uploaded again", texts / largeCount, 18.7},
+		{"texts of a spec that is edited", specTexts / specs, 574},
 	} {
 		if math.Abs(of.got-of.want) > of.want/10 {
 			t.Errorf("%s: %.1f on average, and production's are %.1f", of.name, of.got, of.want)

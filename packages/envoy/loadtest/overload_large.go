@@ -43,8 +43,8 @@ var (
 	largeDocumentSizes = []sizePoint{{0, 2}, {0.1, 5}, {0.25, 28}, {0.5, 184}, {0.75, 480}, {0.9, 998}, {0.99, 2311}, {1, 2311}}
 	largeAskSizes      = []sizePoint{{0, 0}, {0.25, 0}, {0.5, 2}, {0.75, 30}, {0.9, 115}, {0.99, 308}, {1, 308}}
 	largeBlockSizes    = []sizePoint{{0, 10}, {0.1, 24}, {0.25, 43}, {0.5, 135}, {0.75, 762}, {0.9, 1601}, {0.95, 2293}, {0.99, 2671}, {1, 2671}}
-	largeTexts         = [largeCount]int{0, 0, 0, 1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 13, 17, 23, 32, 47, 75, 177}
-	largeEditedSpecs   = []int{9, 10, 12}
+	largeTexts         = [largeCount]int{3: 1, 6: 3, 12: 65, 13: 293, 16: 12}
+	largeEditedSpecs   = []int{8, 9, 11}
 )
 
 func sizeAt(points []sizePoint, share float64) int {

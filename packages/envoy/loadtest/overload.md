@@ -43,7 +43,8 @@ With 14 copies a read still takes about 0.6 s, and production's takes 0.2 s: the
 Each has one document of up to about 2,600 blocks, sized as the documents that production edits, and three of their specs are edited too.
 `overload-mix` then writes a mix of its own for the runs, in which every read of an issue, every upload and comment on one, and every edit goes to these issues and their copies.
 A share of 5.8 % of the edits goes to the specs, so that specs take 2.6 % of all new versions.
-The page of each run ends with the texts that the server reads again for a new version; production read 688 for a spec, 19.6 for another document and 37.2 on average in hour 0 of 29 December 2026.
+The page of each run ends with the texts that the server reads again for a new version; production read 510 for a spec, 17.2 for another document and 30.1 on average in hour 0 of 29 December 2026, and 574 for a spec over that whole day.
+Most of those other documents have no text at all, and a few have hundreds.
 All other issues stay small, so the tables are smaller than production's.
 `OVERLOAD_LARGE_ISSUES=off` leaves the large issues out.
 
