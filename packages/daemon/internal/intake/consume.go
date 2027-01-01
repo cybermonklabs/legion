@@ -63,7 +63,6 @@ type ConsumerSpec struct {
 
 	AckWait time.Duration
 
-	// OwnerFaultsFile names the file read by a legion_stagefault build for hold-wake.
 	OwnerFaultsFile string
 	holds           *wakeHolds
 
