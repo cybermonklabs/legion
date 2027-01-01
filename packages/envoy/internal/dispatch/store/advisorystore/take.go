@@ -391,6 +391,19 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 	return t
 }
 
+// LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
+// repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
+// tasks to pull requests does before it reads them.
+func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
+	t.keys = make([]string, 0, len(numbers))
+	for i, number := range numbers {
+		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
+	}
+	t.keys = distinctKeys(t.keys)
+	return t
+}
+
 // LockPriorityMembers takes the lock every writer of priority_members and issue_resolved takes
 // before it reads a source row, through the function that spells its key.
 func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Transaction, "") }

@@ -262,7 +262,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		case pullRequestLinkReadsSQL:
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
 		case pullRequestLinkReadPairsSQL:
-			return linkReadPairsTake([]string{in["repo"]}, []int{number})
+			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return linkReadTake(in["repo"], number)
 	case &RepositoryDefaultBranch:
@@ -608,13 +608,4 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 
 func linkReadTake(repo string, number int) Take {
 	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
-}
-
-func linkReadPairsTake(repos []string, numbers []int) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
-	for i, number := range numbers {
-		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
 }
