@@ -2,23 +2,26 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const readinessRepairLogMessage = "dispatch: merge window readiness repair"
 
-func invalidateReadinessTest(t *testing.T, r *WindowReconcile) {
+func invalidateReadinessTest(t *testing.T, r *WindowReconcile, numbers ...int) {
 	t.Helper()
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
-		where repo = 'acme/widgets' and number = 7`); err != nil {
+		where repo = 'acme/widgets' and number = any($1)`, numbers); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -37,45 +40,63 @@ func recordsAtLevel(buffer *lockedBuffer, level string) []map[string]any {
 	return slices.DeleteFunc(loggedRecords(buffer), func(record map[string]any) bool { return record["level"] != level })
 }
 
+func readinessTestPullOf(number int) map[string]any {
+	p := readinessTestPull("MERGEABLE", "base")
+	maps.Copy(p, windowTestPull(number, "main"))
+	p["potentialMergeCommit"] = map[string]any{
+		"oid":               fmt.Sprintf("test-merge-%d", number),
+		"parents":           map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": fmt.Sprintf("head-%d", number)}}},
+		"statusCheckRollup": nil,
+	}
+	return p
+}
+
 // TestAReadinessRepairWaitsForTheWindowsFirstRead makes #7's facts due before the window's first
-// complete read has stored the repository's default branch, as at a start: no pull request is a
-// candidate then, so no read could cover #7. The repair reads nothing from GitHub, fails nothing,
-// warns once, and asks to run again after windowReadinessRetryAfter. Once the window's read has
+// complete read has stored the repository's default branch, as at a start. The repair defers until
+// the window stores the branch: it reads nothing from GitHub, fails nothing, asks to run again a
+// minute later, and warns about the repository at most once a minute. Once the window's read has
 // stored the branch, the next run covers #7.
 func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
+	clock := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clock)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
 	primeReadiness(t, r)
-	var stored []byte
-	if err := r.pool.QueryRow(ctx, `delete from merge_window_repositories w where repo = 'acme/widgets'
-		returning to_jsonb(w)`).Scan(&stored); err != nil {
+	if _, err := r.pool.Exec(ctx, `delete from merge_window_repositories where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
-	invalidateReadinessTest(t, r)
+	invalidateReadinessTest(t, r, 7)
 	var queries atomic.Int32
 	fake.mu.Lock()
 	fake.readinessQueryTime = func(string, string) { queries.Add(1) }
 	fake.mu.Unlock()
 	var buffer lockedBuffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	waits := func() int {
+		return len(slices.DeleteFunc(recordsAtLevel(&buffer, "WARN"), func(record map[string]any) bool {
+			return record["repo"] != "acme/widgets" || !strings.Contains(fmt.Sprint(record["msg"]), "waits for the window's first read")
+		}))
+	}
 
-	before := r.clock.Now()
-	next, err := r.refreshGitHubReadiness(ctx)
-	after := r.clock.Now()
-	if err != nil || queries.Load() != 0 {
-		t.Fatalf("before the window's first read, the repair made %d GitHub queries and answered %v, want none and no error",
-			queries.Load(), err)
-	}
-	if next.Before(before.Add(windowReadinessRetryAfter)) || next.After(after.Add(windowReadinessRetryAfter)) {
-		t.Errorf("the repair asked to run again at %v, want %v after the run", next, windowReadinessRetryAfter)
-	}
-	warnings := recordsAtLevel(&buffer, "WARN")
-	if len(warnings) != 1 || warnings[0]["repo"] != "acme/widgets" ||
-		!strings.Contains(fmt.Sprint(warnings[0]["msg"]), "waits for the window's first read") {
-		t.Errorf("the repair warned %v, want one warning that acme/widgets waits for the window's first read", warnings)
+	for run, want := range []int{1, 1, 2} {
+		if run == 2 {
+			clock.Advance(time.Minute)
+		}
+		now := clock.Now()
+		next, err := r.refreshGitHubReadiness(ctx)
+		if err != nil || queries.Load() != 0 {
+			t.Fatalf("run %d before the window's first read made %d GitHub queries and answered %v, want none and no error",
+				run+1, queries.Load(), err)
+		}
+		if !next.Equal(now.Add(time.Minute)) {
+			t.Errorf("run %d asked to run again at %v, want %v", run+1, next, now.Add(time.Minute))
+		}
+		if got := waits(); got != want {
+			t.Errorf("after run %d the repair had warned %d times that acme/widgets waits, want %d: %v",
+				run+1, got, want, recordsAtLevel(&buffer, "WARN"))
+		}
 	}
 	if errs := recordsAtLevel(&buffer, "ERROR"); len(errs) != 0 {
 		t.Errorf("the repair logged errors while it waited: %v", errs)
@@ -84,59 +105,92 @@ func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 		t.Fatal("the facts stopped being owed although the repair read nothing")
 	}
 
-	if _, err := r.pool.Exec(ctx, `insert into merge_window_repositories
-		select * from jsonb_populate_record(null::merge_window_repositories, $1)`, stored); err != nil {
+	if _, err := r.pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
 		t.Fatal(err)
 	}
-	next, err = r.refreshGitHubReadiness(ctx)
+	next, err := r.refreshGitHubReadiness(ctx)
 	if err != nil || queries.Load() == 0 || readinessOwedTest(t, r) || !next.IsZero() {
 		t.Fatalf("after the window's read, the repair made %d GitHub queries, answered %v, left the facts owed %t and asked to run again at %v; want a read that covers #7",
 			queries.Load(), err, readinessOwedTest(t, r), next)
 	}
 }
 
-// TestAReadinessRepairLogsAnIncompleteReadAtWarn runs the repair loop over a read of #7 that GitHub's
-// batch does not answer. The facts stay owed, so a later run or the sweep reads them again: the loop
-// logs that at WARN, and at ERROR only when the same run also failed another way.
+// TestAReadinessRepairLogsAnIncompleteReadAtWarn runs the repair loop over reads of #7 and #8. A read
+// that GitHub's batch leaves unanswered leaves the facts owed, and a later run or the sweep reads them
+// again: the loop logs that at WARN. A read that GitHub refuses, or a rules read that fails, is a
+// failure: the loop logs it at ERROR with its cause.
 func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		failure bool
-		level   string
+		name  string
+		fail  func(*windowTestGitHub)
+		level string
+		want  []string
 	}{
-		{"incomplete read", false, "WARN"},
-		{"incomplete read beside a failure", true, "ERROR"},
+		{"incomplete read", func(fake *windowTestGitHub) { fake.omitDirect = map[int]bool{7: true} }, "WARN",
+			[]string{"readiness sweep incomplete: the batch did not answer #7"}},
+		{"refused read beside an incomplete one", func(fake *windowTestGitHub) {
+			fake.omitDirect, fake.nodeRefused = map[int]bool{7: true}, map[int]string{8: "."}
+		}, "ERROR", []string{"readiness sweep incomplete: the batch did not answer #7",
+			"the batch did not answer #8: window GraphQL FORBIDDEN: Resource not accessible by integration"}},
+		{"failed rules read", func(fake *windowTestGitHub) { fake.readinessRulesFail = true }, "ERROR",
+			[]string{"readiness sweep incomplete: evidence of #7", "acme/widgets#7 github_readiness_rules: could not read or verify the readiness rules"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake, _ := newPrimedReadinessIntake(t)
-			invalidateReadinessTest(t, r)
+			r, fake := newReadinessTestReconcile(t)
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), readinessTestPullOf(8)}
+			primeReadiness(t, r)
+			invalidateReadinessTest(t, r, 7, 8)
 			fake.mu.Lock()
-			fake.omitDirect = map[int]bool{7: true}
+			tc.fail(fake)
 			fake.mu.Unlock()
-			if tc.failure {
-				r.readiness = append(r.readiness, "not a repository")
-			}
 			var buffer lockedBuffer
 			r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
 			startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
 				r.splitReadinessWake(ctx, leases, make(chan struct{}))
 			})
 			awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessRepairLease)
-			lines := testwait.Until(t, "the repair's log line", func() ([]map[string]any, bool) {
-				lines := slices.DeleteFunc(loggedRecords(&buffer), func(record map[string]any) bool {
-					return record["msg"] != readinessRepairLogMessage
-				})
-				return lines, len(lines) != 0
+			lines := slices.DeleteFunc(loggedRecords(&buffer), func(record map[string]any) bool {
+				return record["msg"] != readinessRepairLogMessage
 			})
-			if len(lines) != 1 || lines[0]["level"] != tc.level ||
-				!strings.Contains(fmt.Sprint(lines[0]["error"]), "readiness sweep incomplete: the batch did not answer #7") {
-				t.Fatalf("the repair logged %v, want one line at %s for the unanswered read of #7", lines, tc.level)
+			if len(lines) != 1 || lines[0]["level"] != tc.level {
+				t.Fatalf("the repair logged %v, want one line at %s", lines, tc.level)
 			}
-			if errs := recordsAtLevel(&buffer, "ERROR"); !tc.failure && len(errs) != 0 {
+			for _, want := range tc.want {
+				if !strings.Contains(fmt.Sprint(lines[0]["error"]), want) {
+					t.Errorf("the repair's line %q does not say %q", lines[0]["error"], want)
+				}
+			}
+			if errs := recordsAtLevel(&buffer, "ERROR"); tc.level == "WARN" && len(errs) != 0 {
 				t.Errorf("an incomplete read alone logged errors: %v", errs)
 			}
 		})
+	}
+}
+
+// TestReadinessIncompleteOnlyLooksThroughEveryWrapAndJoin classifies the repair's joined errors: an
+// error is incomplete only where each error it wraps or joins, at any depth, is incomplete.
+func TestReadinessIncompleteOnlyLooksThroughEveryWrapAndJoin(t *testing.T) {
+	t.Parallel()
+	incomplete := fmt.Errorf("%w: evidence of #7", errReadinessIncomplete)
+	hard := errors.New("window GraphQL FORBIDDEN: Resource not accessible by integration")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"incomplete", incomplete, true},
+		{"wrapped incomplete", fmt.Errorf("acme/widgets: %w", incomplete), true},
+		{"joined incompletes", errors.Join(incomplete, fmt.Errorf("acme/gadgets: %w", incomplete)), true},
+		{"failure", hard, false},
+		{"incomplete joined with a failure", errors.Join(incomplete, hard), false},
+		{"wrapped join of an incomplete and a failure", fmt.Errorf("batch: %w", errors.Join(incomplete, hard)), false},
+		{"failure that names the incomplete", fmt.Errorf("%w: %w", errReadinessIncomplete, hard), false},
+	} {
+		if got := readinessIncompleteOnly(tc.err); got != tc.want {
+			t.Errorf("%s: readinessIncompleteOnly(%v) = %t, want %t", tc.name, tc.err, got, tc.want)
+		}
 	}
 }
