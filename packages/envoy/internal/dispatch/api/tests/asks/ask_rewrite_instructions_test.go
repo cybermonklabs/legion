@@ -118,7 +118,7 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		refused := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(refused, apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/rewrites", row.body, "alice"))
 		contract.HoldStatusOrDefault(t, rewrites, refused)
-		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused)
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
 		for _, name := range row.names {
 			if refused.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" || !strings.Contains(refusal.Error, name) {
 				t.Errorf("%s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, refused.Code, refusal.Code, refusal.Error, name)

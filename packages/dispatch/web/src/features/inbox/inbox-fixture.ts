@@ -33,8 +33,10 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
       pending: [],
     });
-    mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-    mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+    mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
+    mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+      rows: [],
+    });
     mocks.getReferences = spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "", kind: "ask" }),

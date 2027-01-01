@@ -73,6 +73,7 @@ const (
 
 type outbox struct {
 	pool                  *store.Pool
+	planRole              planRoleReader
 	records               record.Store
 	dispatch              dispatch.Client
 	readRunReport         func(context.Context, string, record.RunReportRead) error
@@ -240,6 +241,8 @@ type undecidedTaskNoticeSend struct{ error }
 
 func (e undecidedTaskNoticeSend) Unwrap() error { return e.error }
 
+var errTaskNoticeHeldByAnotherSession = errors.New("another session holds the role")
+
 func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
 	target := first.TaskNoticeTarget
 	session := target.Session
@@ -265,7 +268,8 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 				return notify.Published{}, err
 			}
 			if live {
-				return notify.Published{}, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to hold %s again", row.Issue, session, target.Role))
+				return notify.Published{}, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to hold %s again: %w",
+					row.Issue, session, target.Role, errTaskNoticeHeldByAnotherSession))
 			}
 		}
 	}
@@ -603,6 +607,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if finished != nil && finished.stopped != "" {
 			if err := keepStop(ctx, tx, finished, row.ID); err != nil {
+				return err
+			}
+		}
+		if finished == nil || finished.stopped != "" {
+			if err := forgetUnsaidWait(ctx, tx, r.project, row); err != nil {
 				return err
 			}
 		}
@@ -1477,7 +1486,7 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 const closedOutcome = "closed"
 
 // finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
-// ended an architect's start still stands. word is the mark of the word of an ended wait that such a start carried.
+// ended an architect's start still stands. personWait says that such a start carried the word of an ended wait.
 type finishedWith struct {
 	successor        record.OutboxRow
 	settleTaskNotice func(context.Context, pgx.Tx) error
@@ -1485,7 +1494,7 @@ type finishedWith struct {
 	closeHeld        bool
 	recheckClose     bool
 	stopped          claim.Token
-	word             string
+	personWait       bool
 }
 
 // errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
@@ -1493,23 +1502,43 @@ type finishedWith struct {
 var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
 
 // endsStopped ends the start of an architect that a stop of its claim ended.
-func endsStopped(issue string, payload record.SuperviseRequest, token claim.Token) error {
+func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
 	if payload.Role != claim.RoleArchitect {
 		return nil
 	}
-	ends := &finishedWith{stopped: token}
-	if carriesPersonWait(payload) {
-		ends.word = issue + "/" + payload.WaitID
-	}
-	return ends
+	return &finishedWith{stopped: token, personWait: carriesPersonWait(payload)}
 }
 
-// keepStop also forgets that the word of an ended wait was queued: the read of the issue after the lift queues it again. A
-// word that the agent was given before the stop, whose start ends only now, stays known, so it is not said twice.
+// forgetUnsaidWait forgets that the word of an ended wait was queued, where its row ends and the architect was not given it:
+// a person stopped the architect, or the issue left the workflow. The read of the issue after that queues the word again, if
+// the wait still stands. A word that the architect was given stays known, so it is not said twice.
+func forgetUnsaidWait(ctx context.Context, tx pgx.Tx, project string, row record.OutboxRow) error {
+	if row.Kind != record.OutboxKindSupervise {
+		return nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return err
+	}
+	start, ok := payload.(record.SuperviseRequest)
+	if !ok || !carriesPersonWait(start) {
+		return nil
+	}
+	architect, err := claim.NewToken(project, row.Issue, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	given, err := store.ClaimWasGivenRow(ctx, tx, architect, row.ID)
+	if err != nil || given {
+		return err
+	}
+	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, row.Issue+"/"+start.WaitID)
+}
+
 func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) error {
 	var stands bool
 	var err error
-	if ends.word != "" {
+	if ends.personWait {
 		stands, err = store.KeepClaimStop(ctx, tx, ends.stopped)
 	} else {
 		var stop int64
@@ -1521,14 +1550,8 @@ func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) err
 		return err
 	case !stands:
 		return fmt.Errorf("end the start of claim %s: %w", ends.stopped, errStopLifted)
-	case ends.word == "":
-		return nil
 	}
-	given, err := store.ClaimWasGivenRow(ctx, tx, ends.stopped, row)
-	if err != nil || given {
-		return err
-	}
-	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, ends.word)
+	return nil
 }
 
 func (f *finishedWith) Error() string {
@@ -1643,7 +1666,7 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 		}
 	}
 	told := fmt.Sprintf("Dispatch did not close %s, and the daemon will not ask again: %s. The issue stays open; "+
-		"once what blocks the close is gone, close_root asks Dispatch again.", row.Issue, storetext.FarSideError(cause.Error()))
+		"once what blocks the close is gone, ask for the close again.", row.Issue, storetext.FarSideError(cause.Error()))
 	if payload.Reason != "" {
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
@@ -2957,7 +2980,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			}
 			_, err = r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
 				json.RawMessage(first.Payload), false, nil)
-			if target.Attempt == "" && check.Attempt == "" && errors.Is(err, notify.ErrNoHolder) && errors.Is(err, notify.ErrPublishRefused) {
+			vacant := errors.Is(err, notify.ErrNoHolder) && errors.Is(err, notify.ErrPublishRefused)
+			if target.Attempt == "" && check.Attempt == "" && (vacant || errors.Is(err, errTaskNoticeHeldByAnotherSession)) {
 				released, releaseErr := r.releaseReportedTaskNotice(ctx, row, target, snapshot)
 				if releaseErr != nil {
 					return releaseErr
@@ -4027,6 +4051,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 	default:
 		current := issue.GenerationOf(payload.Op, payload.Role)
+		if carriesPersonWait(payload) {
+			// The word belongs to its wait, and whether that still stands is asked below (waitTimeCurrent).
+			payload.Generation, payload.Tree = current, issue.Tree
+		}
 		if payload.Generation != current {
 			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "outbox supervise row serves an earlier generation; finished without acting",
 				"serves an earlier generation", "row", row.ID, "issue", issue.Key, "generation", payload.Generation, "current", current, "op", payload.Op,
@@ -4117,7 +4145,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
 				return err
 			}
-			return endsStopped(issue.Key, payload, token)
+			return endsStopped(payload, token)
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
@@ -4303,7 +4331,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if underStop && carriesPersonWait(payload) {
 			// The stop took its number before this word was queued and was stored after the check above, so the record of
 			// this start would end it.
-			return endsStopped(issue.Key, payload, token)
+			return endsStopped(payload, token)
 		}
 		lifts := payload.Role == claim.RoleArchitect && underStop
 		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
@@ -4400,7 +4428,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return endsStopped(issue.Key, payload, token)
+			return endsStopped(payload, token)
 		}
 		if brought != nil {
 			return brought
@@ -5704,7 +5732,11 @@ func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, sl
 	}
 	judged := role
 	if runtime.OtherSlot(slot, role) {
-		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
+		read := r.planRole
+		if read == nil {
+			read = planRoleOnPool(r.pool)
+		}
+		_, defined, err := read.of(ctx, issue.Key, role)
 		if err != nil {
 			return "", "", fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
 		}

@@ -80,6 +80,9 @@ func TestALaneBatchRecordedAfterItsHoldWasLostIsTimedWhenItsEventsAreSentAgain(t
 		t.Fatalf("the scan ended %+v, want it fenced by its record", end)
 	}
 	scene.requireWindowCount(t, "batch", 1)
+	if at := publishedAt(t, scene.database, uncopied[0].ID); at != nil {
+		t.Fatalf("event %d records published_at %v after the lost record, want no publication", uncopied[0].ID, at)
+	}
 	for _, event := range copied {
 		if _, _, reached := eventState(t, scene.database, event.ID); !slices.Equal(reached, []string{laneReaderSubject()}) || publishedAt(t, scene.database, event.ID) != nil {
 			t.Fatalf("event %d records %v reached and published_at %v, want its copy sent alone and no publication", event.ID, reached, publishedAt(t, scene.database, event.ID))

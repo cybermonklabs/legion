@@ -31,11 +31,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -650,6 +652,30 @@ func TestReadCounts(t *testing.T) {
 	exec(t, s.db, `insert into user_ask_snooze (ask_id, login, snoozed_until) values ($1::uuid, $2, now() + interval '1 day')`, s.mine[0], alice)
 	if counts := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)).Counts; counts.AsksWaiting != 1 || counts.NeedsYou != 3 {
 		t.Fatalf("counts %+v after a snooze past now, want 1 ask waiting and 3 in all", counts)
+	}
+}
+
+func TestAPageAnswersTheTreeOfARepeatedTextOnce(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	question := "Which way, " + alice + "?"
+	if err := texttrees.For(s.db).Store(t.Context(), pmdoc.DisplayLatest, question); err != nil {
+		t.Fatal(err)
+	}
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r.Trees, r.Schema = true, pmdoc.ServedSchema()
+	trees := 0
+	for _, record := range read(t, s.db.Pool, r).Trees {
+		var held []byte
+		if err := record.Scan(&held, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if sum := pmdoc.TextSum(question); bytes.Equal(held, sum[:]) {
+			trees++
+		}
+	}
+	if trees != 1 {
+		t.Fatalf("a page with two asks of one question answers %d trees of it, want one", trees)
 	}
 }
 

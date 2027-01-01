@@ -47,7 +47,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/artifacts/{id}/reviews":      {postCall: noObject},
 	"POST /api/v2/definitions":                 {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":   {postCall: noObject},
-	"POST /api/v2/markdown-round-trips":        {postCall: noObject},
+	"POST /api/v2/markdown-round-trips":        {postCall: postCall{succeeds: true, body: map[string]any{"markdown": "# Plan\n"}}},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -100,6 +100,12 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"POST /api/v2/agents/{session_id}/artifacts": {
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
 		{Name: "a file whose Content-Type is not UTF-8", Change: refusalUploadedFile("tour-blob.bin", "application/octet-stream; x=\"a\xffb\"", "blob"), Code: apicode.InvalidUTF8},
+	},
+	"POST /api/v2/markdown-round-trips": {
+		{Name: "a text that holds U+0000", Change: refusalBody("markdown", "a\x00b"), Code: apicode.NULCharacter},
+		{Name: "a file that is not UTF-8", Change: refusalRoundTripOfFile("# a\xffb\n"), Code: apicode.InvalidUTF8},
+		{Name: "a file beside the markdown", Change: refusalBody("file", []byte("# Notes\n")), Code: apicode.InvalidInput},
+		{Name: "neither a markdown nor a file", Change: refusalBody("markdown", nil), Code: apicode.InvalidInput},
 	},
 	"GET /api/v2/artifacts/{id}/subscribers": {
 		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},

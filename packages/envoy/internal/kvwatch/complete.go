@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -33,7 +35,7 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 		if caughtUp && !endedByLaterWrite {
 			break
 		}
-		settle, err := w.settleFor()
+		settle, err := w.settleFor(got.last)
 		if err != nil {
 			w.logger().Warn(w.name+" could not read the newest record of its keys once its scan ended; its cache is read again",
 				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
@@ -117,11 +119,31 @@ func (w *Watcher) caughtUp(state bus.StreamState) bool {
 	return state.FromLeader && state.LastSeq <= w.applied
 }
 
-func (w *Watcher) settleFor() (uint64, error) {
+func (w *Watcher) settleFor(delivered uint64) (uint64, error) {
 	w.mu.RLock()
 	kv := w.kv
 	w.mu.RUnlock()
-	return kv.LastRevisionFromLeader(context.Background(), w.keys)
+	newest, err := kv.LastRevisionFromLeader(context.Background(), w.keys)
+	for errors.Is(err, bus.ErrUnreadableSubject) {
+		readable, nextErr := nextReadable(context.Background(), kv, w.keys, delivered)
+		if nextErr != nil || readable == delivered {
+			return readable, nextErr
+		}
+		delivered = readable
+		newest, err = kv.LastRevisionFromLeader(context.Background(), w.keys)
+	}
+	return newest, err
+}
+
+func nextReadable(ctx context.Context, kv bus.KeyValue, keys string, delivered uint64) (uint64, error) {
+	next, err := kv.NextFromLeader(ctx, keys, delivered+1)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return delivered, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return next.Revision(), nil
 }
 
 func (w *Watcher) finishRead(generation uint64, read Read) {
