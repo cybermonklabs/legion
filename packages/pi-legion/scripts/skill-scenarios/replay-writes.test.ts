@@ -566,6 +566,35 @@ test("the stand-in answers a Markdown round trip, an upload and a document's blo
   expect(moved.written).toEqual([uploads, uploads]);
 });
 
+test("the stand-in answers versions=latest on an issue and on its documents from the capture, and no other value", async () => {
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    reads: capture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    onFault: unexpectedFault,
+  });
+  const read = async (path: string) => {
+    const answer = await fetch(new URL(path, server.url));
+    return [answer.status, await answer.json()];
+  };
+  try {
+    for (const [route, body] of [
+      ["/api/v1/issues/DEMO-21", capturedIssue()],
+      ["/api/v1/issues/DEMO-21/artifacts", [specArtifact]],
+    ] as const) {
+      expect(await read(`${route}?versions=latest`)).toEqual([200, body]);
+      expect(await read(`${route}?versions=all`)).toMatchObject([
+        404,
+        { code: "REBUILD_NOT_CAPTURED" },
+      ]);
+    }
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test("a document's blocks under /api/v2 are the capture of the same encoded address under /api/v1", async () => {
   const path = "/api/v1/artifacts/notes%2Fart/blocks";
   const blocks = [{ id: "p-1", type: "paragraph", from: 1, to: 12 }];

@@ -50,11 +50,7 @@ func TestARoleIsToldItsOwnOverlaysAfterTheOperators(t *testing.T) {
 	} {
 		t.Run(tc.role, func(t *testing.T) {
 			got := envOf(workerOf(t, with, tc.spec(t)))["PI_CONFIG_FILES"]
-			configured := got
-			if tc.role == "tester" {
-				configured = configuredWorkerOverlays(t, got, 1)
-			}
-			if configured != tc.want {
+			if configured := configuredWorkerOverlays(t, got, 1); configured != tc.want {
 				t.Fatalf("the %s's configured PI_CONFIG_FILES = %q, want %q", tc.role, configured, tc.want)
 			}
 			applied := podsafety.Apply([]string{"PI_CONFIG_FILES=" + got})
@@ -91,6 +87,30 @@ func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	}
 	if got, want := configuredWorkerOverlays(t, envOf(workerOf(t, r, workerSpec(t)))["PI_CONFIG_FILES"], 1), strings.Join(roleFiles[claim.RoleTester], ":"); got != want {
 		t.Errorf("the tester's PI_CONFIG_FILES = %q, want %q", got, want)
+	}
+}
+
+func TestALaunchWithNoOverlayNamesTheDaemonsSettingsAlone(t *testing.T) {
+	t.Parallel()
+	opts := testOptions()
+	opts.Pod = operatorPod()
+	opts.Pod.Env = nil
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []runtime.SpawnSpec{workerSpec(t), controllerSpec(t)} {
+		l := launchOf(t, r, spec)
+		start := launcherCommand(l, r)
+		if got := configuredWorkerOverlays(t, startEnv(start)["PI_CONFIG_FILES"], start.Generation); got != "" {
+			t.Errorf("the %s starts with the overlays %q beside the daemon's own, want none", spec.Role, got)
+		}
+		if got := start.Files[runtime.OMPWorkerSettingsFile]; got != runtime.OMPWorkerSettingsYAML {
+			t.Errorf("the %s's launch carries the settings %q, want %q", spec.Role, got, runtime.OMPWorkerSettingsYAML)
+		}
+		if got, set := envOf(containerNamed(t, r.podTemplate(l).Spec, l.kind.container()))["PI_CONFIG_FILES"]; set {
+			t.Errorf("the %s's pod manifest names PI_CONFIG_FILES = %q, want it in the launch alone", spec.Role, got)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -27,22 +28,21 @@ type migrationRunGuard struct {
 
 type migrationRunGuardKey struct{}
 
+const migrationRunKeyRenewal = 20 * time.Second
+
 func (s *Store) guardMigrationRun(ctx context.Context) (context.Context, func()) {
+	return s.guardMigrationRunOn(ctx, clock.Real())
+}
+
+func (s *Store) guardMigrationRunOn(ctx context.Context, c clock.Clock) (context.Context, func()) {
 	guard := &migrationRunGuard{store: s, done: make(chan struct{})}
 	renewing, cancel := context.WithCancel(ctx)
 	guard.stop = cancel
 	guard.ensure(ctx)
 	go func() {
 		defer close(guard.done)
-		timer := time.NewTicker(20 * time.Second)
-		defer timer.Stop()
-		for {
-			select {
-			case <-renewing.Done():
-				return
-			case <-timer.C:
-				guard.ensure(renewing)
-			}
+		for c.Sleep(renewing, migrationRunKeyRenewal) == nil {
+			guard.ensure(renewing)
 		}
 	}()
 	return context.WithValue(ctx, migrationRunGuardKey{}, guard), guard.close

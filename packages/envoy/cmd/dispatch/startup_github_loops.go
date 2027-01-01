@@ -138,6 +138,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
 		})
 	}
+	startup.waitMergeBot = func() {}
 	switch {
 	case !runner.allows(jobMergeWindowReconcile):
 	case readGitHub != nil && appCtx.GitHub() == nil && len(mergeWindow) > 0:
@@ -185,7 +186,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
-		startMergeBotLoop(bot, mergeWindow, func() { runner.startJob(jobMergeBot, func() { bot.Run(ctx) }) })
+		startup.startMergeBot(ctx, bot, mergeWindow)
 		runner.startJob(jobMergeWindow, func() {
 			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
 		})
@@ -257,4 +258,9 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 
 func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
+}
+
+func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
+	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	startup.waitMergeBot = func() { waitForJob(stopped) }
 }

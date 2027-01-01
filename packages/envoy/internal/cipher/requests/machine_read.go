@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -197,8 +198,8 @@ type grantRelease struct {
 	granted                         []requestedSecret
 	set                             *policy.Set
 	// facts are what Dispatch answered for this release, kept so the airlock's own reads
-	// (channelLimit) ask it nothing a second time; enr is the enrollment they were read for, so
-	// channelLimit can read them again once they aged past the bound.
+	// (channelLimit) know their age; enr is the enrollment they were read for, so channelLimit can
+	// read them again.
 	facts projectFacts
 	enr   enrollmentRow
 }
@@ -445,15 +446,19 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	// outside any transaction (projectFacts), before the names are re-evaluated. A grant holding
 	// a project-channels name is read every time too (anyChannelLimited): which channels its
 	// credential may post to is Dispatch's as well, and the airlock hands the pod that list.
-	if r.restricted, err = m.restrictedOperator(ctx, *enr); err != nil || r.restricted {
-		return r, err
-	}
 	names := make([]string, len(r.granted))
 	for i, g := range r.granted {
 		names[i] = g.name
 	}
-	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
-	if r.recheck {
+	return settled(m.expectCredential(ctx, *enr, names, set), func(ctx context.Context) (releaseReads, error) {
+		var err error
+		if r.restricted, err = m.restrictedOperator(ctx, *enr); err != nil || r.restricted {
+			return r, err
+		}
+		r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
+		if !r.recheck {
+			return r, nil
+		}
 		// The session's own rows are read before Dispatch is asked, so that nothing stands between
 		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
 		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
@@ -465,8 +470,8 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 			return releaseReads{}, err
 		}
 		r.requester = r.facts.requester(own)
-	}
-	return r, nil
+		return r, nil
+	})
 }
 
 // preflight is a release's checks of grantID under set, the set the release captured:
@@ -1554,42 +1559,95 @@ var errJudgedAdminSecret = errors.New("judged administrator's secret")
 // deny, restricted-member, before the judge spends a model call on it, and one Dispatch cannot
 // be asked about is the *projectaccess.MemberKindUncheckable it returns, which decides nothing.
 func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (policy.Decision, bool, bool, error) {
-	enr, err := m.enrollment(ctx, enrollmentID)
+	enr, err := m.policyEnrollment(ctx, enrollmentID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return policy.Decision{}, false, false, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
-		}
 		return policy.Decision{}, false, false, err
 	}
 	set := m.Policy.Get()
-	// The session's own rows first, so nothing stands between Dispatch's answers and the
-	// evaluation that decides on them (projectFacts, atDecision).
-	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(enr), enr, projectFacts{}, set, []string{name})
+	requester, err := m.readPolicyRequester(ctx, enr, set, []string{name})
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
-	// What Dispatch holds of the session's person and of a tagged name is read under the judge's
-	// bound on Dispatch on the machine's clock, whatever ctx the caller passed (judgeDispatch):
-	// these are the judge's first reads of Dispatch, and they share the judge's Dispatch phase
-	// when the judge asks.
-	reads, cancel := m.judgeDispatch(ctx)
-	restricted, err := m.restrictedOperator(reads, enr)
-	if err != nil {
-		cancel()
-		return policy.Decision{}, false, false, err
-	}
-	facts, err := m.projectFacts(reads, enr, []string{name}, set)
-	cancel()
-	if err != nil {
-		return policy.Decision{}, false, false, err
-	}
-	own.Restricted = restricted
-	requester := facts.requester(own)
 	decision, err := set.Evaluate(name, requester)
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
 	return decision, set.Withholds(requester, name), set.Secrets[name].PersonApprovesEveryRelease(), nil
+}
+
+// MayConfirmSecretVersion reports whether the session can get a value under a decision it can satisfy.
+func (m *Machine) MayConfirmSecretVersion(ctx context.Context, enrollmentID string, set *policy.Set, names []string) (bool, error) {
+	enr, err := m.policyEnrollment(ctx, enrollmentID)
+	if err != nil {
+		return false, err
+	}
+	requester, err := m.readPolicyRequester(ctx, enr, set, names)
+	if err != nil {
+		return false, err
+	}
+	var firstErr error
+	for _, name := range names {
+		decision, err := m.requestDecision(set, name, requester)
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		if decision.Reason == policy.ReasonRequesterGroupUnread {
+			firstErr = cmp.Or(firstErr, fmt.Errorf("cannot read requester group membership for %s: %s", name, decision.UnreadGroups))
+			continue
+		}
+		if set.Withholds(requester, name) {
+			continue
+		}
+		if decision.Outcome == policy.Approval {
+			err := record.CheckDecider(record.KindAgentSecret, decision.Approver, "", requester.Operator, set.Groups())
+			if err != nil {
+				if errors.Is(err, record.ErrApproverNotAdmittedNow) {
+					firstErr = cmp.Or(firstErr, err)
+				}
+				continue
+			}
+		} else if decision.Outcome != policy.Automatic {
+			continue
+		}
+		served := set.Secrets[name]
+		if err := m.azureApproval(requestedSecret{name: name, decision: decision.Outcome}, served, served.Type()); err == nil {
+			return true, nil
+		}
+	}
+	return false, firstErr
+}
+
+func (m *Machine) policyEnrollment(ctx context.Context, enrollmentID string) (enrollmentRow, error) {
+	enr, err := m.enrollment(ctx, enrollmentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return enrollmentRow{}, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
+	}
+	return enr, err
+}
+
+func (m *Machine) readPolicyRequester(ctx context.Context, enr enrollmentRow, set *policy.Set, names []string) (policy.Requester, error) {
+	// The session's own rows first, so nothing stands between Dispatch's answers and the
+	// evaluation that decides on them (projectFacts, atDecision).
+	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(enr), enr, projectFacts{}, set, names)
+	if err != nil {
+		return policy.Requester{}, err
+	}
+	// Membership and project facts share the judge's bound for Dispatch reads.
+	reads, cancel := m.judgeDispatch(m.expectCredential(ctx, enr, names, set))
+	defer cancel()
+	return settled(reads, func(ctx context.Context) (policy.Requester, error) {
+		restricted, err := m.restrictedOperator(ctx, enr)
+		if err != nil {
+			return policy.Requester{}, err
+		}
+		facts, err := m.projectFacts(ctx, enr, names, set)
+		if err != nil {
+			return policy.Requester{}, err
+		}
+		own.Restricted = restricted
+		return facts.requester(own), nil
+	})
 }
 
 // JudgeRequestState answers the state a decision on recordID would meet now: the second
@@ -2849,6 +2907,11 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		return nil, err
 	}
 	rows.Close()
+	ctx = projectaccess.AsOfNow(ctx)
+	for i, p := range out {
+		ctx = m.expectRow(ctx, login, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
+		ctx = projectaccess.Expect(ctx, reads[i].notify)
+	}
 	// Every agent-secret row here waits on the reader as one of its approvers: by their own login,
 	// record.AnyoneApprover or a group; and so does every service's machine login an older broker
 	// opened, which waits on record.AnyoneApprover or on a person it named, and is no person's own.
@@ -3584,6 +3647,10 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		return nil, err
 	}
 	rows.Close()
+	ctx = projectaccess.AsOfNow(ctx)
+	for i, g := range out {
+		ctx = m.expectRow(ctx, login, g.Names, reads[i].sessionProjects, reads[i].reason)
+	}
 	// A person Dispatch calls a restricted member lists no grant of a session that does not act for
 	// them, and nor does a person Dispatch could not answer for (listApprovesSecrets), asked once
 	// the rows are closed and only when the list holds such a grant.

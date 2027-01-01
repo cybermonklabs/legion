@@ -84,11 +84,12 @@ export function IssueRouteControl({
       ) : (
         <AgentName
           className="inline-flex min-w-0 items-center"
-          control={routeControl}
           kind="control"
           sessionId={routeSession}
           storedTitle={undefined}
-        />
+        >
+          {routeControl}
+        </AgentName>
       )}
       {}
       {route === (issue.route ?? "") ? (

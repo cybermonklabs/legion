@@ -5,6 +5,13 @@
       "format": "int64",
       "type": "integer"
     },
+    "checks_not_passed": {
+      "description": "For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "current": {
       "type": "boolean"
     },
@@ -101,6 +108,10 @@
       "type": "string"
     },
     "team_run": {
+      "type": "string"
+    },
+    "tested_commit": {
+      "description": "For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived.",
       "type": "string"
     }
   },

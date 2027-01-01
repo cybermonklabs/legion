@@ -14,17 +14,18 @@ import (
 )
 
 const (
-	effectPullRequestHead = "pull_request_head"
-	effectAttribution     = "attribution_event"
-	effectPullRequest     = "pull_request"
-	effectRun             = "run"
-	effectRunJobs         = "run_jobs"
-	effectDeployedEvent   = "deployed_event"
-	effectDeployRecorded  = "deploy_recorded"
-	effectGitHubAuthority = "github_authority"
-	effectMergeWindow     = "merge_window"
-	effectPushHandOff     = "push_hand_off"
-	effectPushLostClose   = "push_lost_close"
+	effectPullRequestHead  = "pull_request_head"
+	effectPullRequestEvent = "pull_request_event"
+	effectAttribution      = "attribution_event"
+	effectPullRequest      = "pull_request"
+	effectRun              = "run"
+	effectRunJobs          = "run_jobs"
+	effectDeployedEvent    = "deployed_event"
+	effectDeployRecorded   = "deploy_recorded"
+	effectGitHubAuthority  = "github_authority"
+	effectMergeWindow      = "merge_window"
+	effectPushHandOff      = "push_hand_off"
+	effectPushLostClose    = "push_lost_close"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
@@ -39,9 +40,9 @@ func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error)
 	if err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from applied_deliveries
-			where effect = $1 and applied_at > now() - $2::interval
+			where effect in ($1, $2) and applied_at > now() - $3::interval
 		)
-	`, effectPullRequestHead, PullRequestEventsHeardWithin).Scan(&arrive); err != nil {
+	`, effectPullRequestHead, effectPullRequestEvent, PullRequestEventsHeardWithin).Scan(&arrive); err != nil {
 		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
 	}
 	return arrive, nil

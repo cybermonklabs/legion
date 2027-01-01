@@ -1,57 +1,41 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestProductionCheckHoursTakesAPositiveDecimalAndDefaultsToFourteenDays(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
+// production_check_hours is a removed key: a file that sets it loads with one warning whatever the
+// value, and the value sets nothing.
+func TestProductionCheckHoursIsReadForNothingWithOneWarning(t *testing.T) {
+	t.Parallel()
+	loads := map[string]func(string, func(string) string) (Config, error){
+		"the boot's load": Load, "legion config check's load": LoadForValidation,
 	}
-	if cfg.ProductionCheckBound != 336*time.Hour {
-		t.Errorf("ProductionCheckBound = %s, want the 14-day default", cfg.ProductionCheckBound)
+	for name, load := range loads {
+		cfg, err := load(writeConfigFile(t, minimalFile), noEnv)
+		if err != nil || len(cfg.Warnings) != 0 {
+			t.Errorf("%s of a file that sets no production_check_hours = %#v, %v; want no warning", name, cfg.Warnings, err)
+		}
 	}
-	for _, tc := range []struct {
-		value string
-		want  time.Duration
-	}{
-		{"0.1", 6 * time.Minute},
-		{"1.5", 90 * time.Minute},
-		{"336", 336 * time.Hour},
-		{"596", 596 * time.Hour},
-	} {
-		t.Run(tc.value, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"production_check_hours: "+tc.value+"\n"), noEnv)
-			if err != nil {
-				t.Fatalf("LoadForValidation: %v", err)
-			}
-			if cfg.ProductionCheckBound != tc.want {
-				t.Errorf("ProductionCheckBound = %s, want %s", cfg.ProductionCheckBound, tc.want)
-			}
-			if cfg.Linger != 72*time.Hour {
-				t.Errorf("Linger = %s, want its own default untouched by production_check_hours", cfg.Linger)
-			}
-		})
-	}
-}
-
-func TestProductionCheckHoursRefuses(t *testing.T) {
-	for _, tc := range []struct {
-		value string
-		want  string
-	}{
-		{"0", "production_check_hours must be a positive number"},
-		{"-0.5", "production_check_hours must be a positive number"},
-		{"596.5", "production_check_hours must be at most 596"},
-		{"soon", "production_check_hours must be a number"},
-		{"\"336\"", "production_check_hours must be a number"},
-	} {
-		t.Run(tc.value, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"production_check_hours: "+tc.value+"\n"), noEnv)
-			if err == nil || err.Error() != tc.want {
-				t.Errorf("LoadForValidation error = %v, want %q", err, tc.want)
+	for _, value := range []string{"48", "336", "0", "soon", "null"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			path := writeConfigFile(t, minimalFile+"production_check_hours: "+value+"\n")
+			for name, load := range loads {
+				cfg, err := load(path, noEnv)
+				if err != nil {
+					t.Fatalf("%s of production_check_hours: %s = %v, want it accepted", name, value, err)
+				}
+				if len(cfg.Warnings) != 1 || !strings.HasPrefix(cfg.Warnings[0], "setting production_check_hours changes nothing: ") ||
+					!strings.Contains(cfg.Warnings[0], "no bound and no last look") {
+					t.Fatalf("%s warns %#v, want the one line that says production_check_hours changes nothing", name, cfg.Warnings)
+				}
+				if cfg.ProductionCheckBound != 336*time.Hour || cfg.Linger != 72*time.Hour {
+					t.Errorf("%s: ProductionCheckBound = %s and Linger = %s, want both defaults: the file's %s sets nothing",
+						name, cfg.ProductionCheckBound, cfg.Linger, value)
+				}
 			}
 		})
 	}

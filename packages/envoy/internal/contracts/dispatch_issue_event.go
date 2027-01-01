@@ -109,10 +109,11 @@ func (projection DispatchEventProjection) Needed() bool { return projection != "
 // Apply returns a replacement only when the event has details outside the reader's projects.
 // It may change the decoded fields, not stored, the JSON they were decoded from, whose member
 // order the replacement keeps. An event of any kind has its references_changed filtered, and the
-// member goes with its last entry: the event of a text that names no item has none. The members
+// member goes with its last entry: the event of a text that names no item has none. An entry that
+// tells no project stays only where seesUnplaced takes it. The members
 // that say that a list was cut go too, unless seesCutReferences answers that the reader sees every project.
 // RedactDispatchActors hides the session actors.
-func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource, seesCutReferences, seesUnplaced func() bool) (json.RawMessage, error) {
+func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource, seesCutReferences func() bool, seesUnplaced func(DispatchReference) bool) (json.RawMessage, error) {
 	referencesHidden, err := redactEventReferences(payload, sees, seesCutReferences, seesUnplaced)
 	if err != nil {
 		return nil, err
@@ -151,6 +152,26 @@ func hideStoppingIssue(payload map[string]json.RawMessage, sees func(string) boo
 	delete(payload, DispatchStopByField)
 	delete(payload, DispatchStopBySeqField)
 	return true
+}
+
+// WithoutMembers is stored, an encoded object, less the members with these names. It is stored itself
+// where the object holds none of them.
+func WithoutMembers(stored []byte, names ...string) ([]byte, error) {
+	if !slices.ContainsFunc(names, func(name string) bool { return bytes.Contains(stored, []byte(`"`+name+`"`)) }) {
+		return stored, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	held := len(members)
+	for _, name := range names {
+		delete(members, name)
+	}
+	if len(members) == held {
+		return stored, nil
+	}
+	return EncodeInStoredOrder(stored, members)
 }
 
 // EncodeInStoredOrder encodes members in the order of stored, the object they were decoded from,
@@ -341,10 +362,9 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	return changed, nil
 }
 
-func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesCutReferences, seesUnplaced func() bool) (bool, error) {
-	allowed := func(answer func() bool) bool { return answer != nil && answer() }
+func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesCutReferences func() bool, seesUnplaced func(DispatchReference) bool) (bool, error) {
 	changed := false
-	if _, cut := payload[referencesChangedTruncated]; cut && !allowed(seesCutReferences) {
+	if _, cut := payload[referencesChangedTruncated]; cut && (seesCutReferences == nil || !seesCutReferences()) {
 		delete(payload, referencesChangedTruncated)
 		delete(payload, referencesChangedTruncatedKinds)
 		changed = true
@@ -367,7 +387,7 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 			return false, fmt.Errorf("reference change has no kind")
 		}
 		if !slices.ContainsFunc(reference.NamedProjects(), func(project string) bool {
-			return project == "" && !allowed(seesUnplaced) || project != "" && !sees(project)
+			return project == "" && (seesUnplaced == nil || !seesUnplaced(reference)) || project != "" && !sees(project)
 		}) {
 			kept = append(kept, value)
 		}

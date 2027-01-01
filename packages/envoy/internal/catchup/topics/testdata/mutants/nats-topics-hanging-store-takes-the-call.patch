@@ -1,0 +1,14 @@
+# nats-topics-hanging-store-takes-the-call: a store that does not answer takes all of a call's time, so no topic of it is taken.
+# package: ./internal/catchup/topics/
+# must fail: TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime
+--- a/packages/envoy/internal/catchup/topics/private.go
++++ b/packages/envoy/internal/catchup/topics/private.go
+@@ -53,7 +53,7 @@
+ 	}
+ 	if deadline, limited := ctx.Deadline(); limited {
+ 		var cancel context.CancelFunc
+-		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
++		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline))
+ 		defer cancel()
+ 	}
+ 	select {

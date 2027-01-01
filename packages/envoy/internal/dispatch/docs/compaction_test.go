@@ -487,8 +487,8 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	if after.InUse != 0 || after.Returned != before.Returned {
 		t.Fatalf("shared and rooms pools went from %+v to %+v across the compaction, want no connection handed out", before, after)
 	}
-	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 6 {
-		t.Fatalf("the compaction took %d compaction-pool connections, want those of its two judgements, its read, its take, its write and its give-up", taken)
+	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 7 {
+		t.Fatalf("the compaction took %d compaction-pool connections, want 7: those of its two judgements, its read, its take, its write and its give-up, and the write's again, which the give-up gets, closes and replaces since a raw borrower had it", taken)
 	}
 }
 
