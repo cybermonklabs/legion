@@ -2846,8 +2846,12 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
+Login level 6 guarantees that only the listener grants and Dispatch's can publish on the controller subjects: the delivery service and its replies, the delivery permits and duplicates on the kept lane, the feed receipts, the marked expiries, and the answers to an edge's claim and to a feed's intake.
+An edge's grant may also publish its own claim and intake.
+To raise the hub to level 6, deploy the `envoy-infra` release that holds its record and each auth service that offers level 6 before applying the new hub setting.
+
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-5`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.
