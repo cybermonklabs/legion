@@ -2729,6 +2729,7 @@ test("a page of older comments that Dispatch refuses takes the comments away, an
     await screen.findByText(failedLoad("comments"));
     expect(screen.queryByText(BODY_WORDS.kept)).toBeNull();
     expect(screen.queryByText(/^Could not load \d+ older comment/u)).toBeNull();
+    expect(screen.queryByText("Loading older comments…")).toBeNull();
 
     refuses = false;
     await user.click(screen.getByRole("button", { name: "Retry loading the comments" }));

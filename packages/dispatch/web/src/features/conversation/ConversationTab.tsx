@@ -628,7 +628,7 @@ export const ConversationTab = memo(function ConversationTab({
             />
           </ol>
           {}
-          {isFetchNextPageError && !commentsRead.refused ? (
+          {commentsRead.refused ? null : isFetchNextPageError ? (
             <p className={`text-sm ${dangerText}`} role="alert">
               Could not load {olderLeft} older comment {olderLeft === 1 ? "thread" : "threads"}.
             </p>
