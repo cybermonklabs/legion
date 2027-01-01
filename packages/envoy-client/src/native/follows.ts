@@ -13,6 +13,13 @@ import {
   type ToldRemovals,
 } from "./removals";
 import {
+  namesDue,
+  namesForStart,
+  newNames,
+  type ReplacedNames,
+  type ReplacedSession,
+} from "./replaced-names";
+import {
   followsOfKnownTopics,
   isHeldByRemoval,
   isPartOf,
@@ -55,6 +62,8 @@ export interface SessionMailOptions {
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: boolean;
   readonly handledBefore?: readonly string[] | Promise<readonly string[]>;
+  /** The sessions that this one replaced, the newest first, each as the newest `replaced` of a `save` named it, or by its name alone. */
+  readonly replaced?: readonly ReplacedSession[];
   readonly isNew: boolean;
 }
 
@@ -95,6 +104,7 @@ export interface Follows extends NewsQueue, NamedChanges {
   readonly under: ListRights;
   readonly projects: SessionProjects;
   readonly isNew: boolean;
+  readonly names: ReplacedNames;
   readonly version: number;
   readonly calls: number;
   readonly open?: ListCall;
@@ -153,6 +163,7 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
       saved: new Map(),
       refusals: new Map(),
       isNew: options.isNew,
+      names: newNames(options.replaced),
       version: 0,
       calls: 0,
       savedNews: 0,
@@ -285,7 +296,8 @@ export const isPassive = (state: Follows, now: number): boolean =>
   state.debts.rights !== undefined &&
   !isMailHeld(state) &&
   readyNotices(state).size === 0 &&
-  readyChanges(state, now).length === 0;
+  readyChanges(state, now).length === 0 &&
+  namesDue(state.names, now).length === 0;
 
 export const passiveListAt = (state: Follows, now: number): number =>
   isPassive(state, now) ? pausedUntil(state.under) : -Infinity;
@@ -337,10 +349,20 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     if (part !== undefined)
       changes =
         part.isApart && notices.size > 0 ? [] : changes.filter(({ id }) => part.ids.includes(id));
-    if (changes.length === 0 && notices.size === 0 && state.otherList === undefined)
+    if (
+      changes.length === 0 &&
+      notices.size === 0 &&
+      state.otherList === undefined &&
+      namesDue(state.names, now).length === 0
+    )
       return undefined;
   }
   const start = state.debts.start !== undefined;
+  const isOfNames = changes.length === 0 && notices.size === 0;
+  const due = isOfNames ? namesDue(state.names, now) : [];
+  const again = due.length === 0 ? undefined : due;
+  const isWhole = lost !== undefined;
+  const replaces = start || isWhole ? namesForStart(state.names, isWhole || state.isNew) : again;
   const followed = changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic);
   return {
     call: state.calls + 1,
@@ -350,7 +372,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     savedNews: state.savedNews,
     debts: state.debts,
     start,
-    whole: lost !== undefined,
+    whole: isWhole,
     ...(lost === undefined ? {} : { last_write: lost.lastWrite, came_by: lost.cameBy ?? null }),
     base: lost === undefined ? (state.base ?? null) : lost.base,
     new_session: state.isNew,
@@ -360,6 +382,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     add: [...new Set([...kept, ...followed])],
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...notices.keys()],
+    ...(replaces === undefined ? {} : { replaces }),
     notices,
     changes,
   };
@@ -418,7 +441,13 @@ export const endedBy = (state: Follows, removals: readonly TakenOff[]): readonly
     .flatMap(({ topic }) => wordsOnceSaved(state, topic).filter(isOfKnownTopic))
     .map(({ id }) => id);
 
-function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {
+function heard(
+  before: Follows,
+  word: Extract<HeartbeatMail, { readonly state: "known" }>
+): Follows {
+  const state = word.replaces_wanted
+    ? { ...before, names: { ...before.names, isAllWanted: true } }
+    : before;
   if (state.lostList !== undefined) return state;
   const isAsking = state.hostQuestion !== undefined;
   const named = isAsking ? state : underLog(state, word.log_id);

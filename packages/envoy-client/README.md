@@ -121,11 +121,12 @@ export interface Store {
 export function openMail(
   opening: Omit<SessionMailOpening, "host" | "start">,
   store: Store,
-  show: (text: string) => Promise<void>
+  show: (text: string) => Promise<void>,
+  handledBefore: readonly string[] | Promise<readonly string[]> = []
 ): SessionMail {
   const mail: SessionMail = openSessionMail({
     ...opening,
-    start: store.start(),
+    start: { ...store.start(), handledBefore },
     host: {
       give: async (item) => {
         const { id, text } = read(item);
@@ -170,6 +171,58 @@ function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly t
 
 `opening.signIn` is what `brokerSignIn` returns.
 `change` follows a topic and ends one, `want` asks for a role, `close` stops the program, and `end` ends the session.
+
+### At `/clear`
+
+The next conversation is a session of its own, and it gets what the one before has not read.
+This is what the host does, with a record for the new session:
+
+```ts
+import type { SessionMail, SessionMailOpening } from "@legion/envoy-client/session-mail";
+import { openMail, type Store } from "./readme-session-mail";
+
+export interface OldSession {
+  readonly session: string;
+  readonly mail: SessionMail;
+  /** From here on `give` answers "not-now". It resolves once each open call has its answer, and after five seconds in any case. */
+  stop(): Promise<void>;
+}
+
+export interface NextStore extends Store {
+  /** Puts the name first in the `replaced` that `start` returns. */
+  replaces(session: string): Promise<void>;
+}
+
+export async function clear(
+  old: OldSession,
+  opening: Omit<SessionMailOpening, "host" | "start">,
+  store: NextStore,
+  show: (text: string) => Promise<void>
+): Promise<SessionMail> {
+  await store.replaces(old.session);
+  const handledBefore = old
+    .stop()
+    .then(() => old.mail.end(5_000, "replaced"))
+    .then(({ handled }) => handled);
+  return openMail(opening, store, show, handledBefore);
+}
+```
+
+- **The name is on disk before anything else happens.**
+  A program that crashes here starts the new session with it, and then every unread message comes.
+- **The new session's first list waits for `handledBefore`.**
+  The ids are those that the old session has handled and that no answered receipt covers, so none of them shows a second time.
+  After a crash and in another program there are none, and a message can come that the old session has already shown.
+- **`stop` answers each open call**: "handled" for what the old conversation was shown, and "not-now" for the rest, which then comes to the new one.
+  With "replaced" the end waits for no call that still has no answer.
+- **A role that moves along** is wanted by the new session at once, as `want(role, old.session)`.
+  `stop` then waits until the new session has had a word on each of them, for the same five seconds at most.
+- **`save` brings `replaced`**: what became of each name.
+  `start` returns each answer with its name, and the service is asked again for a name without one.
+  It also brings `leftOut` where more than 1,000 sessions were replaced, since the mail of the oldest does not come any more.
+  The answer `unknown` also stands for a session whose mail still comes by the old path: none of it comes here, so tell the agent once that mail of that session can be missing.
+- A message from a replaced session has `from`, the session to which it was sent, and `handledElsewhere` where another session has or may have handled it.
+
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
 What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-relies-on).
 
@@ -191,7 +244,7 @@ Run `dispatch issue-update --issue EXAMPLE-123 --status done --reason "Work comp
 Add `--include-children` to close its open descendants when the credential can close those issues too.
 The command sends your session actor with the status write and with the cascade preview.
 
-If a direct `POST /api/v1/issues/{key}/status-change` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.
+If a direct `PATCH /api/v2/issues/{key}` that sends `include_children` or `unlink_children` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.
 Dispatch records that session as unproved and takes its owner from the token.
 If your credential proves a session, omit `actor` or name the session from `GET /api/v1/whoami`.
 For a status move that requires a person's authority, use a signed-in browser or an authorized personal credential.

@@ -1159,7 +1159,7 @@ An answer that contradicts its call cannot be read: a page of another mailbox th
 Nothing of it counts, and the call goes again as after no answer, or a wrong release of the service would make each call go as fast as it answers.
 A page that names its own mailbox below the `reach` of its read, with neither `more` nor a wait, counts all the same: nothing goes live before the first page, so a library that dropped such pages would bring no mail at all.
 The next read goes on for that number, but only `more`, `gaps_full` and a wait keep a live copy from following on a page, since they alone say that the service has something before it.
-Such a page, like one with `more`, goes on only from a higher place of the session itself: the next read names no other session, so a page that moves only another one would come again as fast as the service answers.
+Such a page, like one with `more`, goes on only from a higher place of the session itself or of a replaced session that it reads or has named: a page that moves no place which the next read can name would come again as fast as the service answers.
 Only a place that goes again waits, since a service that came back from a copy can answer lower than it was told before.
 Such a lower answer is progress of the receipts, and of nothing else: the silence of that lane begins anew while its pauses go on growing, and a read that stands still is told all the same.
 A receipt, a refusal or a read that names a mailbox and hears of another one starts a pause for that kind of call and that mailbox (`session-elsewhere.ts`), or two copies of the service that differ would send the library round as fast as they answer.
@@ -1171,7 +1171,8 @@ The pause of a read runs on over it, and the first read of the connection goes a
 A list that finds another program's list goes again at once the first time, and then with growing pauses until it is stored or nothing is left to send.
 A wish that has to wait for a save of the host is still left to send, and a list with nothing left to send takes the pause of those tries with it.
 While the service refuses the list as malformed that pause goes on, also with nothing left to send, and the next wish begins the silence anew.
-Mail that waits for a sign-in is silent from the moment when that sign-in became due, whatever the lane of the lists carried before.
+Mail that waits for a sign-in is silent from the moment when that sign-in became due, whatever the lane of the lists carried before and whatever its tries have heard since.
+Where a nearer cause has lasted for two minutes too, such as a broken connection, the log names that one.
 The time in which the host holds that list, or in which a wait that the service named holds it, counts too.
 A wait that a page names counts where more is known or the page has said that more is to come, and else that page leaves nothing to miss (`hasMoreToRead`).
 That row of tries and the pause that runs outlive a new connection, a new token and new rights, because two programs that take turns would otherwise never slow down.
@@ -1319,6 +1320,8 @@ This is what a host does with the words about its list and the losses of it:
 | `changes`, `answered` | Adds the changes that the library made, and strikes those that are answered; no `save` does both to one change |
 | `takenOn`, `takenOff`, `refused` | Tells the agent, and brings its record of the topics in line. `takenOn` with the reason `move` names only topics that the saved list lacks |
 | `followsGone` | Empties its record of the topics |
+| `replaced` | Saves each answer with its name, gives both back at a start, and tells the agent where that mail may not come |
+| `leftOut` | Tells the agent once for each count and time that it has not told before, since a later run brings it again |
 
 A gap of a page comes as an item of its own, outside a `save`: the host knows it by `gap_id` alone and answers it once it has saved it.
 The act `whole` asks for the host's topics, and it can come a second time in one recovery, for another stay.
@@ -1347,6 +1350,14 @@ Each public list has its own write ID, kept by renewals and recovery, so an equa
 Gaps have independent IDs: joining draws a new one even when the description is unchanged, and a receipt ends only the named IDs.
 Lists retain the rights that returned after an intervening loss, so a later program can hear what was missing even when the newest rights are whole.
 The fixture can name the move that began a stay, and the topics of the old path that its first list takes over (`moves.ts`), without modelling the move's inherited mail.
+A replaced session keeps its own mailbox, and the last entry on its list subject says who gets its direct mail (`handover`).
+Only these entries decide who reads what: the names that a session has stated say no more than where to look for them.
+`handover-view.ts` works out from them which mailboxes a session reads and from which place, which are finished, and how long the own mail waits.
+`handovers.ts` alone writes them, and tells each session that had asked for mail that goes another way.
+A page (`page.ts`) takes the newest predecessor first, an order that the calls leave open.
+The stand-in looks at each call whether a predecessor is gone, and not once a minute as the service does.
+`predecessor` in `service.ts` puts a session into the situation in which its successor finds it.
+Neither the gap for a copy that a reader passed unseen nor mail that an operator gives again is modelled, so a test puts these into an answer by hand.
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.
@@ -1358,6 +1369,65 @@ Until then every call goes by the copy in the records.
 From then on the list goes back in with its gap, and no call is decided by it until it stands again and the log has reached the number on record for it.
 A heartbeat is also `unknown` while a topic of the list is closed and no list may go into the log, and that alone does not say that the log lacks a list.
 A receipt moves the session's place before a loss is noted, so a copy that it confirms owes no gap.
+
+### The mail of replaced sessions
+
+A session can take the place of others, and then reads their mailboxes beside its own one (`other-mailboxes.ts`).
+Each of these mailboxes has the same facts as the own one, and the rules of `mailbox.ts` hold for each alone: its numbers, its place, its gaps and what a page says of it.
+What belongs to the session stands once, with the own mailbox: the `mailbox_id`, the reads that are out, the wait that a page names, and which messages are known.
+So a message that lies in two mailboxes goes to the host once, and its second copy takes the place of a finished one.
+Inside the library a copy of another mailbox carries the `mailbox_id` and the session together, and only the calls split the two again (`storeOf`).
+
+The service alone says whose mailboxes are read: in `through` of a page, in `newest` of a heartbeat and in `places` of a receipt's answer (`nowRead`).
+Such a word counts only if its call went out after the last one that counted, since an older answer can speak of a time before a handover.
+A page that names no mailbox, or that leaves some out (`more_mailboxes`), takes none away.
+A mailbox that is no longer named is dropped with what waits of it: its session has its mail itself again, or nothing of it is left.
+What the host has open of it stays open, and a message of it that the host puts off then is gone.
+Where a page of another mailbox has gone over the same message, nobody holds it any more, though that mailbox counts it as read.
+So before each read the library looks for such messages in all mailboxes, and where it finds one it reads all mail again from the places (`readLeftOut`).
+One such reading is enough, since each copy of its page goes into the row or is finished or refused.
+A session that ends does not, since it leaves its waiting mail to the next program.
+A mailbox that is named again begins at the place that the service has for it.
+A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
+
+One read goes for all mailboxes, with a number for each whose reading stands.
+One receipt goes for all places.
+The mail of the replaced sessions comes before the own one.
+The own mailbox counts as not read until a page names it, so a live copy of the own mail waits for a page as before the first one.
+A receipt leaves out each mailbox without a reading, and confirms the others.
+Once a page has named it, both go in the order of their pages, and the own mail is held back again only where another mailbox comes.
+At most 16 calls of the host are open, and a finished message of a replaced session takes one of them until a receipt for it is answered (`takenSlots`).
+Else more than 16 messages could reach two sessions, where the replaced one runs again before the receipt.
+Such a message holds up no read, since after a reconnect only a page can bring the place whose receipt gives its call back.
+
+The names of the replaced sessions come from the host alone, and stand in `replaced-names.ts`.
+Each first list and each later sign-in carries `replaces` where it can name every replaced session, since none of them has an answer yet.
+After a sign-in with `replaces`, also with an empty one, the service asks for no name any more.
+So it goes out empty only where the host gave no name, and is left out where a name has an answer: if the session records were restored meanwhile, the next heartbeat still asks for the names.
+The names without an answer then go alone at once, without `start`, as they do after `try_again`.
+A whole list, and the sign-in that `replaces_wanted` asks for, carry all names whatever their answers were, since the service has lost what it knew of them.
+So does the first list of a new session, after which the service does not ask.
+Where that question comes while a sign-in is out that does not name all, another one goes once it is stored.
+An answer goes to the host in a `save`, and only where it differs from the one that the host gave.
+A name that no list can hold goes out in none, or the service would take no list of the session, and the host hears `unknown` for it.
+`try_again` is no answer: that name goes again alone at its time, without `start`, and the own mail waits for it for a minute at most.
+A `changed` settles no name.
+A name that is due ends the pause of a list that only restates the rights.
+`left_out` counts the sessions that the service no longer follows, and the host hears of each count and time once in a run (`leftOut`).
+
+A session that was itself replaced and runs again hears it by `replaces_wanted`, and signs in once with its own list.
+It reads on from its own place, and the gap `went_to` says where its mail went meanwhile.
+
+A replaced session ends in a way of its own (`session-ends.ts`), because the next one waits for it.
+The host says so with `end(ms, "replaced")`, since the library cannot see why a session ends.
+Then the end waits for no open call: what the host has not handled goes to the next session.
+Once the receipts are answered, the two ends have two seconds, and a sign-in that is out has the first of them.
+`end` then resolves with the ids that no answered receipt covers, and the next session takes them as `handledBefore`.
+Until both ends are answered the connection stays for 30 seconds at most, and the ends go again with growing pauses.
+It stays as long for a sign-in that was out: if the service takes that one after the ends, the session has a list and a presence again, and its mail would not come to the next one.
+So both ends go once more, the one of the list with the name from that late answer.
+Without rights no end can go, so the connection closes as soon as a sign-in states none, or with the stop where that one still waits.
+The host hears `no-rights` only while the stop waits, since this session is over for it afterwards.
 
 ### The connection of a session
 
@@ -1386,6 +1456,9 @@ The session is present and claims its roles meanwhile, and its first list waits,
 Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
 Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
 An `end` waits for ids that are still on their way, within its own time, and the log says so where they do not come.
+With "replaced" it waits for them longer, until 16 seconds after this session was opened: the host of the one before has five seconds to stop, its `end` takes ten at most (`END_MS`), and the last second keeps the two from ending in the same moment.
+Else a second `/clear` in that time would show again what the first session has handled.
+A `close` or a plain `end` after it ends that longer wait, since no next session takes the ids then.
 Meanwhile no connection opens, or a heartbeat would go out that nothing ends.
 
 `end` counts at once, also while a stop runs, and it rejects where that stop has finished, since the list then goes on until it is too old.

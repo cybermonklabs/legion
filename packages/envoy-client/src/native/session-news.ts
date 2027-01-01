@@ -7,6 +7,7 @@ import type {
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import type { ProjectRecord } from "./project-record";
+import type { LeftOutSessions, ReplacedAnswer } from "./replaced-names";
 
 export interface TopicChange {
   readonly id: string;
@@ -63,6 +64,10 @@ export interface SessionNews {
   readonly listAskIsOver?: true;
   readonly projectRecord?: ProjectRecord;
   readonly notices?: readonly SessionWord[];
+  /** What became of the mail of sessions that this one replaced, each where it differs from what the host gave at the start. */
+  readonly replaced?: readonly ReplacedAnswer[];
+  /** Comes once for each new count or time in one run of the library. */
+  readonly leftOut?: LeftOutSessions;
 }
 
 export interface NewsEntry {
