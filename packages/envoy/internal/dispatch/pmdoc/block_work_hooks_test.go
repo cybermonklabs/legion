@@ -70,7 +70,7 @@ func TestCountBlockWorkReportsARenderAndItsParse(t *testing.T) {
 	t.Run("a table's changed rows read back", func(t *testing.T) {
 		before, after := editedTable(t)
 		counted := workOf(t, CountBlockWorkForTest)
-		if was, now := ReadBackBlockPair(before, after, ReadBackBlock); was.Shape != nil || now.Shape != nil {
+		if was, now := ReadBackBlockPair(before, after, nil, ReadBackBlock); was.Shape != nil || now.Shape != nil {
 			t.Fatalf("the tables read back as %+v and %+v", was, now)
 		}
 		was, now := len("Before.\n\n| a | b |\n| --- | --- |\n| r4 | c4 |\n"), len("Before.\n\n| a | b |\n| --- | --- |\n| r4 | changed |\n")

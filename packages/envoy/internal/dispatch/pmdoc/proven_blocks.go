@@ -25,6 +25,7 @@ type provenBlocks struct {
 	blocks   []*Node
 	cells    int
 	read     []partRead
+	pairs    PairReads
 }
 
 type partRead struct {
@@ -143,14 +144,14 @@ func (p *provenBlocks) readWhole(doc *Node, read *WrittenReadBack) {
 func (p *provenBlocks) readChanged(doc *Node) (changedRead, bool) {
 	start := laidOutOf(p.rendered)
 	sinceStart, ok := changedFrom(p.start.Children, doc.Children)
-	if !ok || !keepsFootnoteLabels(p.start.Children, doc.Children, sinceStart) || start.halfStandsIn(start.changedParts(sinceStart, doc.Children)) {
+	if !ok || !keepsFootnoteLabels(p.start.Children, doc.Children, sinceStart) || start.halfStandsIn(start.changedParts(sinceStart, doc.Children, &p.pairs)) {
 		return changedRead{}, false
 	}
 	windows, ok := changedFrom(p.blocks, doc.Children)
 	if !ok {
 		return changedRead{}, false
 	}
-	read := changedRead{doc: changedPartsAlone(p.blocks, doc, windows), windows: windows}
+	read := changedRead{doc: changedPartsAlone(p.blocks, doc, windows, &p.pairs), windows: windows}
 	texts := make([]documentText, len(read.windows))
 	for index, window := range read.windows {
 		if texts[index], ok = p.textOf(read.doc, window.next); !ok {
@@ -192,13 +193,13 @@ func (p *provenBlocks) part(text documentText) (partRead, error) {
 	return text.read()
 }
 
-func changedPartsAlone(before []*Node, after *Node, windows []changedWindow) *Node {
+func changedPartsAlone(before []*Node, after *Node, windows []changedWindow, kept *PairReads) *Node {
 	alone := after
 	for _, window := range windows {
-		for _, parted := range partedBlocks(window, before, after.Children) {
+		for _, parted := range partedBlocks(window, before, after.Children, kept) {
 			next := after.Children[parted.now]
 			small := blockOfParts(next, parted.next)
-			if !sharesFence(before[parted.was], next, small) {
+			if !kept.sharesFence(before[parted.was], next, small) {
 				continue
 			}
 			if alone == after {
@@ -212,9 +213,15 @@ func changedPartsAlone(before []*Node, after *Node, windows []changedWindow) *No
 
 func keepsFootnoteLabels(before, after []*Node, changed []changedWindow) bool {
 	var was, now []string
+	defines := func(labels *[]string) func(*Node) {
+		return func(node *Node) {
+			if label, ok := definitionLabel(node); ok {
+				*labels = append(*labels, label)
+			}
+		}
+	}
 	for _, stretch := range changed {
-		was = append(was, FootnoteDefinitionLabels(&Node{Children: before[stretch.old.first:stretch.old.end]})...)
-		now = append(now, FootnoteDefinitionLabels(&Node{Children: after[stretch.next.first:stretch.next.end]})...)
+		eachChangedNode(before[stretch.old.first:stretch.old.end], after[stretch.next.first:stretch.next.end], defines(&was), defines(&now))
 	}
 	return sameLabels(was, now)
 }
