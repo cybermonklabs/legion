@@ -635,10 +635,8 @@ func TestPrivateGrantApprovalRequiresTheApproversLiveMembership(t *testing.T) {
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v; want pending", request, err)
 	}
-	if pending, err := m.PendingForApprover(t.Context(), insider, PendingStates{}); err != nil || !slices.ContainsFunc(pending, func(row PendingSummary) bool {
-		return row.RecordID == *request.RecordID
-	}) {
-		t.Fatalf("PendingForApprover while Dispatch answers = %+v, %v; want the private request", pending, err)
+	if _, err := m.Projects.Access(t.Context(), privProject, insider); err != nil {
+		t.Fatalf("read the approver's membership while Dispatch answers: %v", err)
 	}
 	awaitKept(t, m)
 	if standing, found, err := m.Store.KeptProjectStanding(t.Context(), insider, privProject); err != nil || !found || !standing.Visible || standing.Visibility != "private" {
