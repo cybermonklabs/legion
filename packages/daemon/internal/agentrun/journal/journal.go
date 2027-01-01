@@ -1033,6 +1033,16 @@ func (j *Journal) LastWork() (End, bool) {
 	return copied([]End{end})[0], known
 }
 
+// LastTry gives the newest end of the present conversation that asked the model or failed, or false when there is none:
+// the end that the count of failed tries in Retry belongs to. A turn that asked the model nothing and did not fail, such
+// as /usage between two tries, is not one. The journal keeps this end as it keeps the newest one.
+func (j *Journal) LastTry() (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	end, known := j.state.lastTry()
+	return copied([]End{end})[0], known
+}
+
 // End is the end of that turn, while the journal keeps it.
 func (j *Journal) End(turn string) (End, bool) {
 	j.mu.Lock()

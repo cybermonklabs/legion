@@ -341,48 +341,57 @@ func TestTheAgentHearsOfNoRefusalBetweenAPersonsStopAndTheNextTurn(t *testing.T)
 func TestATurnAboutARefusalThatFailsHasOnlyTheNewTriesOfATurn(t *testing.T) {
 	t.Parallel()
 	for name, refused := range map[string]*acp.RequestError{"before the program takes the prompt": agentruntest.Overloaded().Error, "in the turn": nil} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t)
-				fails := false
-				r.agent.Refuse = func(string) *acp.RequestError {
-					if fails {
-						return refused
-					}
-					return nil
-				}
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					turn.Show()
-					if fails {
-						return agentruntest.Overloaded()
-					}
-					if turn.Text() == "Do it." {
-						for range r.settings.NewTries + 2 {
-							r.save(report())
+		for between, usage := range map[string]bool{"": false, ", and /usage between the tries": true} {
+			t.Run(name+between, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t)
+					r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+					fails := false
+					r.agent.Refuse = func(prompt string) *acp.RequestError {
+						if fails && prompt != "/usage" {
+							return refused
 						}
+						return nil
 					}
-					return agentruntest.Outcome{}
-				}
-				r.daemon.refusal, r.daemon.answer = replaced, agentrun.StartAnswer{Launch: firstLaunch}
-				r.launch()
-				r.daemon.dispatchAway(true)
-				r.turn("m1", "Do it.").next()
-				pass(time.Minute)
-				fails = true
-				r.daemon.dispatchAway(false)
-				pass(24 * time.Hour)
-				if got, most := len(r.prompts())-1, 1+r.settings.NewTries; got == 0 || got > most {
-					t.Fatalf("every turn fails, and in a day %d turns told of the refused reports, want at least one and at most %d", got, most)
-				}
-				fails = false
-				r.turn("m2", "Go on.").next()
-				pass(time.Hour)
-				if answer, may := r.startTask().(launcherwire.MayStart); !may {
-					t.Fatalf("the program answers again, and the agent got the answer %+v after the prompts %q, want may-start: it has heard of every refusal", answer, r.prompts())
-				}
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+						turn.Show()
+						if fails {
+							return agentruntest.Overloaded()
+						}
+						if turn.Text() == "Do it." {
+							for range r.settings.NewTries + 2 {
+								r.save(report())
+							}
+						}
+						return agentruntest.Outcome{}
+					}
+					r.daemon.refusal, r.daemon.answer = replaced, agentrun.StartAnswer{Launch: firstLaunch}
+					r.launch()
+					r.daemon.dispatchAway(true)
+					r.turn("m1", "Do it.").next()
+					pass(time.Minute)
+					fails = true
+					r.daemon.dispatchAway(false)
+					got := -1
+					if usage {
+						pass(time.Minute)
+						r.turn("m-usage", "/usage").next()
+						got--
+					}
+					pass(24 * time.Hour)
+					if got, most := got+len(r.prompts()), 1+r.settings.NewTries; got <= 0 || got > most {
+						t.Fatalf("every turn fails, and in a day %d turns told of the refused reports, want at least one and at most %d", got, most)
+					}
+					fails = false
+					r.turn("m2", "Go on.").next()
+					pass(time.Hour)
+					if answer, may := r.startTask().(launcherwire.MayStart); !may {
+						t.Fatalf("the program answers again, and the agent got the answer %+v after the prompts %q, want may-start: it has heard of every refusal", answer, r.prompts())
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

@@ -135,10 +135,20 @@ func (s *state) lastWork() (End, bool) {
 	return End{}, false
 }
 
+func (s *state) lastTry() (End, bool) {
+	for _, end := range slices.Backward(s.Ends) {
+		if end.Conversation == s.Conversation.ID && (end.work() || end.Reason == launcherwire.EndReasonFailed) {
+			return end, true
+		}
+	}
+	return End{}, false
+}
+
 func (s *state) newest() []string {
 	last, _ := s.lastEnd()
 	work, _ := s.lastWork()
-	return []string{last.Turn, work.Turn}
+	tried, _ := s.lastTry()
+	return []string{last.Turn, work.Turn, tried.Turn}
 }
 
 func (s *state) works(kind Kind) {
