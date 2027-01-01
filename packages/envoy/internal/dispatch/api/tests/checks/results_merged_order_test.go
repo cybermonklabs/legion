@@ -211,7 +211,7 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	t.Run("a pass at the older merged head", func(t *testing.T) {
 		t.Parallel()
 		rig := newMergedOrderRig(t, true)
-		recorded := testserver.RecordResult(t, rig.handler, rig.issue, apitest.ResultBody("k1", "pass", mergedOrderF71, map[string]any{"role": "tester"}))
+		recorded := testserver.RecordResultAsRole(t, rig.handler, rig.issue, "tester", apitest.ResultBody("k1", "pass", mergedOrderF71, nil))
 		if recorded.Code != http.StatusCreated {
 			t.Fatalf("the tester's pass of k1 at #71's head: status=%d body=%s", recorded.Code, recorded.Body.String())
 		}

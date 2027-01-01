@@ -208,6 +208,9 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if err := store.LockItemsOfRows(ctx, tx, store.PullRequestsOf(staging.Repo, named...)); err != nil {
 		return false, err
 	}
+	if landed, err := holdsLandedHead(ctx, tx, staging); err != nil || landed {
+		return false, err
+	}
 	var deadline any
 	if at, ok := ctx.Deadline(); ok {
 		deadline = at

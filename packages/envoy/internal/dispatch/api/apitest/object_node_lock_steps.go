@@ -47,7 +47,7 @@ func HoldStateUnderTheNextEvents(t *testing.T, ctx context.Context, holder pgx.T
 	tuples := make([]graphstore.Tuple, heldEventIDs)
 	for index := range tuples {
 		tuples[index] = graphstore.Tuple{
-			FromKind: kind, FromID: id, Kind: graphstore.AttributeState,
+			FromKind: kind, FromID: id, Attribute: graphstore.AttributeState,
 			ToKind: graphstore.KindValue, ToID: state,
 			At: at, Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1 + int64(index), Asserted: true,
 		}

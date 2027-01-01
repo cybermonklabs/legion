@@ -443,7 +443,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	if columns := readerReads(); columns != 2 {
 		t.Fatalf("setup: the schema gives dispatch_reader %d of an event's xmin and ctid, want both", columns)
 	}
-	for _, file := range []string{"20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261230035500_dispatch_reader_event_row_version.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
+	for _, file := range []string{"20270101120238_event_delivery_caused_by.down.sql", "20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261230035500_dispatch_reader_event_row_version.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)
@@ -454,13 +454,13 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	}
 	var versions int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations
-		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001)`).Scan(&versions); err != nil || versions != 0 {
-		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair, the reader's grant or the functions' rights on upgrade: %v", versions, err)
+		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001, 20270101120238)`).Scan(&versions); err != nil || versions != 0 {
+		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair, the reader's grant, the functions' rights or the view's last column on upgrade: %v", versions, err)
 	}
 	if columns := readerReads(); columns != 0 {
 		t.Fatalf("rollback left dispatch_reader the read of %d of an event's xmin and ctid", columns)
 	}
-	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", deliveryInsertScheduleMigration, "20261230035500_dispatch_reader_event_row_version.up.sql", "20261230085000_delivery_trigger_functions_closed.up.sql", "20261230085001_delivery_trigger_owners.up.sql"} {
+	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", deliveryInsertScheduleMigration, "20261230035500_dispatch_reader_event_row_version.up.sql", "20261230085000_delivery_trigger_functions_closed.up.sql", "20261230085001_delivery_trigger_owners.up.sql", "20270101120238_event_delivery_caused_by.up.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)

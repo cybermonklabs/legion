@@ -20,25 +20,25 @@ func appendSourceLocks(inputs *store.GraphSourceLockInputs, nodes []Node, count 
 		node := &nodes[index]
 		project, _, err := scopeColumns(&node.Project, node.Parties)
 		if err != nil {
-			return fmt.Errorf("lock the sources of node %s/%s: %w", node.Kind, node.ID, err)
+			return fmt.Errorf("lock the sources of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
-		inputs.NodeKinds = append(inputs.NodeKinds, node.Kind)
+		inputs.NodeKinds = append(inputs.NodeKinds, node.Type.Kind())
 		inputs.NodeIDs = append(inputs.NodeIDs, node.ID)
 		inputs.NodeProjects = append(inputs.NodeProjects, project)
-		appendSourceTuple(inputs, node.Kind, node.ID, AttributeVisibility, KindValue, node.Visibility)
-		appendSourceTuple(inputs, node.Kind, node.ID, AttributeState, KindValue, node.State)
+		appendSourceTuple(inputs, node.Type.Kind(), node.ID, AttributeVisibility, KindValue, node.Visibility)
+		appendSourceTuple(inputs, node.Type.Kind(), node.ID, AttributeState, KindValue, node.State)
 		if node.Project != "" {
-			appendSourceTuple(inputs, node.Kind, node.ID, AttributeProject, KindValue, node.Project)
+			appendSourceTuple(inputs, node.Type.Kind(), node.ID, AttributeProject, KindValue, node.Project)
 		} else if len(node.Parties) != 0 {
-			appendSourceTuple(inputs, node.Kind, node.ID, AttributeParties, KindValue, "")
+			appendSourceTuple(inputs, node.Type.Kind(), node.ID, AttributeParties, KindValue, "")
 		}
 		if run != "" && node.Changed {
-			appendSourceTuple(inputs, node.Kind, node.ID, TupleChangedByRun, KindInteraction, run)
+			appendSourceTuple(inputs, node.Type.Kind(), node.ID, TupleChangedByRun, KindInteraction, run)
 		}
 	}
 	for index := range count {
 		held := tuple(index)
-		appendSourceTuple(inputs, held.FromKind, held.FromID, held.Kind, held.ToKind, held.ToID)
+		appendSourceTuple(inputs, held.FromKind, held.FromID, held.Name(), held.ToKind, held.ToID)
 		if run != "" && held.Changes {
 			appendSourceTuple(inputs, held.FromKind, held.FromID, TupleChangedByRun, KindInteraction, run)
 		}

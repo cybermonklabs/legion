@@ -246,7 +246,7 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 					if fits := graphstore.AddressFits(f.target.ID); fits != (pair == "moved") {
 						t.Fatalf("the %s pair's target fits the graph's bound: %t", pair, fits)
 					}
-					own := graphstore.Node{Kind: BlockNodeKind, ID: f.refKey + "#" + block, Supertag: BlockSupertag,
+					own := graphstore.Node{Type: graphstore.TypeBlock, ID: f.refKey + "#" + block,
 						Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: project, MadeAt: at, MadeBy: prefixAuthor}
 					if err := graphstore.Write(ctx, tx, []graphstore.Node{own, graphstore.AskNode(f.ask, project, nil, prefixAuthor, at)}, nil); err != nil {
 						return err

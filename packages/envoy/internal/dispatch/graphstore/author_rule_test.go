@@ -74,7 +74,7 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 	for index, row := range cases {
 		id := fmt.Sprintf("author-rule-%02d", index)
 		writeNode(t, ctx, database, Node{
-			Kind: KindPerson, ID: id, Supertag: "person",
+			Type: TypePerson, ID: id,
 			Visibility: VisibilityProject, State: StateLive,
 			MadeAt: at, MadeBy: row.writer, SourceEvent: NoEvent,
 		})
@@ -203,7 +203,7 @@ func TestARunIsReadByTheCredentialThatAskedItWhateverItsRecordProves(t *testing.
 	} {
 		id := fmt.Sprintf("credential-rule-%02d", index)
 		writeNode(t, ctx, database, Node{
-			Kind: KindPerson, ID: id, Supertag: "person",
+			Type: TypePerson, ID: id,
 			Visibility: VisibilityProject, State: StateLive,
 			MadeAt: at, MadeBy: writer.actor, SourceEvent: NoEvent,
 		})

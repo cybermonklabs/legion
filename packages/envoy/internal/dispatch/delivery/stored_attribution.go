@@ -82,9 +82,7 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 	if err != nil {
 		return 0, 0, false, err
 	}
-	for _, event := range recorded {
-		broker.Publish(event)
-	}
+	broker.Publish(recorded...)
 	return len(judged), changed, more, nil
 }
 
@@ -603,7 +601,8 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
 	}
-	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+	// A receipt records an earlier write. The current classification can restore or update the row.
+	if _, err := claimEffect(ctx, tx, effectPullRequest); err != nil {
 		return false, err
 	}
 	orderedAt := mergeEventAt

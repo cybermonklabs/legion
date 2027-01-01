@@ -408,7 +408,7 @@ func TestARunThatOmitsMissingSourceLocksWritesWithoutTheirFunction(t *testing.T)
 		{"WriteArms of a node and a claim", func(ctx context.Context, tx pgx.Tx) error {
 			nodes := []Node{RoleNode("source-lock-role", nodeLower.MadeBy, nodeLower.MadeAt, NoEvent), PageNode(page, nodeLower.MadeBy, nodeLower.MadeAt, NoEvent)}
 			arms, params, err := WriteArms(ctx, 1, nodes, nil, []Claim{{
-				FromKind: KindPage, FromID: page, Kind: TuplePartOf, ToKind: KindRole, ToID: "source-lock-role",
+				FromKind: KindPage, FromID: page, Kind: LinkPartOf, ToKind: KindRole, ToID: "source-lock-role",
 				At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent,
 			}})
 			if err != nil {

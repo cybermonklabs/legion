@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import type { LegionBoardResponse } from "@legion/contracts";
+import type {
+  DeliveryLiveDelta,
+  DeliveryLiveSnapshot,
+  LegionBoardResponse,
+} from "@legion/contracts";
 import after from "../../../../contracts/fixtures/live/legion_after.json";
 import delta from "../../../../contracts/fixtures/live/legion_delta.json";
 import snapshot from "../../../../contracts/fixtures/live/legion_snapshot.json";
 import { applyDelta, applyRevs } from "./applyDelta";
-import type { DeliveryLiveDelta, DeliveryLiveSnapshot } from "./types";
 
 test("the server's delta applied to its snapshot is the snapshot a page subscribing afterwards gets", () => {
   const held = snapshot as DeliveryLiveSnapshot;

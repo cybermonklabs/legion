@@ -154,8 +154,10 @@ const (
 type Caller struct {
 	Kind CallerKind
 	// Refusal is the code a callerBearer route answers a person at a browser with, since each
-	// bearer route names its own (bearerRefusalMessage). Every other kind's code is its kind's
-	// (callerRuleRefusalCode), and register refuses a rule of another kind that names one.
+	// bearer route names its own (bearerRefusalMessage). A callerNamedSession route that names one
+	// gives it to every caller that is not the session of its path, and answers a path that holds no
+	// session id INVALID_INPUT. Every other kind's code is its kind's (callerRuleRefusalCode), and
+	// register refuses a rule of another kind that names one.
 	Refusal apicode.Code
 	// Record is the record a callerLegionDaemon or callerStepWriter route writes, as its refusal of
 	// a writer that is no daemon of the issue names it: "a step record", "a plan"
@@ -450,6 +452,10 @@ const WriteRecipientAnswerDescription = "The optional write_recipients member na
 	"For a role of a project that the caller does not see, that state is queued, whether or not a session holds the role. " +
 	"No session_id names a session that the caller does not see, and a role on the route that such a session holds reads as one that nobody holds. " +
 	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"What a limited member writes reaches only a session whose login names the project in which it stands or, for a direct message, one that its writer sees. " +
+	"An event that also shows a limited member's question or answer counts as what they write, except for the session that asked the question: it gets each answer of a full member. " +
+	"A session of which no login ever named such a project is left out, and a delivery addressed to it is failed. " +
+	"A role then reads will_keep, or queued in a delivery, without a session_id, because its holder's login is judged when the copy is handed over. " +
 	"An event-bearing write by a limited member never claims the audience is complete. " +
 	"An event or a recipient that is left out does not change known, so a known empty audience does not say that nobody receives the event. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +

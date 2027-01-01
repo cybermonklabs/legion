@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A time in the query of an `/api/v2` list that falls outside the years 0 to 9999 in UTC is now
+  `400 INVALID_QUERY`, and the message names the parameter. Before, such a time, for example
+  `9999-12-31T23:59:59-01:00`, gave an empty body where the answer repeats the time, and the whole
+  list or an empty one elsewhere. `GET /api/v2/projects/{key}/legion/observations` keeps its answers:
+  it reads its times by its own rules and repeats none.
+time: 2027-01-01T10:41:00Z
+custom:
+  Issue: INFRA-10471
