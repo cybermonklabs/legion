@@ -512,11 +512,10 @@ func TestTheRunsOfAnIssueRefuseWhatNoRecordGivesAtAPastTime(t *testing.T) {
 	get := func(path string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	}
-	apitest.ExpectRefusal(t, "an issue made after the cut", get(testserver.WithAsOf(t, path, cut)), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	apitest.RequireRefused(t, get(testserver.WithAsOf(t, path, cut)), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	later := asof.CutAt(apitest.DatabaseClock(t, database))
 	apitest.AwaitDatabasePast(t, database, later.Time())
-	apitest.ExpectRefusal(t, "the open conversations of a past time",
-		get(testserver.WithAsOf(t, path+"?include=conversation_sessions", later)), http.StatusBadRequest, "AS_OF_NOT_SERVED")
+	apitest.RequireRefused(t, get(testserver.WithAsOf(t, path+"?include=conversation_sessions", later)), http.StatusBadRequest, "AS_OF_NOT_SERVED")
 	apitest.WantStatus(t, "read an issue with no plan and no run at a past time", get(testserver.WithAsOf(t, path, later)), http.StatusOK)
 }
 
@@ -638,7 +637,7 @@ func TestTheRunsOfAnIssueDoNotMixOldAccessWithNewRuns(t *testing.T) {
 	if !commits.Fired() || run == "" {
 		t.Fatal("no run landed while the request read project access")
 	}
-	apitest.ExpectRefusal(t, "a read that began before the project turned private", response, http.StatusNotFound, "ISSUE_NOT_FOUND")
+	apitest.RequireRefused(t, response, http.StatusNotFound, "ISSUE_NOT_FOUND")
 	if got := runIDsInOrder(readAs[apiissues.IssueRuns](t, handler, path, "alice").Runs); !slices.Equal(got, []string{run}) {
 		t.Errorf("the owner reads the runs %v, want the new run %s", got, run)
 	}
