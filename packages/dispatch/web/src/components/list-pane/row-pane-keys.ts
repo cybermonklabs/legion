@@ -171,8 +171,8 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       keys: "o",
       label:
         page.ownPage === undefined
-          ? "Open the document the row's item is in, at the item"
-          : "Open the row's item where it lives: its document at the item, else its own page",
+          ? "Open its document at this item"
+          : "Open its document at this item, or its issue",
       run: () => {
         const address = page.documentAddress();
         if (address !== undefined) {

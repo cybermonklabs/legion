@@ -3131,7 +3131,7 @@ function KeyedThreads({
   readonly editLabels: () => void;
   readonly setPriority: () => void;
 }): ReactNode {
-  const { pathname } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname);
   useKeymapScope("issue");
   useKeymapScope("threads");
@@ -3148,6 +3148,7 @@ function KeyedThreads({
   return (
     <>
       <p data-testid="address">{pathname}</p>
+      <p data-testid="place">{`${pathname}${search}${hash}`}</p>
       <ThreadsTab
         issueKey={ISSUE.key}
         priorities={ISSUE}
@@ -3161,12 +3162,14 @@ function KeyedThreads({
 async function drawKeyedThreads(
   width: number,
   {
+    anchored = false,
     asks = [],
     record,
     shown = true,
     unread = [],
   }: {
-    readonly asks?: readonly ReturnType<typeof othersAsk>[];
+    readonly anchored?: boolean;
+    readonly asks?: readonly (ReturnType<typeof othersAsk> | ReturnType<typeof decisionAsk>)[];
     readonly record?: string;
     readonly shown?: boolean;
     readonly unread?: readonly string[];
@@ -3180,15 +3183,17 @@ async function drawKeyedThreads(
     },
   });
   const fourth = commentThread("c-4", 4);
+  const third = commentThread("c-3", 3);
   const client = seededClient({
     comments: [
       commentThread("c-5", 5),
       { ...fourth, comment: { ...fourth.comment, body: "Only the fourth says cabbage" } },
-      commentThread("c-3", 3),
+      anchored ? { ...third, comment: { ...third.comment, anchor: SPEC_ANCHOR } } : third,
     ],
   });
   readSeeds(client);
   client.setQueryData(issueQuery(ISSUE.key).queryKey, {
+    artifacts: [SPEC_DOCUMENT],
     closed_at: null,
     key: ISSUE.key,
     title: ISSUE.title,
@@ -3233,6 +3238,7 @@ async function drawKeyedThreads(
       document.activeElement?.getAttribute("data-testid") ??
       document.activeElement?.tagName,
     opened: () => parseIssuePath(screen.getByTestId("address").textContent ?? ""),
+    place: () => screen.getByTestId("place").textContent,
     readAsk: (id: string) => act(() => readAsk(id)),
     readThread: (id: string) => act(() => readThread(id)),
     restore: () => {
@@ -3246,6 +3252,33 @@ async function drawKeyedThreads(
 
 function openThread(record?: string): IssueRoute {
   return { key: ISSUE.key, kind: "threads", ...(record === undefined ? {} : { record }) };
+}
+
+const SPEC_DOCUMENT = {
+  id: "spec-1",
+  issue_key: ISSUE.key,
+  kind: "doc",
+  primary: true,
+  project: "ACME",
+  session_id: null,
+  slug: "spec",
+};
+
+const SPEC_ANCHOR = {
+  artifact_id: SPEC_DOCUMENT.id,
+  block_id: null,
+  mark_id: "mark-1",
+  orphaned: false,
+  quote: "the quoted words",
+  version: 1,
+};
+
+function decisionAsk(id: string, minute: number, artifact: string) {
+  return {
+    ...askWithOptions(id, minute),
+    block_artifact: { id: artifact, primary: true, slug: "spec" },
+    block_id: "decide",
+  };
 }
 
 // SLOW(>=2s): it opens three threads beside the list with the keys.
@@ -3656,24 +3689,6 @@ test.each([
   }
 });
 
-test("in the single-item layout, a question that o opened takes its keys at once", async () => {
-  const page = await drawKeyedThreads(700, { asks: [askWithOptions("ask-1", 6)] });
-  try {
-    const row = await rowDrawn("ask-1");
-    act(() => row.focus());
-    await page.user.keyboard("o");
-    const keep = await screen.findByRole<HTMLInputElement>("radio", { name: /Keep them/ });
-    expect(page.focused()).toBe("inbox-pane-scroller");
-    await page.user.keyboard("2");
-    expect(keep.checked).toBe(true);
-    expect(page.setPriority).not.toHaveBeenCalled();
-    await page.user.keyboard("n");
-    expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
-  } finally {
-    page.restore();
-  }
-});
-
 test("a digit on another row than the open question's belongs to that row, and leaves the open question's answer", async () => {
   const page = await drawKeyedThreads(1_440, {
     asks: [askWithOptions("ask-1", 6), askWithOptions("ask-2", 2)],
@@ -3732,34 +3747,63 @@ test("with the focus in the list, the open question's own keys act on it", async
   }
 });
 
-test("o opens the focused thread, a question without its caret, and leaves the open one as it is", async () => {
-  const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)] });
-  try {
-    await rowDrawn("ask-1");
-    await page.user.keyboard("jo");
-    expect(page.opened()).toEqual(openThread("ask-1"));
-    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
-    await page.user.keyboard("o");
-    expect(page.opened()).toEqual(openThread("ask-1"));
-    await page.user.keyboard("{Escape}");
-    await waitFor(() => expect(page.focused()).toBe("ask-1"));
-    await page.user.keyboard("jo");
-    expect(page.opened()).toEqual(openThread("c-5"));
-  } finally {
-    page.restore();
-  }
-});
+const LAYOUTS = [
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+] as const;
 
-test("beside the list, o opens another thread that holds the focus", async () => {
-  const page = await drawKeyedThreads(1_440);
+test.each(LAYOUTS)(
+  "o on a question and a comment in no document opens nothing and keeps the focus on the row, $layout",
+  async ({ width }) => {
+    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 6)] });
+    try {
+      for (const id of ["ask-1", "reply:c-3"]) {
+        const row = await rowDrawn(id);
+        act(() => row.focus());
+        await page.user.keyboard("o");
+        expect(page.place(), `o on ${id}`).toBe(`/issues/${ISSUE.key}/threads?threads=1`);
+        expect(page.focused()).toBe(id);
+      }
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each(LAYOUTS)(
+  "o opens the spec at a decision of it and at a comment on its words, and a decision of a document the issue does not hold at the decision's own address, $layout",
+  async ({ width }) => {
+    const page = await drawKeyedThreads(width, {
+      anchored: true,
+      asks: [decisionAsk("ask-1", 6, SPEC_DOCUMENT.id), decisionAsk("ask-2", 2, "other-1")],
+    });
+    try {
+      for (const [id, place] of [
+        ["ask-1", `/issues/${ISSUE.key}/spec#b-decide`],
+        ["reply:c-3", `/issues/${ISSUE.key}/spec?comment=c-3`],
+        ["ask-2", `/issues/${ISSUE.key}/asks/ask-2`],
+      ] as const) {
+        const row = await rowDrawn(id);
+        act(() => row.focus());
+        await page.user.keyboard("o");
+        expect(page.place(), `o on ${id}`).toBe(place);
+      }
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("beside the list, o in the open decision's thread opens the spec at its block", async () => {
+  const page = await drawKeyedThreads(1_440, {
+    asks: [decisionAsk("ask-1", 6, SPEC_DOCUMENT.id)],
+  });
   try {
     await page.user.keyboard("j");
-    expect(page.opened()).toEqual(openThread("c-5"));
-    const other = await rowDrawn("reply:c-3");
-    act(() => other.focus());
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    act(() => screen.getByTestId("inbox-pane-scroller").focus());
     await page.user.keyboard("o");
-    expect(page.opened()).toEqual(openThread("c-3"));
-    expect(page.focused()).toBe("reply:c-3");
+    expect(page.place()).toBe(`/issues/${ISSUE.key}/spec#b-decide`);
   } finally {
     page.restore();
   }

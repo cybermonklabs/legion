@@ -166,6 +166,18 @@ async function expectAt(page: Page, address: string, why: string): Promise<void>
   await expect.poll(() => addressOf(page), { message: why }).toBe(address);
 }
 
+async function expectLandedAt(page: Page, place: string, why: string): Promise<void> {
+  await expect
+    .poll(
+      () => {
+        const url = new URL(page.url());
+        return `${url.pathname}${url.hash}`;
+      },
+      { message: why }
+    )
+    .toBe(place);
+}
+
 async function focusOn(page: Page, rowId: string): Promise<void> {
   const row = threadsRow(page, rowId);
   await expect(row).toBeVisible();
@@ -206,12 +218,10 @@ async function expectInView(target: Locator, what: string): Promise<void> {
 }
 
 async function pressOWithTextHeld(page: Page, artifactId: string): Promise<void> {
-  const held = await holdRequests(
-    page,
-    "GET",
-    new RegExp(`/api/v1/artifacts/${artifactId}/text(?:\\?|$)`)
-  );
+  const held = await holdRequests(page, "GET", new RegExp(`/api/v1/artifacts/${artifactId}/text$`));
   try {
+    await sleep(500);
+    expect(held.count(), "the document's text was read before o").toBe(0);
     await page.keyboard.press("o");
     await expect
       .poll(() => held.count(), { message: "o read the document's text" })
@@ -267,7 +277,11 @@ for (const under of PAGES) {
     await expect(threadsPane(page)).toContainText(FAR_QUESTION);
     const atFar = addressOf(page);
     await pressOWithTextHeld(page, seeded.specId);
-    await expectAt(page, `${spec}#b-${FAR}`, "o on the far decision opened the spec at its block");
+    await expectLandedAt(
+      page,
+      `${spec}#b-${FAR}`,
+      "o on the far decision opened the spec at its block"
+    );
     await expectInView(block(page, FAR), "the far decision's block");
     await page.goBack();
     await expectAt(page, atFar, "Back returned to the Threads tab");
@@ -287,7 +301,7 @@ for (const under of PAGES) {
       .toBe(true);
     const atSecond = addressOf(page);
     await page.keyboard.press("o");
-    await expectAt(
+    await expectLandedAt(
       page,
       `${spec}#b-${SECOND}`,
       "o in the second decision's thread opened the spec at its block"
@@ -301,7 +315,7 @@ for (const under of PAGES) {
     await focusOn(page, seeded.plan);
     await expect(threadsPane(page)).toContainText(PLAN_QUESTION);
     await page.keyboard.press("o");
-    await expectAt(
+    await expectLandedAt(
       page,
       `${planPage}#b-${PLAN}`,
       "o on the plan's decision opened the plan at its block"
@@ -366,7 +380,7 @@ for (const under of PAGES) {
     await focusOn(page, seeded.plan);
     const atRefused = addressOf(page);
     await page.keyboard.press("o");
-    await expectAt(page, `${planPage}#b-${PLAN}`, "o on the refused plan's decision");
+    await expectLandedAt(page, `${planPage}#b-${PLAN}`, "o on the refused plan's decision");
     await sleep(2_000);
     await expect(page.getByText(PLAN_WORDS), "the refused plan showed its words").toHaveCount(0);
     console.log(
@@ -380,7 +394,7 @@ for (const under of PAGES) {
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.far);
     await page.locator("body").focus();
     await page.keyboard.press("o");
-    await expectAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
+    await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
     await expectInView(block(page, FAR), "the far decision's block from the Inbox");
   });
 
@@ -389,7 +403,7 @@ for (const under of PAGES) {
     page,
   }) => {
     if ((page.viewportSize()?.width ?? 0) >= 1024) {
-      await page.setViewportSize({ height: 900, width: 900 });
+      await page.setViewportSize({ height: 900, width: 800 });
     }
     const seeded = await seed();
     const { key } = seeded;
@@ -404,7 +418,11 @@ for (const under of PAGES) {
     await focusOn(page, seeded.far);
     await expect(threadsPane(page)).toHaveCount(0);
     await pressOWithTextHeld(page, seeded.specId);
-    await expectAt(page, `${spec}#b-${FAR}`, "o on the far decision opened the spec at its block");
+    await expectLandedAt(
+      page,
+      `${spec}#b-${FAR}`,
+      "o on the far decision opened the spec at its block"
+    );
     await expectInView(block(page, FAR), "the far decision's block");
     await page.goBack();
     await expectAt(page, threads, "Back returned to the list");
