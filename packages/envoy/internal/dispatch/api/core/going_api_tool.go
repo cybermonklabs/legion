@@ -24,6 +24,7 @@ func (a *AgentListener) dispatchToolCall(
 	case err != nil:
 		return none, GoingAgentRefusal(apicode.AgentBadRequest, "%s", err.Error())
 	case operation.Writes():
+		a.S.logGoingWriteRefused(request, "the call writes and names no approved row")
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved,
 			"a change waits for the person: propose %s as a row of a plan", operation.Name)
 	}
