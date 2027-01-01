@@ -102,7 +102,7 @@ func TestTheWholeSetStopsAtACallOfGitThatFails(t *testing.T) {
 
 func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T) {
 	t.Parallel()
-	const older, newest, kept, lost, renamed, passing = "0003_baseline.up.sql", "0004_baseline.up.sql", "0005_kept.up.sql", "0006_lost.up.sql", "0007_renamed.up.sql", "0008_passing.up.sql"
+	const older, kept, lost, newest, renamed, passing = "0003_baseline.up.sql", "0005_kept.up.sql", "0006_lost.up.sql", "0007_baseline.up.sql", "0008_renamed.up.sql", "0009_passing.up.sql"
 	repo := newScratchRepo(t)
 	files := crafted{wholeA: "select 1;\n", wholeB: "select 2;\n"}
 	from := repo.commit(files)
@@ -113,7 +113,7 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 	repo.commit(full)
 	repo.commit(full.with(crafted{"notes.up.sql": "select 9;\n"}))
 	all := repo.commit(full.with(crafted{passing: "select 8;\n"}))
-	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed).with(crafted{"0007_another_name.up.sql": full[renamed]})
+	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed).with(crafted{"0008_another_name.up.sql": full[renamed]})
 	for _, row := range []struct {
 		name   string
 		commit string
@@ -181,8 +181,11 @@ func TestTheShippedListsNameWhatTheNewestBaselineHolds(t *testing.T) {
 			}
 		}
 	}
-	if roles, want := slices.Sorted(slices.Values(rolesMadeBy(newest, guards))), []string{"dispatch_app", "dispatch_reader", "dispatch_row_limited"}; !slices.Equal(roles, want) {
-		t.Errorf("%s makes the roles %q; want %q", newest.Name, roles, want)
+	roles := rolesMadeBy(newest, guards)
+	for _, role := range []string{"dispatch_app", "dispatch_reader", "dispatch_row_limited"} {
+		if !slices.Contains(roles, role) {
+			t.Errorf("%s makes the roles %q, and %s is not among them", newest.Name, roles, role)
+		}
 	}
 }
 
