@@ -38,6 +38,7 @@ import { useKeymapScope } from "../../shell/keymap";
 import { focusPageMain } from "../../shell/roving";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
+import { conversationPath } from "../decisions-filter/decisions-parts";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
@@ -57,7 +58,7 @@ import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
-import { timelineRead, timelineRun, timelineTask } from "../timeline/timeline-fixture";
+import { pullRequest, timelineRead, timelineRun, timelineTask } from "../timeline/timeline-fixture";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
@@ -493,6 +494,78 @@ test("a cycle names a task by its projected line, not its stored marks", async (
         [...view.container.querySelectorAll("[data-plan-cycle] a")].map((one) => one.textContent)
       ).toEqual(["Draw the rows first", "Task t3"])
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a plan task's row puts its task in Details by a key or a press and Enter opens it, and a row out of the plan does neither", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const second = task("t2", { needs: ["t1"] });
+  const view = renderBody(issue([task("t1"), second]), {
+    timeline: timelineRead([
+      timelineTask("t1", { outputs: [pullRequest(4)] }),
+      timelineTask("t2", { needs: ["t1"] }),
+      timelineTask("x", { estimate_minutes: null, in_plan: false, label: "Other work" }),
+    ]),
+    written: ["t1", "t2"],
+  });
+  try {
+    const place = view.container.querySelector("[data-place]");
+    const facts = () => [place?.getAttribute("data-focused"), place?.getAttribute("data-path")];
+    const row = (key: string): HTMLElement => {
+      const drawn = view.container.querySelector<HTMLElement>(`[data-timeline-task="${key}"]`);
+      if (drawn === null) throw new Error(`the timeline draws no row for ${key}`);
+      return drawn;
+    };
+    const start = place?.getAttribute("data-path");
+    act(() => row("t1").focus());
+    expect(facts()).toEqual([D("t1"), start]);
+    await user.keyboard("j");
+    expect([focusedTimelineRow(), ...facts()]).toEqual(["t2", D("t2"), start]);
+    await user.keyboard("{Enter}");
+    expect(facts()).toEqual([D("t2"), conversationPath(second)]);
+    await user.click(row("x"));
+    expect([focusedTimelineRow(), ...facts()]).toEqual(["x", "", conversationPath(second)]);
+    await user.keyboard("{Enter}");
+    expect(facts()).toEqual(["", conversationPath(second)]);
+    act(() => row("t1").querySelector<HTMLElement>("a[href]")?.focus());
+    expect(facts()).toEqual([D("t1"), conversationPath(second)]);
+    await user.click(row("x"));
+    expect(facts()[0]).toBe("");
+    await user.click(row("t1"));
+    expect([focusedTimelineRow(), ...facts()]).toEqual(["t1", D("t1"), conversationPath(second)]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row of the timeline under the empty line puts the issue's own facts back in Details", async () => {
+  setViewport(1440);
+  const view = renderBody(issue([task("t1")]), {
+    timeline: timelineRead([
+      timelineTask("t1"),
+      timelineTask("default", {
+        estimate_minutes: null,
+        in_plan: false,
+        label: "Run",
+        runs: [timelineRun("implement", -1, null)],
+      }),
+    ]),
+    written: ["t1"],
+  });
+  try {
+    const focused = () =>
+      view.container.querySelector("[data-place]")?.getAttribute("data-focused");
+    const row = (key: string) =>
+      view.container.querySelector<HTMLElement>(`[data-timeline-task="${key}"]`);
+    act(() => row("t1")?.focus());
+    expect(focused()).toBe(D("t1"));
+    view.redraw(issue([]), ANSWERED);
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+    act(() => row("default")?.focus());
+    expect(focused()).toBe("");
   } finally {
     view.unmount();
   }

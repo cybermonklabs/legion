@@ -151,14 +151,17 @@ function OutputMark({
   frame,
   line,
   output,
+  tabbable,
 }: {
   frame: Frame;
   line: keyof typeof MARK_LINE;
   output: TimelineOutput;
+  tabbable: boolean;
 }): ReactNode {
   const { axis } = frame;
   const name = outputName(output, frame);
   const link = `absolute block h-3 rounded-xs ${MARK_LINE[line]} ${focusVisibleRing}`;
+  const reach = tabbable ? undefined : -1;
   if (output.kind === "document") {
     const at = instant(output.at);
     const place = at === undefined ? undefined : atStyle(axis, at);
@@ -172,7 +175,7 @@ function OutputMark({
         {square}
       </Mark>
     ) : (
-      <Link aria-label={name} className={link} style={style} tabIndex={-1} to={href}>
+      <Link aria-label={name} className={link} style={style} tabIndex={reach} to={href}>
         {square}
       </Link>
     );
@@ -213,7 +216,7 @@ function OutputMark({
           href={href}
           rel="noreferrer"
           style={whole}
-          tabIndex={-1}
+          tabIndex={reach}
           target="_blank"
         />
       )}
@@ -225,10 +228,12 @@ export function OutputMarks({
   frame,
   line,
   outputs,
+  tabbable,
 }: {
   frame: Frame;
   line: keyof typeof MARK_LINE;
   outputs: readonly TimelineOutput[];
+  tabbable: boolean;
 }): ReactNode {
   return outputs.map((output) => (
     <OutputMark
@@ -236,6 +241,7 @@ export function OutputMarks({
       key={output.kind === "document" ? `d ${output.ref} ${output.at}` : `p ${output.url}`}
       line={line}
       output={output}
+      tabbable={tabbable}
     />
   ));
 }
@@ -296,7 +302,7 @@ export function TaskRow({
 }: {
   changed: boolean;
   frame: Frame;
-  onFocus: (key: string) => void;
+  onFocus: (task: TimelineTask, row: boolean) => void;
   planned: Span | undefined;
   stop: boolean;
   task: TimelineTask;
@@ -335,9 +341,7 @@ export function TaskRow({
     <li
       className={`${ROW} rounded-xs ${focusVisibleRing} ${quiet ? "opacity-40" : ""}`}
       data-timeline-task={task.key}
-      onFocus={(event) => {
-        if (event.target === event.currentTarget) onFocus(task.key);
-      }}
+      onFocus={(event) => onFocus(task, event.target === event.currentTarget)}
       role="treeitem"
       tabIndex={stop ? 0 : -1}
     >
@@ -407,7 +411,7 @@ export function TaskRow({
             style={spanStyle(axis, planned)}
           />
         )}
-        <OutputMarks frame={frame} line="second" outputs={task.outputs} />
+        <OutputMarks frame={frame} line="second" outputs={task.outputs} tabbable={false} />
       </div>
     </li>
   );
@@ -474,7 +478,7 @@ export function OutputsRow({
       </div>
       <div className={`${TRACK} min-h-10 max-[761px]:min-h-[26px]`}>
         <Lines frame={frame} />
-        <OutputMarks frame={frame} line="first" outputs={outputs} />
+        <OutputMarks frame={frame} line="first" outputs={outputs} tabbable />
       </div>
     </div>
   );

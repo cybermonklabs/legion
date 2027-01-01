@@ -423,6 +423,34 @@ test("Tab enters the rows at their one tab stop, j, k, Home and End move between
   }
 });
 
+test("the links of the work not tied to a task follow the rows in the tab order, and a row's own links do not", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { outputs: [pullRequest(4)] })], {
+      outputs: [timelineDocument("spec-md", -3), pullRequest(5)],
+    })
+  );
+  try {
+    const links = [
+      ...view.container.querySelectorAll<HTMLElement>("[data-timeline-outputs] a[href]"),
+    ];
+    expect(links.map((link) => link.getAttribute("aria-label"))).toEqual([
+      `Document spec-md, ${day(TIMELINE_NOW - 3 * HOUR)}`,
+      "#5 Change 5, waits for a first review",
+    ]);
+    act(() => rowOf(view, "t1").focus());
+    await user.tab();
+    expect(document.activeElement).toBe(links[0]);
+    await user.tab();
+    expect(document.activeElement).toBe(links[1]);
+    await user.tab({ shift: true });
+    await user.tab({ shift: true });
+    expect(focusedRow()).toBe("t1");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a row the caller lands on is handed to it, and a row that is not drawn is not", () => {
   const landed = mock((_row: HTMLElement, _key: string) => {});
   const read = timelineRead([timelineTask("t1"), timelineTask("t2")]);

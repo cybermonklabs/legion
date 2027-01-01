@@ -11,16 +11,18 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import type { ArtifactBlock, IssueDetails } from "../../../api/types";
+import type { ArtifactBlock, IssueDetails, TimelineTask } from "../../../api/types";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
-import { IssueTree, landOnRow } from "../IssueTree";
+import { conversationPath } from "../decisions-filter/decisions-parts";
+import { useSetFocusedNode } from "../focused-node";
+import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { documentOfNode } from "../issue-artifacts";
 import { heldBy, type NodeFact, type TreeNode } from "../issue-tree";
 import { renderNodeLineName, useNodeLine } from "../node-line";
@@ -175,6 +177,26 @@ export function PlanFilterBody({
   );
   const landOn =
     landing && revealed !== undefined ? documentOfNode(revealed, artifacts)?.blockId : undefined;
+  const byBlock = useMemo(() => {
+    const held = new Map<string, TreeNode>();
+    for (const node of tasks.values()) {
+      const blockId = documentOfNode(node.id, artifacts)?.blockId;
+      if (blockId !== undefined && !held.has(blockId)) held.set(blockId, node);
+    }
+    return held;
+  }, [artifacts, tasks]);
+  const navigate = useNavigate();
+  const setFocusedNode = useSetFocusedNode();
+  const nodeOfRow = (task: TimelineTask): TreeNode | undefined => byBlock.get(task.key);
+  const focusRow = (task: TimelineTask): void => {
+    const node = nodeOfRow(task);
+    setFocusedNode(node === undefined ? undefined : focusedNodeOf(node));
+  };
+  const enterRow = (task: TimelineTask): void => {
+    const node = nodeOfRow(task);
+    const path = node === undefined ? undefined : conversationPath(node);
+    if (path !== undefined) navigate(path);
+  };
   const empty = !entries.some((entry) =>
     entry.kind === "row" ? inView.has(entry.row.key) : entry.rows.some((row) => inView.has(row.key))
   );
@@ -262,7 +284,7 @@ export function PlanFilterBody({
             </p>
           ) : null}
           {drawsRows && !filtered ? (
-            <Timeline holdsEscape={tree.holdsEscape} issueKey={issue.key} />
+            <Timeline holdsEscape={tree.holdsEscape} issueKey={issue.key} onFocusRow={focusRow} />
           ) : null}
         </div>
       ) : steps ? (
@@ -283,6 +305,8 @@ export function PlanFilterBody({
           holdsEscape={tree.holdsEscape}
           issueKey={issue.key}
           land={landOn}
+          onEnterRow={enterRow}
+          onFocusRow={focusRow}
           onLand={land}
           only={only}
         />

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { issueTimelineQuery } from "../../../api/queries";
-import type { IssueTimeline, TimelineOutput } from "../../../api/types";
+import type { IssueTimeline, TimelineOutput, TimelineTask } from "../../../api/types";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
@@ -45,6 +45,8 @@ export interface TimelineProps {
   readonly holdsEscape?: boolean;
   readonly issueKey: string;
   readonly land?: string | undefined;
+  readonly onEnterRow?: (task: TimelineTask) => void;
+  readonly onFocusRow?: (task: TimelineTask) => void;
   readonly onLand?: (row: HTMLElement, key: string) => void;
   readonly only?: ReadonlySet<string> | undefined;
 }
@@ -134,6 +136,8 @@ function keyOf(
 function TimelineChart({
   holdsEscape = false,
   land,
+  onEnterRow,
+  onFocusRow,
   onLand,
   only,
   read,
@@ -206,7 +210,14 @@ function TimelineChart({
   const [focused, setFocused] = useState<string | undefined>(undefined);
   const stop =
     [land, focused].find((key) => tasks.some((task) => task.key === key)) ?? tasks[0]?.key;
-  useTimelineKeys({ holdsEscape, list });
+  useTimelineKeys({
+    holdsEscape,
+    list,
+    onEnter: (key) => {
+      const task = tasks.find((one) => one.key === key);
+      if (task !== undefined) onEnterRow?.(task);
+    },
+  });
   const [paths, setPaths] = useState("");
   useLayoutEffect(() => {
     const element = head.current;
@@ -360,7 +371,10 @@ function TimelineChart({
               changed={frame.cut !== undefined && changedAfter(taskTimes(task), frame.cut)}
               frame={frame}
               key={task.key}
-              onFocus={setFocused}
+              onFocus={(task, row) => {
+                if (row) setFocused(task.key);
+                onFocusRow?.(task);
+              }}
               planned={planned.get(task.key)}
               stop={task.key === stop}
               task={task}

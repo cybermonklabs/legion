@@ -8,9 +8,11 @@ export const TIMELINE_ROW = "[data-timeline-task]";
 export function useTimelineKeys({
   holdsEscape,
   list,
+  onEnter,
 }: {
   readonly holdsEscape: boolean;
   readonly list: RefObject<HTMLOListElement | null>;
+  readonly onEnter: (key: string) => void;
 }): void {
   const rows = (): HTMLElement[] => [
     ...(list.current?.querySelectorAll<HTMLElement>(TIMELINE_ROW) ?? []),
@@ -92,6 +94,18 @@ export function useTimelineKeys({
         const held = rows();
         return (held[at(held)]?.querySelector("a[href]") ?? null) !== null;
       },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-edit",
+      keys: "Enter",
+      label: "Go to the focused step in the conversation",
+      palette: false,
+      run: () => {
+        const key = (document.activeElement as HTMLElement | null)?.dataset.timelineTask;
+        if (key !== undefined) onEnter(key);
+      },
+      when: () => rows().includes(document.activeElement as HTMLElement),
     },
     {
       effect: "moves the reader",
