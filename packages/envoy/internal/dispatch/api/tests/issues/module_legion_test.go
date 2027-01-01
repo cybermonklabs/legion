@@ -23,6 +23,8 @@ const (
 )
 
 var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTextRead{
+	"GET /api/v2/issues/{key}/handoff-list": {also: []string{"/api/v2/issues/$issue/handoff-list?include=body"},
+		why: "the walk makes its variants of the fields that a query states itself, and this query embeds the one that holds include"},
 	apitest.WorkflowStoredTextRead: {
 		also: []string{"/api/v2/issues/$plannedIssue/workflow"},
 		why:  "the drive's plan is the default steps, whose tasks have no words of a document",
@@ -48,6 +50,7 @@ var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]i
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
 	"legion": {
+		issueKeyRefused("POST /api/v2/handoffs", "issue", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("", noProject), setting(map[string]any{"issue": "$"})),
 		issueKeyAnswered("POST /api/v2/issues/{key}/parent-approvals", "divides", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", fromStep("", pathIssueProject), setting(map[string]any{
 			"divides": map[string]any{"r1": "dispatch://$/spec#b-r1"},
 		})),

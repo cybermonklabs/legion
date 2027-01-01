@@ -237,6 +237,13 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 				Query: url.Values{"phase": {"implement"}, "sort": {"-version"}, "limit": {"1"}, "include": {"body"}}, As: alice,
 			},
 		},
+		{
+			name: "a phase's latest, by the issue in the query", pattern: "/handoffs",
+			v1: "/api/v1/issues/" + issue.Key + "/handoffs/implement/latest", trees: "items.0.field_trees",
+			request: testserver.TourRequest{
+				Query: url.Values{"issue": {issue.Key}, "phase": {"implement"}, "sort": {"-version"}, "limit": {"1"}, "include": {"body"}}, As: alice,
+			},
+		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			route := tour.RequireMounted(t, http.MethodGet, read.pattern)

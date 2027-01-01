@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/handoffs` lists the handoffs of the issue that `issue` names, as `{items, total}`, with the filters `phase` and `ids`. `include=body` adds the texts, up to 1 MiB in one answer, and names in `left` the handoffs whose texts it left out. `GET /api/v2/issues/{key}/handoffs` answers as before.
+time: 2027-01-01T05:00:00Z
+custom:
+  Issue: INFRA-10471

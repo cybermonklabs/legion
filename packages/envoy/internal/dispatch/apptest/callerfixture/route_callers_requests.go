@@ -136,6 +136,16 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		if !ok && mount.At != nil {
 			request, ok = requests[mount.Method+" "+mount.Pattern]
 		}
+		if written := requests["POST /api/v2/issues/{key}/handoffs"]; !ok && strings.HasSuffix(mount.Pattern, "/handoff-record") {
+			ok, request = true, func(t *testing.T, world *CallerWorld, mount CallerMount) func(t *testing.T) CallerBuilt {
+				build := written(t, world, mount)
+				return func(t *testing.T) CallerBuilt {
+					built := build(t)
+					built.Send.Target = strings.Replace(built.Send.Target, "/handoffs", "/handoff-record", 1)
+					return built
+				}
+			}
+		}
 		if !ok {
 			missing = append(missing, mount.Name())
 		} else if mount.At != nil {

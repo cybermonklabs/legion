@@ -399,6 +399,9 @@ func TestPublicIssueHandoffsHideIdentitiesFromAnUnreadableExecutingTeam(t *testi
 			}
 			wantList(t, page.Items)
 		})
+		t.Run("v2-list-by-query", func(t *testing.T) {
+			wantList(t, apitest.DecodeBody[core.PageForTest[model.HandoffSummary]](t, get(t, "/api/v2/handoffs?issue="+issue, http.StatusOK)).Items)
+		})
 		t.Run("v1-latest", func(t *testing.T) {
 			for phase, id := range map[string]string{"implement": implement, "test": test} {
 				row := apitest.DecodeBody[model.Handoff](t, get(t, v1+"/"+phase+"/latest", http.StatusOK))

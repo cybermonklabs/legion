@@ -251,6 +251,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v2/going-requests":                                            12,
 	"PUT /api/v2/going-requests/{id}/cancellation":                           12,
 	"POST /api/v2/going-runs":                                                12,
+	"POST /api/v2/handoffs":                                                  2,
 	"PUT /api/v2/going-runs/{id}/plan-review":                                12,
 	"PUT /api/v2/going-runs/{id}/reversal":                                   12,
 	"PUT /api/v2/going-runs/{id}/state":                                      12,
