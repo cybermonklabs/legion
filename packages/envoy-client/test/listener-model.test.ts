@@ -10,6 +10,7 @@ import { createScheduler } from "./harness-scheduler";
 import {
   type Arrival,
   createListenerModel,
+  createRelayedMail,
   HAND_BACK_APPLIED_WITHIN_MS,
   type ListenerAge,
   type ListenerModel,
@@ -1086,6 +1087,35 @@ describe.each([
       expect(await run(createListenerModel(age && { age }))).toEqual(want);
     });
   }
+});
+
+describe("what the listener relays to a session", () => {
+  test("a message comes again to each new subscription of its subject until one answers `done`", () => {
+    const mail = createRelayedMail<{ readonly reply: string }>();
+    const pushed: string[] = [];
+    const to =
+      (subscription: string) =>
+      ({ reply }: { readonly reply: string }, delivered: number) => {
+        pushed.push(`${reply} ${delivered} to ${subscription}`);
+      };
+    mail.send("own", { reply: "one" }, to("first"));
+    mail.send("own", { reply: "two" }, to("first"));
+    mail.answered("one", "done");
+    mail.answered("two", "received");
+    mail.subscribed("other", to("elsewhere"));
+    mail.subscribed("own", to("second"));
+    mail.answered("two", "nak");
+    mail.subscribed("own", to("third"));
+    mail.answered("two", "done");
+    mail.subscribed("own", to("fourth"));
+
+    expect(pushed).toEqual([
+      "one 1 to first",
+      "two 1 to first",
+      "two 2 to second",
+      "two 3 to third",
+    ]);
+  });
 });
 
 describe("the real transport against the listener model", () => {

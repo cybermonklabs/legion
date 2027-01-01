@@ -133,7 +133,7 @@ export interface DeliveryLedger {
   recordDeliveredFor(sessionID: string, frame: DedupeIdentity): Promise<boolean>;
   liveFailed(sessionID: string, envelope: FailureNoticeEnvelope, error: unknown): Promise<boolean>;
   restore(snapshot: LedgerSnapshot): void;
-  leave(undone?: readonly string[]): Promise<boolean>;
+  leave(undone?: readonly string[], owed?: readonly string[]): Promise<boolean>;
 }
 
 interface Ledger {
@@ -274,12 +274,16 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     return written;
   };
 
+  const owe = (dropped: readonly string[]) => {
+    for (const topic of rememberedTopics(dropped))
+      unfollowed.add(normalizeSubscriptionTopic(topic));
+    for (const topic of formsOf(topics)) unfollowed.delete(topic);
+  };
+
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
     asked = [...(host.askedSubjects?.() ?? [])];
-    for (const topic of rememberedTopics(unfollowedNow))
-      unfollowed.add(normalizeSubscriptionTopic(topic));
-    for (const topic of formsOf(topics)) unfollowed.delete(topic);
+    owe(unfollowedNow);
   };
 
   const failureNotice = (envelope: FailureNoticeEnvelope, error: string): FailureNotice => ({
@@ -390,8 +394,9 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       writtenState = snapshot.state === undefined ? undefined : JSON.stringify(currentState());
       unwritten = [];
     },
-    async leave(undone = []) {
+    async leave(undone = [], owed = []) {
       topics = topics.filter((topic) => !undone.includes(topic));
+      owe(owed);
       if (isUntouched() || writeSession() === undefined) return true;
       left = save();
       return await left;

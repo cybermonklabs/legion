@@ -11,7 +11,7 @@ import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from 
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { rfc3339Millis } from "../rfc3339";
-import { isInboxOrRoleTopic } from "../stream-topics";
+import { isInboxOrRoleTopic, rememberedTopics } from "../stream-topics";
 import {
   EnvoyApiError,
   EnvoyStoppingError,
@@ -406,12 +406,15 @@ export interface FollowRecords {
   readonly now: () => number;
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(): Promise<LedgerState | undefined>;
+  current(): Promise<LedgerState | undefined>;
   append(change: FollowPayload): Promise<unknown>;
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<RecordView | undefined>;
 }
 
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
+  followAgain(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
+  followAlways(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
   claim(removal: Removal): Promise<RecordView | undefined>;
   newest(): LedgerState | undefined;
   isSaved(): boolean;
@@ -428,6 +431,16 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
   const unfollows: FollowPayload[] = [];
   const withClaims = ({ list, known }: AskedList): LedgerState =>
     unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
+  const append = async (topics: readonly string[], named: readonly string[]): Promise<void> => {
+    const names = named.map(normalizeSubscriptionTopic).filter((topic) => topics.includes(topic));
+    const change: FollowPayload = {
+      operation: "change",
+      added: { topics: [...topics], ...(names.length === 0 ? {} : { asked: names }) },
+      removed: {},
+    };
+    await records.append(change);
+    follows = followsAfter(follows ?? (await records.saved()), change);
+  };
   return {
     save(list) {
       const own = { list, known: unfollows.length };
@@ -442,6 +455,21 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         return next === list ? undefined : next;
       });
     },
+    followAgain: (topics, named) =>
+      records.inOrder(async () => {
+        const held = new Set((await records.current())?.topics.map(normalizeSubscriptionTopic));
+        const left = rememberedTopics(topics.map(normalizeSubscriptionTopic)).filter(
+          (topic) => !held.has(topic)
+        );
+        if (left.length > 0) await append(left, named);
+        return left;
+      }),
+    followAlways: (topics, named) =>
+      records.inOrder(async () => {
+        const saved = rememberedTopics(topics);
+        if (saved.length > 0) await append(saved, named);
+        return saved;
+      }),
     claim: (removal) =>
       records.inOrder(async () => {
         follows ??= await records.saved();

@@ -1220,7 +1220,10 @@ interface EnvoyExtensionLater {
   parentFollowSince: Map<string, number>;
   clearSubagentTopics: () => void;
   undoPendingFollows: () => void;
-  pendingFollowSubjects: () => readonly string[];
+  pendingFollowSubjects: () => {
+    readonly undone: readonly string[];
+    readonly owed: readonly string[];
+  };
   leaveOwnFollows: () => void;
   PASS_AFTER_DIAL_MS: number;
   unanswered: Set<SessionInbound>;
@@ -5340,7 +5343,9 @@ function installDelivery(
       childTopicHeld(subject) ||
       savedWhileOpening().includes(subject);
     if (!lasts) vars.relay?.delivery.unfollow([subject]);
-    return followOnly(subject, at);
+    const isNew = followOnly(subject, at);
+    if (isNew) vars.relay?.delivery.adoptFollows([subject], at);
+    return isNew;
   };
   const leaveOwnFollows = (): void => {
     topicTurns.forgetFollowTimes();
@@ -5384,8 +5389,19 @@ function installDelivery(
     pendingFollows.clear();
   };
   later.undoPendingFollows = undoPendingFollows;
-  later.pendingFollowSubjects = () =>
-    [...pendingFollows].flatMap(({ subjects, claimed }) => [...subjects, ...claimed]);
+  later.pendingFollowSubjects = () => {
+    const notices = new Set(later.registrationState.pluginRoleSubjects());
+    const undone = [...pendingFollows].flatMap(({ subjects, claimed }) => [
+      ...subjects,
+      ...claimed,
+    ]);
+    return {
+      undone,
+      owed: undone.filter(
+        (subject) => !notices.has(subject) && !later.roleTopicFollows.has(subject)
+      ),
+    };
+  };
 
   const unfollow = (topic: string): boolean => {
     let dropped = false;
@@ -5643,6 +5659,28 @@ function installDelivery(
     } else if (unfollowed !== undefined && isOpening()) {
       await saves.settle(ledger.unfollow(unfollowed, exactShortKeys));
     } else saves.recordsAreShut();
+  };
+  const saveRepeatedFollows = async (
+    saves: FollowSaves,
+    topics: readonly string[],
+    named: readonly string[]
+  ): Promise<void> => {
+    const { relay } = vars;
+    if (relay === undefined || topics.length === 0) return;
+    if (!ledgerOpen()) {
+      saves.recordsAreShut();
+      return;
+    }
+    const saving = relay.records.followAlways(topics, named, () => relay.delivery.snapshot());
+    await saves.settle(
+      saving.then(
+        () => true,
+        (error: unknown) => {
+          logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) });
+          return false;
+        }
+      )
+    );
   };
 
   const failedFrames = new Map<string, HandledIdentity>();
@@ -6266,6 +6304,7 @@ function installDelivery(
     savedWhileOpening,
     ledgerFollowedChanged,
     saveFollows,
+    saveRepeatedFollows,
     createRelay,
     subscribeRelay,
     closeRelay,
@@ -10431,8 +10470,11 @@ function installSessionLifecycle(
     if (from === "" || vars.sessionID === "") return;
     vars.announced = { from, reason };
   };
-  const lastFollowsSaved = (undone?: readonly string[]): Promise<void> =>
-    settledWithin(Promise.resolve(later.ledger?.leave(undone)), SHUTDOWN_SETTLE_MS);
+  const lastFollowsSaved = ({
+    undone,
+    owed,
+  }: Partial<ReturnType<EnvoyExtensionLater["pendingFollowSubjects"]>> = {}): Promise<void> =>
+    settledWithin(Promise.resolve(later.ledger?.leave(undone, owed)), SHUTDOWN_SETTLE_MS);
   pi.on("session_before_switch", async (event, context) => {
     const saved = lastFollowsSaved(later.pendingFollowSubjects());
     announce(event.reason, context);
@@ -11055,6 +11097,7 @@ function installEnvoyToolExecute(
     savedWhileOpening,
     ledgerFollowedChanged,
     saveFollows,
+    saveRepeatedFollows,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
     roleTopicFollows,
@@ -11173,8 +11216,10 @@ function installEnvoyToolExecute(
             ];
             let warnings: readonly string[] = notes;
             let error: string | undefined;
-            const saving = isChanged || isNewlyAsked ? saveFollows(saves) : undefined;
-            saving?.catch(() => undefined);
+            const saving = (
+              isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
+            ).then(() => saveRepeatedFollows(saves, [...followedBefore], named));
+            saving.catch(() => undefined);
             try {
               const answer = await registrations.register({
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),

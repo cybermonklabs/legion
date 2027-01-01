@@ -2431,6 +2431,17 @@ interface RestoredDelivery {
   readonly snapshot: ConsumerDeliverySnapshot
 }
 
+function savePosition(
+  { state, snapshot }: Pick<RestoredDelivery, "state" | "snapshot">,
+  sessionStderr: (line: string) => void,
+): void {
+  state.consumer(snapshot).catch((error: unknown) => {
+    sessionStderr(
+      `envoy-channel: could not persist the consumer delivery state — ${messageFor(error)}\n`,
+    )
+  })
+}
+
 interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery> {
   directSubject: LegacyAgentSubject
   connection: ChannelConnection
@@ -3412,11 +3423,7 @@ function installRelay(
       publish: (reply, body) => vars.connection.publish(reply, encoder.encode(body)),
       persist: (snapshot) => {
         if (vars.relay !== owner) return false
-        state.consumer(snapshot).catch((error: unknown) => {
-          sessionStderr(
-            `envoy-channel: could not persist the consumer delivery state — ${messageFor(error)}\n`,
-          )
-        })
+        savePosition({ state, snapshot }, sessionStderr)
         if (gapRegistrationPending) {
           gapRegistrationPending = false
           void registrations.register().catch((error: unknown) => {
@@ -3597,11 +3604,19 @@ function installRelay(
   function dropFromTopics(topics: readonly string[]): void {
     if (topics.length === 0) return
     followedTopics.unfollow(topics)
-    if (vars.relay?.sessionID !== identity.id) return
-    setRelayFollowed(
-      vars.relay.delivery,
-      registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
+    const { relay, unopened } = vars
+    const left = registrationTopics(
+      vars.directSubject,
+      followedTopics.topics(),
+      heldRoles({ vars }),
     )
+    if (relay?.sessionID === identity.id) setRelayFollowed(relay.delivery, left)
+    else if (unopened?.sessionID === identity.id) {
+      for (const topic of topics) {
+        if (!left.includes(topic)) delete unopened.snapshot.follows[topic]
+      }
+      savePosition(unopened, sessionStderr)
+    }
   }
 
   function dropFromTopicsAndRegistry(
@@ -5300,6 +5315,30 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     if (refusal !== undefined) throw new Error(refusal)
   }
 
+  const followAgain = async (
+    topics: readonly string[],
+    named: readonly string[],
+    askedAt: number,
+    isOvertaken: (topic: string) => boolean,
+  ): Promise<boolean> => {
+    const { relay, stateWriter } = vars
+    try {
+      const saving = stateWriter?.followAgain?.(topics, named)
+      const left = await Promise.race([
+        saving,
+        vars.sessionLeft.promise.then((): readonly string[] => []),
+      ])
+      const renewed = (left ?? []).filter((topic) => userTopics.has(topic) && !isOvertaken(topic))
+      if (renewed.length === 0 || relay === undefined || vars.relay !== relay) return true
+      relay.delivery.unfollow(renewed)
+      relay.delivery.adoptFollows(renewed, askedAt)
+      return true
+    } catch (error) {
+      sessionStderr(`envoy-channel: a repeated follow was not saved — ${messageFor(error)}\n`)
+      return false
+    }
+  }
+
   const channel: ChannelSession = {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
@@ -5323,11 +5362,24 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           followedTopics.follow(topic)
         }
         const isChanged = userTopics.ask(topics) || fresh.length > 0
+        const askedAt = Date.now()
         if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
         else if (vars.unopened?.sessionID === sessionID) {
-          for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= Date.now()
+          for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= askedAt
+          savePosition(vars.unopened, sessionStderr)
         }
+        const asked = topicTurns.wait(requested, askedAt)
+        asked.end()
+        const again = requested.filter(
+          (topic) => followedBefore.has(topic) && userTopics.has(topic),
+        )
+        const isSavedAgain =
+          again.length === 0 || (await followAgain(again, topics, askedAt, asked.isOvertaken))
         let isSaved = !isChanged || (await ledger.followedChanged())
+        if (vars.relay?.sessionID === sessionID) {
+          const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
+          vars.relay.delivery.adoptFollows(kept, askedAt)
+        }
         const sameSession = (): void => {
           if (identity.id !== sessionID) {
             throw new Error("the session changed before the listener registered the follow")
@@ -5351,7 +5403,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           requested: stays ? requested : [],
           followedBefore,
           refused,
-          warnings: isSaved ? warnings : [...warnings, FOLLOW_NOT_SAVED],
+          warnings: isSaved && isSavedAgain ? warnings : [...warnings, FOLLOW_NOT_SAVED],
           error,
         })
       }),

@@ -28,7 +28,9 @@ import {
   mail,
   type PiHost,
   savedIn,
+  savedListsIn,
   useSimProcesses,
+  takeEveryFrame,
 } from "../test/process-scope";
 import type { ToolResult } from "../test/stand-in-host";
 
@@ -85,16 +87,21 @@ function names(list: unknown, topics: readonly string[]): boolean {
 function outcomeOf(
   kind: "follow" | "unfollow",
   topics: readonly string[],
-  { details }: ToolResult
+  { details }: ToolResult,
+  isFollowOpen: boolean
 ): ActOutcome {
   if (kind === "follow") {
     if (names(details.added, topics) || names(details.already, topics)) return "followed";
-    const { refused, registration_error: error } = details;
+    const { added, refused, registration_error: error } = details;
     const isRefused = Array.isArray(refused) && refused.length > 0;
-    return error === undefined && !isRefused ? "left-out" : "failed";
+    return Array.isArray(added) && error === undefined && !isRefused ? "left-out" : "failed";
   }
-  if (!names(details.removed, topics)) return "failed";
-  return details.registration_error === undefined ? "removed" : "owed";
+  const { removed, kept, registration_error: error } = details;
+  if (names(removed, topics)) return error === undefined ? "removed" : "owed";
+  const hasKept = !Array.isArray(kept) || kept.length > 0;
+  return Array.isArray(removed) && error === undefined && !hasKept && isFollowOpen
+    ? "removed"
+    : "failed";
 }
 
 function openRun(run: number): ExploreRun {
@@ -183,11 +190,21 @@ function openRun(run: number): ExploreRun {
     const pendingAct: Act = {
       kind,
       process: name,
+      session: host.session(),
+      saves: savedListsIn(entries).length,
       topics,
+      named: [topic],
       at: now(),
       calls: model.log().length,
       outcome: "pending",
     };
+    const isFollowOpen = schedule.some(
+      (entry) =>
+        entry.kind === "follow" &&
+        entry.process === name &&
+        entry.outcome === "pending" &&
+        names(entry.topics, topics)
+    );
     const at = schedule.push(pendingAct) - 1;
     const settle = (outcome: ActOutcome) => {
       schedule[at] = { ...pendingAct, outcome };
@@ -198,7 +215,7 @@ function openRun(run: number): ExploreRun {
       host
         .tool(kind === "follow" ? "envoy_subscribe" : "envoy_unsubscribe", { topics: [topic] })
         .then(
-          (result) => settle(outcomeOf(kind, topics, result)),
+          (result) => settle(outcomeOf(kind, topics, result, isFollowOpen)),
           () => settle("failed")
         )
     );
@@ -229,7 +246,10 @@ function openRun(run: number): ExploreRun {
     schedule.push({
       kind: "removal",
       process: name,
-      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt),
+      session: sessionID,
+      saves: savedListsIn(entries).length,
+      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
+      named: [ISSUE],
       at: now(),
       calls: model.log().length,
     });
@@ -242,6 +262,7 @@ function openRun(run: number): ExploreRun {
   const removalBetweenFollows = async (host: PiHost): Promise<void> => {
     await act(host, "follow", ISSUE, "hold");
     await removal(host, false);
+    await takeEveryFrame(scheduler, host);
     await act(host, "follow", ISSUE, undefined);
   };
 
@@ -359,7 +380,7 @@ function openRun(run: number): ExploreRun {
         log: model.log(),
         row: model.row(sessionID),
         hosts: views,
-        durable: { state, consumer: position },
+        durable: { state, saves: savedListsIn(entries), consumer: position },
         mail: { frames: [...frames], cards: [...cards] },
         quiet,
         drained,
@@ -409,6 +430,27 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     for (const steps of ALPHABET) await playSteps(await opening(++runs), steps);
     expect(runs).toBe(ALPHABET.length);
   });
+
+  test.each([
+    ["p1:dispatch-removal:between-follows"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:issue"],
+    ["p1:dispatch-removal:between-follows", "p1:unfollow:base"],
+    ["p1:dispatch-removal:between-follows", "p1:stop"],
+    ["p1:reconnect", "p1:dispatch-removal:between-follows"],
+    ["p1:follow:base", "p1:unfollow:issue"],
+    ["p1:follow:base", "p1:unfollow:twin"],
+    ["p1:follow:base", "p1:dispatch-removal"],
+  ])(
+    "a removal beside or between follows is judged by what was asked for last: %s %s",
+    async (...steps) => {
+      expect(
+        await playSteps(
+          await opening(1),
+          steps.filter((step) => step !== undefined)
+        )
+      ).toEqual([]);
+    }
+  );
 
   test("both heartbeats of a process reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1);

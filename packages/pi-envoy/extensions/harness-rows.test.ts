@@ -15,6 +15,7 @@ import {
   type ListenerModel,
 } from "@legion/envoy-client/test/listener-model";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { RecordLoopSlice } from "../src/host-records";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -29,7 +30,9 @@ import {
   type PiHost,
   type SimProcesses,
   savedIn,
+  savedListsIn,
   takeDueTimers,
+  takeEveryFrame,
   takeFrame,
   useSimProcesses,
 } from "../test/process-scope";
@@ -40,6 +43,7 @@ mockScheduledTimers();
 const entry: EnvoyModule = await import("./envoy.ts?harness-rows");
 
 useExtensionHarness();
+restoreEnvironment(["ENVOY_ROLE_TOPICS"]);
 
 const scratch = temporaryDirectories("harness-rows");
 
@@ -83,6 +87,63 @@ async function failedUnfollow(
   const { details } = await scheduler.settled("the failed unfollow", pending);
   return String(details.registration_error ?? "");
 }
+
+describe("a follow made while the process is on its way through another session", () => {
+  test("it is the other session's: that session follows the topic, and the first one does not", async () => {
+    const sessionID = "ses_rows_away";
+    const away = `${sessionID}_away`;
+    const topic = "notifications.github.acme.widgets.issue.95.>";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 83 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    const reading = listener.holdNext(({ op }) => op === "read", "before-apply");
+    try {
+      const { pending: visiting } = await act(scheduler, host, "visit", async () => {
+        await host.visit(away, "new");
+        await host.visit(sessionID, "resume");
+      });
+      const arrival = await reading.reached;
+      const madeIn = host.session();
+      const { pending: following } = await act(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      reading.release();
+      const { details } = await scheduler.settled("the follow", following);
+      const atTheFollow = registered(listener, away, topic);
+      await scheduler.settled("the visit", visiting);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+      const followed = await scheduler.settled("the followed topics", host.followed());
+
+      expect({
+        heldFor: arrival.session,
+        madeIn,
+        answer: details.added,
+        atTheFollow,
+        backIn: host.session(),
+        followedBack: followed.includes(topic),
+        rows: {
+          away: registered(listener, away, topic),
+          first: registered(listener, sessionID, topic),
+        },
+      }).toEqual({
+        heldFor: away,
+        madeIn: away,
+        answer: expect.arrayContaining([topic]),
+        atTheFollow: true,
+        backIn: sessionID,
+        followedBack: false,
+        rows: { away: true, first: false },
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+});
 
 describe("what a Pi session follows, at the listener and across a restart", () => {
   const BASE = "notifications.dispatch.issue.INFRA-41";
@@ -874,6 +935,134 @@ describe("what a Pi session follows, at the listener and across a restart", () =
       }
     }
   );
+});
+
+describe("a follow of a topic that the process follows already", () => {
+  const TOPIC = "notifications.dispatch.issue.INFRA.INFRA-80";
+  const follow = (host: PiHost) => host.tool("envoy_subscribe", { topics: [TOPIC] });
+
+  test("it is saved after another process of the session left the topic, so the next start keeps the topic and the time of its first follow", async () => {
+    const sessionID = "ses_rows_second_process";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 161 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const saved = { sessionID, entries };
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+    const removalAt = first.process.now();
+    await scheduler.advance(60_000);
+    const followedAt = first.process.now();
+    await acted(scheduler, first, "follow", () => follow(first));
+    const second = await opened(processes, processes.start("p2", { offset: 1_000 }), saved);
+    await scheduler.advance(60_000);
+    await acted(scheduler, first, "unfollow", () =>
+      first.tool("envoy_unsubscribe", { topics: [TOPIC] })
+    );
+    const left = savedIn(entries).state?.topics.includes(TOPIC);
+    await scheduler.advance(60_000);
+    await acted(scheduler, second, "follow-again", () => follow(second));
+    await scheduler.settle();
+    const { state, position } = savedIn(entries);
+    await scheduler.settled("p1's shutdown", first.shutdown());
+    processes.kill(second.process);
+    const third = await opened(processes, processes.start("p3", { offset: 1_000 }), saved);
+    const seen = async () => ({
+      followed: (await scheduler.settled("p3's followed topics", third.followed())).includes(TOPIC),
+      row: registered(listener, sessionID, TOPIC),
+    });
+    try {
+      const atStart = await seen();
+      await scheduler.inject("p3:removal", () =>
+        dispatchRemoval(third, "rows-second-process", 9, removalAt, [TOPIC])
+      );
+      await takeEveryFrame(scheduler, third);
+      await scheduler.settle();
+
+      expect({
+        left,
+        saved: [state?.topics.includes(TOPIC), state?.unfollowed, position?.follows[TOPIC]],
+        atStart,
+        afterOlderRemoval: await seen(),
+      }).toEqual({
+        left: false,
+        saved: [true, undefined, followedAt],
+        atStart: { followed: true, row: true },
+        afterOlderRemoval: { followed: true, row: true },
+      });
+    } finally {
+      await scheduler.settled("p3's shutdown", third.shutdown());
+    }
+  });
+
+  test("it leaves the saved follows and their times as they were, also after a restart", async () => {
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 162 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const saved = { sessionID: "ses_rows_held_follow", entries };
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+    const kept = () => {
+      const { state, position } = savedIn(entries);
+      return {
+        topics: state?.topics.toSorted(),
+        owed: state?.unfollowed,
+        times: position?.follows,
+      };
+    };
+    await acted(scheduler, host, "follow", () => follow(host));
+    const first = kept();
+    await scheduler.advance(60_000);
+    await acted(scheduler, host, "follow-again", () => follow(host));
+    await scheduler.settle();
+    const repeated = kept();
+    processes.kill(host.process);
+    const next = await opened(processes, processes.start("p2", { offset: 1_000 }), saved);
+    try {
+      await scheduler.settle();
+      expect({ repeated, restarted: kept() }).toEqual({ repeated: first, restarted: first });
+    } finally {
+      await scheduler.settled("p2's shutdown", next.shutdown());
+    }
+  });
+
+  test("a role's topic is not saved as a follow, and its older mail that comes after the repeat is shown once", async () => {
+    const sessionID = "ses_rows_repeated_role";
+    const topic = "notifications.role.rows-repeated";
+    const label = "rows-repeated-role-mail";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 163 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const repeat = () => host.tool("envoy_subscribe", { topics: [topic] });
+    try {
+      await acted(scheduler, host, "follow", repeat);
+      await scheduler.advance(60_000);
+      const before = savedListsIn(entries).length;
+      const sentAt = host.process.now();
+      await scheduler.advance(10_000);
+      await acted(scheduler, host, "follow-again", repeat);
+      await scheduler.settle();
+      const { state } = savedIn(entries);
+      mail(host, label, 1, sentAt, topic);
+      await takeFrame(scheduler, host);
+      await scheduler.settle();
+
+      expect({
+        followed: (await scheduler.settled("p1's topics", host.followed())).includes(topic),
+        written: savedListsIn(entries).length - before,
+        saved: state?.topics.includes(topic) ?? false,
+        shown: host.fixture.deliveries.filter((delivery) =>
+          JSON.stringify(delivery).includes(label)
+        ).length,
+      }).toEqual({ followed: true, written: 0, saved: false, shown: 1 });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
 });
 
 describe("a role that a Pi session holds", () => {
@@ -1681,7 +1870,7 @@ describe("a topic that Legion's plugin follows for a role", () => {
     topic: string
   ): Promise<number> => {
     mail(host, label, seq, storedAt, topic);
-    await takeFrame(scheduler, host);
+    await takeEveryFrame(scheduler, host);
     return shownTimes(host, label);
   };
 
@@ -1822,6 +2011,346 @@ describe("a topic that Legion's plugin follows for a role", () => {
       }
     }
   );
+});
+
+describe("a follow that is still open when its session is left", () => {
+  test("it is taken off the listener's row after a kill and a restart, though its registration lands after them", async () => {
+    const sessionID = "ses_rows_open_follow_left";
+    const topic = "notifications.team.rows-open-follow-left";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 94 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const holding = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+      "before-apply"
+    );
+    await act(scheduler, first, "follow", () => first.tool("envoy_subscribe", { topics: [topic] }));
+    await holding.reached;
+    await act(scheduler, first, "leave", () => first.visit(`${sessionID}_other`, "new"));
+    const saved = savedIn(entries).state?.topics.includes(topic);
+    processes.kill(first.process);
+    const host = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      holding.release();
+      await scheduler.settle();
+      const landed = registered(listener, sessionID, topic);
+      for (let beat = 0; beat < 2; beat += 1) {
+        await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+        await takeDueTimers(scheduler, "p2");
+      }
+      const followed = await scheduler.settled("p2's followed topics", host.followed());
+
+      expect({
+        saved,
+        landed,
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: false, landed: true, followed: false, row: false });
+    } finally {
+      await scheduler.settled("p2's shutdown", host.shutdown());
+    }
+  });
+
+  test("a topic that was followed before stays followed after a kill and a restart, though a second follow of it is open", async () => {
+    const sessionID = "ses_rows_second_follow_left";
+    const topic = "notifications.team.rows-second-follow-left";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 97 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const follow = () => first.tool("envoy_subscribe", { topics: [topic] });
+    await acted(scheduler, first, "follow", follow);
+    const holding = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+      "before-apply"
+    );
+    await act(scheduler, first, "follow-again", follow);
+    await holding.reached;
+    await act(scheduler, first, "leave", () => first.visit(`${sessionID}_other`, "new"));
+    const left = savedIn(entries).state;
+    processes.kill(first.process);
+    const host = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      holding.release();
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p2");
+      const followed = await scheduler.settled("p2's followed topics", host.followed());
+
+      expect({
+        saved: left?.topics.includes(topic),
+        owed: left?.unfollowed,
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: true, owed: undefined, followed: true, row: true });
+    } finally {
+      await scheduler.settled("p2's shutdown", host.shutdown());
+    }
+  });
+
+  test.each([
+    ["a switch", "is accepted", "session_before_switch", undefined],
+    ["a branch", "is accepted", "session_before_branch", undefined],
+    ["a switch", "fails", "session_before_switch", 400],
+    ["a branch", "fails", "session_before_branch", 400],
+  ] as const)(
+    "its topic stays followed when %s is cancelled and its registration %s, also after a kill and a restart",
+    async (_move, _registration, event, status) => {
+      const sessionID = `ses_rows_cancelled_${event}_${status ?? 200}`;
+      const topic = "notifications.team.rows-cancelled-open-follow";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 98 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const held = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+        "before-apply"
+      );
+      const { pending: following } = await act(scheduler, first, "follow", () =>
+        first.tool("envoy_subscribe", { topics: [topic] })
+      );
+      await held.reached;
+      await acted(scheduler, first, "cancelled-move", () =>
+        first.handle(event, { reason: "resume" })
+      );
+      const owedMeanwhile = savedIn(entries).state?.unfollowed;
+      if (status === undefined) held.release();
+      else held.fail(status);
+      const { details } = await scheduler.settled("p1's follow", following);
+      const answered = savedIn(entries).state;
+      processes.kill(first.process);
+      const second = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+        sessionID,
+        entries,
+      });
+      try {
+        const followed = await scheduler.settled("p2's followed topics", second.followed());
+
+        expect({
+          owedMeanwhile,
+          added: details.added,
+          saved: answered?.topics.includes(topic),
+          owed: answered?.unfollowed,
+          followed: followed.includes(topic),
+          row: registered(listener, sessionID, topic),
+        }).toEqual({
+          owedMeanwhile: [topic],
+          added: [topic],
+          saved: true,
+          owed: undefined,
+          followed: true,
+          row: true,
+        });
+      } finally {
+        await scheduler.settled("p2's shutdown", second.shutdown());
+      }
+    }
+  );
+
+  test("a role's topic that the agent follows itself is not saved as owed", async () => {
+    const sessionID = "ses_rows_role_open_follow_left";
+    const topic = "notifications.team.rows-role-open-follow";
+    const own = "notifications.team.rows-own-open-follow";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 99 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "claim", () =>
+        host.process.run(() => claimEnvoyRole(sessionID, "reviewer", host.context))
+      );
+      await acted(scheduler, host, "bind", () =>
+        host.process.run(() => subscribeLegionNotice(sessionID, topic, host.context, "reviewer"))
+      );
+      const holding = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(own),
+        "before-apply"
+      );
+      const { pending } = await act(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic, own] })
+      );
+      await holding.reached;
+      await acted(scheduler, host, "cancelled-move", () =>
+        host.handle("session_before_switch", { reason: "resume" })
+      );
+      const owed = savedIn(entries).state?.unfollowed;
+      holding.release();
+      await scheduler.settled("p1's follow", pending);
+
+      expect(owed).toEqual([own]);
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+});
+
+describe("the saved time of a follow", () => {
+  const topic = "notifications.dispatch.issue.INFRA-97";
+  const other = "notifications.team.rows-waiting-time";
+
+  test("a follow whose registration waits behind another one's is saved with the time it was asked for, so an older removal does not end it after a kill and a restart", async () => {
+    const sessionID = "ses_rows_waiting_time";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 92 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const removalAt = first.process.now();
+    await scheduler.advance(30_000);
+    const holding = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(other),
+      "before-apply"
+    );
+    const follow = (what: string, named: string) =>
+      act(scheduler, first, what, () => first.tool("envoy_subscribe", { topics: [named] }));
+    await follow("follow-other", other);
+    await holding.reached;
+    const askedAt = first.process.now();
+    await follow("follow", topic);
+    const { state, position } = savedIn(entries);
+    processes.kill(first.process);
+    const host = await opened(processes, processes.start("p2", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      const restored = await scheduler.settled("p2's restored topics", host.followed());
+      await scheduler.inject("p2:removal", () =>
+        dispatchRemoval(host, "rows-older-removal", 9, removalAt, [topic])
+      );
+      await takeEveryFrame(scheduler, host);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p2");
+      const followed = await scheduler.settled("p2's followed topics", host.followed());
+
+      expect({
+        saved: [state?.topics.includes(topic), position?.follows[topic]],
+        restored: restored.includes(topic),
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: [true, askedAt], restored: true, followed: true, row: true });
+    } finally {
+      await scheduler.settled("p2's shutdown", host.shutdown());
+    }
+  });
+
+  test("a follow keeps its own saved time when the process comes back to its session, so an older removal does not end it", async () => {
+    const sessionID = "ses_rows_returned_time";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 93 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      const removalAt = host.process.now();
+      await scheduler.advance(30_000);
+      const askedAt = host.process.now();
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      for (const [what, id, reason] of [
+        ["leave", `${sessionID}_other`, "new"],
+        ["return", sessionID, "resume"],
+      ] as const) {
+        await scheduler.advance(30_000);
+        const { pending } = await act(scheduler, host, what, () => host.visit(id, reason));
+        await onItsClock(scheduler, host, what, pending);
+      }
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(host, "rows-older-removal", 9, removalAt, [topic])
+      );
+      await takeEveryFrame(scheduler, host);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+      const followed = await scheduler.settled("p1's followed topics", host.followed());
+
+      expect({
+        saved: savedIn(entries).position?.follows[topic],
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: askedAt, followed: true, row: true });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+});
+
+describe("a topic that is asked for again after a person asked to remove it", () => {
+  const topic = "notifications.dispatch.issue.INFRA-99";
+
+  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+    const sessionID = "ses_rows_asked_again";
+    const label = "rows-asked-again-removal";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 96 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const follow = (what: string) =>
+      acted(scheduler, first, what, () => first.tool("envoy_subscribe", { topics: [topic] }));
+    await follow("follow");
+    await scheduler.advance(120_000);
+    const removalAt = first.process.now();
+    await scheduler.advance(60_000);
+    await follow("follow-again");
+    processes.kill(first.process);
+    const second = await opened(processes, processes.start("p2", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      const restored = (await scheduler.settled("p2's topics", second.followed())).includes(topic);
+      await scheduler.inject("p2:removal", () =>
+        dispatchRemoval(second, label, 9, removalAt, [topic])
+      );
+      await takeEveryFrame(scheduler, second);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p2");
+      const followed = await scheduler.settled("p2's followed topics", second.followed());
+
+      expect({
+        restored,
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+        shown: second.fixture.deliveries.filter((delivery) =>
+          JSON.stringify(delivery).includes(label)
+        ).length,
+      }).toEqual({ restored: true, followed: false, row: false, shown: 1 });
+    } finally {
+      await scheduler.settled("p2's shutdown", second.shutdown());
+    }
+  });
 });
 
 describe("a follow after a move to another session and back", () => {

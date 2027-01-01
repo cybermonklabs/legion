@@ -44,6 +44,20 @@ const ROWS: readonly {
     invariant: "acts-settle",
     topic: REFERENCE_TEAM,
   },
+  {
+    fault: "base-kept",
+    row: "a removal of the wide form ends its base topic, which nobody asked for by its own name",
+    steps: ["p1:dispatch-removal"],
+    invariant: "debt-applied",
+    topic: REFERENCE_BASE,
+  },
+  {
+    fault: "name-forgotten",
+    row: "a topic asked for by its own name stays followed after a removal of its wide form",
+    steps: ["p1:follow:base", "p1:dispatch-removal"],
+    invariant: "followed-survives",
+    topic: REFERENCE_BASE,
+  },
 ];
 
 async function failingRows(fault: ReferenceFault | undefined): Promise<Record<string, unknown>> {
