@@ -35,6 +35,11 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 // BeforeDeadline is the end of a wait that must still report before go test's alarm: the test
 // binary's deadline less the second that Eventually keeps for its report, and the words that name
 // that end. With no deadline (-test.timeout 0), bounded is false and there is no end.
+// A command that runs one test by name (-run) needs no deadline of its own. A run that must fail,
+// such as a control with a planted fault, is the exception: give it a -timeout of a few times what
+// the passing run takes. A broken hold often waits instead of failing, and testwait gives up only
+// shortly before the binary's deadline, so the tests after it then fail for want of time and not
+// for the fault.
 func BeforeDeadline(t testing.TB) (end time.Time, description string, bounded bool) {
 	deadline, bounded := deadlineOf(t)
 	if !bounded {

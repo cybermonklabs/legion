@@ -431,6 +431,11 @@ func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 // WaitForSessionBehind waits for a backend of application running statement, matched as
 // SessionsBehind matches it, to queue behind holder's lock, and answers the first such backend
 // outside except.
+// A test that must hold or fail the writes of one server alone gives that server's pool an identity
+// of its own in application_name (store.SessionName), and its trigger and its waits match that
+// name. They read the backend's process id again at each look. A pool replaces a connection that it
+// loses, and a hold on the old process id then never fires: the write goes on, and the test fails
+// with words that point at the product.
 func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, statement string, except ...uint32) uint32 {
 	t.Helper()
 	ctx := context.Background()
