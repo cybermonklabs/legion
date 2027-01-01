@@ -27,7 +27,7 @@
 // kept again waits for the answer of the one before it for the same role (keepAgainInTurn), so that
 // the role reads its events in order.
 //
-// A copy that the service gave up ends before its batch is recorded (endRefusedSends): the refused
+// A copy that the service gave up ends before its batch is recorded (endUntakenSends): the refused
 // destination and the comment about it commit together. That transaction locks the event's issue or
 // document before the event's row, as a writer of an earlier event does. Where it does not commit, the
 // copy is a failed send, since recordBatch writes a refusal whoever holds the publisher hold.

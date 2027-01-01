@@ -303,7 +303,7 @@ func (s *Server) endUnsentTry(
 	processNow := time.Now()
 	if (!now.Before(limit) || !processNow.Before(sendBy)) &&
 		(fence.Deadline == nil || processNow.Before(fence.Deadline())) {
-		return model.IntentOutcome{Retry: true, AwaitsRoleService: true, Error: "the post's send window is being decided again after an unsent try"}, nil
+		return model.IntentOutcome{Retry: true, SendWindowPassed: true, Error: "the post's send window is being decided again after an unsent try"}, nil
 	}
 	return model.IntentOutcome{}, model.ErrFencePassed
 }
@@ -804,6 +804,11 @@ func (s *Server) settlePastBoundIntent(
 		if triedBefore {
 			failure = fmt.Sprintf(intentPastBoundTriedFormat, hours)
 			known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: fmt.Sprintf(neverAnsweredWhyFormat, hours), Own: true}
+			if routeRole(intent.Target) != "" && !state.connectedOnly {
+				hours = int(model.RolePostMaxTryAge / time.Hour)
+				failure = fmt.Sprintf("delivery may already have been delivered; the relay could not settle it within %d hours of its first try", hours)
+				known.Why = fmt.Sprintf("no try was answered within %d hours of its first try", hours)
+			}
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool

@@ -42,7 +42,7 @@ type stoppedPass struct {
 }
 
 func (p *stoppedPass) now() time.Time {
-	if p.reads.Add(1) > 1 {
+	if p.reads.Add(1) > 2 {
 		if p.parks.Add(1) == 1 {
 			p.parkedAfterAnswer.Store(p.sender.requestTaken(0))
 		}
