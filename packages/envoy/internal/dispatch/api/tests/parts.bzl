@@ -384,6 +384,14 @@ _PARTS = {
             "resources:memory:5000",
         ],
     ),
+    "one_list_reader_test": _part(
+        ["one_list_reader"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     "one_list_scores_test": _part(
         ["one_list_scores"],
         check = _SKIPS_CHECK,

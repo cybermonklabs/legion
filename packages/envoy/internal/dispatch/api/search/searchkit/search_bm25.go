@@ -374,10 +374,10 @@ func searchBM25ConditionMatches(kind, anyWord, filters, must string, candidates 
 
 const searchBM25ConditionCandidatesName = "condition_candidates"
 
-func searchBM25ConditionCandidates(must string, limit int) string {
+func searchBM25ConditionCandidates(must, unless string, limit int) string {
 	return fmt.Sprintf(`%[1]s as materialized (
   select w.kind, w.item from public.%[2]s(%[4]s, %[5]d, %[6]s) w
-   where %[3]s)`, searchBM25ConditionCandidatesName, searchConditionWordsFunction, searchBM25ConditionBounded(must),
+   where %[3]s)`, searchBM25ConditionCandidatesName, searchConditionWordsFunction, searchBM25ConditionBounded(must)+unless,
 		searchBM25ConditionWordsQuery(must), limit+1, searchConditionWordsBudgetLiteral)
 }
 
@@ -1117,7 +1117,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts core.SearchQueryParts) (read string, names bool) {
-	if p.lists == core.SearchOneKeywordList && parts != core.SearchWordsAlone {
+	if p.lists == core.SearchOneKeywordList && (parts != core.SearchWordsAlone || path != searchBM25Wide && p.keywordListLookup().ofReader) {
 		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
 	}
 	statements := p.statements()

@@ -612,7 +612,7 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 	} else {
 		read := func(projects searchProjectScope, window searchWindow, path searchBM25Path) (string, bool) {
 			if lists == core.SearchOneKeywordList {
-				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, core.SearchWordsAlone, false)
+				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, core.SearchWordsAlone, searchKeywordListLookup{})
 			}
 			return searchBM25ReadSQL(projects, window, k, missing, path, searchBM25ProductionDepths)
 		}

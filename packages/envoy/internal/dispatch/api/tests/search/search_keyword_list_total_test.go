@@ -579,41 +579,77 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 	}
 }
 
-// TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart searches for a quote, and for words beside
-// an exclusion, before and after a project is made private. While every reader may read every project,
-// the read of the list counts the matches. From then on the read tells no total and the search sends
-// a count of its own, so that neither its steps nor its time follow the matches of the project that
-// the reader may not read.
-func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
+// TestAPrivateProjectTakesNoTotalFromTheReadOfItsNonReaders searches as one person with every form of
+// search, while another project is open and empty, once it is private, and once it holds many matches.
+// The rows, their order, the total and the way stay the same, and beside a private project no search
+// counts apart. While every project is open, a search of one small project without a condition still
+// sends a count of its own.
+func TestAPrivateProjectTakesNoTotalFromTheReadOfItsNonReaders(t *testing.T) {
 	t.Parallel()
+	const readable, hidden = 12, 300
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
-	for project, comments := range map[string]int{"HOME": 3, "PRIV": 4} {
-		issue := apitest.CreateInteractionIssue(t, handler, project, "Host thread", "").Key
-		for range comments {
-			apitest.SearchComment(t, handler, issue, "alice", "The aurora sentinel stands over the tidewater.")
-		}
-	}
-	testserver.SeedMember(t, database, deps, "bob", "full", "")
-	requireCounts := func(moment string, total int, countedApart bool) {
+	home := apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "").Key
+	private := apitest.CreateInteractionIssue(t, handler, "PRIV", "Host thread", "").Key
+	seed := func(issue string, count int) {
 		t.Helper()
+		apitest.SeedExec(t, database, "matches of "+issue, `
+			insert into comments (issue_key, author, body, created_at)
+			select $1, '{"kind":"user","id":"alice"}', repeat('tidewater ', 1 + n % 6) || repeat('harbour ', 5 - n % 6), $3::timestamptz + n * interval '1 hour'
+			  from generate_series(1, $2::int) n`, issue, count, keywordRowsEpoch)
 		apitest.DrainSearchItems(t, t.Context(), database)
-		for _, text := range []string{`"aurora sentinel"`, "tidewater -ferry"} {
-			query := apitest.Keywords(text)
-			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query.Encode(), "bob", ""))
-			id := apitest.SearchIDOf(t, text, response)
-			api.ServerDetachedForTest(served).Wait()
-			if answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response); answer.Total != total || len(answer.Results) != total {
-				t.Errorf("%s, %s: the total is %d of %d results, want %d", moment, text, answer.Total, len(answer.Results), total)
-			}
-			record := oneSearchRecord(t, database, "id = $1::uuid", id)
-			if counted := slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepCountForTest); counted != countedApart {
-				t.Errorf("%s, %s: the search took the steps %v, want a count of its own: %t", moment, text, searchStepNames(record.Steps), countedApart)
+		spillSearchIndexes(t, database)
+	}
+	seed(home, readable)
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	type answered struct {
+		path string
+		rows []string
+	}
+	first := map[string]answered{}
+	require := func(moment string, open bool) {
+		t.Helper()
+		for _, text := range []string{"tidewater", `"tidewater"`, "tidewater -ferry"} {
+			for _, project := range []string{"", "HOME"} {
+				query := apitest.Keywords(text)
+				if project != "" {
+					query.Set("project", project)
+				}
+				name := fmt.Sprintf("%s in %q", text, project)
+				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query.Encode(), "bob", ""))
+				id := apitest.SearchIDOf(t, name, response)
+				api.ServerDetachedForTest(served).Wait()
+				answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+				if answer.Total != readable || answer.TotalCapped {
+					t.Errorf("%s, %s: the total is %d (capped: %t), want %d", moment, name, answer.Total, answer.TotalCapped, readable)
+				}
+				record := oneSearchRecord(t, database, "id = $1::uuid", id)
+				got := answered{}
+				for _, step := range record.Steps {
+					if step.Name == searchkit.SearchStepBM25ReadForTest {
+						got.path = step.Path
+					}
+				}
+				for _, result := range answer.Results {
+					got.rows = append(got.rows, result.Kind+" "+result.ID)
+				}
+				if _, seen := first[name]; !seen {
+					first[name] = got
+				}
+				if want := first[name]; got.path != want.path || !slices.Equal(got.rows, want.rows) {
+					t.Errorf("%s, %s: the search on %q finds %v, while every project was open on %q %v", moment, name, got.path, got.rows, want.path, want.rows)
+				}
+				countedApart := open && project != "" && text == "tidewater"
+				if counted := slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepCountForTest); counted != countedApart {
+					t.Errorf("%s, %s: the search took the steps %v, want a count of its own: %t", moment, name, searchStepNames(record.Steps), countedApart)
+				}
 			}
 		}
 	}
-	requireCounts("while every project is open", 7, false)
+	require("while every project is open", true)
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
-	requireCounts("beside a private project", 3, true)
+	require("beside a private project", false)
+	seed(private, hidden)
+	require("beside a private project with matches", false)
 }
 
 // TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList searches for a quote that 400 comments of HOME
