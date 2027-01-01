@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,28 +46,61 @@ func (e *UnlistedKeyError) Error() string {
 func (e *UnlistedKeyError) Unwrap() error { return ErrBadSignature }
 
 const (
-	holdRowTag         = "nats-hold-v1"
-	recordTag          = "nats-hold-record-v1"
-	recordDeleteTag    = "nats-hold-record-delete-v1"
+	holdRowTag         = "nats-hold"
+	recordTag          = "nats-hold-record"
+	recordDeleteTag    = "nats-hold-record-delete"
 	cutoverTag         = "nats-cutover-v1"
 	recordsManifestTag = "envoy-kv-records-manifest-v1"
 )
 
-func HoldRow(gen uint64, phase, holdID string, signedAt time.Time) []string {
-	return []string{holdRowTag, strconv.FormatUint(gen, 10), phase, holdID, signedAt.UTC().Format(time.RFC3339Nano)}
+// Set is the set of NATS servers that a stop is for, "" for today's. Its name stands in the first signed line,
+// so what is signed for the stop of one set verifies as nothing of the other.
+type Set string
+
+// Native are the new servers, which the auth service answers beside today's.
+const Native Set = "native"
+
+func (s Set) tag(name string) string {
+	if s != "" {
+		name += "-" + string(s)
+	}
+	return name + "-v1"
 }
 
+// HoldRow is Set.HoldRow for today's servers.
+func HoldRow(gen uint64, phase, holdID string, signedAt time.Time) []string {
+	return Set("").HoldRow(gen, phase, holdID, signedAt)
+}
+
+// Record is Set.Record for today's servers.
 func Record(holdID, kind, key string, gen uint64, value []byte) []string {
+	return Set("").Record(holdID, kind, key, gen, value)
+}
+
+// RecordDelete is Set.RecordDelete for today's servers.
+func RecordDelete(holdID, kind, key string, gen uint64) []string {
+	return Set("").RecordDelete(holdID, kind, key, gen)
+}
+
+// HoldRow are the signed lines of the row of the set's stop.
+func (s Set) HoldRow(gen uint64, phase, holdID string, signedAt time.Time) []string {
+	return []string{s.tag(holdRowTag), strconv.FormatUint(gen, 10), phase, holdID, signedAt.UTC().Format(time.RFC3339Nano)}
+}
+
+// Record are the signed lines of one record of a stop of the set. A value that is not JSON has no digest, and
+// Sign and Verify refuse the lines.
+func (s Set) Record(holdID, kind, key string, gen uint64, value []byte) []string {
 	digest := ""
 	if canonical, err := Canonical(value); err == nil {
 		sum := sha256.Sum256(canonical)
 		digest = hex.EncodeToString(sum[:])
 	}
-	return []string{recordTag, holdID, kind, key, strconv.FormatUint(gen, 10), digest}
+	return []string{s.tag(recordTag), holdID, kind, key, strconv.FormatUint(gen, 10), digest}
 }
 
-func RecordDelete(holdID, kind, key string, gen uint64) []string {
-	return []string{recordDeleteTag, holdID, kind, key, strconv.FormatUint(gen, 10)}
+// RecordDelete are the signed lines of the delete of one record of a stop of the set.
+func (s Set) RecordDelete(holdID, kind, key string, gen uint64) []string {
+	return []string{s.tag(recordDeleteTag), holdID, kind, key, strconv.FormatUint(gen, 10)}
 }
 
 func Cutover(family, state, holdID string, holdGen uint64) []string {
@@ -107,7 +141,7 @@ func message(lines []string) ([]byte, error) {
 			return nil, fmt.Errorf("%w: field %d holds a line break", ErrBadField, index)
 		}
 	}
-	if len(lines) > 0 && lines[0] == recordTag && (len(lines) != 6 || !sha256Hex(lines[5])) {
+	if len(lines) > 0 && slices.Contains([]string{Set("").tag(recordTag), Native.tag(recordTag)}, lines[0]) && (len(lines) != 6 || !sha256Hex(lines[5])) {
 		return nil, fmt.Errorf("%w: the record's value is not JSON, or its digest is no SHA-256 digest in hex", ErrBadField)
 	}
 	return []byte(strings.Join(lines, "\n")), nil

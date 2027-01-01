@@ -1,20 +1,23 @@
 package natscallout
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
 // layoutUnknownReason is the refusal of a request whose server's tags name a layout step this
-// release does not carry, or two steps; its label in the decision counter is labelLayoutUnknown.
+// release does not carry, two steps, or none where Deps.NeedsLayout asks for one; its label in the
+// decision counter is labelLayoutUnknown.
 const layoutUnknownReason = "layout_unknown: the server's tags name no one layout step this auth service carries"
 
 // carriedSteps are the layout steps this release carries.
-var carriedSteps = []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment}
+var carriedSteps = []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment, natslayout.StepNative}
 
 // stepLayouts are the declarations of the layout steps this release carries, by step, built once:
 // start builds them, so a declaration that does not build stops the service before it answers. A
@@ -81,25 +84,53 @@ func withPublish(grant natsgrant.Permissions, rows []string) natsgrant.Permissio
 // (natslayout.StepFromTags), the one carrier of a server's step: each server's render writes its
 // own, so during a roll each server's connections follow the step that server renders. A server
 // that names no step, the default render's, gets the empty layout, which places no one, so every
-// user is placed in the account Settings.Account names (admit). A tag of the step prefix that
-// names no step this release carries, and two such tags, are refused layout_unknown.
-func requestLayout(req Request) (natslayout.Layout, *Refusal) {
+// user is placed in the account Settings.Account names (admit); where Deps.NeedsLayout is set it is
+// refused layout_unknown instead. So are a tag of the step prefix that names no step this release
+// carries, and two such tags.
+func (d Deps) requestLayout(req Request) (natslayout.Layout, *Refusal) {
 	step, err := natslayout.StepFromTags(req.ServerTags)
 	if err != nil {
 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
 	}
 	if step == natslayout.StepNone {
+		if d.NeedsLayout {
+			return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(errors.New("the server names no layout step, and every server of the new set names its own"))
+		}
 		return natslayout.Layout{}, nil
 	}
 	layouts, err := stepLayouts()
 	if err != nil {
 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
 	}
+	return carriedLayout(layouts, step)
+}
+
+func carriedLayout(layouts map[natslayout.Step]natslayout.Layout, step natslayout.Step) (natslayout.Layout, *Refusal) {
 	layout, carried := layouts[step]
 	if !carried {
 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(fmt.Errorf("this release does not carry the layout step %q", step))
 	}
 	return layout, nil
+}
+
+// placeOf is the account that layout gives occupant, and false where the step is StepNative and has none for
+// it. Place answers the callout account there, where the auth service alone sits.
+func placeOf(layout natslayout.Layout, occupant natslayout.Occupant) (account string, placed bool) {
+	account = layout.Place(occupant)
+	return account, layout.Step != natslayout.StepNative || account != layout.CalloutAccount
+}
+
+// placeOfReader is placeOf for the diagnostic reader of one store account, which only StepNative has: on
+// every other server one reader sees every stream, as the user service.
+func placeOfReader(layout natslayout.Layout, user string) (account string, placed bool) {
+	if layout.Step != natslayout.StepNative && user != natscred.ServiceUser {
+		return "", false
+	}
+	return placeOf(layout, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user})
+}
+
+func noAccount(occupant natslayout.Occupant) *Refusal {
+	return refuse(labelNoAccount, "no_account: the server's layout has no account for a "+occupant.Kind+" client as user "+occupant.User)
 }
 
 // storeAccountOf is the store account of layout whose operator user is user, and false where none

@@ -50,6 +50,14 @@ var errHoldLogUnknown = errors.New("a record the restore judges by reads as unkn
 // (infra/README.md's cases that still store).
 const handRepair = `no route can clear this, so a database admin deletes or restores the rows named here (infra/README.md, "Restoring a lost hold row")`
 
+// handRepair is the constant of this name, which also says whose tables they are where they are not today's.
+func (s *server) handRepair() string {
+	if s.holdStore().Set == "" {
+		return handRepair
+	}
+	return handRepair + ", in the tables of the new servers' stop, whose names begin with nats_hold_native"
+}
+
 // restoreNATSHold writes the hold row while there is none, once its signature verifies, judging
 // from the log's latest entry, which must verify (restoreTrusted), whether the row may be restored
 // after it (restoreAdmitted). A latest entry that does not verify, or that this broker's floor of
@@ -66,7 +74,7 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "gen is a gen, at least 1, and signed_at an RFC 3339 time at a whole microsecond", nil)
 		return
 	}
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(uint64(body.Gen), body.Phase, body.HoldID, signedAt)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, s.holdStore().Set.HoldRow(uint64(body.Gen), body.Phase, body.HoldID, signedAt)); err != nil {
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at its gen: "+err.Error(), nil)
 		return
 	}
@@ -127,7 +135,7 @@ func (s *server) restoreTrusted(latest *natshold.LogEntry) error {
 		}
 		return nil
 	}
-	lines := signedrecord.HoldRow(latest.Gen, latest.Phase, latest.HoldID, latest.SignedAt)
+	lines := s.holdStore().Set.HoldRow(latest.Gen, latest.Phase, latest.HoldID, latest.SignedAt)
 	if err := signedrecord.Verify(s.deps.NATSHold.Keys, latest.Sig, lines); err != nil {
 		return fmt.Errorf("%w: the entry at gen %d: %w", errHoldLogUnknown, latest.Gen, err)
 	}
@@ -188,7 +196,7 @@ func (s *server) restoreAdmitted(log []natshold.LogEntry, journals []natshold.Re
 	}
 	journal := journalOf(journals, latest.HoldID)
 	if journal == nil {
-		return refuse(fmt.Sprintf("the log's latest entry is held with hold id %q, and that hold has no done record, which a held hold always has: a database writer deleted it, so no released restore is judged after it, and a held one is refused too, since its client reads the journal first; %s", latest.HoldID, handRepair))
+		return refuse(fmt.Sprintf("the log's latest entry is held with hold id %q, and that hold has no done record, which a held hold always has: a database writer deleted it, so no released restore is judged after it, and a held one is refused too, since its client reads the journal first; %s", latest.HoldID, s.handRepair()))
 	}
 	if s.holdEnded(latest.HoldID, journal) {
 		return nil
@@ -221,13 +229,13 @@ func (s *server) heldByRecord(log []natshold.LogEntry, latest *natshold.LogEntry
 	for i := range journals {
 		holdID := journals[i].HoldID
 		if s.holdFloors.below(recordFloorKey{holdID: holdID, kind: natshold.KindDone, key: holdJournalKey}, journals[i].Gen) {
-			return fmt.Errorf("%w: hold %q's done record is at gen %d, below a gen this broker wrote or served, an older version put back; %s", errHoldLogUnknown, holdID, journals[i].Gen, handRepair)
+			return fmt.Errorf("%w: hold %q's done record is at gen %d, below a gen this broker wrote or served, an older version put back; %s", errHoldLogUnknown, holdID, journals[i].Gen, s.handRepair())
 		}
 		d, err := s.journalDone(holdID, &journals[i])
 		if err != nil {
-			return unknownJournal(holdID, err)
+			return s.unknownJournal(holdID, err)
 		}
-		if err := boundToLog(holdID, d, ix); err != nil {
+		if err := s.boundToLog(holdID, d, ix); err != nil {
 			return err
 		}
 		if journalEnded(d) {
@@ -262,7 +270,7 @@ func (s *server) heldByRecord(log []natshold.LogEntry, latest *natshold.LogEntry
 		if latest != nil {
 			after = fmt.Sprintf("the log's latest entry, %s at gen %d with hold id %q, is not that hold's prepare or held entry", latest.Phase, latest.Gen, latest.HoldID)
 		}
-		return &natshold.Conflict{Err: fmt.Errorf("%w, and %s, so no held restore of it is admitted either: the log was cut back under the live hold, the ended hold's released entry was deleted, an entry from another history put back above a live hold is the latest entry, or an older version of this hold's journal was put back; %s", held, after, handRepair)}
+		return &natshold.Conflict{Err: fmt.Errorf("%w, and %s, so no held restore of it is admitted either: the log was cut back under the live hold, the ended hold's released entry was deleted, an entry from another history put back above a live hold is the latest entry, or an older version of this hold's journal was put back; %s", held, after, s.handRepair())}
 	}
 	return nil
 }
@@ -324,29 +332,29 @@ func runningCommand(d holdrecord.Done) string {
 // entry's Verify error, and the key id of a key the list no longer holds with the step-4 repair
 // (keyRepair): a log entry a retired key signed is not a missing one. This PR writes the first
 // journals, so no journal the routes wrote names no row.
-func boundToLog(holdID string, d holdrecord.Done, ix logIndex) error {
+func (s *server) boundToLog(holdID string, d holdrecord.Done, ix logIndex) error {
 	for i, o := range d.Ops {
 		entry := fmt.Sprintf("hold %q's journal entry %d (%s %s)", holdID, i, o.Command, o.State)
 		if o.Row == nil {
-			return fmt.Errorf("%w: %s names no hold row it was written under, which every entry the operator's client writes names; %s", errHoldLogUnknown, entry, handRepair)
+			return fmt.Errorf("%w: %s names no hold row it was written under, which every entry the operator's client writes names; %s", errHoldLogUnknown, entry, s.handRepair())
 		}
 		if at, ok := ix.rows[o.Row.Gen]; ok && at.Equal(o.Row.SignedAt) {
 			continue
 		}
 		if err, ok := ix.unverified[o.Row.Gen]; ok {
 			return fmt.Errorf("%w: %s was written under the hold row at gen %d, whose log entry does not verify: %v; %s",
-				errHoldLogUnknown, entry, o.Row.Gen, err, keyRepair(err))
+				errHoldLogUnknown, entry, o.Row.Gen, err, s.keyRepair(err))
 		}
 		return fmt.Errorf("%w: %s was written under the hold row at gen %d signed at %s, which the verified log does not hold: a journal of another history of the tables put in this one's place without the log entries it names, or a log cut back or with entries deleted; %s",
-			errHoldLogUnknown, entry, o.Row.Gen, o.Row.SignedAt.UTC().Format(time.RFC3339Nano), handRepair)
+			errHoldLogUnknown, entry, o.Row.Gen, o.Row.SignedAt.UTC().Format(time.RFC3339Nano), s.handRepair())
 	}
 	return nil
 }
 
 // unknownJournal is heldByRecord's refusal of holdID's done record, which err says does not
 // verify, with the repair keyRepair names.
-func unknownJournal(holdID string, err error) error {
-	return fmt.Errorf("%w: hold %q's done record does not verify: %v; %s", errHoldLogUnknown, holdID, err, keyRepair(err))
+func (s *server) unknownJournal(holdID string, err error) error {
+	return fmt.Errorf("%w: hold %q's done record does not verify: %v; %s", errHoldLogUnknown, holdID, err, s.keyRepair(err))
 }
 
 // keyRepair is the repair a restore refusal names for a record or log entry that err says does
@@ -354,12 +362,12 @@ func unknownJournal(holdID string, err error) error {
 // are kept, so a retired key stays listed, verify-only, until the hand repair deletes what it
 // signed. Every refusal names the hand repair, the only one for a record a database writer added
 // or broke, or one a leaked key signed.
-func keyRepair(err error) string {
+func (s *server) keyRepair(err error) string {
 	var unlisted *signedrecord.UnlistedKeyError
 	if errors.As(err, &unlisted) {
-		return fmt.Sprintf("if key id %s is a retired key's, it goes back in BROKER_NATS_HOLD_SIGNING_KEYS, verify-only: the log and the journals are kept, so a retired key stays listed until the hand repair deletes what it signed (infra/README.md, \"Rotating the hold signing key\", step 4); otherwise %s", unlisted.KeyID, handRepair)
+		return fmt.Sprintf("if key id %s is a retired key's, it goes back in BROKER_NATS_HOLD_SIGNING_KEYS, verify-only: the log and the journals are kept, so a retired key stays listed until the hand repair deletes what it signed (infra/README.md, \"Rotating the hold signing key\", step 4); otherwise %s", unlisted.KeyID, s.handRepair())
 	}
-	return handRepair
+	return s.handRepair()
 }
 
 // logIndex is what heldByRecord reads from the log, each entry verified once: each verified
@@ -428,7 +436,7 @@ func (s *server) journalDone(holdID string, journal *natshold.Record) (holdrecor
 	if journal == nil {
 		return holdrecord.Done{}, errors.New("there is no done record")
 	}
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, journal.Sig, signedrecord.Record(holdID, natshold.KindDone, journal.Key, journal.Gen, journal.Value)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, journal.Sig, s.holdStore().Set.Record(holdID, natshold.KindDone, journal.Key, journal.Gen, journal.Value)); err != nil {
 		return holdrecord.Done{}, err
 	}
 	var d holdrecord.Done

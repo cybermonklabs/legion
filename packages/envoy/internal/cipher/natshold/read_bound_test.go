@@ -47,7 +47,7 @@ func TestEachHoldReadAsksItsPoolWithinHalfASecond(t *testing.T) {
 	t.Cleanup(pool.Close)
 	for read := 1; read <= 2; read++ {
 		earliest := time.Now().Add(500 * time.Millisecond)
-		if _, _, err := natshold.Read(t.Context(), pool, "public"); err == nil {
+		if _, _, err := (natshold.Store{Pool: pool, Schema: "public"}).Read(t.Context()); err == nil {
 			t.Fatal("a read of a Postgres that does not listen answered no error")
 		}
 		latest := time.Now().Add(500 * time.Millisecond)

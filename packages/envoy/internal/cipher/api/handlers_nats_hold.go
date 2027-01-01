@@ -56,6 +56,12 @@ type NATSHold struct {
 	// process trusts a row the other has moved past. cmd/cipherd makes one; nil gives the routes a
 	// floor of their own, as a test that runs no view does.
 	RowFloor *signedrecord.Floor
+	// Native is what the stop of the new servers has of its own. Its store, callers and keys are those of
+	// today's, with the tables and the signed lines of signedrecord.Native.
+	Native struct {
+		HoldRead bool
+		RowFloor *signedrecord.Floor
+	}
 }
 
 // longestOperatorToken is the longest life the operator's or the move tool's token may have from its
@@ -185,7 +191,7 @@ func (s *server) writeHoldConflict(w http.ResponseWriter, status int, code, mess
 			writeHoldRefusal(w, http.StatusConflict, "below_floor", fmt.Sprintf("refused %s against a hold row that reads as unknown: %v: an older row put back, or another row at the gen this broker served or wrote", code, err), nil)
 			return
 		}
-		if conflict.HoldID != "" && signedrecord.Verify(s.deps.NATSHold.Keys, conflict.Current.Sig, holdRowLines(*conflict.Current)) != nil {
+		if conflict.HoldID != "" && signedrecord.Verify(s.deps.NATSHold.Keys, conflict.Current.Sig, s.holdRowLines(*conflict.Current)) != nil {
 			named := *conflict
 			named.HoldID = ""
 			conflict = &named
@@ -245,9 +251,9 @@ func holdSignedAt(text string) (time.Time, bool) {
 	return at.UTC(), true
 }
 
-// holdRowLines are row's signed lines (signedrecord.HoldRow).
-func holdRowLines(row natshold.Row) []string {
-	return signedrecord.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt)
+// holdRowLines are row's signed lines (signedrecord.Set.HoldRow).
+func (s *server) holdRowLines(row natshold.Row) []string {
+	return s.holdStore().Set.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt)
 }
 
 // acceptRow puts row, read from the table, through this broker's floor of the row when a key of
@@ -255,10 +261,10 @@ func holdRowLines(row natshold.Row) []string {
 // ErrBackdated; a row that does not verify moves nothing and is answered nil, for its reader to
 // refuse.
 func (s *server) acceptRow(row natshold.Row) error {
-	if signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, holdRowLines(row)) != nil {
+	if signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, s.holdRowLines(row)) != nil {
 		return nil
 	}
-	return s.holdRowFloor.Accept(row.Gen, row.SignedAt, holdRowLines(row))
+	return s.holdRowFloor.Accept(row.Gen, row.SignedAt, s.holdRowLines(row))
 }
 
 // errWrittenUnverified is a write whose row, as the store answered it (its RETURNING row), does
@@ -270,10 +276,10 @@ var errWrittenUnverified = errors.New("the row the store answered for the write 
 // moves nothing: an unverified answer, a gen a trigger raised among them, would wedge the floor
 // above every genuine row until the process starts again.
 func (s *server) acceptWritten(row natshold.Row) error {
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, holdRowLines(row)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, s.holdRowLines(row)); err != nil {
 		return fmt.Errorf("%w: gen %d: %w", errWrittenUnverified, row.Gen, err)
 	}
-	return s.holdRowFloor.Accept(row.Gen, row.SignedAt, holdRowLines(row))
+	return s.holdRowFloor.Accept(row.Gen, row.SignedAt, s.holdRowLines(row))
 }
 
 // holdMoveBody is PUT /v1/nats-hold's body.
@@ -336,7 +342,7 @@ func (s *server) verifiedLogEntry(e natshold.LogEntry) bool { return s.logEntryV
 // logEntryVerified is signedrecord.Verify's answer for e, the row a log entry carries, against
 // BROKER_NATS_HOLD_SIGNING_KEYS: nil when a listed key signed it.
 func (s *server) logEntryVerified(e natshold.LogEntry) error {
-	return signedrecord.Verify(s.deps.NATSHold.Keys, e.Sig, signedrecord.HoldRow(e.Gen, e.Phase, e.HoldID, e.SignedAt))
+	return signedrecord.Verify(s.deps.NATSHold.Keys, e.Sig, s.holdStore().Set.HoldRow(e.Gen, e.Phase, e.HoldID, e.SignedAt))
 }
 
 // latestSigned is the log entry with the latest signing time among those that verify, and false
@@ -372,7 +378,7 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 		return
 	}
 	gen := uint64(body.ExpectedGen) + 1
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(gen, body.Phase, body.HoldID, signedAt)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, s.holdStore().Set.HoldRow(gen, body.Phase, body.HoldID, signedAt)); err != nil {
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at the gen it would store: "+err.Error(), nil)
 		return
 	}
@@ -475,7 +481,7 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 		return
 	}
 	gen := uint64(body.ExpectedGen) + 1
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.Record(body.HoldID, body.Kind, body.Key, gen, body.Value)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, s.holdStore().Set.Record(body.HoldID, body.Kind, body.Key, gen, body.Value)); err != nil {
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the record at the gen it would store: "+err.Error(), nil)
 		return
 	}
@@ -485,7 +491,7 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 		return
 	}
 	deletedByRoutes := func(d natshold.Deletion) bool {
-		return signedrecord.Verify(s.deps.NATSHold.Keys, d.Sig, signedrecord.RecordDelete(body.HoldID, body.Kind, d.Key, d.Gen)) == nil
+		return signedrecord.Verify(s.deps.NATSHold.Keys, d.Sig, s.holdStore().Set.RecordDelete(body.HoldID, body.Kind, d.Key, d.Gen)) == nil
 	}
 	stored, err := s.holdStore().PutRecord(r.Context(), natshold.Record{
 		HoldID: body.HoldID, Kind: body.Kind, Key: body.Key, Value: body.Value, Sig: body.Sig,
@@ -506,7 +512,7 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 		writeInternal(w, "write the hold record", err)
 		return
 	}
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, stored.Sig, signedrecord.Record(stored.HoldID, stored.Kind, stored.Key, stored.Gen, stored.Value)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, stored.Sig, s.holdStore().Set.Record(stored.HoldID, stored.Kind, stored.Key, stored.Gen, stored.Value)); err != nil {
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", fmt.Sprintf("the record the store answered for the write does not verify: gen %d: %v", stored.Gen, err), nil)
 		return
 	}
@@ -552,10 +558,10 @@ func (s *server) readNATSHoldRecords(w http.ResponseWriter, r *http.Request, _ s
 		return
 	}
 	verified := func(rec natshold.Record) bool {
-		return signedrecord.Verify(s.deps.NATSHold.Keys, rec.Sig, signedrecord.Record(holdID, kind, rec.Key, rec.Gen, rec.Value)) == nil
+		return signedrecord.Verify(s.deps.NATSHold.Keys, rec.Sig, s.holdStore().Set.Record(holdID, kind, rec.Key, rec.Gen, rec.Value)) == nil
 	}
 	deletedByRoutes := func(d natshold.Deletion) bool {
-		return signedrecord.Verify(s.deps.NATSHold.Keys, d.Sig, signedrecord.RecordDelete(holdID, kind, d.Key, d.Gen)) == nil
+		return signedrecord.Verify(s.deps.NATSHold.Keys, d.Sig, s.holdStore().Set.RecordDelete(holdID, kind, d.Key, d.Gen)) == nil
 	}
 	var records []natshold.Record
 	for attempt := 1; ; attempt++ {
@@ -611,7 +617,7 @@ func (s *server) deleteNATSHoldCohort(w http.ResponseWriter, r *http.Request, _ 
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "the query names hold_id, kind=cohort, the one kind of record a delete takes, its key, the gen it deletes (at least 1) and the sig over them", nil)
 		return
 	}
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, query.Get("sig"), signedrecord.RecordDelete(holdID, kind, key, gen)); err != nil {
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, query.Get("sig"), s.holdStore().Set.RecordDelete(holdID, kind, key, gen)); err != nil {
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the record's delete at the gen it names: "+err.Error(), nil)
 		return
 	}
