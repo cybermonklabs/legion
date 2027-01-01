@@ -51,18 +51,24 @@ func MigrationBefore(t testing.TB, version int) int {
 	return migrations[at-1].Version
 }
 
+// Through names the template of OpenThrough for version.
+func Through(version int) From {
+	return migratedWith(fmt.Sprintf("this tree's runner through %d", version), func(ctx context.Context, database *store.Store) error {
+		return MigrateThrough(ctx, database, version)
+	})
+}
+
 // OpenThrough gives t a database of its own that this tree's runner migrated through version alone.
 func OpenThrough(t testing.TB, version int) *store.Store {
 	t.Helper()
-	return openMigratedWith(t, fmt.Sprintf("this tree's runner through %d", version), func(ctx context.Context, database *store.Store) error {
-		return MigrateThrough(ctx, database, version)
-	})
+	through := Through(version)
+	return OpenFrom(t, through.Key, through.Migrate)
 }
 
 // OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
 func OpenWithout(t testing.TB, version int) *store.Store {
 	t.Helper()
-	return openMigratedWith(t, fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
+	without := migratedWith(fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
 		if err := MigrateWithout(ctx, database, version); err != nil {
 			return err
 		}
@@ -71,11 +77,11 @@ func OpenWithout(t testing.TB, version int) *store.Store {
 		}
 		return nil
 	})
+	return OpenFrom(t, without.Key, without.Migrate)
 }
 
-func openMigratedWith(t testing.TB, key string, migrate func(context.Context, *store.Store) error) *store.Store {
-	t.Helper()
-	return OpenFrom(t, key, func(databaseURL string) error {
+func migratedWith(key string, migrate func(context.Context, *store.Store) error) From {
+	return From{Key: key, Migrate: func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -84,5 +90,5 @@ func openMigratedWith(t testing.TB, key string, migrate func(context.Context, *s
 		WithBuildDeadline(database)
 		defer database.Pool.Close()
 		return migrate(ctx, database)
-	})
+	}}
 }

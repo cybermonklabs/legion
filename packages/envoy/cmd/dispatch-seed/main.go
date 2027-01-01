@@ -100,7 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as legion-envoy-v88.0.0 or a later release migrated it")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	answered := flags.Int("answered-questions", 0, "with --answered-in-largest, how many answered questions the default corpus holds in all; more than it answers by itself")
 	answeredInLargest := flags.Int("answered-in-largest", 0, "with --answered-questions, how many of them are in the largest project")
@@ -204,10 +204,11 @@ type Options struct {
 // data set it is building, and then builds the search indexes and drops the retired indexes as a
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
-// need and such a schema lacks (laterObjects), the seed makes and drops again. Of an object's
-// migration it runs that object's own statements alone, since the rest can refuse an older schema.
+// this tool, and that release's schema may hold none of the indexes this release builds
+// (TestSeedWithoutMigratingBuildsNoSearchIndex). That schema must be the one of
+// legion-envoy-v88.0.0 or a later release: v88.0.0 is the first that holds each table, column and
+// function that this release's writers need, but for the view ask_answers, which the seed makes
+// where the schema lacks it and then drops.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -237,94 +238,49 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	if held, err := schemaCarriesTable(ctx, database, "embedding_queue"); err != nil {
+	if held, err := schemaCarriesTable(ctx, database, "event_delivery_state"); err != nil {
 		return err
 	} else if !held {
-		return errors.New("the database has no table embedding_queue, in which the seed writes each text that waits for its vector; " +
-			"migrate it to legion-envoy-v65.6.0 or later, or seed it without --no-migrate")
+		return errors.New("the database has no table event_delivery_state, in which the seed writes when each event was published; " +
+			"migrate it to legion-envoy-v88.0.0 or later, or seed it without --no-migrate")
 	}
-	return withLaterObjects(ctx, database, func() error {
+	return withAskAnswers(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)
 		return err
 	})
 }
 
-type laterObject struct {
-	kind, name, arguments string
-	migration             int
-}
+const askAnswersMigration = 20270101000050
 
-var laterObjects = []laterObject{
-	{"view", "public.document_block_history", "", 20261228084004},
-	{"view", "public.document_block_text_store", "", 20261229010500},
-	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
-	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
-	{"view", "public.ask_answers", "", 20270101000050},
-}
-
-func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
-	if o.kind == "view" {
-		return schemaCarriesTable(ctx, database, o.name)
-	}
-	var held bool
-	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
-		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
-	}
-	return held, nil
-}
-
-func (o laterObject) statements() (string, error) {
-	text, err := store.MigrationText(o.migration)
+func withAskAnswers(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	held, err := schemaCarriesTable(ctx, database, "public.ask_answers")
 	if err != nil {
-		return "", err
+		return err
 	}
-	beginnings := []string{"create view " + o.name + " ("}
-	if o.kind == "function" {
-		beginnings = []string{"create function " + o.name + "(", "revoke execute on function " + o.name + "("}
+	if held {
+		return fill()
 	}
-	var own []string
-	for _, statement := range pgmigrate.Statements(text) {
-		if slices.ContainsFunc(beginnings, func(beginning string) bool { return strings.HasPrefix(statement, beginning) }) {
-			own = append(own, statement)
-		}
+	text, err := store.MigrationText(askAnswersMigration)
+	if err != nil {
+		return err
 	}
-	if len(own) != len(beginnings) {
-		return "", fmt.Errorf("migration %d makes the %s %s in %d statements, want %d", o.migration, o.kind, o.name, len(own), len(beginnings))
+	statements := pgmigrate.Statements(text)
+	made := slices.IndexFunc(statements, func(statement string) bool {
+		return strings.HasPrefix(statement, "create view public.ask_answers (")
+	})
+	if made < 0 {
+		return fmt.Errorf("migration %d makes no view ask_answers", askAnswersMigration)
 	}
-	return strings.Join(own, ";\n"), nil
-}
-
-func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	var made []laterObject
+	if _, err := database.Pool.Exec(ctx, statements[made]); err != nil {
+		return fmt.Errorf("make the view ask_answers for the seed: %w", err)
+	}
 	defer func() {
 		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		for _, object := range made {
-			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
-			}
+		if _, dropErr := database.Pool.Exec(dropping, `drop view public.ask_answers`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's view ask_answers: %w", dropErr))
 		}
 	}()
-	for _, object := range laterObjects {
-		held, err := object.held(ctx, database)
-		if err != nil {
-			return err
-		}
-		if held {
-			continue
-		}
-		statements, err := object.statements()
-		if err != nil {
-			return err
-		}
-		if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-			_, err := conn.Exec(ctx, statements)
-			return err
-		}); err != nil {
-			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
-		}
-		made = append(made, object)
-	}
 	return fill()
 }
 
