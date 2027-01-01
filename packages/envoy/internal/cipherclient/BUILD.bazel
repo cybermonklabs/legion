@@ -134,6 +134,7 @@ go_test(
         "device_test.go",
         "devicelogin_portable_test.go",
         "devicelogin_renewal_test.go",
+        "devicelogin_replaced_test.go",
         "devicelogin_test.go",
         "deviceloginfile_test.go",
         "deviceloginlock_test.go",
