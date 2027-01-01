@@ -260,16 +260,82 @@ func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 			}
 		}
 	}
-	if !viewed || len(own) != 1 {
+	if !viewed {
+		return z.startedUnnamed(ctx, conn, own)
+	}
+	if len(own) != 1 {
 		return ctx
 	}
 	ctx = z.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: own[0].SQL, Args: own[0].Arguments})
 	return context.WithValue(ctx, zBatchedKey{}, &zBatched{sql: own[0].SQL})
 }
 
+// startedUnnamed traces the search by meaning, or by words, that a read at a past time sends in a batch behind its
+// own settings alone. The batch's other settings stand in their order, before the statement or after it.
+func (z *zTrace) startedUnnamed(ctx context.Context, conn *pgx.Conn, own []*pgx.QueuedQuery) context.Context {
+	if ctx.Value(zSpentKey{}) == nil {
+		return ctx
+	}
+	at := slices.IndexFunc(own, func(one *pgx.QueuedQuery) bool { return zKindOf(one.SQL) != "other" })
+	for i, one := range own {
+		if i == at {
+			ctx = z.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: one.SQL, Args: one.Arguments})
+			ctx = context.WithValue(ctx, zBatchedKey{}, &zBatched{sql: one.SQL})
+		} else if strings.HasPrefix(one.SQL, "set local ") {
+			z.told(conn, one.SQL, one.Arguments)
+		}
+	}
+	return ctx
+}
+
+// argued gives a held statement its arguments, which a batch of an unnamed read tells only with its result.
+func (z *zTrace) argued(sql string, args []any) {
+	if len(args) == 0 {
+		return
+	}
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	for _, kept := range []*zKept{&z.page, &z.words, &z.alone} {
+		if kept.sql == sql && len(kept.args) == 0 {
+			kept.args = args
+		}
+	}
+	for kind, kept := range z.ranked {
+		if kept.sql == sql && len(kept.args) == 0 {
+			kept.args = args
+			z.ranked[kind] = kept
+		}
+	}
+	if z.sql == sql && len(z.args) == 0 {
+		z.args = args
+	}
+}
+
+// heldBefore says under how many arguments each held statement runs, and what its connection was told before it.
+func (z *zTrace) heldBefore() map[string][]string {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	found := map[string][]string{}
+	all := map[string]zKept{"page": z.page, "words": z.words, "alone": z.alone}
+	for kind, kept := range z.ranked {
+		all[kind] = kept
+	}
+	for name, kept := range all {
+		if kept.sql == "" {
+			continue
+		}
+		found[name] = []string{fmt.Sprintf("the statement with %d arguments", len(kept.args))}
+		for _, one := range kept.before {
+			found[name] = append(found[name], fmt.Sprintf("%s (%d arguments)", one.sql[:min(len(one.sql), 120)], len(one.args)))
+		}
+	}
+	return found
+}
+
 func (z *zTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if one, _ := ctx.Value(zBatchedKey{}).(*zBatched); one != nil && !one.ended && data.SQL == one.sql {
 		one.ended = true
+		z.argued(one.sql, data.Args)
 		if one.kind != "" {
 			if spent, ok := ctx.Value(zSpentKey{}).(*zSpent); ok {
 				spent.add(one.kind, conn.PgConn().PID(), one.at)
@@ -935,6 +1001,9 @@ func TestTesterServe(t *testing.T) {
 			return
 		}
 		_, _ = fmt.Fprint(w, settings)
+	})
+	mux.HandleFunc("GET /_before", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(trace.heldBefore())
 	})
 	mux.HandleFunc("GET /_database", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(database.Pool.Config().ConnConfig.Database)
