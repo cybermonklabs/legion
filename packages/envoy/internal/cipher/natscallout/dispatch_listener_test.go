@@ -22,7 +22,8 @@ const (
 
 // Dispatch's app and the listener beside it sign in for one machine id, each under an entry of its own
 // kind. The other program's answer is each row's control: it shows that the server passes on what this
-// one is refused.
+// one is refused. The app reads the info of a session's reader, and no other call of it, through its
+// staged rights (natsgrant.DispatchStaged).
 func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testing.T) {
 	t.Parallel()
 	hub := startRoleHub(t, natsgrant.Permissions{})
@@ -136,7 +137,8 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-resume-lane", []string{"notifications.envoy.resume.ses_a"}, false, false},
 		{"a-sessions-presence", []string{"$KV.envoy_presence.ses_a.p1"}, false, false},
 		{"an-answer-to-a-hand-over", []string{natsgrant.RoleServiceInbox + ".reply"}, false, false},
-		{"a-sessions-reader", reader("ENVOY_NOTIFICATIONS", "s-ses_a", "INFO", "CREATE", "DELETE", "MSG.NEXT"), false, false},
+		{"a-sessions-reader", reader("ENVOY_NOTIFICATIONS", "s-ses_a", "CREATE", "DELETE", "MSG.NEXT"), false, false},
+		{"the-staged-info-of-a-sessions-reader", []string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-ses_a"}, true, false},
 	} {
 		t.Run("publish/"+row.name, func(t *testing.T) {
 			for _, subject := range row.subjects {

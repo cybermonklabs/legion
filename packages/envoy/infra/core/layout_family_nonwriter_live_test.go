@@ -92,6 +92,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.ConsumerAge()
 	case natsgrant.KindConsumerDrill:
 		grant = natsgrant.ConsumerDrill()
+	case natsgrant.KindCutoverOperator:
+		grant = natsgrant.ControllerCutoverOperator()
 	case natsgrant.KindCaptureRead:
 		grant = natsgrant.CaptureRead()
 	case natsgrant.KindRoleService:

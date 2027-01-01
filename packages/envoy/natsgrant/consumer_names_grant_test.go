@@ -192,3 +192,62 @@ func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherSe
 	require.NoError(t, err)
 	require.Equal(t, []string{"notifications.>"}, stream.CachedInfo().Config.Subjects, "the start changed the stream's subjects")
 }
+
+// Under the grant with which the auth service answers a dispatch entry (ListenerEntry with
+// KindDispatch), which holds DispatchStaged and so reads every consumer's info on the stream but still
+// creates no consumer but Dispatch's durables and its listener's, the same owning start reads the info
+// of another service's consumer it listed and returns the refusal of that consumer's create to its
+// caller, naming that consumer. The server refused that create alone, and the start rewrote no filter
+// and moved no lane.
+func TestAStartUnderTheDispatchEntrysGrantReadsAnotherServicesConsumerAndReturnsTheRefusalOfItsCreate(t *testing.T) {
+	t.Parallel()
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "example-dispatch", storeWords, true, nil)
+	require.NoError(t, err)
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(grant)})
+	admin := testnats.Connect(t, server.AdminURL)
+	js, err := jetstream.New(admin)
+	require.NoError(t, err)
+	ctx := testwait.Context(t)
+	_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: jetstream.FileStorage, MaxAge: 72 * time.Hour})
+	require.NoError(t, err)
+	const foreign = "svc-foreign"
+	consumer, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: foreign, FilterSubject: "notifications.>", AckPolicy: jetstream.AckExplicitPolicy})
+	require.NoError(t, err)
+
+	client, err := bus.ConnectOwningStream([]string{server.URL()}, bus.WithName(t.Name()), bus.WithEnvironment(testnats.SeedOnly(seed)))
+	if client != nil {
+		t.Cleanup(client.Close)
+	}
+	refusedCreate := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + foreign
+	require.ErrorIs(t, err, bus.ErrPublishDenied, "the dispatch entry's start against a stream that carries the role lanes")
+	require.ErrorContains(t, err, refusedCreate)
+	violations := func() []string {
+		var lines []string
+		for line := range strings.SplitSeq(server.Log(), "\n") {
+			if strings.Contains(line, "Publish Violation") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	testwait.Until(t, "the server's log line of its refusal of "+refusedCreate, func() ([]string, bool) {
+		lines := violations()
+		for _, line := range lines {
+			if strings.Contains(line, `"`+refusedCreate+`"`) {
+				return lines, true
+			}
+		}
+		return lines, false
+	})
+	logged := violations()
+	require.Len(t, logged, 1, "the server refused the dispatch entry's start the create of %s alone", foreign)
+	require.Contains(t, logged[0], `"`+refusedCreate+`"`)
+
+	info, err := consumer.Info(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "notifications.>", info.Config.FilterSubject, "the start rewrote %s's filter", foreign)
+	stream, err := js.Stream(ctx, bus.Stream)
+	require.NoError(t, err)
+	require.Equal(t, []string{"notifications.>"}, stream.CachedInfo().Config.Subjects, "the start changed the stream's subjects")
+}
