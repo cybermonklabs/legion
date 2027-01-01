@@ -89,7 +89,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
-	"an issue mark's actor naming a session other than the one the credential proved, or one that now acts for another person, 403 " +
+	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
 func v2MarkIDs() *core.IdRoute {
@@ -641,7 +641,7 @@ var markProjects = `
 		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
 		union
-		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])
+		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[]) and ` + store.ProjectThreadPartSQL("user_threads") + `
 	) named
 	where project_key is not null`
 
@@ -951,7 +951,7 @@ var pagedMarksOf = map[string]pagedMarks{
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
-		from: `from user_threads where login = $1`,
+		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
 	"ask": {

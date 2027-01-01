@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
@@ -88,6 +89,32 @@ func TestEachCallAndEachDutyReachesTheServersOfItsStreams(t *testing.T) {
 	}
 	h.comes("the list to be renewed", keeper, func() bool { return h.lastEntry(session).seq > stored.seq })
 	require.Equal(t, stored.List.Topics, h.lastEntry(session).List.Topics)
+}
+
+func TestTheListOfPrivateProjectsIsReadWhereTheLogStands(t *testing.T) {
+	const session = "ses_reads"
+	h := startTwoSets(t)
+	askedOfTheMail, err := h.admin.SubscribeSync(streamRead + privateStream)
+	require.NoError(t, err)
+	require.NoError(t, h.admin.FlushWithContext(testnats.Context(t)))
+	r := h.run(runsAs{old: h.box})
+	s := h.login(everyone).of(session).with(ofAFullMember)
+	s.signIn(ownTopic)
+	h.fanoutReads(session)
+	event := h.keeps(session, issueEvent("LATER", `{"title":"`+secret+`"}`)).Seq
+	p := s.program(r)
+	p.reads()
+	require.Equal(t, []uint64{event}, p.got[session])
+
+	h.private("LATER")
+	r.knowsList(t, visible.ListWhole, "LATER")
+	p.connects()
+	p.hides(event)
+	p.requireNoSecret(p.reads())
+	require.Empty(t, p.got[session])
+	questions, _, err := askedOfTheMail.Pending()
+	require.NoError(t, err)
+	require.Zero(t, questions, "the mail's servers have no such list")
 }
 
 func (r *replica) calledFor(t *testing.T, verb string) (calls float64) {

@@ -2039,7 +2039,8 @@ func documentUpload(t *testing.T, name, markdown string) string {
 
 func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
-	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
+	uploads := "/api/v1/issues/" + issue + "/artifacts"
+	uploaded := p.call(t, http.MethodPost, uploads, excerptUploadBody(t, p, uploads, name, markdown), http.StatusCreated)
 	id, version, err := uploadedDocument(uploaded)
 	if err != nil || id == "" || version == 0 {
 		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)

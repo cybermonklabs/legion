@@ -30,7 +30,7 @@ func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, miss
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	markReadCheckPassed(r.Context())
+	MarkReadCheckPassed(r.Context())
 	return true
 }
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"net/http"
 
@@ -164,7 +163,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
-	if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, verified.Caller); err != nil {
+	if err := CheckBrokerSessionAssignment(store.WithSystemWork(r.Context()), s.Deps.Store.Pool, verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
 	if borrowed, writes := r.Context().Value(borrowedTokenKey{}).(*borrowedToken); writes && verified.Caller.Delegated {
@@ -207,6 +206,9 @@ func noteBrokerCaller(ctx context.Context, caller ciphertoken.Caller, credential
 		writer = ServiceLoginPrefix + caller.Service
 	}
 	accesslog.NoteBrokerToken(ctx, writer, caller.Session, notedSession(caller.Session, credential))
+	if _, daemon := access.DaemonProject(credential); daemon {
+		accesslog.Note(ctx, accesslog.KindSession, caller.Session)
+	}
 }
 
 // BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
@@ -226,12 +228,17 @@ func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *h
 	return nil
 }
 
+// CheckBrokerSessionAssignment refuses a pod's token whose session runs in another Sandbox or for another person.
+// It decides who the caller is, so no caller's sight can admit its read: on a pool, ctx is the server's own work.
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
 	if !caller.PersonPod || caller.Session == "" {
 		return nil
 	}
-	current, err := CurrentSessionMove(ctx, q, caller.Session)
-	if err != nil {
+	var current sessionMoveCurrent
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) (err error) {
+		current, err = CurrentSessionMove(ctx, q, caller.Session)
+		return err
+	}); err != nil {
 		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 	}
 	if current.Sandbox != "" && (caller.SandboxUID != current.Sandbox || model.CanonicalLogin(caller.Person) != current.Person) {
@@ -267,9 +274,9 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson:
 		scopes = brokerPersonScopes
-	case caller.LegionStatus && oneProject:
+	case caller.LegionStatus && !caller.IssueCreate && oneProject:
 		scopes = daemonTokenScopes
-	case caller.IssueCreate && oneProject:
+	case caller.IssueCreate && !caller.LegionStatus && oneProject:
 		scopes = issueCreateScopes
 	}
 	actor := model.Actor{
@@ -332,14 +339,15 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 		return Errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
-			RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
 		refusal := Errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
-		return refusal, true
+		return DependencyRefusal(r.Context(), err, refusal, func() {
+			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
+				RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
+		}), true
 	}
 	return nil, false
 }
@@ -355,11 +363,12 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
-	return refusal
+	return DependencyRefusal(r.Context(), err, refusal, func() {
+		s.Log().WarnContext(r.Context(), "dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
+	})
 }
 
 const sessionRecordsLimit = 4096
@@ -477,6 +486,6 @@ func (s *Server) CallerResolvesAgain(r *http.Request) error {
 	}
 	defer AuthTimeOf(r.Context()).Span()()
 	return s.AskCredential(r, func() error {
-		return s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r)
+		return s.BrokerCallerStands(store.WithSystemWork(r.Context()), r.Context(), s.Deps.Store.Pool, r)
 	})
 }

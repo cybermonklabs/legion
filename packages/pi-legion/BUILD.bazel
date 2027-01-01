@@ -620,6 +620,7 @@ bun_script_test(
         "scripts/**/*.ts",
         "test/**/*.ts",
     ]) + [
+        "scripts/skill-scenarios/testdata/forward-conflict-source.json",
         "//packages/envoy-client:srcs",
         "//packages/pi-legion/scripts/skill-scenarios/run-names:all_files",
         "//packages/pi-shared:srcs",
