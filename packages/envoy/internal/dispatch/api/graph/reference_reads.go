@@ -143,8 +143,8 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
-					_, pattern, _ := referenceReadRequest(ctx, r, read, s.ReferenceReads)
-					(&memberPanic{path: logform.Path(strings.TrimPrefix(pattern, http.MethodGet+" "), escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
+					_, route, _ := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+					(&memberPanic{path: logform.Path(route, escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
 				}
 			}()
 			answers[index] = s.ReferenceRead(ctx, w, r, read)
@@ -164,12 +164,11 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) ReferenceRead {
 	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
-	sub, pattern, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
-	accesslog.NoteMemberRoute(ctx, pattern)
+	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	accesslog.NoteMemberRoute(ctx, route)
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
 	} else {
-		route := strings.TrimPrefix(pattern, http.MethodGet+" ")
 		if readCtx, err := poolguard.ForConcurrentRead(sub.Context()); err != nil {
 			s.WriteHandlerError(answer, r, err)
 		} else {
@@ -208,7 +207,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 	if single, taken := singleReadOf(pattern); !taken || !single.carriedBy(target.Query()) {
 		return nil, "", referenceReadRefusal(r, read)
 	}
-	return sub, pattern, nil
+	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
 }
 
 func servesReadVersion(r *http.Request, readPath string) bool {
