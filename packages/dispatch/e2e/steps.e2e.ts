@@ -467,32 +467,6 @@ test("a visible run loses its conversation link when the private grant is revoke
       if (request.url().includes(session)) requests.push(request.url());
     });
     await page.goto("/");
-    // Counts the page's reads of the steps answers, and notes when it has read one without the
-    // session, so the test knows when the refreshed answer is in the page.
-    await page.evaluate(
-      ({ path, session }) => {
-        const reads = { fresh: false, settled: 0, started: 0 };
-        Reflect.set(window, "__stepsReads", reads);
-        const json = Response.prototype.json;
-        Response.prototype.json = function (this: Response) {
-          const answer = json.call(this);
-          if (new URL(this.url).pathname !== path) return answer;
-          reads.started += 1;
-          return answer.then(
-            (value: { conversation_sessions?: string[] }) => {
-              reads.settled += 1;
-              if (!(value.conversation_sessions ?? []).includes(session)) reads.fresh = true;
-              return value;
-            },
-            (error: unknown) => {
-              reads.settled += 1;
-              throw error;
-            }
-          );
-        };
-      },
-      { path: stepsPath, session }
-    );
     await expect.poll(() => feed).toEqual(["events_start"]);
     await page.clock.runFor(BATCH_WINDOW_MS * 2 + 1);
     await navigateInApp(page, `/issues/${issue.key}/plan?task=t2`);
@@ -529,24 +503,17 @@ test("a visible run loses its conversation link when the private grant is revoke
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
     await refreshed;
     // The page tells its views of an answer on a zero-delay timer (TanStack's notify scheduler),
-    // which the paused clock holds when the answer lands after the run above ends. Once the page
-    // has read the refreshed answer, and no other read of the steps is half done, one tick of the
-    // clock tells it.
+    // which the paused clock holds when the answer lands after the run above ends. So the clock
+    // moves on 1 ms at a time until the page draws the answer.
     await expect
       .poll(
-        () =>
-          page.evaluate(() => {
-            const reads = Reflect.get(window, "__stepsReads") as {
-              fresh: boolean;
-              settled: number;
-              started: number;
-            };
-            return reads.fresh && reads.settled === reads.started;
-          }),
-        { message: "the page never read the refreshed steps answer" }
+        async () => {
+          await page.clock.runFor(1);
+          return table.getByText(name, { exact: true }).isVisible();
+        },
+        { message: "the page never drew the refreshed steps answer" }
       )
       .toBe(true);
-    await page.clock.runFor(1);
     expect(feed).toEqual(["events_start", "ended", "events_start"]);
     await expect(table.getByText(name, { exact: true })).toBeVisible();
     await expect(table.getByRole("link", { name })).toHaveCount(0);
