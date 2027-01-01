@@ -181,6 +181,12 @@ func TestTheReplaysReadsNameItemsTheCopyHolds(t *testing.T) {
 		itemReadRoute("GET /api/v2/search-records", accesslog.KindSession),
 		itemReadRoute("GET /api/v1/people/{login}/nodes", mixPersonKind, spreadOf("login", []string{"login-1", "login-2"})),
 	}}, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "RD", Issues: 2}}})
+	for _, route := range []string{"block-links", "reference-reads"} {
+		v1, v2 := d.s.pools.itemQueries["GET /api/v1/"+route], d.s.pools.itemQueries["GET /api/v2/"+route]
+		if len(v1) == 0 || len(v2) == 0 || &v1[0] != &v2[0] {
+			t.Errorf("the two versions of %s draw from lists of %d and %d, want one list made once", route, len(v1), len(v2))
+		}
+	}
 
 	paths, reads, people := map[string]map[string]bool{}, map[string]bool{}, map[string]bool{}
 	records := map[string]map[string]bool{}

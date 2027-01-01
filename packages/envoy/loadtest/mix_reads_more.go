@@ -53,7 +53,7 @@ type mixItemRead struct {
 	load  func(context.Context, *pgx.Conn, *mixSetup) ([]string, error)
 }
 
-var mixItemReads = map[string]mixItemRead{
+var mixItemReads = map[string]*mixItemRead{
 	"GET /api/v1/block-links":     mixBlockLinkRead,
 	"GET /api/v2/block-links":     mixBlockLinkRead,
 	"GET /api/v1/reference-reads": mixReferenceReadsRead,
@@ -62,20 +62,20 @@ var mixItemReads = map[string]mixItemRead{
 	"GET /api/v2/search-records":  mixSearchRecordsRead(500, url.Values{"limit": {"500"}}),
 }
 
-var mixBlockLinkRead = mixItemRead{
+var mixBlockLinkRead = &mixItemRead{
 	names: "two documents, a block of one citing a block of the other",
 	dry:   url.Values{"from": {"dispatch://DRY-1/spec"}, "to": {"dispatch://DRY-2/spec"}},
 	load:  loadMixBlockLinks,
 }
 
-var mixReferenceReadsRead = mixItemRead{
+var mixReferenceReadsRead = &mixItemRead{
 	names: "the items an issue's texts cite",
 	dry:   url.Values{"read": {"/api/v1/issues/DRY-1/summary", "/api/v1/issues/DRY-2/summary"}},
 	load:  loadMixReferenceReads,
 }
 
-func mixSearchRecordsRead(size int, page url.Values) mixItemRead {
-	return mixItemRead{
+func mixSearchRecordsRead(size int, page url.Values) *mixItemRead {
+	return &mixItemRead{
 		names: "a day of search records",
 		dry:   url.Values{"from": {"2026-01-01T00:00:00Z"}, "to": {"2026-01-02T00:00:00Z"}},
 		load: func(ctx context.Context, conn *pgx.Conn, _ *mixSetup) ([]string, error) {
@@ -86,12 +86,17 @@ func mixSearchRecordsRead(size int, page url.Values) mixItemRead {
 
 func loadMixReadItems(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
 	p.itemQueries = map[string][]string{}
+	made := map[*mixItemRead][]string{}
 	for _, e := range s.entries {
 		mount := e.Method + " " + e.Route
-		if read, ok := mixItemReads[mount]; ok && p.itemQueries[mount] == nil {
-			queries, err := read.load(ctx, conn, s)
-			if err != nil {
-				return fmt.Errorf("%s for %s: %w", read.names, mount, err)
+		if read := mixItemReads[mount]; read != nil {
+			queries, ok := made[read]
+			if !ok {
+				var err error
+				if queries, err = read.load(ctx, conn, s); err != nil {
+					return fmt.Errorf("%s for %s: %w", read.names, mount, err)
+				}
+				made[read] = queries
 			}
 			p.itemQueries[mount] = queries
 		}
