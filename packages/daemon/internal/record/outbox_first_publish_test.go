@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -276,14 +277,16 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 	const issue, source = "LEGION-301", "production-verification-ended/LEGION-301/acme/widgets/42/merge"
 	now := time.Now().UTC()
 	for _, tc := range []struct {
-		name     string
-		wantMark bool
+		name       string
+		wantMark   bool
+		wantReplay bool
 	}{
 		{name: "never attempted"},
 		{name: "confirmed refusal"},
-		{name: "publication undecided", wantMark: true},
+		{name: "publication undecided", wantMark: true, wantReplay: true},
+		{name: "large publication undecided", wantMark: true, wantReplay: true},
 		{name: "publication recorded", wantMark: true},
-		{name: "confirmed refusal after an undecided publication", wantMark: true},
+		{name: "confirmed refusal after an undecided publication", wantMark: true, wantReplay: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			must(t, store.Transact(pg.InClass(t.Context(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -293,7 +296,13 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 				if !fresh {
 					t.Fatal("the preceding mark was already present")
 				}
-				row, err := NewOutboxRow(issue, Notice{Kind: ProductionVerificationEndedNotice, Role: "architect", Reason: "check needs a pass"}, now)
+				reason := "check needs a pass"
+				if tc.name == "large publication undecided" {
+					for range 256 {
+						reason += " check-" + uuid.NewString()
+					}
+				}
+				row, err := NewOutboxRow(issue, Notice{Kind: ProductionVerificationEndedNotice, Role: "architect", Reason: reason}, now)
 				must(t, err)
 				id, err := EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
 				must(t, err)
@@ -302,9 +311,10 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 				if !ok {
 					t.Fatalf("verification notice %d was not claimable", id)
 				}
+				first := FirstPublish{Message: "check needs a pass", Payload: string(row.Payload), DedupeKey: OutboxKey(id),
+					Topic: "notifications.role.legion-legion-legion-301-architect"}
 				if tc.name != "never attempted" {
-					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken,
-						FirstPublish{Message: "check needs a pass", Payload: string(row.Payload), DedupeKey: OutboxKey(id)}, nil)
+					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken, first, nil)
 					must(t, err)
 				}
 				switch tc.name {
@@ -336,6 +346,33 @@ func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing
 					verificationNoticeQueueMarkPrefix, id).Scan(&linked))
 				if linked {
 					t.Fatalf("outbox row %d finished with its link still recorded", id)
+				}
+				resumed, err := EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+				must(t, err)
+				if tc.wantMark && !tc.wantReplay {
+					if resumed != 0 {
+						t.Fatalf("a recorded publication queued another row %d", resumed)
+					}
+					return nil
+				}
+				if resumed == 0 || resumed == id {
+					t.Fatalf("the restored list queued row %d, want a new row after %d", resumed, id)
+				}
+				again, ok, err := records.ClaimRow(ctx, tx, resumed, now, time.Minute)
+				must(t, err)
+				if !ok {
+					t.Fatalf("the restored notice %d was not claimable", resumed)
+				}
+				if tc.wantReplay && (again.FirstPublish == nil || *again.FirstPublish != first) {
+					t.Fatalf("the restored notice kept %+v, want its original publication %+v", again.FirstPublish, first)
+				}
+				if !tc.wantReplay && again.FirstPublish != nil {
+					t.Fatalf("the definitely unsent notice already holds a publication: %+v", again.FirstPublish)
+				}
+				duplicate, err := EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+				must(t, err)
+				if duplicate != 0 {
+					t.Fatalf("the restored list queued again as row %d", duplicate)
 				}
 				return nil
 			}))
