@@ -18,8 +18,9 @@ func codesOf(route core.ApiRoute, list func(routing.Policy, RouteFacts) []apicod
 		return list(mountedPolicy(route), routeFactsOf(route))
 	}
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.InvalidBody}
-	switch route.By.Value {
-	case "state":
+	switch {
+	case !route.By.Stated():
+	case route.By.Value == "state":
 		codes = append(codes, apicode.StateInvalid)
 	default:
 		codes = append(codes, apicode.InvalidKind)

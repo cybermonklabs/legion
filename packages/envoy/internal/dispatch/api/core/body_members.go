@@ -60,6 +60,7 @@ func BodyMembers(data []byte) ([]BodyMember, error) {
 // WithoutMembers is data without the members that names holds, and the rest of it byte for byte: a
 // member goes with the comma and the space behind it, and the last one with those before it. So a
 // body of one line, and one with an indent, is left as a sender writes it who never named them.
+// What is left takes the room of its own length, and not that of data.
 func WithoutMembers(data []byte, members []BodyMember, names []string) []byte {
 	var kept []int
 	for at, member := range members {
@@ -77,7 +78,7 @@ func WithoutMembers(data []byte, members []BodyMember, names []string) []byte {
 			left = append(left, data[members[at].End:members[at+1].Start]...)
 		}
 	}
-	return append(left, data[members[len(members)-1].End:]...)
+	return slices.Clone(append(left, data[members[len(members)-1].End:]...))
 }
 
 // WithoutParameters is the query raw without the parameters that names holds, and the rest of it

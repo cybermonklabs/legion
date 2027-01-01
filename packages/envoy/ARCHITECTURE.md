@@ -1421,6 +1421,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - One address of `/api/v2` may answer for several kinds of a thing: its row states `Cases` in place of a handler, and each case is an entry, a whole row with the caller's rule, the sight, the limit of a body and the kept answers of that kind (`internal/dispatch/api/core/route_cases.go`).
   A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
   An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
+  An entry that never had an address takes a name that no other row has, as `GET /issues/{key}/handoff-list` does for `GET /handoffs`.
   Of a rule that is a function, it compares only whether both rows state one.
   The switch asks the gates of the cases before it looks anything up or reads the body.
   Where the choice of the case looks a thing up, it sees what the caller sees, and for a write by a results token or a delegated one the project of that token alone.

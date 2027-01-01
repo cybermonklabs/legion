@@ -520,6 +520,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "actor_origins_test.go",
+        "body_members_test.go",
         "broker_session_assignment_test.go",
         "broker_token_test.go",
         "event_trees_test.go",

@@ -1,16 +1,11 @@
 package issues
 
 import (
-	"context"
-	"fmt"
 	"net/http"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -46,6 +41,11 @@ type CreateHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
+type CreateHandoffOnIssueInput struct {
+	Issue string `json:"issue" required:"true"`
+	CreateHandoffV2Input
+}
+
 func handoffListOrder(sort routing.QuerySort) string {
 	switch {
 	case sort.Field == "version" && sort.Descending:
@@ -64,17 +64,18 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	if query.Phase != "" && !handoffPhasePattern.MatchString(query.Phase) {
+	kept, err := handoffsOf(key, query.Phase)
+	if err != nil {
 		writeHandoffPhaseError(w, r, query.Phase)
 		return
 	}
-	withBody := slices.Contains(query.Include, "body")
-	handoffs, total, err := s.readHandoffPage(r.Context(), key, query, withBody)
+	kept.Order, kept.Limit, kept.Offset, kept.Body = handoffListOrder(query.Sort), query.Limit, query.Offset, slices.Contains(query.Include, "body")
+	handoffs, total, err := s.readHandoffs(r.Context(), kept)
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	if withBody && texttrees.Wanted(r) {
+	if kept.Body && texttrees.Wanted(r) {
 		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
 				documentkit.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
@@ -82,54 +83,6 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(handoffs, total, query.PageQuery))
-}
-
-func (s *Server) readHandoffPage(ctx context.Context, key string, query issueHandoffsV2Query, withBody bool) ([]handoffV2, int, error) {
-	var total int
-	var handoffs []handoffV2
-	columns := legionkit.HandoffColumns
-	if withBody {
-		columns += ", body"
-	}
-	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
-		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `
-			select count(*) from handoffs where issue_key = $1 and ($2 = '' or phase = $2)
-		`, key, query.Phase).Scan(&total); err != nil {
-			return fmt.Errorf("count the issue's handoffs: %w", err)
-		}
-		rows, err := tx.Query(ctx, `
-			select `+columns+`
-			from handoffs
-			where issue_key = $1 and ($2 = '' or phase = $2)
-			order by `+handoffListOrder(query.Sort)+`
-			limit $3 offset $4
-		`, key, query.Phase, query.Limit, query.Offset)
-		if err != nil {
-			return err
-		}
-		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
-			if !withBody {
-				summary, err := legionkit.ScanHandoff(row)
-				return handoffV2{HandoffSummary: summary}, err
-			}
-			var body string
-			summary, err := legionkit.ScanHandoff(row, &body)
-			return handoffV2{HandoffSummary: summary, Body: &body}, err
-		})
-		if err != nil {
-			return err
-		}
-		summaries := make([]*model.HandoffSummary, len(handoffs))
-		for i := range handoffs {
-			summaries[i] = &handoffs[i].HandoffSummary
-		}
-		return core.ProjectHandoffIdentities(ctx, tx, key, summaries)
-	})
-	return handoffs, total, err
 }
 
 func (s *Server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
