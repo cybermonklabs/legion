@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -27,6 +28,66 @@ var isolationLevels = []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead}
 func openBeforeSlotsOnFirstUse(t *testing.T) *Store {
 	t.Helper()
 	return openMigratedTestStore(t, migrationBefore(t, slotsOnFirstUseVersion))
+}
+
+// The old writer control truncates the slots before taking either snapshot. Install only the
+// table and update-only function that its two calls can see.
+func openOldSlotWriterControl(t *testing.T) *Store {
+	t.Helper()
+	database := openEmptyTestStore(t)
+	execFixture(t, t.Context(), database, "create the slot table",
+		slotControlStatement(t, "20261224030000_search_upkeep_tables.up.sql", "create table public.search_upkeep_window_slots ("))
+	execFixture(t, t.Context(), database, "install the old slot writer",
+		slotControlStatement(t, "20261224030234_embedding_window_enqueue.up.sql", "create function public.search_upkeep_touch_slots("))
+	return database
+}
+
+func slotControlStatement(t *testing.T, file, prefix string) string {
+	t.Helper()
+	statements := pgmigrate.Statements(readMigrationText(t, file))
+	i := slices.IndexFunc(statements, func(s string) bool { return strings.HasPrefix(s, prefix) })
+	if i < 0 {
+		t.Fatalf("%s has no statement beginning %q", file, prefix)
+	}
+	return statements[i]
+}
+
+func requireOldSlotWriterControl(t *testing.T, database *Store) {
+	t.Helper()
+	restored := slotControlStatement(t, "20261230073259_search_upkeep_slots_on_first_use.down.sql",
+		"create or replace function public.search_upkeep_touch_slots(")
+	body := strings.Split(restored, "$$")
+	if len(body) != 3 {
+		t.Fatal("the slot rollback has no single dollar-quoted function body")
+	}
+	var oldFunction, emptySlots bool
+	err := database.Pool.QueryRow(t.Context(), `
+		select
+			p.prosrc = $1 and p.prorettype = 'void'::regtype
+				and p.proargnames = array['p_slots'] and p.provolatile = 'v'
+				and p.proparallel = 'u' and not p.proisstrict and not p.prosecdef
+				and p.proconfig is null and l.lanname = 'plpgsql',
+			c.relkind = 'r' and c.relpersistence = 'p' and not c.relrowsecurity
+				and c.reloptions = array['fillfactor=50']
+				and array(select a.attname::text || ':' || pg_catalog.format_type(a.atttypid, a.atttypmod)
+						|| ':' || a.attnotnull::text
+					from pg_catalog.pg_attribute a
+					where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+					order by a.attnum) = array['slot:integer:true', 'touched:bigint:true']
+				and array(select pg_catalog.pg_get_constraintdef(k.oid) from pg_catalog.pg_constraint k
+					where k.conrelid = c.oid and k.contype <> 'n') = array['PRIMARY KEY (slot)']
+				and not exists (select from pg_catalog.pg_trigger where tgrelid = c.oid)
+				and not exists (select from public.search_upkeep_window_slots)
+		from pg_catalog.pg_proc p join pg_catalog.pg_language l on l.oid = p.prolang
+		cross join pg_catalog.pg_class c
+		where p.oid = 'public.search_upkeep_touch_slots(int[])'::regprocedure
+			and c.oid = 'public.search_upkeep_window_slots'::regclass`, body[1]).Scan(&oldFunction, &emptySlots)
+	if err != nil {
+		t.Fatalf("read the old slot writer fixture: %v", err)
+	}
+	if !oldFunction || !emptySlots {
+		t.Fatalf("old slot writer fixture differs from the release before: function=%t empty slots=%t", oldFunction, emptySlots)
+	}
 }
 
 func beginWithSnapshot(t *testing.T, database *Store, level pgx.TxIsoLevel) pgx.Tx {
@@ -97,10 +158,13 @@ func TestTwoWritersOfOneSlotWaitForEachOther(t *testing.T) {
 					t.Parallel()
 					open := openTestStore
 					if slot == "control" {
-						open = openBeforeSlotsOnFirstUse
+						open = openOldSlotWriterControl
 					}
 					database := open(t)
 					execFixture(t, ctx, database, "empty the slots", `truncate search_upkeep_window_slots`)
+					if slot == "control" {
+						requireOldSlotWriterControl(t, database)
+					}
 					if slot == "slot with a row" {
 						execFixture(t, ctx, database, "take the slot once", `select search_upkeep_touch_slots(array[7])`)
 					}
