@@ -648,7 +648,7 @@ func (r *seenOrderRig) seenAt(p *seenOrderPod) int64 {
 func (r *seenOrderRig) failedTry(p *seenOrderPod, try, warned int, err error, control string) {
 	r.t.Helper()
 	if err == nil && p.warnings() == warned {
-		r.t.Fatalf("UNKNOWN: %s's registration returned without %s and without a WARN saying why:\n%s", p.name, control, p.logs.String())
+		r.t.Fatalf("%s's registration returned with no error and no WARN, and without %s:\n%s", p.name, control, p.logs.String())
 	}
 	if r.ctx.Err() != nil {
 		r.t.Fatalf("UNKNOWN: %s's registration did not reach %s within %s (last error %v):\n%s", p.name, control, seenOrderBudget, err, p.logs.String())
