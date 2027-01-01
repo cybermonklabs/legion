@@ -25,6 +25,10 @@ LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> \
 LEGION_E2E_PROOF_HUMAN_SECRET="${LEGION_E2E_PROOF_HUMAN_SECRET:?set the deployment proof App profile}" \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<the in-cluster model gateway's base URL> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same from a Legion issue pod, on the proxy route, whose gh is not the proof human
+bash scripts/e2e/lib/claude-backend-kit.sh DIR   # a kit of the rig's Go programs, built where Go may build, for a run that must build none
+bash scripts/e2e/claude-backend-tmux.sh --kit DIR --case stop      # ...the same inputs: the case stop in place of the implementer steps
+bash scripts/e2e/claude-backend-tmux.sh --kit DIR --case stop --control      # its control, which must fail for its planted reason
+bash scripts/e2e/claude-backend-tmux.sh --kit DIR --case restart [--control] # the case restart, and its control
 ```
 
 The key file may come from a secret store whose client puts the key in one command's environment (the form `agent-secrets <NAME> -- <command>` takes).
@@ -46,6 +50,12 @@ The key is written 0600, never printed and never in an argv, and the subshell's 
 
 Claude Code has no box-login route: Claude Code 2.1.309 writes `~/.claude/.credentials.json` by writing a temporary file and renaming it over the old one, without following a symlink, so a symlinked credentials file would be replaced on its first token refresh and the operator's own file would keep a refresh token that is already spent.
 This script keeps its key file and gateway.
+
+`--kit DIR` runs the rig on the programs of a kit ([`lib/claude-backend-kit.sh`](./lib/claude-backend-kit.md#libclaude-backend-kitsh)) in place of the ones it builds, so it needs no Go;
+the kit must be of the checkout's Go source, or the run fails before it writes anything.
+`--case stop` and `--case restart` put the implementer under the launcher (`acp_roles: [implementer]`) and run, in place of the two implementer steps and their checks, [`agent-stop.sh`](./agent-stop.md#agent-stopsh) or [`agent-restart.sh`](./agent-restart.md#agent-restartsh) on the rig's issue, and `--control` runs the case's control.
+The run then ends with `claude backend e2e: PASS (case CASE)`, or `(case CASE, its control)`.
+[`lib/launcher-cases.sh`](./lib/launcher-cases.md#liblauncher-casessh) says what each case and its control do, and when each passes.
 
 **CI does not run this script.**
 It runs in two places.
