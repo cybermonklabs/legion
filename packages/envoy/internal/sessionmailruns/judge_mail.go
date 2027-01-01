@@ -28,17 +28,19 @@ type mailKnown struct {
 	heard    uint64
 	mayCount uint64
 	// mayCountBy is the message of that number: once the library has it, no read goes for it.
-	mayCountBy  *message
-	mayReach    uint64
-	number      uint64
-	reset       bool
-	resetAt     time.Time
-	resetWaits  time.Time
-	more        bool
-	pageFrom    time.Time
-	pageUntil   time.Time
-	gapsAsked   bool
-	owesAnother bool
+	mayCountBy *message
+	mayReach   uint64
+	number     uint64
+	reset      bool
+	resetAt    time.Time
+	resetWaits time.Time
+	// anewForAWord says that the reading begins anew for the number of a dropped copy alone.
+	anewForAWord bool
+	more         bool
+	pageFrom     time.Time
+	pageUntil    time.Time
+	gapsAsked    bool
+	owesAnother  bool
 	// anotherBy is the message whose live copy owes that read.
 	anotherBy *message
 	// anotherIn is the mailbox that this copy named.
@@ -109,8 +111,9 @@ type mailKnown struct {
 	mayKeep    map[string]bool
 	namedAgain map[string]bool
 	confirms   map[string]bool
-	// offered are the gaps of a page that cannot be read because its number has not risen: the host may hear of them by that page. mayNameAgain
-	// are those of them that a receipt has named already, and those of a receipt that counts as not sent since its mailbox was left (rule 5).
+	// offered are gaps that the host may hear of on this connection, and need not: those of a page that cannot be read because its number has not
+	// risen, and those that only a dropped page has named, once a later page has gone past them (rule 3). mayNameAgain are those of the first
+	// kind that a receipt has named already, and those of a receipt that counts as not sent since its mailbox was left (rule 5).
 	offered      map[string]*held
 	mayNameAgain map[string]bool
 	// everConfirmed are the gaps that a receipt of this program has ever named: one that the service names again is not new.
@@ -124,12 +127,15 @@ type mailKnown struct {
 	mayBeHighest uint64
 	// behindHoles counts the live copies behind one that the library has not got: it counts them as dropped or not.
 	behindHoles uint64
-	newest      *native.SessionHandled
-	sentNewest  *native.SessionHandled
-	lastBeat    time.Time
-	heardFirst  bool
-	beatConn    int
-	placeSure   bool
+	// readsForOthers says that a read has gone out after a copy whose stored subject is another session's: a library that keeps its number
+	// reads for it, and what follows that copy may come by the page (rule 4).
+	readsForOthers bool
+	newest         *native.SessionHandled
+	sentNewest     *native.SessionHandled
+	lastBeat       time.Time
+	heardFirst     bool
+	beatConn       int
+	placeSure      bool
 	// beganBefore is the first copy of the page that began the present reading, if that page came from the start: what
 	// stands before it the service has itself, so a receipt need not name it (rule 4).
 	beganBefore uint64
@@ -209,6 +215,8 @@ type mailKnown struct {
 	answeredLate *lateAnswer
 	// mayGoOver is what an older heartbeat has said that names another mailbox: the library may go by it at once (rule 2).
 	mayGoOver *lateAnswer
+	// heardOf is when a page or a live copy first showed the library a number of each message, also one that it dropped.
+	heardOf map[inNumber]time.Time
 }
 
 type boxCall struct{ verb, box string }
@@ -336,15 +344,21 @@ type inNumber struct {
 }
 
 // unread is a number under which the library has heard of a message that the host has not got. It holds the place until a page has
-// gone over it whose read went out after that word. A read is owed as long, or, for a word that came while another
-// mailbox was the present one, until one page has come whose read went out after it (rule 4).
+// gone over it whose read went out after that word, whatever a live copy shows there since. A read is owed as long, or, for a word that came
+// while another mailbox was the present one, until one page has come whose read went out after it (rule 4).
 type unread struct {
 	message *message
 	at      time.Time
 	foreign bool
 	owed    bool
-	// taken says that a live copy in line has shown another message under that number since the word: the number is that one's then (rule 8).
-	taken bool
+	// isEntry is for fan-out's own entry and for a gap that a dropped page has named, which are no message: any page that goes over the
+	// number ends the hold.
+	isEntry bool
+	// isKnown is for a message that the host has not finished. Its number may hold the place, and has to once isTaken says that a live copy in
+	// line has shown another one there, or once the library has dropped the message.
+	isKnown, isTaken bool
+	// isOthers is for a copy whose stored subject is not the session's own: a library may keep its number, or let it count for nothing.
+	isOthers bool
 }
 
 type gapStands int
@@ -358,6 +372,8 @@ type seen struct {
 	seq     uint64
 	place   native.SessionPlace
 	message *message
+	// isLive says that a live copy in line has shown it there, and no page since.
+	isLive bool
 }
 
 type held struct {
@@ -371,7 +387,8 @@ type held struct {
 	sleeps  bool
 	// moves counts the changes of the mailbox when the host got it.
 	moves int
-	// droppedAt is when a library may have dropped it, since the reading begins anew: the next page from the start shows (rule 3).
+	// droppedAt is when a library may have dropped it, since the reading begins anew: the next page from the start shows (rule 3). For a gap that
+	// is offered it is when its page was dropped, until a later page has gone past the gap.
 	droppedAt time.Time
 }
 
@@ -419,7 +436,7 @@ type refusedAs struct {
 }
 
 func newMailKnown() mailKnown {
-	return mailKnown{refusedAs: map[refusedAs]bool{}, others: map[boxCall]*otherRow{}, glimpsed: map[string]bool{}, lostUpTo: map[string]uint64{}, numberedTo: map[uint64]string{}, showsAt: map[uint64]string{}, passedAt: map[uint64]string{}, mayTell: map[string]bool{}, shownIn: map[inBox][]uint64{}, broughtIn: map[inBox][]uint64{}, unread: map[inNumber]unread{}, shownAs: map[string]uint64{}, goneOver: map[string]bool{}, heardIn: map[string]uint64{}, movesAt: map[string]int{}, mayTake: map[string]native.SessionPlace{}, left: map[string]bool{}, givenBox: map[string]string{}, heardAs: map[string]uint64{}, forgets: map[string]bool{}, mayGive: map[string]native.SessionPlace{}, floorAt: map[string]native.SessionPlace{}, sentEver: map[string]uint64{}, waitOf: map[string][2]time.Time{}, backsAt: map[string]int{}, said: map[string]map[string]uint64{}, cameBack: map[string]uint64{},
+	return mailKnown{refusedAs: map[refusedAs]bool{}, others: map[boxCall]*otherRow{}, glimpsed: map[string]bool{}, lostUpTo: map[string]uint64{}, numberedTo: map[uint64]string{}, showsAt: map[uint64]string{}, passedAt: map[uint64]string{}, mayTell: map[string]bool{}, shownIn: map[inBox][]uint64{}, broughtIn: map[inBox][]uint64{}, heardOf: map[inNumber]time.Time{}, unread: map[inNumber]unread{}, shownAs: map[string]uint64{}, goneOver: map[string]bool{}, heardIn: map[string]uint64{}, movesAt: map[string]int{}, mayTake: map[string]native.SessionPlace{}, left: map[string]bool{}, givenBox: map[string]string{}, heardAs: map[string]uint64{}, forgets: map[string]bool{}, mayGive: map[string]native.SessionPlace{}, floorAt: map[string]native.SessionPlace{}, sentEver: map[string]uint64{}, waitOf: map[string][2]time.Time{}, backsAt: map[string]int{}, said: map[string]map[string]uint64{}, cameBack: map[string]uint64{},
 		gaps: map[string]gapStands{}, gapAs: map[string]native.SessionMailPageGap{}, overAt: map[string]time.Time{}, readNumber: map[string]int{}, keptUntil: map[string]int{}, mayKeep: map[string]bool{}, namedAgain: map[string]bool{}, confirms: map[string]bool{}, everConfirmed: map[string]bool{}, finished: map[string]string{},
 		refusals: map[string]*refusalOwed{}, putOffAt: map[string]time.Time{}, offered: map[string]*held{}, mayNameAgain: map[string]bool{}, reset: true,
 	}
@@ -433,6 +450,7 @@ func (w *world) newReading() {
 	}
 	w.through = w.floor
 	w.forgetsWhatIsRead()
+	clear(w.offered)
 	w.dropWaiting()
 	w.resets()
 	w.resetWaits, w.pageFrom, w.pageUntil = time.Time{}, time.Time{}, time.Time{}
@@ -441,6 +459,7 @@ func (w *world) newReading() {
 }
 
 func (w *world) resets() {
+	w.anewForAWord = false
 	if !w.reset {
 		w.leftOffAt = w.number
 	}
@@ -490,7 +509,6 @@ func (w *world) offersGaps(c call, p *native.SessionMailPage) {
 }
 
 func (w *world) dropWaiting() {
-	clear(w.offered)
 	w.items = slices.DeleteFunc(slices.Clone(w.items), func(i *held) bool {
 		if !i.open && i.gap != nil {
 			delete(w.gaps, i.name)
@@ -570,6 +588,7 @@ func (w *world) hearsMailbox(id string, sentAt time.Time) {
 	w.answeredPlace, w.oldFloor = native.SessionPlace{}, 0
 	w.heard, w.through, w.floor, w.confirmed, w.knowsPlace, w.reading, w.highest = 0, native.SessionPlace{}, native.SessionPlace{}, 0, false, nil, 0
 	w.mayBeHighest = 0
+	clear(w.offered)
 	w.dropWaiting()
 	before, begun := w.resetAt, w.reset && !w.boxSure
 	if w.resets(); begun {
@@ -587,7 +606,7 @@ func (w *world) hearsMailbox(id string, sentAt time.Time) {
 	clear(w.mayTake)
 	for at, x := range w.unread {
 		if at.box == id {
-			x.foreign, x.owed, x.taken = true, true, false
+			x.foreign, x.owed, x.isTaken = true, !x.isEntry && !x.isKnown && !x.isOthers, false
 			w.unread[at] = x
 		}
 	}
@@ -724,7 +743,16 @@ func (w *world) dropsPage(c call, p *native.SessionMailPage) {
 	}
 	w.saysNumbers(p)
 	for _, g := range p.Gaps {
-		w.namesAgain(c, gapName(g.GapID))
+		name := gapName(g.GapID)
+		if w.namesAgain(c, name) {
+			continue
+		}
+		if w.offered[name] == nil {
+			w.offered[name] = &held{name: name, gap: &g, conn: w.conn, sleeps: w.mark || w.noList, droppedAt: time.Now()}
+		}
+		if g.LastLost > 0 {
+			w.missesGap(&message{name: name}, g.MailboxID, g.LastLost)
+		}
 	}
 	if p.RetryAfterMs > 0 {
 		wait := min(max(time.Duration(p.RetryAfterMs)*time.Millisecond, time.Second), longestWait)
@@ -761,6 +789,11 @@ func (w *world) misses(m *message, box string, seq uint64, foreign bool) {
 		if m != nil && w.refusals[m.name] != nil && !w.refusals[m.name].over {
 			w.mayRead = true
 		}
+		if m != nil && w.isUnfinished(m) && !w.isRead(m, seq) {
+			at := inNumber{inBox{box, m.name}, seq}
+			w.unread[at] = unread{message: m, at: time.Now(), foreign: foreign, isKnown: true, isTaken: w.isTakenLive(at) && !(w.isOpen(m) && w.cameBack[m.name] >= seq)}
+			w.readsAtAWord()
+		}
 		return
 	}
 	w.unread[inNumber{inBox{box, m.name}, seq}] = unread{message: m, at: time.Now(), foreign: foreign, owed: true}
@@ -775,10 +808,71 @@ func (w *world) misses(m *message, box string, seq uint64, foreign bool) {
 	}
 }
 
+// missesGap is for fan-out's own entry in a live copy, and for a gap that a dropped page has named under a number: no receipt passes that
+// number until a page has gone over it, since the service takes the loss as told then.
+func (w *world) missesGap(gap *message, box string, seq uint64) {
+	if box != w.box || seq > w.number {
+		w.unread[inNumber{inBox{box, gap.name}, seq}] = unread{message: gap, at: time.Now(), isEntry: true}
+	}
+}
+
+// mayMiss is for a copy whose stored subject is not the session's own (rule 4).
+func (w *world) mayMiss(c *stored, box string) {
+	if box == w.box {
+		w.mayRead, w.mayReach = true, max(w.mayReach, c.seq)
+		w.mayReadAnew = w.mayReadAnew || c.seq <= w.number
+		w.unread[inNumber{inBox{box, c.message.name}, c.seq}] = unread{message: c.message, at: time.Now(), isOthers: true}
+	}
+}
+
+// isTakenLive says that a live copy in line has shown another message under this number of the present mailbox, and no page since.
+func (w *world) isTakenLive(at inNumber) bool {
+	return at.box == w.box && slices.ContainsFunc(w.reading, func(s seen) bool { return s.isLive && s.seq == at.seq && s.message.name != at.name })
+}
+
+// holds says whether a word on a dropped copy holds the place of the present mailbox, or whether it may.
+func (w *world) holds(at inNumber, x unread, may bool) bool {
+	switch {
+	case at.box != w.box:
+		return false
+	case x.isOthers:
+		return may
+	}
+	return x.isKnown && (x.isTaken || w.refusing(x.message) && w.isTakenLive(at)) || !w.hasGot(x.message)
+}
+
+// isAtAWord says that the library's own number has reached one that a dropped copy may hold: a read may go for it that names no number.
+func (w *world) isAtAWord() bool {
+	for at, x := range w.unread {
+		if at.seq <= w.number && w.holds(at, x, true) {
+			return true
+		}
+	}
+	return false
+}
+
+// readsAtAWord begins the reading anew where a live copy has brought the library's own number to one that is owed a read: no page from after
+// it goes over that number (rule 4). A read that is out and went after the word still does.
+func (w *world) readsAtAWord() {
+	out := w.paceOf(native.SessionCallVerbMail).open
+	for at, x := range w.unread {
+		if at.seq > w.number || !w.holds(at, x, false) {
+			continue
+		}
+		if (x.isEntry || x.isKnown && !x.foreign) && !x.owed {
+			x.owed = true
+			w.unread[at] = x
+		}
+		if x.owed && !w.reset && (out == nil || out.at.Before(x.at) || out.mail.After[sessionID] >= at.seq) {
+			w.readsAnewForAWord()
+		}
+	}
+}
+
 // readsAnewForAWord begins the reading anew, since the library's own number has reached that of a message which the host has not got.
 func (w *world) readsAnewForAWord() {
 	w.resets()
-	w.resetWaits = time.Now()
+	w.resetWaits, w.anewForAWord = time.Now(), true
 	w.mayDropWaiting()
 }
 
@@ -817,7 +911,8 @@ func (w *world) settles(c call, own native.SessionPlace) {
 			continue
 		}
 		after := c.at.Before(x.at)
-		if w.hasGot(x.message) || !after && own.Seq >= at.seq && c.mail.After[sessionID] < at.seq {
+		isOver := (!after || x.isEntry) && own.Seq >= at.seq && c.mail.After[sessionID] < at.seq
+		if isOver || !x.isTaken && w.hasGot(x.message) && !(x.isKnown && w.isUnfinished(x.message)) {
 			delete(w.unread, at)
 			continue
 		}
@@ -833,23 +928,25 @@ func (w *world) settles(c call, own native.SessionPlace) {
 
 // holdsThePlace is the message with the lowest number that no receipt may pass, whatever the pages have shown.
 //
-// An open message that the host got in another mailbox holds its number here until a page has gone over it without showing
-// the message, and one that the host has not got holds a number that another message has taken live since. From then on a receipt may
-// pass it or wait: may says whether to count it still, and with it each number of an unfinished message that no page of the present reading
-// has shown.
+// An open message that the host got in this mailbox holds the highest number that it has here, whatever a page shows there, and one that the
+// host got in another mailbox holds its number here until a page has gone over it without showing the message. From then on a receipt may pass
+// it or wait: may says whether to count it still, and with it each number of an unfinished message that no page of the present reading has shown.
 func (w *world) holdsThePlace(may bool) (*message, uint64) {
 	var by *message
 	var from uint64
 	for at, x := range w.unread {
-		if at.box == w.box && !w.hasGot(x.message) && (may || !x.taken) && (from == 0 || at.seq < from || at.seq == from && at.name < by.name) {
+		if w.holds(at, x, may) && (from == 0 || at.seq < from || at.seq == from && at.name < by.name) {
 			by, from = x.message, at.seq
 		}
 	}
-	for name, seq := range inOrder(w.cameBack) {
-		if by := w.showsAt[seq]; !may && by != "" && by != name {
-			continue
+	for _, i := range w.items {
+		seq := max(i.seq, w.heardAs[i.name])
+		if i.open && i.message != nil && w.givenBox[i.name] == w.box && !w.isRead(i.message, seq) && (from == 0 || seq < from) {
+			by, from = i.message, seq
 		}
-		if m := w.message(name); w.isOpen(m) && seq > 0 && (may || !w.goneOver[name] || w.givenBox[name] == w.box) && (w.givenBox[name] == w.box || !w.knowsPlace || seq > w.confirmed) && (from == 0 || seq < from) {
+	}
+	for name, seq := range inOrder(w.cameBack) {
+		if m := w.message(name); w.isOpen(m) && seq > 0 && w.givenBox[name] != w.box && (may || !w.goneOver[name]) && (!w.knowsPlace || seq > w.confirmed) && (from == 0 || seq < from) {
 			by, from = m, seq
 		}
 	}
@@ -862,13 +959,17 @@ func (w *world) holdsThePlace(may bool) (*message, uint64) {
 			continue
 		}
 		for _, seq := range numbers {
-			isRead := slices.ContainsFunc(w.reading, func(s seen) bool { return s.seq == seq })
-			if !isRead && !(w.knowsPlace && seq <= w.confirmed) && w.passedAt[seq] != at.name && (from == 0 || seq < from) {
+			if !w.isRead(m, seq) && !(w.knowsPlace && seq <= w.confirmed) && w.passedAt[seq] != at.name && (from == 0 || seq < from) {
 				by, from = m, seq
 			}
 		}
 	}
 	return by, from
+}
+
+// isRead says that the present reading has this message under this number.
+func (w *world) isRead(m *message, seq uint64) bool {
+	return slices.ContainsFunc(w.reading, func(s seen) bool { return s.seq == seq && s.message == m })
 }
 
 // isUnfinished says that the host has the message or has put it off, or that its refusal has no answer.
@@ -889,7 +990,7 @@ func (w *world) contested(x *held) bool {
 func (w *world) owesAWord() *message {
 	var by *message
 	for at, x := range w.unread {
-		if at.box == w.box && x.owed && !w.hasGot(x.message) && (by == nil || at.name < by.name) {
+		if x.owed && w.holds(at, x, false) && (by == nil || at.name < by.name) {
 			by = x.message
 		}
 	}
@@ -923,6 +1024,7 @@ func (w *world) hearsNumbers(p *native.SessionMailPage) {
 		if m := w.byID(copied.MessageID); m != nil {
 			at := inBox{p.MailboxID, m.name}
 			w.shownIn[at] = append(w.shownIn[at], copied.Seq)
+			w.hearsOfNumber(inNumber{at, copied.Seq})
 		}
 	}
 	if p.MailboxID != w.box {
@@ -932,6 +1034,12 @@ func (w *world) hearsNumbers(p *native.SessionMailPage) {
 		if m := w.byID(copied.MessageID); m != nil {
 			w.heardAs[m.name] = max(w.heardAs[m.name], copied.Seq)
 		}
+	}
+}
+
+func (w *world) hearsOfNumber(at inNumber) {
+	if _, ok := w.heardOf[at]; !ok {
+		w.heardOf[at] = time.Now()
 	}
 }
 
@@ -978,7 +1086,7 @@ func (w *world) bringsNew(p *native.SessionMailPage) bool {
 }
 
 func (w *world) hearsPage(c call, p *native.SessionMailPage) {
-	if w.data.Form.DropsForASignIn && (w.otherLogSure || w.owesStart && !w.owesNames) {
+	if w.data.Form.DropsForASignIn && (w.otherLogSure || w.owesStart && !w.owesNames) && (!w.ending || w.signInHoldsThePage()) {
 		w.droppedOne = true
 		w.dropsPage(c, p)
 		return
@@ -994,10 +1102,8 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 		return
 	}
 	isFirst, isNew := !w.heardFirst, w.bringsNew(p)
-	var droppedAt time.Time
-	if w.data.Form.DropsForASignIn && w.waitsForAnotherLog() {
-		w.droppedOne, droppedAt = true, time.Now()
-	}
+	inDoubt := w.data.Form.DropsForASignIn && w.waitsForAnotherLog()
+	w.droppedOne = w.droppedOne || inDoubt
 	w.afterRecovery, w.anewForLog, w.pagedBox = false, false, p.MailboxID
 	isAsked := w.asksLeft != "" && !c.at.Before(w.leftAt)
 	w.hearsLog(p.LogID, isAsked)
@@ -1007,11 +1113,18 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	w.hearsMailbox(p.MailboxID, c.at)
 	own, named := p.Through[sessionID]
 	isFurther := named && own.Seq > max(w.reached, w.begunAt)
-	defer func() { w.pageHelps(isNew, isFurther, isFirst) }()
+	var brought []string
+	stood := false
+	defer func() {
+		if inDoubt || stood && w.reset {
+			w.mayLose(brought)
+		}
+		w.pageHelps(isNew, isFurther, isFirst)
+	}()
 	_, asked := c.mail.After[sessionID]
 	first := !w.firstPage
 	w.firstPage, w.heardFirst = true, true
-	w.firstInDoubt = first && !droppedAt.IsZero()
+	w.firstInDoubt = first && inDoubt
 	w.placeHere, w.startsAnew = w.placeHere || named, w.startsAnew && (asked || !named)
 	before := w.number
 	again := w.data.Form.Tries == EachPageCounts && w.readTaken
@@ -1039,6 +1152,7 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 			w.reset = false
 		}
 	}
+	stood = !w.reset
 	// A page's gaps go before the first of its copies that the host doesn't have open. A copy that still waits from before, such as one
 	// that was put off, stands on a page from the start once more, so those gaps go before it too.
 	behind := len(w.items)
@@ -1054,8 +1168,14 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 		}
 		w.gaps[name], w.gapAs[name] = gapHeld, g
 		gap := g
-		w.items = slices.Insert(w.items, behind, &held{name: name, gap: &gap, conn: w.conn, sleeps: w.mark || w.noList, droppedAt: droppedAt})
+		w.items = slices.Insert(w.items, behind, &held{name: name, gap: &gap, conn: w.conn, sleeps: w.mark || w.noList})
 		behind++
+		brought = append(brought, name)
+	}
+	if c.isPastTheGaps(p) {
+		for _, x := range w.offered {
+			x.droppedAt = time.Time{}
+		}
 	}
 	w.pagedRead = max(w.pagedRead, w.readNumber[c.requestID])
 	for _, copied := range p.Copies {
@@ -1176,15 +1296,30 @@ func (w *world) passes(m *message, seq uint64) {
 	}
 }
 
-// findsDropped ends the doubt about what the library may have dropped, once a page of a later read has come: a gap has to be there then if
-// this page names it or is past the gaps, and so has a copy that it has gone over, but for one that was put off and that an earlier stay of
-// the mailbox had brought: that one comes again only if this page has it (rule 13).
+// mayLose is for a page that the library may have dropped for a sign-in, or for the reading that begins anew with it: a gap that no other page
+// has named goes with it or not (rule 3), and such a page need not count for the end of the mark.
+func (w *world) mayLose(gaps []string) {
+	if len(gaps) == 0 {
+		return
+	}
+	w.items = slices.DeleteFunc(slices.Clone(w.items), func(x *held) bool {
+		if !slices.Contains(gaps, x.name) {
+			return false
+		}
+		w.offered[x.name], x.droppedAt = x, time.Time{}
+		delete(w.gaps, x.name)
+		return true
+	})
+	w.readiesMark()
+	w.pastGaps = false
+}
+
+// findsDropped ends the doubt about what the library may have dropped, once a page of a later read has come: a gap has to be there then,
+// whether this page names it or not, and so has a copy that it has gone over, but for one that was put off and that an earlier stay of the
+// mailbox had brought: that one comes again only if this page has it (rule 13).
 func (w *world) findsDropped(c call, p *native.SessionMailPage, own native.SessionPlace) {
 	w.items = slices.DeleteFunc(slices.Clone(w.items), func(i *held) bool {
 		isShown := i.gap != nil || holdsCopy(p, i.message.id)
-		if i.gap != nil && !c.isPastTheGaps(p) && !slices.ContainsFunc(p.Gaps, func(g native.SessionMailPageGap) bool { return g.GapID == i.gap.GapID }) {
-			return false
-		}
 		if !i.mayBeDropped() || c.at.Before(i.droppedAt) || !isShown && !(c.mail.After[sessionID] < i.seq && i.seq <= own.Seq) {
 			return false
 		}
@@ -1201,11 +1336,9 @@ func (w *world) findsDropped(c call, p *native.SessionMailPage, own native.Sessi
 // isPastTheGaps says that the page of this read has come behind the gaps of the session's own record (rule 9).
 func (c call) isPastTheGaps(p *native.SessionMailPage) bool {
 	after, asked := c.mail.After[sessionID]
-	return len(p.Copies) > 0 || !p.More && p.RetryAfterMs == 0 || asked && p.Through[sessionID].Seq > after
+	own, named := p.Through[sessionID]
+	return named && (len(p.Copies) > 0 || !p.More && p.RetryAfterMs == 0 || asked && own.Seq > after)
 }
-
-// mayLack says that the library may have dropped this gap with its page, and that the last page has not come behind the gaps: it reads on.
-func (w *world) mayLack(x *held) bool { return x.gap != nil && x.mayBeDropped() && w.more }
 
 func (w *world) asks(why *bool) {
 	*why = true
@@ -1238,16 +1371,20 @@ func (w *world) brings(m *message, place native.SessionPlace, live bool) {
 	if r := w.refusals[m.name]; r != nil && !live && w.moves > 0 {
 		w.paceOf(r.key()).mayGoAnew = true
 	}
+	if at := (inBox{w.box, m.name}); live {
+		w.broughtIn[at] = append(w.broughtIn[at], place.Seq)
+		w.readsAtAWord()
+	}
 	w.showsAt[place.Seq] = m.name
 	delete(w.passedAt, place.Seq)
 	for at, x := range w.unread {
 		if live && at.box == w.box && at.seq == place.Seq && at.name != m.name {
-			x.taken = true
+			x.isTaken = true
 			w.unread[at] = x
 		}
 	}
 	w.reading = slices.DeleteFunc(slices.Clone(w.reading), func(s seen) bool { return s.seq == place.Seq })
-	w.reading = append(w.reading, seen{seq: place.Seq, place: place, message: m})
+	w.reading = append(w.reading, seen{seq: place.Seq, place: place, message: m, isLive: live})
 	slices.SortFunc(w.reading, func(a, b seen) int { return cmp.Compare(a.seq, b.seq) })
 	if w.forgets[m.name] && w.finished[m.name] != "" {
 		w.mayGive[m.name], w.floorAt[m.name] = place, w.floor
@@ -1403,17 +1540,23 @@ func (w *world) shows(m *message, seq uint64) {
 func (w *world) judgeLive(c *stored, box string) {
 	defer w.check()
 	m := c.message
-	if w.rights != w.connRights || m.kind == kindOtherOwner || slices.Contains([]string{native.HeaderNatsStream, native.HeaderMailboxID, native.HeaderNatsSequence}, m.bad) {
+	if w.rights != w.connRights || slices.Contains([]string{native.HeaderNatsStream, native.HeaderMailboxID, native.HeaderNatsSequence}, m.bad) {
+		return
+	}
+	if m.kind == kindOtherOwner || m.bad == native.HeaderNatsSubject {
+		w.mayMiss(c, box)
 		return
 	}
 	missed := m
 	if c.gap {
 		missed = nil
+		w.missesGap(m, box, c.seq)
 	}
 	if m.bad == native.HeaderMessageID {
 		w.namelessAt = time.Now()
 	}
 	w.shownIn[inBox{box, m.name}] = append(w.shownIn[inBox{box, m.name}], c.seq)
+	w.hearsOfNumber(inNumber{inBox{box, m.name}, c.seq})
 	if !w.boxNamed {
 		if w.firstMailbox(box); c.seq >= w.mayCount {
 			w.boxSure = false
@@ -1458,8 +1601,9 @@ func (w *world) judgeLive(c *stored, box string) {
 	}
 	w.hearsOf(c.seq)
 	w.heardAs[m.name] = max(w.heardAs[m.name], c.seq)
-	// After a no_list a copy may also come by the page of the recovery's read, which is owed until that page has come (rules 3 and 9).
-	if fits && (w.noList || w.mailNoList || w.afterRecovery || w.anewForLog || w.stopping || w.ending || w.otherLogSure) {
+	// After a no_list a copy may also come by the page of the recovery's read, which is owed until that page has come (rules 3 and 9), and
+	// so may one behind a number that a dropped copy holds: a library may have begun its reading anew for that number.
+	if fits && (w.noList || w.mailNoList || w.afterRecovery || w.anewForLog || w.stopping || w.ending || w.otherLogSure || w.isAtAWord()) {
 		w.mayTake[m.name] = native.SessionPlace{Seq: c.seq, LogID: c.logID, LogSeq: c.logSeq}
 		w.misses(missed, box, c.seq, false)
 		return
@@ -1474,7 +1618,6 @@ func (w *world) judgeLive(c *stored, box string) {
 	w.place()
 	w.number, w.through = c.seq, native.SessionPlace{Seq: c.seq, LogID: c.logID, LogSeq: c.logSeq}
 	w.shows(m, c.seq)
-	w.broughtIn[inBox{box, m.name}] = append(w.broughtIn[inBox{box, m.name}], c.seq)
 	w.goneOver[m.name] = false
 	w.mayRead = w.mayRead || w.contested(&held{message: m, seq: c.seq})
 	if w.isOpen(m) {
@@ -1491,6 +1634,10 @@ func (w *world) judgeRead(c call) {
 	if w.first == nil && w.mayBeFirst != nil && !w.owesRights && !w.listWent {
 		w.first, w.mayBeFirst = w.mayBeFirst, nil
 	}
+	w.readsAtAWord()
+	for at, x := range w.unread {
+		w.readsForOthers = w.readsForOthers || x.isOthers && at.box == w.box
+	}
 	after, asked := c.mail.After[sessionID]
 	w.letsOpenListEnd()
 	if p := w.paceOf(c.verb); p.tries == 0 && p.open == nil && !p.named || w.triesOfRead == nil || asked == w.fromStart {
@@ -1501,11 +1648,11 @@ func (w *world) judgeRead(c call) {
 	w.triesOfRead[c.requestID], w.fromStart = true, !asked
 	w.startsAnew, w.newerTry, w.newerUntil = !asked, "", time.Time{}
 	switch {
-	case w.owesStart || w.owesRights || w.noList || w.otherLogSure && (w.otherLogLive || w.paceOf(native.SessionCallVerbList).open == nil):
+	case (!w.ending || w.firstPage || w.signInHoldsThePage()) && (w.owesStart || w.owesRights || w.noList || w.otherLogSure && (w.otherLogLive || w.paceOf(native.SessionCallVerbList).open == nil)):
 		w.fail("sign-in", "%s goes out, and the sign-in is not stored", c)
 	case w.stopping && w.firstPage && !w.needsThePage() && !w.isRefusalAhead():
 		w.fail("stop", "%s goes out after the host's word to stop", c)
-	case w.firstPage && w.firstWaiting() != nil && !w.stopping && !w.ending && !w.afterRecovery && !w.owesAnother && !w.afterStart && w.owesAWord() == nil && !(!asked && (w.reset || w.mayReadAnew || w.firstWaiting().mayBeDropped())) && !w.mayLack(w.firstWaiting()) && !w.isAhead(w.firstWaiting()) && !w.contested(w.firstWaiting()):
+	case w.firstPage && w.firstWaiting() != nil && !w.stopping && !w.ending && !w.afterRecovery && !w.owesAnother && !w.afterStart && w.owesAWord() == nil && !(!asked && (w.reset || w.mayReadAnew || w.firstWaiting().mayBeDropped())) && !w.isAhead(w.firstWaiting()) && !w.contested(w.firstWaiting()):
 		x := w.firstWaiting()
 		w.judgePageWait(c)
 		w.locked(clockGrain, func() {
@@ -1531,6 +1678,9 @@ func (w *world) judgeRead(c call) {
 		w.fail("heartbeat", "%s goes out before the presence of its connection", c)
 	}
 	w.mayRead, w.mayReadAnew = false, false
+	if w.ending && w.owesStart {
+		w.readBesideTheSignIn, w.droppedOne = true, false
+	}
 	if at := w.waitOf[w.box]; !time.Now().Before(at[0]) {
 		delete(w.waitOf, w.box)
 	}
@@ -1770,6 +1920,20 @@ func (w *world) wasShown(m *message, mailbox string, seq uint64) bool {
 	return slices.Contains(w.broughtIn[inBox{mailbox, m.name}], seq)
 }
 
+// isUnheard says that no word of this copy's number had reached the library when the call went out, and that its reading had shown another
+// message under it: it could not know better.
+func (w *world) isUnheard(copied *stored, c call) bool {
+	if at, ok := w.heardOf[inNumber{inBox{c.receipt.MailboxID, copied.message.name}, copied.seq}]; ok && !at.After(c.at) {
+		return false
+	}
+	for at, numbers := range w.broughtIn {
+		if at.box == c.receipt.MailboxID && at.name != copied.message.name && slices.Contains(numbers, copied.seq) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *world) judgeReceiptArrives(c call) {
 	place, ok := c.receipt.Places[sessionID]
 	s := w.stores
@@ -1779,7 +1943,11 @@ func (w *world) judgeReceiptArrives(c call) {
 	for i := range s.box.copies {
 		copied := &s.box.copies[i]
 		m := copied.message
-		if copied.seq > place.Seq || copied.seq <= s.record.place.Seq || copied.gap || copied.passed || !s.stands(copied) || !s.sees(c.rights, m.project) {
+		if copied.seq > place.Seq || copied.seq <= s.record.place.Seq {
+			continue
+		}
+		copied.unheard = w.isUnheard(copied, c)
+		if copied.gap || copied.passed || copied.unheard || !s.stands(copied) || !s.sees(c.rights, m.project) {
 			continue
 		}
 		lost := (w.host.savedGapOf(s.box.id, copied.seq) || copied.seq <= w.lostUpTo[s.box.id]) && !w.wasShown(m, s.box.id, copied.seq)
@@ -1787,7 +1955,8 @@ func (w *world) judgeReceiptArrives(c call) {
 			w.fail("place", "%s passes %s, which is neither handled nor refused", c, m.name)
 		}
 	}
-	if at := s.place(place.Seq); place.Seq > s.record.place.Seq && place != at {
+	last := s.copyOf(place.Seq)
+	if at := s.place(place.Seq); place.Seq > s.record.place.Seq && place != at && !(last != nil && last.unheard) {
 		w.fail("place", "%s has %d of the log %s beside it, and that copy has %d of %s", c, place.LogSeq, place.LogID, at.LogSeq, at.LogID)
 	}
 }
@@ -1985,7 +2154,7 @@ func (w *world) judgeGiven(c *hostCall, item Item) {
 		w.items = slices.Insert(w.items, 0, &held{name: c.name, gap: &item.Gap.SessionMailPageGap, conn: w.conn, sleeps: w.mark || w.noList})
 		i = 0
 	}
-	if x := w.offered[c.name]; i < 0 && x != nil {
+	if x := w.offered[c.name]; i < 0 && x != nil && !x.mayBeDropped() {
 		w.gaps[c.name], w.gapAs[c.name] = gapHeld, *x.gap
 		w.items = slices.Insert(w.items, 0, x)
 		i = 0
@@ -2160,6 +2329,7 @@ func (w *world) judgeAnswered(c *hostCall, a Answer) {
 			seq = now
 		}
 		w.owesRefusal(x.message, seq)
+		w.readsAtAWord()
 	default:
 		w.finished[c.name] = string(Handled)
 		j := slices.IndexFunc(w.reading, func(s seen) bool { return s.message == x.message })
@@ -2463,7 +2633,7 @@ func (w *world) owesMail() []debt {
 	add := func(key, statement, text string, from time.Time) {
 		out = append(out, debt{key: key, statement: statement, text: text, from: from, within: within})
 	}
-	if x := w.firstWaiting(); x != nil && w.openCalls() < mostOpen && !w.stopping && !w.ending && !w.waitsForAnotherLog() && !w.afterStart && !w.isAhead(x) && !w.noList && !w.staysOff(x) && !(x.mayBeDropped() && (w.reset || w.startsAnew)) && !w.mayLack(x) {
+	if x := w.firstWaiting(); x != nil && w.openCalls() < mostOpen && !w.stopping && !w.ending && !w.waitsForAnotherLog() && !w.afterStart && !w.isAhead(x) && !w.noList && !w.staysOff(x) && !(x.mayBeDropped() && (w.reset || w.startsAnew)) {
 		statement, from := "given", time.Time{}
 		if at, off := w.putOffAt[x.name]; off {
 			statement, from = "put off", at.Add(aQuarterMore(offFor))
@@ -2475,7 +2645,7 @@ func (w *world) owesMail() []debt {
 		}
 		add("give "+x.name, statement, fmt.Sprintf("the host does not get %s, which the library has", x.name), from)
 	}
-	if x, mail := w.firstWaiting(), w.paceOf(native.SessionCallVerbMail); x != nil && (w.afterStart || w.isAhead(x) || w.mayLack(x)) && w.openCalls() < mostOpen && !w.stopping && !w.ending && mail.open == nil && !mail.unfit {
+	if x, mail := w.firstWaiting(), w.paceOf(native.SessionCallVerbMail); x != nil && (w.afterStart || w.isAhead(x)) && w.openCalls() < mostOpen && !w.stopping && !w.ending && mail.open == nil && !mail.unfit {
 		from := w.putOffBehind(x)
 		if at, off := w.putOffAt[x.name]; off {
 			from = latest(from, at.Add(aQuarterMore(offFor)))
@@ -2515,6 +2685,7 @@ func (w *world) owesMail() []debt {
 				}
 			}
 		case !w.reset && (w.firstWaiting() != nil && !w.ending || w.openCalls() >= mostOpen):
+		case w.reset && w.anewForAWord && (w.firstWaiting() != nil && !w.ending || w.openCalls() >= mostOpen):
 		case w.reset:
 			reason, from = "the reading begins anew", latest(from, w.resetWaits.Add(offFor/4))
 			for _, i := range w.items {
