@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `meaning_vectors` holds the vector of each part of an ask, each issue and each message once more inside
+  its row (`item_vector`), so that a search by meaning at a past time can compare them all without a read
+  outside the row for each. No search reads it yet.
+  The first fill of `meaning_vectors` now copies these three kinds first and then pauses itself once.
+  `update meaning_vectors_fill set paused = false;` lets it go on to the comments and the documents, and the
+  graphs are built after them.
+  The migration empties the table where its first fill has never run, because that fill writes every row
+  again. Where the fill has begun, the migration rewrites the table, and every write of a vector waits for it.
+time: 2027-01-01T05:30:00Z
+custom:
+  Issue: INFRA-7377
