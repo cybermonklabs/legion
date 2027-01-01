@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -652,10 +653,16 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 
 	root := r.rootAt(own, phase.Admitted)
 	root.LastDispatchSeq = revision - 1
-	r.seedRoot(root)
+	r.board.show(root.Key, root.Status)
 	r.board.sequence(own, root.Rank, revision)
 	r.board.listing()
-	r.seed("OTHER's merged issue and both admission slots", func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, r.records, root, root.Phase); err != nil {
+			return err
+		}
+		if _, err := r.records.OpenTreeLifecycle(ctx, tx, r.project, own, treelifecycle.AuthorityWorkflow); err != nil {
+			return err
+		}
 		if _, err := seedIssueAt(ctx, tx, r.records, theirIssue, phase.Merging); err != nil {
 			return err
 		}
@@ -668,7 +675,9 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatalf("seed both issues and their admission slots: %v", err)
+	}
 	implementation, err := r.st.ReserveTaskTake(ctx, own, "implement", 2)
 	if err != nil {
 		t.Fatalf("reserve the take of %s's implementation: %v", own, err)
