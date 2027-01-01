@@ -257,7 +257,7 @@ const switchRefusedText = "The switch fixture's refused text"
 func TestAnActivatedEarlierBuildKeepsTheRefusalOfTheBuildAfterIt(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	run := newUpkeepSwitchBuilds(t, switchIssueTitleA, true)
+	run := newUpkeepSwitchBuilds(t, switchIssueTitleA)
 	seedUpkeepSwitchVectors(t, run)
 	run.turnOn()
 	waitForUpkeepGate(t, run.database, true)

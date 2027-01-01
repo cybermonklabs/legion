@@ -40,9 +40,7 @@ func TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges(t *testing.
 		{"schema creation", `grant create on schema public to dispatch_app`, "can create objects in schema public", nil},
 		{"inherited schema creation", `grant create on schema public to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "can create objects in schema public", nil},
 		{"inherited server program execution", `grant pg_execute_server_program to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "inherits server file or program privileges", nil},
-		{"inherited open role", `do $$ begin if to_regrole('dispatch_open') is null then create role dispatch_open nologin; end if; end $$;
-			grant dispatch_open to dispatch_app with inherit true, set false;
-			create policy dispatch_open_role on public.issues to dispatch_open using (true)`, "inherits from dispatch_open, whose policy shows every row", hidden},
+		{"inherited open role", `grant dispatch_open to dispatch_app with inherit true, set false`, "inherits from dispatch_open, whose policy shows every row", hidden},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var role string
