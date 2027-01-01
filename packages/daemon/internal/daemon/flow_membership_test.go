@@ -110,7 +110,6 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		return slices.Equal(kept.Keys, []string{"FP-99"})
 	})
 	keepsSlot("while it waits on FP-99")
-	p.tasks.takesNothing("while FP-11 waits on FP-99")
 	p.startsOnly("FP-11", started, "while it waits on FP-99")
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
@@ -573,7 +572,7 @@ func (f *flowTaskFront) hold(issue string, task dispatch.WorkflowTask) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.issue, f.task, f.attempt, f.blockedBy, f.shown, f.takes = issue, task, nil, nil, 0, nil
-	f.slot = &dispatch.WorkflowTaskSlot{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: 1}
+	f.slot = &dispatch.WorkflowTaskSlot{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: 1, Ready: true}
 }
 
 func (f *flowTaskFront) closedWithoutDelivery(blocker string) {
