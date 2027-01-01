@@ -1,0 +1,22 @@
+# nats-calls-list-that-is-being-written-is-not-counted: the alarm stays silent while the log refuses the handover of a replaced session.
+# package: ./internal/catchup/calls/
+# must fail: TestAHandoverThatTheLogRefusesIsCountedByEachHeartbeat
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"strings"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/catchup/chains"
+@@ -30,7 +31,7 @@
+ 			return got, err
+ 		}
+ 		got, err = c.inherited(ctx, store, at)
+-		unread = err != nil
++		unread = err != nil && !strings.Contains(err.Error(), "is being written")
+ 		return got, err
+ 	})
+ 	if unread {

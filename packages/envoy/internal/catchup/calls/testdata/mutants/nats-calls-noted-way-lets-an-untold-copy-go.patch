@@ -1,0 +1,15 @@
+# nats-calls-noted-way-lets-an-untold-copy-go: a name leaves the record once its way is noted, although nobody has been told of the copy that was passed unseen in its mailbox.
+# package: ./internal/catchup/calls/
+# must fail: TestANotedWayTakesNoNameOutWhoseUnseenCopyIsNotTold
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -278,6 +278,9 @@
+ 		}
+ 	}
+ 	leaves := maps.Clone(look)
++	for _, name := range led {
++		leaves[name] = true
++	}
+ 	for _, name := range waits {
+ 		if look[name] {
+ 			delete(leaves, name)
