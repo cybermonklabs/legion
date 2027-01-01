@@ -241,10 +241,15 @@ func TestAfterTheCancelOneNewTurnNamesTheCall(t *testing.T) {
 				if asked := r.daemon.goOnAsked; len(asked) < 2 || asked[0].ID != call || asked[0].Order != "order-1" {
 					t.Fatalf("the daemon was asked with %+v, want the call and the order, and asked again", asked)
 				}
-				waiting := r.turn("m2", "A question.")
-				waiting.silent()
+				if answer := r.turn("m2", "A question.").within(launcherwire.RepeatAfter + time.Second); answer != nil {
+					t.Fatalf("a message before the daemon's word got the answer %+v, want none", answer)
+				}
+				wantPrompts(t, r, "Do it.")
 				r.daemon.set(func(d *daemon) { d.goOn = nil })
 				pass(10 * time.Minute)
+				wantPrompts(t, r, "Do it.", wasCancelled)
+				r.turn("m2", "A question.").next()
+				pass(time.Minute)
 				wantPrompts(t, r, "Do it.", wasCancelled, "A question.")
 				prompt := r.prompts()[1]
 				for _, want := range tc.want {
