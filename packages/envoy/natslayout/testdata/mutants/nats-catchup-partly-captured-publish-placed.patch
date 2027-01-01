@@ -1,0 +1,17 @@
+# nats-catchup-partly-captured-publish-placed: a publish of the storage grant that a capture holds only in part goes to the notification stream instead of being refused.
+# package: ./natslayout/
+# must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/overlapping-a-capture
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -71,11 +71,6 @@
+ 			return stream, nil
+ 		}
+ 	}
+-	for _, stream := range streams {
+-		if i := slices.IndexFunc(captures[stream], func(capture string) bool { return natsgrant.SubjectsOverlap(capture, subject) }); i >= 0 {
+-			return "", fmt.Errorf("natslayout: catch-up's storage grant permits %s, which %s's capture %s holds only in part", subject, stream, captures[stream][i])
+-		}
+-	}
+ 	return "", nil
+ }
+ 

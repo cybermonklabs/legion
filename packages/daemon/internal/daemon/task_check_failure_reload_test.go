@@ -412,9 +412,13 @@ func reloadFailureSnapshot(r *busRig, issue string, c reloadFailureCase, failed 
 			if c.team != "" {
 				slot["team_run"] = c.team
 			}
+			launch := map[string]any{"number": 1, "retired": false}
+			if role == "merger" {
+				launch["session"] = "session-" + id
+			}
 			run := map[string]any{"id": attempt, "task": id, "task_key": key, "team_run": cmp.Or(c.team, reloadFailureTeam),
 				"team_project": project, "plan_id": reloadFailurePlan, "current": true, "definition": definition, "inputs": []any{},
-				"launches": []any{map[string]any{"number": 1, "retired": false}}, "findings": []any{}, "independent_for": []any{}}
+				"launches": []any{launch}, "findings": []any{}, "independent_for": []any{}}
 			if c.finished {
 				run["report"] = map[string]any{"id": "merged-" + attempt, "issue": issue, "run": attempt, "launch": 1, "session": "",
 					"status": "applied", "summary": "Merged the work", "verdict": "pass", "commit": reloadFailureHead}

@@ -57,17 +57,17 @@ func TestTheProductionServerServesNoHook(t *testing.T) {
 	client := openAPILiveClient(t, "127.0.0.1")
 	hooks := documentedHooks(t)
 	for _, hook := range hooks {
-		path, want := placed.Replace(hook.path), "NOT_FOUND"
+		path, status, want := placed.Replace(hook.path), http.StatusGone, "API_V1_ENDED"
 		if strings.ContainsAny(path, "{}") {
 			t.Errorf("no value for a parameter of %s", hook.path)
 			continue
 		}
 		if strings.HasPrefix(path, "/api/v2/") {
-			want = "NO_ROUTE"
+			status, want = http.StatusNotFound, "NO_ROUTE"
 		}
 		answer := readOpenAPILive(t, client, hook.method, process.url(path), "", asUser(dispatchTestLogin), "{}")
-		if answer.status != http.StatusNotFound || errorCodeOf(string(answer.body)) != want {
-			t.Errorf("%s %s answered %d %s, want 404 %s, the answer of a path no route serves", hook.method, path, answer.status, answer.body, want)
+		if answer.status != status || errorCodeOf(string(answer.body)) != want {
+			t.Errorf("%s %s answered %d %s, want %d %s, the answer of a path no route serves", hook.method, path, answer.status, answer.body, status, want)
 		}
 	}
 	for _, root := range []string{"/api/v1", "/api/v2"} {
@@ -91,9 +91,9 @@ func TestTheProductionServerServesNoHook(t *testing.T) {
 }
 
 // The production build mounts no declared hook, so a hook route file that lost its tag changes no
-// answer of the server, and one on the approve list keeps it from starting. The path that the file
-// declares shows in the binary either way. A pause of the compaction and a fault of the room bus have
-// no path of their own, so a text that each writes stands for its code.
+// answer of the server. The path that the file declares shows in the binary. A pause of the
+// compaction and a fault of the room bus have no path of their own, so a text that each writes
+// stands for its code.
 func TestTheProductionBinaryHoldsNoHookPath(t *testing.T) {
 	t.Parallel()
 	var paths []string
@@ -106,7 +106,7 @@ func TestTheProductionBinaryHoldsNoHookPath(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatal("no documented hook has a path under /api/v1")
 	}
-	texts := append(paths, "dispatch: test hook", "roombus: a fault")
+	texts := append(paths, "dispatch: test hook", "roombus: a fault", ", which its opening did not lock")
 	for _, build := range []struct {
 		name  string
 		tags  []string

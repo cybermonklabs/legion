@@ -10,7 +10,7 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 
 4. **Start or resume the eligible judges.** Use the returned work order. An item with a `slot` is ready to start. Give its complete JSON work row to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. If it reports `Judge session <id> is already running`, leave that judge in flight and continue with the next work row. Keep each in-flight session on its own item. Act recovery and follow-through work use their owning commands and ledger entries.
 
-5. **Route the other work.** A `review` row uses `owner-proxy review` and `owner-proxy report`. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. An `intent` row uses the act command for its kind and phase.
+5. **Route the other work.** For a `spec_round` row, use the pinned checkout's `scripts/approval-eval/README.md` and the version pins and review time in the row's `revision`. The round's current registered result supplies the historical ledger receipt. Other `review` rows use `owner-proxy review` and `owner-proxy report`. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. An `intent` row uses the act command for its kind and phase.
 
 6. **Route a GitHub delivery.** Subscribe to `notifications.github.<org>.*.pr.>` for each organization with live code-owner reviews. For a review request or change of head, pipe `{repository, number, at, action}` for the named pull request into `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path> --github-event-json -`. Use the returned work in order. Keep the ordinary wake for recovering items without a delivery.
 

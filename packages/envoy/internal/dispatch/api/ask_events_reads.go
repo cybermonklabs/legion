@@ -177,9 +177,9 @@ func (s *server) getAskEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	events, err := s.ReadEventRows(r.Context(), caller, askEventDetailStatement, id, through, kind,
+	events, err := core.AnswerEvents(s.ReadEventRows(r.Context(), s.RequestReader(r), askEventDetailStatement, id, through, kind,
 		model.CanonicalLogin(caller.ID), projectScopeValues(query.Project), projectScopeValues(query.ExcludeProject),
-		query.ExcludeQuestionPrefix, string(credential))
+		query.ExcludeQuestionPrefix, string(credential)))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

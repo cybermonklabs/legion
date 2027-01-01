@@ -51,6 +51,12 @@ func TestTheAuthorityOfEachKindOfToken(t *testing.T) {
 			`{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"owner":"legion-infra","binding_generation":0,"on_behalf_of":"person:ada@example.com"}`},
 		{"a Legion role's that its daemon asked for", oauthwire.Claims{Person: person, ProjectScope: "delegated", Projects: []string{"INFRA"}, LegionOwner: "legion-infra"}, nil,
 			`{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"owner":"legion-infra","binding_generation":0,"on_behalf_of":"person:ada@example.com"}`},
+		{"a full member's", oauthwire.Claims{Person: person, ProjectScope: "named", Projects: []string{"INFRA"}, Member: "full"}, nil,
+			`{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0,"on_behalf_of":"person:ada@example.com","member":"full"}`},
+		{"a limited member's, narrowed to read", oauthwire.Claims{Person: person, ProjectScope: "read-named", Projects: []string{"INFRA"}, Member: "limited"}, []string{"read"},
+			`{"scope":"named","read_only":true,"approve_only":false,"projects":["INFRA"],"binding_generation":0,"on_behalf_of":"person:ada@example.com","member":"limited"}`},
+		{"a program's that asks for the word", oauthwire.Claims{Service: "example-fleet", ProjectScope: "person", Member: "full"}, nil,
+			`{"scope":"person","read_only":false,"approve_only":false,"projects":[],"binding_generation":0,"on_behalf_of":"service:example-fleet","member":"full"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			authority, err := oauthwire.Authority(row.claims, row.scopes)
@@ -74,6 +80,7 @@ func TestAnAuthorityOutsideTheFormIsRefused(t *testing.T) {
 		"an owner out of its form":  {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", ActorUID: "actor-uid", Owner: "Example.Session", BindingGeneration: 1}, nil},
 		"a negative generation":     {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", BindingGeneration: -1}, nil},
 		"projects that are no list": {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "public", Projects: []string{"PRIVB", "PRIVA"}}, nil},
+		"a word of Dispatch's own":  {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", Member: "restricted"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if authority, err := oauthwire.Authority(row.claims, row.scopes); err == nil {

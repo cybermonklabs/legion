@@ -65,6 +65,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

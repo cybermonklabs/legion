@@ -10,7 +10,11 @@ import {
 } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import {
+  digestOfWords,
+  type HandledIdentity,
+  MAY_BE_A_REPEAT,
+} from "@legion/envoy-client/host/identity"
 import type { Unavailable } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -22,6 +26,8 @@ import {
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
+  noteHookFinished,
+  noteHookTake,
   putInbox,
   readWaiting,
   recordQueued,
@@ -29,12 +35,13 @@ import {
   sentRuns,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { RUN_SAVE_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexCardNotifier } from "../src/codex/codex-server"
-import type { CodexTakes } from "../src/codex/codex-takes"
+import { type CodexTakes, codexAdds } from "../src/codex/codex-takes"
 import { hostFileSteps } from "../src/host-file-records"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { blockedPaths } from "./blocked-paths"
-import { codexDelivery, takesOf } from "./codex-delivery-options"
+import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
 import { QUEUE_FULL, queueAppServer, queuedCalls } from "./codex-queue-standin"
 import {
   codexConversations,
@@ -185,7 +192,10 @@ test.each(["empty", "unreadable"] as const)(
         rmSync(`${f.calls}.broken`)
       }
       await pending
-      expect(queuedCalls(f.calls).map(({ text }) => text)).toEqual([first.content, second.content])
+      expect(queuedCalls(f.calls).map(({ text }) => text)).toEqual([
+        `${first.content}\n${MAY_BE_A_REPEAT}`,
+        second.content,
+      ])
     } finally {
       f.stopping.abort()
       await delivery.stop()
@@ -299,6 +309,63 @@ test.each(["held", "run", "outcome"] as const)(
   },
 )
 
+test.each(["Codex refuses it", "its delivery stops in the next save"] as const)(
+  "where a hand-over's save takes 10 seconds and %s, the message is given again at once, as a new one",
+  async (end) => {
+    const f = fixture()
+    const item = card("first")
+    const executable = join(f.home, "full-codex")
+    writeFileSync(executable, `#!/bin/sh\necho '${QUEUE_FULL}' >&2\nexit 1\n`, { mode: 0o700 })
+    const wall = Date.now.bind(Date)
+    let ahead = 0
+    const clock = spyOn(Date, "now").mockImplementation(() => wall() + ahead)
+    const stopping = new AbortController()
+    const adds = codexAdds()
+    let saves = 0
+    let meanwhile: unknown
+    const takes = (used: typeof f.command, signal: AbortSignal) =>
+      takesOf({
+        stateDirectory: f.home,
+        adds,
+        command: () => used,
+        of: () => ({
+          ...f.records,
+          async recordHeld(...args) {
+            if (saves === 1) meanwhile = await nextAnswer()
+            const saved = await f.records.recordHeld(...args)
+            saves += 1
+            if (saves === 1) ahead = RUN_SAVE_MAX_MS
+            else if (end === "its delivery stops in the next save") stopping.abort()
+            return saved
+          },
+        }),
+        signal,
+      })
+    const nextAnswer = async (): Promise<unknown> => {
+      const waits = Promise.withResolvers<"waits for a run">()
+      const settled = takes(f.command, f.stopping.signal).settle(THREAD, item, {
+        ...settleAlone,
+        waits: () => waits.resolve("waits for a run"),
+      })
+      settled.catch(() => undefined)
+      return await Promise.race([settled, waits.promise])
+    }
+    try {
+      const handedOver = takes({ ...f.command, executable }, stopping.signal).queue(THREAD, item)
+      const [{ status }] = await Promise.allSettled([handedOver])
+      expect({ status, saves, meanwhile }).toEqual({
+        status: "rejected",
+        saves: 2,
+        meanwhile: "waits for a run",
+      })
+      expect(await nextAnswer()).toEqual({ kind: "give", wasGiven: false })
+    } finally {
+      clock.mockRestore()
+      await f.close()
+    }
+  },
+)
+
 test("a failed inbox run cache starts no Codex command", async () => {
   const f = fixture()
   const item = person("first")
@@ -333,6 +400,24 @@ test("a denied hook index gives every item back through the taker's own way", as
   rmSync(join(directory, "contexts"))
   expect((await takeInbox(directory, "hook")).map(({ name }) => name)).toEqual(names)
   expect(await takeInbox(directory, "hook")).toEqual([])
+})
+
+test("an item that a hook gives back leaves no note of that hook's end", async () => {
+  const directory = join(scratch(), "inbox")
+  const name = await putInbox(directory, person("first"))
+  const ran = { pid: process.pid, started: "now" }
+  await noteHookTake(directory, name, {
+    id: "hook",
+    hook: ran,
+    codex: ran,
+    turnId: "turn",
+    toolUseId: null,
+  })
+  await takeInbox(directory, "hook")
+  await noteHookFinished(directory, "hook")
+  retryHookTake(directory, name)
+  expect(await readdir(join(directory, "finished"))).toEqual([])
+  expect(await readdir(join(directory, "waiting"))).toEqual([name])
 })
 
 test.each([false, true])(
@@ -445,7 +530,7 @@ test.each(["dropped", "saved"] as const)(
       await delivery.turnEnded()
       await pending
       expect(queuedCalls(f.calls).map(({ text }) => text)).toEqual(
-        outcome === "saved" ? [] : [item.content],
+        outcome === "saved" ? [] : [`${item.content}\n${MAY_BE_A_REPEAT}`],
       )
       await delivery.turnEnded()
       expect(queuedCalls(f.calls)).toHaveLength(outcome === "saved" ? 0 : 1)
@@ -535,7 +620,7 @@ test("dropped hook output with a concurrent Retry is queued once through its ori
   const retry = run.send(run.person(message, "Ship it.", { attempt: 2 }))
   journal.append(turnEnded)
   const queued = await run.nextRun()
-  expect(queued.message).toBe("Ship it.")
+  expect(queued.message).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`)
   queued.end()
   queued.take()
   journal.append(...inputRows(queued.message, queued.clientId))

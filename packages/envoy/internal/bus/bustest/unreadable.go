@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -25,7 +27,7 @@ const (
 
 // StoredRead is one stored-message read a client sent through UnreadableReads, as the client sent
 // it (NoHeader for a read that asked for no headers, as the read of a subject's end does), and
-// whether UnreadableReads made the server answer it "no message found".
+// whether UnreadableReads kept the message that it asked for from it.
 type StoredRead struct {
 	Kind     ReadKind
 	Subject  string
@@ -42,11 +44,18 @@ type StoredRead struct {
 // read past every sequence, after every time, or of a subject the stream holds nothing on, so the
 // answer is the server's own. Every other request passes unchanged.
 type UnreadableReads struct {
+	t         testing.TB
 	relay     *testnats.UnansweredRelay
+	target    string
+	stream    string
 	neverHeld string
 	mu        sync.Mutex
 	faults    map[unreadableRead]int
 	where     func(StoredRead) bool
+	damaged   []uint64
+	damagedOn string
+	blocks    []bus.KeptGap
+	server    *nats.Conn
 	reads     []StoredRead
 	before    func(StoredRead)
 }
@@ -99,7 +108,7 @@ func StartUnreadableCopies(t testing.TB, target, bucket string) *UnreadableReads
 
 func startUnreadable(t testing.TB, target, stream, neverHeld string) *UnreadableReads {
 	t.Helper()
-	u := &UnreadableReads{neverHeld: neverHeld, faults: map[unreadableRead]int{}}
+	u := &UnreadableReads{t: t, target: target, stream: stream, neverHeld: neverHeld, faults: map[unreadableRead]int{}}
 	u.relay = testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.STREAM.MSG.GET."+stream, u.rewrite)
 	return u
 }
@@ -128,11 +137,104 @@ func (u *UnreadableReads) FailWhere(where func(StoredRead) bool) {
 	u.where = where
 }
 
+// Damage damages the messages of subject at sequences until Heal. A read by one of those sequences
+// answers "no message found". A read of the next message that comes to one of them, on subject or on a
+// pattern that takes it, passes over it to a later message, as the server passes over one that it cannot load.
+// Where the newest message of subject is one of them, the server finds no newest either: Fail(LastRead,
+// subject, -1) says so.
+func (u *UnreadableReads) Damage(subject string, sequences ...uint64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.connectLocked()
+	u.damaged, u.damagedOn = sequences, subject
+}
+
+func (u *UnreadableReads) connectLocked() {
+	if u.server == nil {
+		u.server = testnats.Connect(u.t, u.target)
+		u.t.Cleanup(u.server.Close)
+	}
+}
+
+func (u *UnreadableReads) pastDamaged(read StoredRead) uint64 {
+	u.mu.Lock()
+	damaged, on := u.damaged, u.damagedOn
+	u.mu.Unlock()
+	next := read.Seq
+	switch {
+	case len(damaged) == 0:
+	case read.Kind == SequenceRead && slices.Contains(damaged, next):
+		next++
+	case read.Kind == NextRead && bus.SubjectContains(read.Subject, on):
+		for found := u.found(read); slices.Contains(damaged, found); found = u.found(read) {
+			next = found + 1
+			read.Seq = next
+		}
+	}
+	return next
+}
+
+func (u *UnreadableReads) found(read StoredRead) uint64 {
+	if read.Kind == SequenceRead {
+		return read.Seq
+	}
+	request, err := json.Marshal(map[string]any{"last_by_subj": read.Subject})
+	if read.Kind == NextRead {
+		request, err = json.Marshal(map[string]any{"seq": read.Seq, "next_by_subj": read.Subject})
+	}
+	if err != nil {
+		return 0
+	}
+	u.mu.Lock()
+	server := u.server
+	u.mu.Unlock()
+	answer, err := server.Request("$JS.API.STREAM.MSG.GET."+u.stream, request, time.Minute)
+	if err != nil {
+		return 0
+	}
+	var stored struct {
+		Message struct {
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(answer.Data, &stored) != nil {
+		return 0
+	}
+	return stored.Message.Sequence
+}
+
+// Block makes the sequences from the first to the last of block a storage block that the server cannot
+// open, until Heal. No message is found then by a read of a sequence in it, by a search that comes to it
+// before it comes to its message, or by a read of the newest message of a subject whose newest lies in it.
+// What the server counts still holds the messages in it. A later call adds another block.
+func (u *UnreadableReads) Block(block bus.KeptGap) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.connectLocked()
+	u.blocks = append(u.blocks, block)
+}
+
+func (u *UnreadableReads) blocked(read StoredRead) bool {
+	u.mu.Lock()
+	blocks := slices.Clone(u.blocks)
+	u.mu.Unlock()
+	if len(blocks) == 0 {
+		return false
+	}
+	found := u.found(read)
+	return slices.ContainsFunc(blocks, func(block bus.KeptGap) bool {
+		if read.Kind == NextRead {
+			return found >= block.From && read.Seq <= block.Through
+		}
+		return block.Holds(found)
+	})
+}
+
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	clear(u.faults)
-	u.where = nil
+	u.where, u.damaged, u.blocks = nil, nil, nil
 }
 
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
@@ -184,6 +286,8 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	case request.NextFor != "":
 		read.Kind, read.Subject = NextRead, request.NextFor
 	}
+	next := u.pastDamaged(read)
+	read.Unread = u.blocked(read)
 	u.mu.Lock()
 	for _, key := range []unreadableRead{{kind: read.Kind, subject: read.Subject}, {kind: read.Kind, subject: read.Subject, seq: read.Seq}} {
 		if left := u.faults[key]; left != 0 && !read.Unread {
@@ -196,6 +300,8 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	if u.where != nil && u.where(read) {
 		read.Unread = true
 	}
+	read.Unread = read.Unread || next != request.Seq
+	passes := read.Kind == NextRead && next != request.Seq
 	u.reads = append(u.reads, read)
 	before := u.before
 	u.mu.Unlock()
@@ -205,11 +311,13 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	if !read.Unread {
 		return data, nil
 	}
-	switch read.Kind {
-	case LastRead:
+	switch {
+	case read.Kind == LastRead:
 		request.LastFor = u.neverHeld
-	case SinceRead:
+	case read.Kind == SinceRead:
 		request.StartTime = &afterEveryTime
+	case passes:
+		request.Seq = next
 	default:
 		request.Seq = pastEverySequence
 	}

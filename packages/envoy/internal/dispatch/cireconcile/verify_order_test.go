@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -171,16 +172,19 @@ func (h *harness) startVerifyOf(r *Reconciler) <-chan time.Time {
 	return due
 }
 
-func heldAtItsBound(held *heldRuns, armed []time.Time) bool {
-	waiting := held.waiting()
-	return waiting > 0 && len(armed) == waiting+1
+func (r *heldRuns) drain(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "GitHub to let go of every answer that ended", func() (int, bool) {
+		waiting := r.waiting()
+		return waiting, waiting == 0
+	})
 }
 
-func endPassAtItsBound(t *testing.T, bound *clocktest.Fake, held *heldRuns, passEnd time.Time) {
+func endPassAtItsBound(t *testing.T, bound *clocktest.Fake, held *heldRuns, answers int, passEnd time.Time) {
 	t.Helper()
-	armed := testwait.Until(t, "every answer of the verify pass held back at GitHub", func() ([]time.Time, bool) {
+	armed := testwait.Until(t, fmt.Sprintf("all %d answers of the verify pass held back at GitHub", answers), func() ([]time.Time, bool) {
 		return bound.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if !heldAtItsBound(held, armed) {
+			if held.waiting() != answers || len(armed) != answers+1 {
 				return now, false
 			}
 			return armed[len(armed)-1], true
@@ -375,7 +379,8 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		r.VerifyLeases = lease
 		r.passClock, r.now, r.VerifyPace = paced, paced.Now, VerifyRequestPace
 		r.GitHub = h.github.clientAt("https://github.test", r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: calls}))
-		r.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
+		setBeforeAnswerWait(t, r, paced.answersWait)
+		setAfterTakenUp(t, r, paced.takenUp)
 	}
 	older := make([]fakePull, verifyAnswerConcurrency)
 	for i := range older {
@@ -402,10 +407,10 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 	}
 	cachedAt := paced.Now()
 	var admit sync.Once
-	h.reconciler.hooks.takenUp = func(head contracts.CIHead, read bool) {
+	setAfterTakenUp(t, h.reconciler, func(head contracts.CIHead, read bool) {
 		admit.Do(func() { paced.Advance(12 * time.Second) })
 		paced.takenUp(head, read)
-	}
+	})
 
 	paced.run(t, func() { h.reconciler.Verify(h.ctx) }, nil)
 
@@ -474,13 +479,13 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		t.Fatalf("process B's local retry = %+v, remembered %v; want a held-answer delay that process A does not share", failed, local)
 	}
 	var started []string
-	h.reconciler.hooks.takenUp = func(head contracts.CIHead, read bool) {
+	setAfterTakenUp(t, h.reconciler, func(head contracts.CIHead, read bool) {
 		started = append(started, head.Number)
 		if read != (head != ciHeadOf(held)) {
 			t.Errorf("head %+v starts as read=%v, want only H to start as a verify request", head, read)
 		}
 		paced.takenUp(head, read)
-	}
+	})
 
 	paced.run(t, func() { h.reconciler.Verify(h.ctx) }, nil)
 
@@ -738,8 +743,9 @@ func TestReadRequestsAreAnsweredWhileEveryVerifyPassEndsAtItsBound(t *testing.T)
 		passEnd := bound.Now().Add(30 * time.Second)
 		taken.admitNext(bound.Now().Add(6 * time.Second))
 		pass := h.startVerify()
-		endPassAtItsBound(t, bound, held, passEnd)
+		endPassAtItsBound(t, bound, held, verifyAnswerConcurrency, passEnd)
 		testwait.Receive(t, "the verify pass whose bound fell", pass)
+		held.drain(t)
 	}
 	if lines := h.lines("ci verify reached its pass deadline; unfinished requests stay queued"); len(lines) != passes {
 		t.Fatalf("%d of the %d verify passes reached their bound; want every one", len(lines), passes)
@@ -958,7 +964,7 @@ func (h *harness) hangPastItsBudget(hung fakePull) {
 
 func (h *harness) takeUpOrder() *[]contracts.CIHead {
 	order := &[]contracts.CIHead{}
-	h.reconciler.hooks = &passHooks{takenUp: func(head contracts.CIHead, _ bool) { *order = append(*order, head) }}
+	setAfterTakenUp(h.t, h.reconciler, func(head contracts.CIHead, _ bool) { *order = append(*order, head) })
 	return order
 }
 

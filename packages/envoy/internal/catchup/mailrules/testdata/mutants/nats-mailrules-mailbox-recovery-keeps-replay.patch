@@ -1,0 +1,10 @@
+# nats-mailrules-mailbox-recovery-keeps-replay: replay extends above the recovery boundary.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryCutsNumbersWithItsGap
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -82,3 +82,3 @@
+ 		stretch.MailboxID = f.MailboxID
+-		stretch.To = min(stretch.To, through)
++		stretch.To = record.GivenAgain.To
+ 		out.GivenAgain = &stretch

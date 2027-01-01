@@ -37,11 +37,11 @@ var safeRoute = declareRow(func(s *server) routeRow { return routeRow{Handler: s
 	}
 	rw.upper = upper
 	for _, name := range []string{"unsafeRoute", "indirectRoute"} {
-		if _, err := rw.fragment(moveFixtureDecl(t, p, name)); err == nil || !strings.Contains(err.Error(), "would discard upper server state openAPI") {
+		if _, err := rw.fragment(moveFixtureDecl(t, p, name), "api"); err == nil || !strings.Contains(err.Error(), "would discard upper server state openAPI") {
 			t.Errorf("%s: got %v, want refusal to adapt a method that reads OpenAPI state", name, err)
 		}
 	}
-	if _, err := rw.fragment(moveFixtureDecl(t, p, "safeRoute")); err != nil {
+	if _, err := rw.fragment(moveFixtureDecl(t, p, "safeRoute"), "api"); err != nil {
 		t.Fatalf("an upper method reading only shared state must still adapt: %v", err)
 	}
 }

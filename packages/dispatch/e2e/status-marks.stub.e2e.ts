@@ -200,11 +200,18 @@ async function markOf(mark: Locator) {
   });
 }
 
-async function references(page: Page, scene: { source: string; targets: Record<Shown, string> }) {
-  await page.goto(`/issues/${scene.source}/conversation`);
+function referenceLinks(
+  page: Page,
+  scene: { targets: Record<Shown, string> }
+): (status: Shown) => Locator {
   const turns = page.getByRole("list", { name: "Conversation turns" });
   return (status: Shown) =>
     turns.locator(`a[data-dispatch-ref][href="/issues/${scene.targets[status]}"]`).first();
+}
+
+async function references(page: Page, scene: { source: string; targets: Record<Shown, string> }) {
+  await page.goto(`/issues/${scene.source}/conversation`);
+  return referenceLinks(page, scene);
 }
 
 async function expectReferenceIcons(
@@ -245,7 +252,6 @@ async function expectReferenceIcons(
 }
 
 async function expectListIcons(page: Page, where: string): Promise<void> {
-  await page.goto(`/projects/CORE/issues?${ALL_STATUSES}`);
   const table = page.getByRole("table", { name: "Project issues table" });
   await expect(table).toBeVisible();
   const rows = table.getByRole("row").filter({ hasText: /Target [a-z_]+/u });
@@ -289,25 +295,16 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
   }
 }
 
-async function ringsWithMouse(page: Page, scene: Scene): Promise<void> {
-  for (const [where, width] of DESKTOP) {
-    await page.setViewportSize({ height: 900, width });
-    await expectReferenceIcons(page, scene, where);
-    await expectListIcons(page, where);
-  }
-}
-
-async function ringsWithFinger(page: Page, scene: Scene): Promise<void> {
-  await expectReferenceIcons(page, scene, "390 px");
-  await expectListIcons(page, "390 px");
+async function afterCaptures(page: Page, path: string): Promise<void> {
+  if (process.env.STATUS_MEDIA) await page.goto(path);
 }
 
 async function expectYellowWork(
   page: Page,
-  scene: { source: string; targets: Record<Shown, string> },
+  scene: { targets: Record<Shown, string> },
   where: string
 ): Promise<void> {
-  const reference = await references(page, scene);
+  const reference = referenceLinks(page, scene);
   for (const status of SHOWN) {
     const mark = reference(status).locator("svg[data-status-glyph]");
     await expect(mark).toHaveCount(1);
@@ -316,6 +313,12 @@ async function expectYellowWork(
       .soft(toneOf(colour), `${where}: ${status}'s mark is ${TONES[status]} (${said(colour)})`)
       .toBe(TONES[status]);
   }
+}
+
+async function sourceConversation(page: Page, scene: Scene, where: string): Promise<void> {
+  await expectReferenceIcons(page, scene, where);
+  await afterCaptures(page, `/issues/${scene.source}/conversation`);
+  await expectYellowWork(page, scene, where);
 }
 
 async function expectInboxGrey(
@@ -353,8 +356,28 @@ async function expectInboxGrey(
   }
 }
 
-async function expectBarTones(page: Page, project: string, where: string): Promise<void> {
-  await page.goto(`/projects/${project}/issues?${ALL_STATUSES}`);
+function inboxRoots(page: Page, asks: Record<string, string>): Promise<string> {
+  const rows = Object.values(asks).map((id) => `[data-inbox-row="${id}"]`);
+  return auditRoots(
+    page.locator(rows.join(", ")).locator("[data-inbox-priority], [data-inbox-urgency]")
+  );
+}
+
+async function inboxRows(
+  page: Page,
+  asks: Record<string, string>,
+  where: string,
+  audit: boolean
+): Promise<void> {
+  await expectInboxGrey(page, asks, where);
+  if (!audit) return;
+  await afterCaptures(page, "/?assignee=everyone");
+  await expectDesignAudits(page, await inboxRoots(page, asks), INBOX_ROWS.name, {
+    nothingToRead: INBOX_ROWS.nothingToRead,
+  });
+}
+
+async function expectBarTones(page: Page, where: string): Promise<void> {
   const bar = page.getByRole("group", { name: "Issues by status" });
   await expect(bar).toBeVisible();
   await expect(bar.locator(`button[title^="${NAMES.done}:"]`)).toBeVisible();
@@ -374,6 +397,12 @@ async function expectBarTones(page: Page, project: string, where: string): Promi
   expect([...read].sort(), `${where}: the bar draws a segment for each status`).toEqual(
     [...SHOWN].sort()
   );
+}
+
+async function coreIssues(page: Page, project: string, where: string): Promise<void> {
+  await page.goto(`/projects/${project}/issues?${ALL_STATUSES}`);
+  await expectBarTones(page, where);
+  await expectListIcons(page, where);
 }
 
 async function expectGhostPlus(
@@ -433,14 +462,9 @@ async function ghostWithFinger(page: Page, scene: Scene): Promise<void> {
   await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "1024 px with a finger");
 }
 
-async function expectAskUrgencyGrey(
+async function expectAskCards(
   page: Page,
-  scene: {
-    asked: Record<string, string>;
-    asks: Record<string, string>;
-    records: Record<string, string>;
-    settled: string;
-  },
+  scene: { asked: Record<string, string>; asks: Record<string, string> },
   where: string
 ): Promise<void> {
   for (const [urgency, issue] of Object.entries(scene.asked)) {
@@ -452,6 +476,13 @@ async function expectAskUrgencyGrey(
       .soft(toneOf(edge), `${where}: ${urgency}'s card edge (${said(edge)})`)
       .toBe(urgency === "blocking" ? "red" : "grey");
   }
+}
+
+async function settledRecords(
+  page: Page,
+  scene: { records: Record<string, string>; settled: string },
+  where: string
+): Promise<void> {
   await page.goto(`/issues/${scene.settled}/conversation`);
   for (const [urgency, id] of Object.entries(scene.records)) {
     const notch = page.locator(`[data-ask-record="${id}"] [data-ask-urgency-notch]`).first();
@@ -467,21 +498,17 @@ async function expectAskUrgencyGrey(
   }
 }
 
-async function coloursWithMouse(page: Page, scene: Scene): Promise<void> {
-  for (const [where, width] of DESKTOP) {
-    await page.setViewportSize({ height: 900, width });
-    await expectYellowWork(page, scene, where);
-    await expectInboxGrey(page, scene.asks, where);
-    await expectBarTones(page, scene.project, where);
-    await expectAskUrgencyGrey(page, scene, where);
-  }
-}
-
-async function coloursWithFinger(page: Page, scene: Scene): Promise<void> {
-  await expectYellowWork(page, scene, "390 px");
-  await expectInboxGrey(page, scene.asks, "390 px");
-  await expectBarTones(page, scene.project, "390 px");
-  await expectAskUrgencyGrey(page, scene, "390 px");
+async function marksAndColours(
+  page: Page,
+  scene: Scene,
+  where: string,
+  audit = true
+): Promise<void> {
+  await sourceConversation(page, scene, where);
+  await coreIssues(page, scene.project, where);
+  await inboxRows(page, scene.asks, where, audit);
+  await expectAskCards(page, scene, where);
+  await settledRecords(page, scene, where);
 }
 
 async function expectAddPriority(page: Page, issue: string, where: string): Promise<void> {
@@ -529,15 +556,16 @@ async function expectAddPriority(page: Page, issue: string, where: string): Prom
     .toBeLessThanOrEqual(0.5);
 }
 
-async function addPriorityWithMouse(page: Page, scene: Scene): Promise<void> {
-  for (const [where, width] of DESKTOP) {
-    await page.setViewportSize({ height: 900, width });
-    await expectAddPriority(page, scene.source, where);
-  }
-}
-
-async function addPriorityWithFinger(page: Page, scene: Scene): Promise<void> {
-  await expectAddPriority(page, scene.source, "390 px");
+async function addRow(page: Page, scene: Scene, where: string): Promise<void> {
+  await expectAddPriority(page, scene.source, where);
+  const add = page
+    .getByTestId("desktop-margin-shell")
+    .getByRole("button", { name: `Add a priority to ${scene.source}` });
+  await expect(add).toBeVisible();
+  await add.scrollIntoViewIfNeeded();
+  await expectDesignAudits(page, await auditRoots(add), "the new issue page's add row", {
+    nothingToRead: ["icons"],
+  });
 }
 
 async function auditRoots(parts: Locator): Promise<string> {
@@ -555,6 +583,15 @@ interface AuditedSurface {
 }
 
 const NO_CONTROL: readonly DesignAudit[] = ["controls", "presses"];
+
+const INBOX_ROWS: AuditedSurface = {
+  name: "the Inbox rows' priority and urgency",
+  nothingToRead: [...NO_CONTROL, "icons"],
+  open: async (page, scene) => {
+    await page.goto("/?assignee=everyone");
+    return inboxRoots(page, scene.asks);
+  },
+};
 
 const AUDITED: readonly AuditedSurface[] = [
   {
@@ -589,37 +626,11 @@ const AUDITED: readonly AuditedSurface[] = [
     },
   },
   {
-    name: "the Inbox rows' priority and urgency",
-    nothingToRead: [...NO_CONTROL, "icons"],
-    open: async (page, scene) => {
-      await page.goto("/?assignee=everyone");
-      const rows = Object.values(scene.asks).map((id) => `[data-inbox-row="${id}"]`);
-      return auditRoots(
-        page.locator(rows.join(", ")).locator("[data-inbox-priority], [data-inbox-urgency]")
-      );
-    },
-  },
-  {
     name: "a record's urgency notch",
     nothingToRead: [...NO_CONTROL, "icons"],
     open: async (page, scene) => {
       await page.goto(`/issues/${scene.settled}/conversation`);
       return auditRoots(page.locator("[data-ask-record] [data-ask-urgency-notch]"));
-    },
-  },
-  {
-    name: "the new issue page's add row",
-    nothingToRead: ["icons"],
-    open: async (page, scene) => {
-      await withIssuePage(page.context(), "alice");
-      await page.goto(`/issues/${scene.source}/conversation`);
-      await expect(page.getByTestId("issue-column")).toBeVisible();
-      await page.keyboard.press("Shift+M");
-      const details = page.getByTestId("desktop-margin-shell");
-      const add = details.getByRole("button", { name: `Add a priority to ${scene.source}` });
-      await expect(add).toBeVisible();
-      await add.scrollIntoViewIfNeeded();
-      return auditRoots(add);
     },
   },
 ];
@@ -640,8 +651,10 @@ test('with a mouse every status mark and colour holds its look at 1440 and 1024 
   scene,
 }) => {
   test.setTimeout(480_000);
-  await ringsWithMouse(page, scene);
-  await coloursWithMouse(page, scene);
+  for (const [where, width] of DESKTOP) {
+    await page.setViewportSize({ height: 900, width });
+    await marksAndColours(page, scene, where, false);
+  }
   await ghostWithMouse(page, scene);
 });
 
@@ -650,14 +663,17 @@ test("with a mouse every surface that draws a mark passes the design audits at 1
   scene,
 }) => {
   test.setTimeout(480_000);
-  for (const surface of AUDITED) {
+  for (const surface of [...AUDITED, INBOX_ROWS]) {
     for (const [, width] of DESKTOP) {
       await page.setViewportSize({ height: 900, width });
       const roots = await surface.open(page, scene);
       await expectDesignAudits(page, roots, surface.name, { nothingToRead: surface.nothingToRead });
     }
   }
-  await addPriorityWithMouse(page, scene);
+  for (const [where, width] of DESKTOP) {
+    await page.setViewportSize({ height: 900, width });
+    await addRow(page, scene, where);
+  }
 });
 
 test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px, the design audits read a finger\'s press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only', async ({
@@ -667,14 +683,13 @@ test('every status mark, colour and surface this pull request draws holds its lo
   test.setTimeout(480_000);
   await auditControlsWithFinger(page);
   await popoverWithFinger(page, scene.popover);
-  await ringsWithFinger(page, scene);
-  await coloursWithFinger(page, scene);
+  await marksAndColours(page, scene, "390 px");
   await ghostWithFinger(page, scene);
   await page.setViewportSize({ height: 664, width: 390 });
   for (const surface of AUDITED) {
     const roots = await surface.open(page, scene);
     await expectDesignAudits(page, roots, surface.name, { nothingToRead: surface.nothingToRead });
   }
-  await addPriorityWithFinger(page, scene);
+  await addRow(page, scene, "390 px");
   await expectLongChoiceWraps(page, scene.popover.long, 36);
 });

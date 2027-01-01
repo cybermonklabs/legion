@@ -5,10 +5,12 @@ package going_test
 import (
 	"context"
 	"errors"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +38,7 @@ type shortCardLeaseTrace struct {
 
 func (trace *shortCardLeaseTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	switch {
-	case strings.HasPrefix(data.SQL, "insert into duty_holds "):
+	case strings.Contains(data.SQL, "insert into duty_holds "):
 		if trace.beforeTake != nil {
 			trace.beforeTake(ctx, conn)
 		}
@@ -77,7 +79,7 @@ func requireShortCardLeaseFree(t *testing.T, rig testserver.GoingRig) {
 	if err != nil || next == nil {
 		t.Fatalf("another holder taking the released slot: hold=%v, error=%v", next, err)
 	}
-	api.ReleaseShortCardForTest(next)
+	apigoing.ReleaseShortCardForTest(next)
 	testwait.Receive(t, "the released hold to stop its renewal", next.Lost())
 }
 
@@ -104,7 +106,7 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	}
 	defer func() {
 		if hold != nil {
-			api.ReleaseShortCardForTest(hold)
+			apigoing.ReleaseShortCardForTest(hold)
 		}
 	}()
 	acquiring := testwait.Receive(t, "the real lease acquisition", seen)
@@ -114,8 +116,8 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	if poolguard.Tracked(acquiring) || store.FenceStepOf(acquiring) != nil {
 		t.Error("lease acquisition inherited a request transaction or fence slot")
 	}
-	if got, bounded := acquiring.Deadline(); !bounded || !got.Equal(deadline) {
-		t.Errorf("lease acquisition deadline = %s (bounded %v), want %s", got, bounded, deadline)
+	if got, bounded := acquiring.Deadline(); !bounded || !got.Equal(deadline.Add(time.Second)) {
+		t.Errorf("lease acquisition deadline = %s (bounded %v), want the card's %s and the second a take waits for its answer", got, bounded, deadline)
 	}
 	var holder string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select holder::text from duty_holds where name = 'short-card:alice'`).Scan(&holder); err != nil || holder != request.ID {
@@ -128,7 +130,7 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 		t.Fatalf("successful acquisition cancelled the card: %v", context.Cause(card))
 	}
 	lost := hold.Lost()
-	api.ReleaseShortCardForTest(hold)
+	apigoing.ReleaseShortCardForTest(hold)
 	hold = nil
 	testwait.Receive(t, "the card's released hold", lost)
 	requireShortCardLeaseFree(t, rig)
@@ -160,7 +162,7 @@ func TestShortCardLeaseRejectsAnAlreadyCancelledCard(t *testing.T) {
 				cancel(cause)
 			}
 			if hold := api.ServerHoldShortCardForTest(rig.Server, card, cancel, request); hold != nil {
-				api.ReleaseShortCardForTest(hold)
+				apigoing.ReleaseShortCardForTest(hold)
 				t.Fatal("an already-cancelled card acquired a lease")
 			}
 			if !errors.Is(context.Cause(card), cause) {
@@ -221,7 +223,7 @@ func TestShortCardLeaseCancellationInterruptsAcquisition(t *testing.T) {
 			go func() {
 				hold := api.ServerHoldShortCardForTest(rig.Server, card, cancel, request)
 				if hold != nil {
-					api.ReleaseShortCardForTest(hold)
+					apigoing.ReleaseShortCardForTest(hold)
 				}
 				done <- hold
 			}()
@@ -276,7 +278,7 @@ func TestShortCardLeaseReleasesAnAcquisitionThatRacesCancellation(t *testing.T) 
 	})
 	hold := api.ServerHoldShortCardForTest(rig.Server, card, cancel, request)
 	if hold != nil {
-		defer api.ReleaseShortCardForTest(hold)
+		defer apigoing.ReleaseShortCardForTest(hold)
 		t.Fatal("a successful acquisition returned its hold after the card was cancelled")
 	}
 	if result := testwait.Receive(t, "the successful database acquisition", taken); result.Err != nil || result.CommandTag.RowsAffected() != 1 {
@@ -304,7 +306,7 @@ func TestShortCardLeaseHonoursTheStoredStopReason(t *testing.T) {
 			rig := newGoingRig(t)
 			request := rig.Record(t, "Must a stopped card stay out of the model slot?")
 			if code == going.AnswerStopped {
-				if _, err := api.EndGoingRunForTest(t.Context(), rig.Database.Pool, request.ID, going.Fault(code)); err != nil {
+				if _, err := apigoing.EndGoingRunForTest(t.Context(), rig.Database.Pool, request.ID, going.Fault(code)); err != nil {
 					t.Fatalf("stop the card before acquisition: %v", err)
 				}
 			} else {
@@ -314,7 +316,7 @@ func TestShortCardLeaseHonoursTheStoredStopReason(t *testing.T) {
 			card, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
 			if hold := api.ServerHoldShortCardForTest(rig.Server, card, cancel, request); hold != nil {
-				api.ReleaseShortCardForTest(hold)
+				apigoing.ReleaseShortCardForTest(hold)
 				t.Fatal("a stopped card acquired a lease")
 			}
 			var stop going.Stop

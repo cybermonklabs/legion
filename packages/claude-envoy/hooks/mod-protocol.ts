@@ -20,11 +20,15 @@ export const MOD_ROUTE_REQUESTS = "/requests"
 
 export const MOD_ROUTE_ROW_ATTRIBUTION = "/row-attribution"
 
+export const MOD_ROUTE_LEAVE = "/leave"
+
 export const MOD_POST_CHARS_MAX = 4_194_304
 
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409
+
+export const MOD_STATUS_UNNAMED = 428
 
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
 
@@ -266,7 +270,16 @@ export type ModEvent =
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
-  | { readonly kind: "rows-read" | "rows-let-go"; readonly uuids: readonly string[] }
+  | {
+      readonly kind: "rows-read" | "rows-let-go" | "rows-waiting"
+      readonly uuids: readonly string[]
+    }
+  | {
+      readonly kind: "rows-given-back"
+      readonly uuids: readonly string[]
+      readonly messageIds: readonly string[]
+      readonly tokens?: readonly string[]
+    }
   | {
       readonly kind: "append"
       readonly uuid: string
@@ -548,6 +561,7 @@ export type ModResult =
 
 export interface ModHealthBody {
   readonly link: string
+  readonly sessionId?: string | undefined
 }
 
 export interface ModEventsBody {
@@ -576,10 +590,16 @@ export type ModRowAttribution = ModHookedRow | ModNote
 export interface ModRowAttributionAnswer {
   readonly saved: boolean
   readonly ended?: true
+  readonly stopped?: true
 }
 
 export interface ModRequestsBody {
   readonly requests: readonly ModRequest[]
+  readonly socketPath?: string
+}
+
+export interface ModLeaveBody {
+  readonly sessionId: string
 }
 
 export interface ModAckBody {

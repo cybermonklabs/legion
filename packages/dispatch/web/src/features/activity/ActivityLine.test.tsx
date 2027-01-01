@@ -684,6 +684,16 @@ test.each([
     description: "Roles given: reviewer session-visible",
   },
   {
+    name: "a role holder whose session the reader may not see",
+    holders: [
+      { role: "tester", session: "", recorded_at: base.created_at },
+      { role: "reviewer", session: "session-visible", recorded_at: base.created_at },
+    ],
+    previous_holders: [{ role: "tester", session: "", recorded_at: hiddenClaim.at }],
+    activity: "gave the roles to tester an agent, reviewer session-visible",
+    description: "Roles given: tester an agent, reviewer session-visible",
+  },
+  {
     name: "role holders with everything public",
     holders: [
       { role: "reviewer", session: "session-visible", recorded_at: base.created_at },

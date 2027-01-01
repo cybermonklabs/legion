@@ -28,16 +28,6 @@
         }
       },
       {
-        "name": "exclude_project",
-        "in": "query",
-        "schema": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      {
         "name": "kind",
         "in": "query",
         "schema": {
@@ -57,6 +47,16 @@
             "agent"
           ],
           "type": "string"
+        }
+      },
+      {
+        "name": "exclude_project",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       {

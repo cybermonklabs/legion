@@ -331,18 +331,27 @@ for (const fault of ["HTTP 503", "malformed index row"] as const) {
 }
 
 type RunWithClock = <T>(execute: () => Promise<T>) => Promise<T>;
+type ReplayDelay = (milliseconds: number) => Promise<void>;
 
-async function withReplayClock(check: (run: RunWithClock) => Promise<void>) {
+async function withReplayClock(check: (run: RunWithClock, delay: ReplayDelay) => Promise<void>) {
   let now = 0;
   let timerId = 0;
   const timers = new Map<number, { at: number; fire(): void }>();
+  const enqueue = (delay: number, fire: () => void) => {
+    const id = ++timerId;
+    timers.set(id, { at: now + delay, fire });
+    return id;
+  };
+  const delay: ReplayDelay = (milliseconds) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    enqueue(milliseconds, resolve);
+    return promise;
+  };
   const clock = spyOn(performance, "now").mockImplementation(() => now);
   const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
     new Proxy(setTimeout, {
       apply(_target, _receiver, [callback, delay = 0, ...args]) {
-        const id = ++timerId;
-        timers.set(id, { at: now + delay, fire: () => Reflect.apply(callback, undefined, args) });
-        return id;
+        return enqueue(delay, () => Reflect.apply(callback, undefined, args));
       },
     })
   );
@@ -367,7 +376,7 @@ async function withReplayClock(check: (run: RunWithClock) => Promise<void>) {
         timer.fire();
       }
       return await running;
-    });
+    }, delay);
   } finally {
     cancel.mockRestore();
     schedule.mockRestore();
@@ -375,7 +384,7 @@ async function withReplayClock(check: (run: RunWithClock) => Promise<void>) {
   }
 }
 
-function slowReplayFixture(lastId: number, deadlineMs?: number) {
+function slowReplayFixture(lastId: number, delay: ReplayDelay, deadlineMs?: number) {
   const rows = Array.from({ length: lastId - 10 }, (_, index) => ({
     id: index + 11,
     type: "ask.answered",
@@ -395,9 +404,7 @@ function slowReplayFixture(lastId: number, deadlineMs?: number) {
     const { id } = row;
     detailReads.push(id);
     const fails = id !== lastId && !recovered;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, fails ? 60_000 : 40_000);
-    await promise;
+    await delay(fails ? 60_000 : 40_000);
     if (fails) throw new Error("Dispatch owner read timed out");
     return {
       ...row,
@@ -423,8 +430,8 @@ function slowReplayFixture(lastId: number, deadlineMs?: number) {
 }
 
 test("slow Dispatch event replay records a closed answer beside a timed-out detail", async () => {
-  const { execute, records, detailReads, recover } = slowReplayFixture(12);
-  await withReplayClock(async (run) => {
+  await withReplayClock(async (run, delay) => {
+    const { execute, records, detailReads, recover } = slowReplayFixture(12, delay);
     const first = await run(execute);
     expect(records.filter(({ type }) => type === "handled")).toMatchObject([
       { event_id: 12, state: "closed", item: `dispatch://LIVE-2/ask/${ask12}` },
@@ -458,35 +465,35 @@ test("slow Dispatch event replay records a closed answer beside a timed-out deta
 
 test("slow Dispatch event replay reaches a closure beyond multiple pages of timeouts", async () => {
   const lastId = 29;
-  const { execute, records, detailReads } = slowReplayFixture(lastId);
-  const handled = () => records.filter(({ type }) => type === "handled");
-  await withReplayClock(async (run) => {
+  await withReplayClock(async (run, delay) => {
+    const { execute, records, detailReads } = slowReplayFixture(lastId, delay);
+    const handled = () => records.filter(({ type }) => type === "handled");
     for (let wake = 0; wake < lastId - 10 && handled().length === 0; wake++) {
       const result = await run(execute);
       expect(result.cursor).toBe(10);
       expect(result.sources.questions).toMatchObject({ ok: true, count: 0 });
       expect(result.work).toEqual([]);
     }
-  });
-  expect(handled()).toMatchObject([{ event_id: lastId, state: "closed" }]);
-  expect(detailReads.filter((id) => id === lastId)).toHaveLength(1);
-  expect(detailReads).toHaveLength(28);
-  expect(new Set(detailReads).size).toBe(lastId - 10);
-  expect(records.filter(({ type }) => type === "event_wait")).toHaveLength(lastId - 11);
-  expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
-    cursor: 10,
-    scan_after: lastId,
-    pending_events: Array.from({ length: lastId - 11 }, (_, index) => index + 11),
+    expect(handled()).toMatchObject([{ event_id: lastId, state: "closed" }]);
+    expect(detailReads.filter((id) => id === lastId)).toHaveLength(1);
+    expect(detailReads).toHaveLength(28);
+    expect(new Set(detailReads).size).toBe(lastId - 10);
+    expect(records.filter(({ type }) => type === "event_wait")).toHaveLength(lastId - 11);
+    expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
+      cursor: 10,
+      scan_after: lastId,
+      pending_events: Array.from({ length: lastId - 11 }, (_, index) => index + 11),
+    });
   });
 });
 
 test("slow Dispatch event replay starts no later batch at the shared wake deadline", async () => {
-  const { execute, records, detailReads } = slowReplayFixture(15, 60_000);
-  await withReplayClock(async (run) => {
+  await withReplayClock(async (run, delay) => {
+    const { execute, records, detailReads } = slowReplayFixture(15, delay, 60_000);
     expect(await run(execute)).toMatchObject({ cursor: 10, deadline_exceeded: true });
+    expect(detailReads).toEqual([11, 12]);
+    expect(records.filter(({ type }) => type === "event_wait" || type === "handled")).toEqual([]);
   });
-  expect(detailReads).toEqual([11, 12]);
-  expect(records.filter(({ type }) => type === "event_wait" || type === "handled")).toEqual([]);
 });
 
 for (const newerIsClosed of [true, false]) {

@@ -1,6 +1,6 @@
 /*
  * supervisor: the seccomp user-notification supervisor of one launch of the prepush strace
- * launcher (scripts/e2e/docs/prepush-strace-helpers.md).
+ * launcher.
  *
  *   supervisor FD LAUNCH MODE
  *

@@ -49,19 +49,6 @@ function checkoutConfig(path: string): string | undefined {
   }
 }
 
-function checkoutOrigin(config: string): string | undefined {
-  let origin = false;
-  for (const line of config.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("[")) {
-      origin = /^\[\s*remote\s+"origin"\s*\](?:\s*[#;].*)?$/i.test(trimmed);
-    } else if (origin) {
-      const url = /^url\s*=\s*(?:"([^"]+)"|([^#;]+))/i.exec(trimmed);
-      if (url) return githubRepositoryFromOrigin(url[1] ?? url[2] ?? "");
-    }
-  }
-}
-
 export interface DecisionMainRevision {
   revision: string | null;
   cutoff: string;
@@ -83,13 +70,22 @@ async function mainAt(
 ): Promise<Pick<DecisionMainRevision, "revision" | "missing">> {
   const config = checkoutConfig(checkout);
   if (config === undefined) return { revision: null, missing: "No local checkout" };
-  if (checkoutOrigin(config) !== repository)
+  const options = {
+    timeoutMs: 10_000,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+  };
+  const origin = await captureCommand(
+    ["git", "config", "--file", "-", "--no-includes", "--null", "--get-all", "remote.origin.url"],
+    { ...options, cwd: "/", env: { ...options.env, LC_ALL: "C" }, stdin: config }
+  );
+  const noOrigin = origin.code === 1 && origin.stdout === "" && origin.stderr === "";
+  if (origin.timedOut || (origin.code !== 0 && !noOrigin)) {
+    throw gitReadFailure("config remote.origin.url", origin);
+  }
+  const [originUrl = ""] = origin.stdout.split("\0", 1);
+  if (githubRepositoryFromOrigin(originUrl) !== repository)
     return { revision: null, missing: "The checkout does not name the item's repository" };
-  const git = (...args: string[]) =>
-    captureCommand(["git", "-C", checkout, ...args], {
-      timeoutMs: 10_000,
-      env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
-    });
+  const git = (...args: string[]) => captureCommand(["git", "-C", checkout, ...args], options);
   for (const ref of ["refs/remotes/origin/main", "refs/heads/main"]) {
     const result = await git(
       "log",

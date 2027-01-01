@@ -60,7 +60,7 @@ cp "$upstream/shallow" "$repo/shallow"
 
 check_archive() {
   local commit=${1%%=*} sum=${1#*=}
-  if ! "$git" -C "$repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
+  if ! "$git" -C "$repo" --attr-source="$commit" -c tar.umask=0002 archive --worktree-attributes --format=tar "$commit" -- packages/envoy |
     sha256sum --check --status <(printf '%s  -\n' "$sum"); then
     printf 'baseline history: packages/envoy archive of %s does not match SHA-256 %s\n' "$commit" "$sum" >&2
     exit 1

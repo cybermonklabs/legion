@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func pageJSON(t *testing.T, handler http.Handler, target, query string) apitest.ThreadPageJSON {
@@ -30,7 +31,13 @@ func pageJSON(t *testing.T, handler http.Handler, target, query string) apitest.
 	if !strings.HasSuffix(target, "/comments") && response.Header().Get("ETag") != "" {
 		t.Fatalf("GET %s unexpectedly carries an ETag", target)
 	}
-	return apitest.DecodeThreadPage(t, response.Body.Bytes(), response.Code, target+query)
+	page := apitest.DecodeThreadPage(t, response.Body.Bytes(), response.Code, target+query)
+	if !strings.HasSuffix(target, "/asks") {
+		if log := threadLogPageJSON(t, handler, target, query); !reflect.DeepEqual(log, page) {
+			t.Fatalf("%s gives other threads than %s?order=activity%s\n got: %#v\nwant: %#v", threadLogOf(target), target, query, log, page)
+		}
+	}
+	return page
 }
 
 func pageThreadID(route string, row map[string]any) string {
@@ -108,7 +115,7 @@ func fixtureTime(n int) time.Time {
 func timeFixtureEntry(t *testing.T, db *store.Store, table, id string, n int) string {
 	t.Helper()
 	at := fixtureTime(n)
-	apitest.LegionExec(t, db, "update "+table+" set created_at = $2 where id = $1", id, at)
+	facts.ExecItems(t, db.Pool, "update "+table+" set created_at = $2 where id = $1", id, at)
 	return at.Format(walkTimeLayout)
 }
 
@@ -312,10 +319,10 @@ func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {
 		reply := apitest.CreateThreadComment(t, h, issue.Key, map[string]any{"body": "A person's reply", "ask_id": replied}, "alice")
 		timeFixtureEntry(t, db, "comments", reply.ID, 3)
 		answered := create(4)
-		apitest.AnswerSearchAsk(t, h, answered, map[string]any{"text": "An answer by Alice."})
+		apitest.AnswerAskV2(t, h, answered, "alice", map[string]any{"text": "An answer by Alice."})
 		setAskActivity(t, db, answered, "answer", fixtureTime(5))
 		declined := create(6)
-		declinePageAsk(t, h, declined)
+		apitest.DeclineAskV2(t, h, declined, "alice")
 		setAskActivity(t, db, declined, "resolution", fixtureTime(7))
 		session := create(8)
 		sessionReply := testserver.CreatedID(t, apitest.DispatchRequest(t, h, http.MethodPost, target, map[string]any{"question": "Bob's question?"}, "bob"))
@@ -415,14 +422,6 @@ func TestMessageThreadPagePersonSplitsThreadsAndLeavesOutTheDaemons(t *testing.T
 	requirePageIDs(t, h, target, "messages", "", 100, append(newer, personRoot, sessionRoot, roleRoot, agentRoot, otherRoot, answeredDaemon, untargetedDaemon)...)
 }
 
-func declinePageAsk(t *testing.T, h http.Handler, id string) {
-	t.Helper()
-	response := apitest.DispatchRequest(t, h, http.MethodPost, "/api/v1/asks/"+id+"/decline", apitest.DeclineBody(nil), "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("decline ask: %d %s", response.Code, response.Body)
-	}
-}
-
 func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Time) {
 	t.Helper()
 	var state string
@@ -467,11 +466,11 @@ func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {
 		ask := apitest.CreatePartAsk(t, h, key, fmt.Sprintf("Question %d?", i))
 		want[i] = expectedThread{ask.ID, timeFixtureEntry(t, db, "asks", ask.ID, max(5, i))}
 	}
-	apitest.AnswerSearchAsk(t, h, want[0].id, map[string]any{"text": "The current answer."})
+	apitest.AnswerAskV2(t, h, want[0].id, "alice", map[string]any{"text": "The current answer."})
 	firstAnswer := fixtureTime(55)
 	setAskActivity(t, db, want[0].id, "answer", firstAnswer)
 	want[0].at = firstAnswer.Format(walkTimeLayout)
-	declinePageAsk(t, h, want[1].id)
+	apitest.DeclineAskV2(t, h, want[1].id, "alice")
 	declineAt := fixtureTime(54).Add(900 * time.Nanosecond)
 	setAskActivity(t, db, want[1].id, "resolution", declineAt)
 	want[1].at = fixtureTime(54).Format(walkTimeLayout)
@@ -483,7 +482,7 @@ func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {
 	deleted := reply(want[3].id, 53)
 	want[3].at = deleted.at
 	apitest.DeleteThreadComment(t, h, deleted.id, "alice")
-	edited := apitest.SessionRequest(t, h, http.MethodPatch, "/api/v1/asks/"+want[4].id, map[string]any{"actor": apitest.SessionActor(), "question": "Edited after every entry?"})
+	edited := apitest.SessionRequest(t, h, http.MethodPatch, "/api/v2/asks/"+want[4].id, map[string]any{"actor": apitest.SessionActor(), "question": "Edited after every entry?"})
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit ask: %d %s", edited.Code, edited.Body)
 	}
@@ -498,9 +497,10 @@ func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {
 	walkThreadPages(t, h, target, "asks", "&state=open&thread=1", 20, open, list)
 	checkThreadPage(t, "asks", pageJSON(t, h, target, "&state=answered"), []expectedThread{answered}, 0)
 	verifyThreadWalk(t, h, target, "asks", "&thread=1", want, list, func(id string) string { return reply(id, 80).at })
-	changedAt := apitest.AnswerSearchAsk(t, h, answered.id, map[string]any{
+	changed := apitest.AnswerAskV2(t, h, answered.id, "alice", map[string]any{
 		"text": "The answerer changed the answer.", "expected_answer_at": firstAnswer.Format(time.RFC3339Nano),
-	}).At
+	})
+	changedAt := changed.Answer.At
 	if !changedAt.After(firstAnswer) {
 		t.Fatalf("changed answer at %v, want after %v", changedAt, firstAnswer)
 	}

@@ -25,42 +25,6 @@ const (
 	growthIdlePrefix     = "idle_by_role."
 )
 
-type GrowthRates struct {
-	HoursByPhase map[string]float64
-	WorkHours    float64
-	SlotHours    float64
-	WorkLastAt   float64
-}
-
-func (r GrowthRates) Grows() bool {
-	return r.WorkHours != 0 || r.SlotHours != 0 || r.WorkLastAt != 0 || len(r.HoursByPhase) != 0
-}
-
-func (g Growth) Rates() GrowthRates {
-	var rates GrowthRates
-	for name, rate := range g {
-		if rate == 0 {
-			continue
-		}
-		switch name {
-		case growthWorkHours:
-			rates.WorkHours = rate
-		case growthSlotHours:
-			rates.SlotHours = rate
-		case growthWorkLastAt:
-			rates.WorkLastAt = rate
-		default:
-			if column, phase := strings.CutPrefix(name, growthPhasePrefix); phase {
-				if rates.HoursByPhase == nil {
-					rates.HoursByPhase = map[string]float64{}
-				}
-				rates.HoursByPhase[column] = rate
-			}
-		}
-	}
-	return rates
-}
-
 type namedHours struct {
 	name  string
 	field *float64

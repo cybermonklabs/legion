@@ -71,7 +71,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness()
+			gate := newMergeStateReadiness(false)
 			open := func() {
 				gate.open(t.Context(), listener, func(context.Context) error { return nil }, slog.Default())
 			}
@@ -170,9 +170,11 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 		name     string
 		delivery bool
 		opening  bool
+		intake   bool
 	}{
 		{name: "a delivery answered before the open", delivery: true},
 		{name: "a delivery answered while the store opens", delivery: true, opening: true},
+		{name: "an intake-mode push refused while the store opens", delivery: true, opening: true, intake: true},
 		{name: "no delivery before the open"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -225,7 +227,7 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness()
+			gate := newMergeStateReadiness(row.intake)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			body := map[string]any{
 				"ref": "refs/heads/main",
@@ -237,7 +239,11 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 			observe := func() {
 				t.Helper()
 				for range 2 {
-					if err := gate.Observe(t.Context(), "push", body); err != nil {
+					err := gate.Observe(t.Context(), "push", body)
+					if row.intake && err == nil {
+						t.Fatal("intake mode accepted a push while the store was opening")
+					}
+					if !row.intake && err != nil {
 						t.Fatalf("answer a push while the store is not open: %v", err)
 					}
 				}

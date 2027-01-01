@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -186,11 +187,16 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	}
 	<-held
 	quiesced := make(chan error, 1)
-	go func() { quiesced <- service.Quiesce(context.Background()) }()
-	waitFor(t, 10*time.Second, "Quiesce to pause the queue", func() bool {
+	ids := make(chan uint64, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		quiesced <- service.Quiesce(context.Background())
+	}()
+	quiesceID := testwait.Receive(t, "Quiesce's goroutine to start", ids)
+	testwait.UntilBeforeAnswer(t, "Quiesce to pause the queue", "Quiesce", quiesced, func() (string, bool) {
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
-		return service.compactions.paused
+		return fmt.Sprintf("paused: %t", service.compactions.paused), service.compactions.paused
 	})
 	if _, err := persist.Load(context.Background(), later); err != nil {
 		t.Fatalf("load the other document: %v", err)
@@ -198,20 +204,13 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	if queueHolds(service, later) {
 		t.Fatal("the queue took a note while Quiesce ran")
 	}
-	select {
-	case err := <-quiesced:
-		t.Fatalf("Quiesce returned (%v) while the queue's compaction was inside its fold", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	testwait.UntilBeforeAnswer(t, "Quiesce to wait for the queue's compaction, which was inside its fold", "Quiesce", quiesced, func() (string, bool) {
+		return goroutinetest.WaitsIn(quiesceID, "select", "docs.(*compactionQueue).pause")
+	})
 
 	release()
-	select {
-	case err := <-quiesced:
-		if err != nil {
-			t.Fatalf("quiesce: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Quiesce did not return once the queue's compaction was released")
+	if err := testwait.Receive(t, "Quiesce to return once the queue's compaction was released", quiesced); err != nil {
+		t.Fatalf("quiesce: %v", err)
 	}
 	if rows := storedUpdateCount(t, database, compacting); rows != 1 {
 		t.Fatalf("the document held %d rows when Quiesce returned, want the compaction in flight committed", rows)

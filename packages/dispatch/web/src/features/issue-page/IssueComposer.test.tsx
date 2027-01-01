@@ -7,10 +7,10 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
@@ -558,6 +558,7 @@ for (const target of GONE_TARGETS) {
       const gone = { gone: goneDrafts(), kept: keptLines() };
       await user.click(within(composerBox()).getByRole("button", { name: press }));
       await waitFor(() => expect(goneDrafts()).toEqual([]));
+      expect(writeField()).toHaveFocus();
       const stored = unsentDraftsOf(page.client).readAway(
         composerNameOf(["issue-composer", KEY]),
         reply,
@@ -2187,25 +2188,19 @@ const JUST_NOW = "just now";
 test("a file pasted in the box that lost its answer and was then refused says that it may be stored, also after its Retry is stopped", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const lost = new NetworkError(`/api/v1/issues/${KEY}/artifacts`, new TypeError());
-  const uploadArtifact = spyOn(api, "uploadArtifact")
-    .mockImplementationOnce((_owner, _input, bounds) => {
-      bounds.sent?.({ method: "POST", path: `/api/v1/issues/${KEY}/artifacts` });
-      return Promise.reject(lost);
-    })
-    .mockRejectedValue(refusedBeforeKey());
+  const path = `/api/v1/issues/${KEY}/artifacts`;
+  const uploadArtifact = uploadLostThenRefused(path);
   const { client } = renderPage();
   const alert = () => within(composerBox()).getByRole("alert");
 
   try {
     fireEvent.paste(writeField(), { clipboardData: { files: [new File(["b"], "chart.png")] } });
-    await untilAttempted(uploadArtifact, 1);
-    await tick(1_000);
-    await untilAttempted(uploadArtifact, 2);
-    await tick(0);
-    expect(alert().textContent).toStartWith(COMPOSER_ANSWER_WORDS.upload.stopped.doubted);
+    await untilUploadRefused(uploadArtifact);
+    expect(alert().textContent).toStartWith(
+      `${COMPOSER_ANSWER_WORDS.upload.stopped.doubted} Dispatch's last answer: "This attempt was forbidden".`
+    );
 
-    uploadArtifact.mockRejectedValue(lost);
+    uploadArtifact.mockRejectedValue(new NetworkError(path, new TypeError("Failed to fetch")));
     await user.click(within(alert()).getByRole("button"));
     await untilAttempted(uploadArtifact, 3);
     await stopTheLateWrite(client);
@@ -2215,3 +2210,24 @@ test("a file pasted in the box that lost its answer and was then refused says th
     realClock();
   }
 });
+
+test.each([
+  { current: undefined, was: "deleted" },
+  { current: { document: "sha256:live", version: 2 }, was: "changed" },
+])(
+  "a file pasted in the box over a document that was $was meanwhile says how to upload it",
+  async ({ current, was }) => {
+    const { gone, refused } = COMPOSER_ANSWER_WORDS.upload;
+    const moved = { code: "PRECONDITION_FAILED", current, error: "the document moved" };
+    const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(new ApiError(409, moved));
+    renderPage();
+
+    try {
+      fireEvent.paste(writeField(), { clipboardData: { files: [new File(["b"], "chart.png")] } });
+      const alert = await within(composerBox()).findByRole("alert");
+      expect(alert.textContent).toStartWith(was === "deleted" ? gone : refused.PRECONDITION_FAILED);
+    } finally {
+      uploadArtifact.mockRestore();
+    }
+  }
+);

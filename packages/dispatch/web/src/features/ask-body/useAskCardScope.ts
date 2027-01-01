@@ -39,12 +39,13 @@ export function useAskCardScope(
     };
   }, [keyRoot]);
   const modal = heldByInbox ? null : (keyRoot?.closest<HTMLElement>('[aria-modal="true"]') ?? null);
-  const cardInHand = () =>
-    askScope.current !== null &&
-    keyRoot?.contains(document.activeElement) === true &&
-    (modal === null || document.activeElement?.closest('[aria-modal="true"]') === modal)
-      ? keyRoot
-      : null;
+  const cardInHand = () => {
+    const focus = document.activeElement;
+    if (askScope.current === null || keyRoot?.contains(focus) !== true) return null;
+    if (modal !== null && focus?.closest('[aria-modal="true"]') !== modal) return null;
+    const nearest = focus?.closest("[data-ask-card]") ?? null;
+    return nearest === null || nearest.contains(keyRoot) ? keyRoot : null;
+  };
   useAskCardKeys(cardInHand, askCardLeadKeys(cardInHand), modal === null ? "ask" : DIALOG_SCOPE);
   return keyRoot;
 }

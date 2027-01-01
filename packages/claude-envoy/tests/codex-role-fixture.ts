@@ -46,6 +46,7 @@ import {
   codexHookContextDigest,
   codexPhaseNewsDirectory,
   hasConfirmedCodexHookTake,
+  isCodexReminder,
   prepareCodexHookNews,
   readCodexPhaseNews,
   releaseCodexHookTake,
@@ -96,13 +97,84 @@ export function codexRoleFixture() {
   }
 }
 
+export function nativeQueueStandIn(
+  socket: string,
+  thread: string,
+  holds: {
+    readonly greeting?: Promise<void>
+    readonly answer?: Promise<void>
+    readonly leaves?: boolean
+  } = {},
+) {
+  const methods: string[] = []
+  const queued: { readonly text: string; readonly clientId: string }[] = []
+  const waiting = new Set<string>()
+  const server = Bun.serve({
+    unix: socket,
+    fetch(request, server) {
+      return server.upgrade(request) ? undefined : new Response(null, { status: 400 })
+    },
+    websocket: {
+      async message(socket, bytes) {
+        const { id, method, params } = JSON.parse(String(bytes)) as {
+          id?: number
+          method: string
+          params?: {
+            capabilities?: { experimentalApi?: boolean }
+            threadId?: string
+            clientUserMessageId?: string
+            input?: readonly { type: string; text: string }[]
+          }
+        }
+        methods.push(method)
+        if (method === "initialize" && params?.capabilities?.experimentalApi === true) {
+          await holds.greeting
+          socket.send(JSON.stringify({ id, result: { userAgent: "codex-fixture" } }))
+        } else if (method === "thread/queue/add" && methods.at(-2) === "initialized") {
+          const input = params?.input?.[0]
+          const clientId = params?.clientUserMessageId
+          if (
+            id === undefined ||
+            params?.threadId !== thread ||
+            input?.type !== "text" ||
+            !clientId
+          ) {
+            throw new Error("the fixture received an invalid native queue request")
+          }
+          queued.push({ text: input.text, clientId })
+          waiting.add(clientId)
+          if (holds.leaves === true) {
+            socket.close()
+            return
+          }
+          await holds.answer
+          socket.send(
+            JSON.stringify({
+              id,
+              result: {
+                queuedSubmission: {
+                  id: "native-queue-entry",
+                  clientUserMessageId: clientId,
+                  input: params.input,
+                },
+              },
+            }),
+          )
+        }
+      },
+    },
+  })
+  return { methods, queued, waiting, stop: () => server.stop(true) }
+}
+
 export async function startPhaseFixture(options: {
   readonly home: string
   readonly daemon: string
   readonly generation: number
   readonly thread?: string
   readonly env?: Readonly<Record<string, string>>
-  readonly holdQueue?: boolean
+  readonly holdQueue?: "greeting" | "answer"
+  readonly queueLeaves?: boolean
   readonly initialWait?: { readonly waitingOn: string; readonly id: string }
   readonly lifecyclePreload?: string
 }) {
@@ -111,7 +183,6 @@ export async function startPhaseFixture(options: {
   const marker = join(home, `thread-${generation}.json`)
   const launch = join(home, `launch-${generation}`)
   const token = join(launch, "boot")
-  const codex = join(launch, "codex")
   const queueSocket = join(launch, "queue.sock")
   const transcripts = join(home, "sessions")
   const transcriptPath = join(transcripts, `rollout-2026-01-02T03-04-05-${thread}.jsonl`)
@@ -120,13 +191,11 @@ export async function startPhaseFixture(options: {
   await mkdir(launch, { mode: 0o700 })
   await writeFile(token, `${bootToken}\n`, { mode: 0o600 })
   await writeFile(marker, JSON.stringify({ threadId: thread, transcriptPath }), { mode: 0o600 })
-  const queueHold = `${codex}.held`
-  if (options.holdQueue === true) await writeFile(queueHold, "")
-  await writeFile(
-    codex,
-    '#!/bin/sh\nprintf "%s" "$6" > "$0.queued"\nwhile [ -e "$0.held" ]; do sleep 0.02; done\n',
-    { mode: 0o700 },
-  )
+  const queueHold = Promise.withResolvers<void>()
+  const queue = nativeQueueStandIn(queueSocket, thread, {
+    ...(options.holdQueue !== undefined && { [options.holdQueue]: queueHold.promise }),
+    leaves: options.queueLeaves === true,
+  })
   const child = {
     cwd: home,
     env: {
@@ -198,7 +267,7 @@ export async function startPhaseFixture(options: {
   }
   const preload =
     options.lifecyclePreload === undefined ? [] : ["--preload", options.lifecyclePreload]
-  const role = Bun.spawn([process.execPath, ...preload, entry, "lifecycle", codex], {
+  const role = Bun.spawn([process.execPath, ...preload, entry, "lifecycle", "/unused-codex"], {
     ...child,
     stdin: "pipe",
     stdout: "pipe",
@@ -209,12 +278,16 @@ export async function startPhaseFixture(options: {
   const finish = async () => {
     await role.stdin.end()
     const [code, stderr] = await Promise.all([role.exited, errors.ended, progress.ended])
+    await queue.stop()
     return { code, stderr }
   }
   return {
+    pid: role.pid,
     queueSocket,
-    queuedReminder: `${codex}.queued`,
-    releaseQueue: () => unlink(queueHold),
+    queueMethods: queue.methods,
+    queued: queue.queued,
+    waitingInputs: queue.waiting,
+    releaseQueue: queueHold.resolve,
     transcriptPath,
     updateDirectory: `${marker}.update`,
     env: child.env,
@@ -243,9 +316,14 @@ export async function startPhaseFixture(options: {
       expect(code).toBe(0)
       return stderr
     },
+    async killAlone() {
+      role.kill("SIGKILL")
+      await role.exited
+    },
     async kill(signal?: "SIGKILL") {
       if (role.exitCode === null && role.signalCode === null) role.kill(signal)
       await role.exited
+      await queue.stop()
       return role.signalCode
     },
   }
@@ -365,7 +443,8 @@ async function checkNativePhaseWait(
     | "newer relay update mark"
     | "uncommitted replacement"
     | "committed replacement"
-    | "refused replacement",
+    | "refused replacement"
+    | "program mail",
 ): Promise<void> {
   const competingReplacement =
     control === "uncommitted replacement" || control === "committed replacement"
@@ -381,6 +460,7 @@ async function checkNativePhaseWait(
   const newerRelayUpdateMark = control === "newer relay update mark"
   const relayUpdateMark = control === "relay update mark" || newerRelayUpdateMark
   const refusedReplacement = control === "refused replacement"
+  const programMail = control === "program mail"
   const beforeOwed =
     control === "update" ||
     control === "ordinary" ||
@@ -388,7 +468,8 @@ async function checkNativePhaseWait(
     interruptedRelay ||
     consumedRelay ||
     refusedReplacement ||
-    relayUpdateMark
+    relayUpdateMark ||
+    programMail
   const interruptedHook = control === "interrupted hook"
   const crashedHook = control === "crashed hook"
   const hook = control === "hook" || interruptedHook || crashedHook || crashedHookConfirmation
@@ -402,6 +483,7 @@ async function checkNativePhaseWait(
   const issuedAt = Date.now()
   const key = `envoy.role.forward.legion-update-ask:${registration.claimToken}:42:${issuedAt * 1_000}`
   const topic = roleTopic(registration.claimToken)
+  const programTopic = "notifications.team.program.deploys"
   const ordinaryKey = "envoy.role.forward.publish.fixture-ordinary-notice"
   const text = "The issue pod needs an update. Push your work and call ready_for_update."
   const owedBy = new Map<string, number>()
@@ -609,58 +691,7 @@ Database.prototype.run = function (query, ...args) {
         expect(response.status).toBe(200)
         expect(await response.json()).toMatchObject({ wait: { id: waitId } })
       }
-      const methods: string[] = []
-      const queued: { readonly text: string; readonly clientId: string }[] = []
-      const nativeQueue = new Set<string>()
-      const native = Bun.serve({
-        unix: role.queueSocket,
-        fetch(request, server) {
-          return server.upgrade(request) ? undefined : new Response(null, { status: 400 })
-        },
-        websocket: {
-          message(socket, bytes) {
-            const { id, method, params } = JSON.parse(String(bytes)) as {
-              id?: number
-              method: string
-              params?: {
-                capabilities?: { experimentalApi?: boolean }
-                threadId?: string
-                clientUserMessageId?: string
-                input?: readonly { type: string; text: string }[]
-              }
-            }
-            methods.push(method)
-            if (method === "initialize" && params?.capabilities?.experimentalApi === true) {
-              socket.send(JSON.stringify({ id, result: { userAgent: "codex-fixture" } }))
-            } else if (method === "thread/queue/add" && methods.at(-2) === "initialized") {
-              const input = params?.input?.[0]
-              const clientId = params?.clientUserMessageId
-              if (
-                id === undefined ||
-                params?.threadId !== threadId ||
-                input?.type !== "text" ||
-                !clientId
-              ) {
-                throw new Error("the fixture received an invalid native queue request")
-              }
-              queued.push({ text: input.text, clientId })
-              nativeQueue.add(clientId)
-              socket.send(
-                JSON.stringify({
-                  id,
-                  result: {
-                    queuedSubmission: {
-                      id: "native-queue-entry",
-                      clientUserMessageId: clientId,
-                      input: params.input,
-                    },
-                  },
-                }),
-              )
-            }
-          },
-        },
-      })
+      const { queued, waitingInputs } = role
       const nats = new FakeNats()
       let store: CodexHostRecords | undefined
       let runtime: ClaudeRecordRuntime | undefined
@@ -804,18 +835,14 @@ Database.prototype.run = function (query, ...args) {
         )
         try {
           if (beforeOwed) {
-            const reminder = await until(
-              "the initial reminder to reach the native queue",
-              async () => {
-                const queuedReminder = Bun.file(role.queuedReminder)
-                return (await queuedReminder.exists()) && queuedReminder.text()
-              },
+            const reminder = await until("the initial reminder to reach the native queue", () =>
+              queued.shift(),
             )
-            expect(reminder).toContain("the implementation still owed")
-            await role.send(
-              { event: "turn-started" },
-              { event: "turn-input", text: reminder.slice("--message=".length) },
-            )
+            expect(reminder.text).toContain("the implementation still owed")
+            expect(waitingInputs.delete(reminder.clientId)).toBe(true)
+            expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(true)
+            expect(isCodexReminder(home, threadId, Bun.randomUUIDv7())).toBe(false)
+            await role.send({ event: "turn-started" }, { event: "turn-input", ...reminder })
           } else {
             await role.send({ event: "turn-started", text: "Implement the change." })
           }
@@ -905,17 +932,22 @@ Database.prototype.run = function (query, ...args) {
             else
               await until("the native role to learn its standing wait", () => owedBy.has(threadId))
           }
-          const deliver = async (seq: number, deliveryKey: string, words: string) => {
+          const deliver = async (
+            seq: number,
+            deliveryKey: string,
+            words: string,
+            fromProgram = false,
+          ) => {
             const reply = `_INBOX.notice${seq}`
             nats.emitRelay(threadId, {
-              subject: legacyAgentSubject(threadId),
+              subject: fromProgram ? programTopic : legacyAgentSubject(threadId),
               seq,
               reply,
               raw: JSON.stringify({
                 event_id: `fixture-notice${seq}`,
                 source_event_id: `fixture-source${seq}`,
-                source: "agent",
-                topic,
+                source: fromProgram ? "program" : "agent",
+                topic: fromProgram ? programTopic : topic,
                 dedupe_key: deliveryKey,
                 issued_at: issuedAt,
                 payload_summary: words,
@@ -934,7 +966,7 @@ Database.prototype.run = function (query, ...args) {
             return queuedInput
           }
           const markRelayConsumed = async (clientId: string, updateMark?: string) => {
-            expect(nativeQueue.delete(clientId)).toBe(true)
+            expect(waitingInputs.delete(clientId)).toBe(true)
             const path = join(codexPhaseNewsDirectory(home, threadId), `${clientId}.consumed.json`)
             const marker = {
               threadId,
@@ -1176,9 +1208,14 @@ Bun.write = async (destination, value, ...options) => {
                 ).toBe(false)
               }
             }
-            const deliveryKey = control === "update" ? key : ordinaryKey
+            const sentKey = control === "update" || programMail ? key : ordinaryKey
+            const deliveryKey = programMail ? `envoy.program.${programTopic} ${sentKey}` : sentKey
             const words = control === "update" ? text : `${text}\nA copied delivery key: ${key}`
-            const input = await deliver(1, deliveryKey, words)
+            if (programMail) {
+              await session.follow([programTopic])
+              delivery.turnStarted()
+            }
+            const input = await deliver(1, sentKey, words, programMail)
             const report = {
               claimToken: registration.claimToken,
               secret: registration.secret,
@@ -1278,8 +1315,8 @@ Bun.write = async (destination, value, ...options) => {
               await role.handled()
               await markRelayConsumed(input.clientId)
               expect((await stat(consumed)).mode & 0o777).toBe(0o600)
-              expect(nativeQueue.delete(deleted.clientId)).toBe(true)
-              expect(nativeQueue.size).toBe(0)
+              expect(waitingInputs.delete(deleted.clientId)).toBe(true)
+              expect(waitingInputs.size).toBe(0)
               expect(await role.kill("SIGKILL")).toBe("SIGKILL")
               expect(await readFile(receipt, "utf8")).toBe(originalReceipt)
               expect(await readFile(deletedReceipt, "utf8")).toBe(originalDeletedReceipt)
@@ -1403,7 +1440,7 @@ Bun.write = async (destination, value, ...options) => {
             else await role.send(...nextTurn, { event: "turn-input", ...input })
             await role.handled()
             expect(reports[0]).toEqual(report)
-            if (interruptedDeclaration || refusedReplacement) {
+            if (interruptedDeclaration || refusedReplacement || programMail) {
               expect(owedBeforeFirstParentReport).toBe(interruptedDeclaration)
               if (refusedReplacement)
                 expect(owedBy.get(threadId) ?? 0).toBe(owedReadsBeforeDeclaration)
@@ -1826,7 +1863,6 @@ process.stdout.write = (chunk, ...args) => {
       } finally {
         await delivery.stop()
         await store?.close()
-        await native.stop(true)
       }
     } finally {
       await role.kill()

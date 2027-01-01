@@ -16,6 +16,10 @@ import (
 
 type transactionViewerTestKey struct{}
 
+type wrappingTx struct{ pgx.Tx }
+
+func (w wrappingTx) Unwrapped() pgx.Tx { return w.Tx }
+
 func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
@@ -69,8 +73,10 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := TransactionContext(savepoint); got == nil || got.Value(transactionViewerTestKey{}) != int64(1) {
-		t.Fatalf("savepoint context=%v", got)
+	for name, carrier := range map[string]pgx.Tx{"savepoint": savepoint, "wrapped twice": wrappingTx{wrappingTx{tx}}} {
+		if got := TransactionContext(carrier); got == nil || got.Value(transactionViewerTestKey{}) != int64(1) {
+			t.Fatalf("%s: context=%v", name, got)
+		}
 	}
 	if err := savepoint.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -239,7 +245,7 @@ func TestIndependentTransactionViewersAndImportedSnapshots(t *testing.T) {
 		prepared, err := Prepare(Viewer{Sees: []string{project}})
 		return context.WithValue(ctx, transactionViewerTestKey{}, call), prepared, err
 	})
-	first, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly, BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot ` + QuoteLiteral(snapshot)})
+	first, err := request.ImportSnapshot(ctx, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}

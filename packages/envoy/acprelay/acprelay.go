@@ -1,6 +1,10 @@
 // Package acprelay carries ACP between Dispatch and the program beside an agent, over NATS. Dispatch
-// dials an agent's session with Dial, and the program answers with Serve. It carries bytes, and neither
+// dials an agent's session with a Dialer, and the program answers with Serve. It carries bytes, and neither
 // side reads them. A fault closes the connection of one viewer; nothing is sent again.
+//
+// A session the NATS auth service admits holds a grant of its own, natsgrant.Session. It answers the
+// viewers of its own session on the ACP relay (envoy.acp.<session>.*); only Dispatch's grant opens a
+// viewer, and no machine's grant reaches those subjects.
 package acprelay
 
 import (
@@ -37,11 +41,11 @@ const (
 	pieceMost   = 32 << 10
 	// pieceCost is what NATS and the reader need for a piece beside its bytes.
 	pieceCost = 512
-	// roomEach is what a side may send before the other one took it. All viewers of all agents share
-	// Dispatch's one connection, and NATS cuts a client for which 64 MiB wait. It counts what it is just
-	// writing until all of it is written, and the readers give new room meanwhile: so twice the room of
-	// all viewers, and 100 viewers fit. A round trip between Dispatch and an agent can take 50 ms, so with
-	// less room a long answer would be slow.
+	// roomEach is what a side may send before the other one took it. The viewers of many
+	// agents share a connection of Dispatch, and NATS cuts a client for which 64 MiB wait. It counts what it
+	// is just writing until all of it is written, and the readers give new room meanwhile: so twice the room
+	// of all viewers, and 100 viewers fit (viewersEach). A round trip between Dispatch and an agent can take
+	// 50 ms, so with less room a long answer would be slow.
 	roomEach = 256 << 10
 
 	answerWait = 10 * time.Second
@@ -49,6 +53,8 @@ const (
 	// How long the agent has to take what a viewer sent before it left, and a viewer to get what the agent
 	// said before the program ends.
 	restWait = 2 * time.Second
+	// A viewer can take restWait twice. The launcher ends the program after 5 seconds.
+	endWait = 2 * restWait
 )
 
 var (
@@ -62,8 +68,40 @@ var (
 // "down.*", and the session's own login sends "up.*".
 func Subject(session, part string) string { return "envoy.acp." + session + "." + part }
 
-// Dial opens a connection to the agent of a session.
+// Dial opens a connection to the agent of a session. At most a hundred fit on nc; a Dialer counts them.
 func Dial(ctx context.Context, nc *nats.Conn, session string) (io.ReadWriteCloser, error) {
+	return within(ctx, func() (*conn, error) { return dial(ctx, nc, session) })
+}
+
+// within answers at the end of ctx also while nats.go holds a connection that stalls, for up to a minute. It
+// closes a viewer that open brings after that.
+func within(ctx context.Context, open func() (*conn, error)) (io.ReadWriteCloser, error) {
+	type opened struct {
+		viewer *conn
+		err    error
+	}
+	came := make(chan opened, 1)
+	go func() {
+		viewer, err := open()
+		came <- opened{viewer, err}
+	}()
+	select {
+	case now := <-came:
+		if now.err != nil {
+			return nil, now.err
+		}
+		return now.viewer, nil
+	case <-ctx.Done():
+		go func() {
+			if late := <-came; late.err == nil {
+				_ = late.viewer.Close()
+			}
+		}()
+		return nil, fmt.Errorf("acprelay: the dial ended without an answer: %w", context.Cause(ctx))
+	}
+}
+
+func dial(ctx context.Context, nc *nats.Conn, session string) (*conn, error) {
 	up := Subject(session, "up."+id.New())
 	in, err := nc.SubscribeSync(up)
 	if err != nil {
@@ -98,7 +136,9 @@ func under(name, prefix string) bool {
 }
 
 // Serve answers the viewers of one session until ctx ends. Each gets a connection of its own from dial.
-// It returns when each viewer has ended, and so before the caller closes nc.
+// It returns when each viewer has ended and NATS has read what was sent to them, so the caller can close nc
+// then. It returns at the latest endWait after the end of ctx: while NATS stalls, nats.go holds each call,
+// whatever the call's context says.
 func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context.Context) (io.ReadWriteCloser, error), log *slog.Logger) error {
 	free := make(chan struct{}, viewersMost)
 	in, err := nc.Subscribe(Subject(session, "open"), func(asked *nats.Msg) {
@@ -127,11 +167,18 @@ func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context
 		return err
 	}
 	<-ctx.Done()
-	err = errors.Join(ctx.Err(), in.Unsubscribe())
-	for range viewersMost {
-		free <- struct{}{}
-	}
-	return err
+	rest, stop := context.WithTimeout(context.WithoutCancel(ctx), endWait)
+	defer stop()
+	go func() {
+		defer stop()
+		_ = in.Unsubscribe()
+		for range viewersMost {
+			free <- struct{}{}
+		}
+		_ = nc.FlushWithContext(rest)
+	}()
+	<-rest.Done()
+	return ctx.Err()
 }
 
 func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(context.Context) (io.ReadWriteCloser, error)) error {

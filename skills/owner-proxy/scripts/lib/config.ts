@@ -92,19 +92,15 @@ export function loadConfig(path?: string): ProxyConfig {
     const learning = raw.learning === undefined ? "off" : raw.learning;
     if (learning !== "off" && learning !== "propose")
       throw new ConfigError("learning must be off or propose");
-    const learningIssue =
+    const configuredLearningIssue =
       typeof raw.learning_to === "string"
         ? raw.learning_to.trim().replace(/^dispatch:\/\//, "")
         : "";
-    if (
-      (learning === "propose" || raw.learning_to !== undefined) &&
-      !REPORT_ISSUE.test(`dispatch://${learningIssue}`)
-    ) {
-      throw new ConfigError(
-        learning === "propose"
-          ? "learning: propose requires learning_to to name a Dispatch issue"
-          : "learning_to must name a Dispatch issue"
-      );
+    const learningIssue = REPORT_ISSUE.test(`dispatch://${configuredLearningIssue}`)
+      ? configuredLearningIssue
+      : undefined;
+    if (learning === "propose" && !learningIssue) {
+      throw new ConfigError("learning: propose requires learning_to to name a Dispatch issue");
     }
     const records =
       raw.records ??
@@ -164,7 +160,7 @@ export function loadConfig(path?: string): ProxyConfig {
       ),
       report_part_items: optionalReportLimit(raw.report_part_items, "report_part_items"),
       learning,
-      learning_to: learningIssue || undefined,
+      learning_to: learningIssue,
       kinds,
       github: {
         orgs: stringList(github.orgs, "github.orgs"),

@@ -3,7 +3,7 @@ import { appendFileSync, closeSync, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { field, parseModelReply, stringField } from "./json.ts";
-import type { LateJudgement, ProposedRevision } from "./judge-stages.ts";
+import type { JudgeVerdict, LateJudgement, ProposedRevision } from "./judge-stages.ts";
 import {
   InvalidJudgement,
   type LateVerdictContext,
@@ -183,7 +183,8 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
 export async function readRevisionJudgement(
   prompt: () => Promise<unknown>,
   alwaysAsk: readonly string[],
-  late: LateVerdictContext
+  late: LateVerdictContext,
+  decode?: (output: unknown) => JudgeVerdict
 ): Promise<LateJudgement> {
   const unreadable = "The late judgement response was unreadable or incomplete";
   const incomplete = "The late judgement response did not complete";
@@ -199,7 +200,7 @@ export async function readRevisionJudgement(
     throw new Error(incomplete, { cause: error });
   }
   try {
-    const verdict = parseLateVerdict(output, alwaysAsk, late);
+    const verdict = decode ? decode(output) : parseLateVerdict(output, alwaysAsk, late);
     const newFact = field(output, "new_fact");
     const newFactSpan = field(output, "new_fact_span");
     if (

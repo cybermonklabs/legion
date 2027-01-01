@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -136,9 +137,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 		}
 		number := nextVersionRow(t, issue.database, decisions, live)
 		appendRollbackVersionEvent(t, issue, decisions)
-		if _, err := issue.database.Pool.Exec(ctx, `update asks set block_id = 'q-store', block_artifact_id = $2::uuid where id = $1::uuid`, moved, decisions); err != nil {
-			t.Fatalf("point the ask's row at its block in the decisions document: %v", err)
-		}
+		facts.ExecItems(t, issue.database.Pool, `update asks set block_id = 'q-store', block_artifact_id = $2::uuid where id = $1::uuid`, moved, decisions)
 		restoreWithin(t, issue, decisions, true)
 		if blockID, document := issue.askRow(moved); blockID != "q-store" || document != issue.spec {
 			t.Errorf("the ask's row names block %s of %s, want q-store of the spec %s", blockID, document, issue.spec)

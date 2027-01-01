@@ -29,7 +29,7 @@ func AcceptSuggestion(t *testing.T, handler http.Handler, target, slug, body, qu
 
 func CreateProjectIssue(t *testing.T, handler http.Handler, project, title, spec string) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": title, "spec": spec,
 	}, "alice")
 	if created.Code != http.StatusCreated {

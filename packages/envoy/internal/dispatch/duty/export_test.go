@@ -5,17 +5,22 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+)
+
+var (
+	TakeLease, _ = advisorystore.LockDutyLease("").SQL()
+	FreeLease, _ = advisorystore.LockDutyLease("").Unlock().SQL()
 )
 
 const (
-	TakeLease        = takeLease
-	FreeLease        = freeLease
 	LeaseCallTimeout = leaseCallTimeout
 	TakeHold         = takeHold
 	RenewHold        = renewHold
 	SetHoldToken     = setHoldToken
 	ReleaseHold      = releaseHold
 	LapseHold        = lapseHold
+	LapseTake        = lapseTake
 	ReadPeriod       = readPeriod
 )
 

@@ -653,7 +653,8 @@ export class ClaudeHost {
       "--append-system-prompt-file",
       join(this.root, "prompt.txt"),
     ];
-    if (this.kind === "bridge") argv.push("--plugin-dir", join(plugin, "legion"));
+    if (this.kind === "bridge")
+      argv.push("--system-prompt-snapshot", "off", "--plugin-dir", join(plugin, "legion"));
     const env: Record<string, string | undefined> = {
       PATH: `${join(this.root, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       HOME: join(this.root, "home"),

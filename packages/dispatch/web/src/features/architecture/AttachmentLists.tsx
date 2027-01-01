@@ -185,10 +185,10 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
     <div ref={range.ref}>
       <section
         aria-labelledby={headingId}
-        className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+        className={`rounded-lg border p-4 ${card} ${borderDefault}`}
         data-testid={testId}
       >
-        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
           {heading}{" "}
           <span className={`text-sm font-normal ${textMutedOnSurface}`}>{rows.length}</span>
         </h2>
@@ -338,7 +338,7 @@ function NotArchitecturalRow({
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
   return (
-    <div className="space-y-1">
+    <div className="space-y-1 xl:any-pointer-coarse:space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {issue.inherited_from !== null ? (
@@ -407,7 +407,7 @@ function RetiredRow({
         <RowHead issue={issue} />
         {(issue.ids ?? []).map((id) => (
           <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+            className={`inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
             key={id}
           >
             retired: {id}

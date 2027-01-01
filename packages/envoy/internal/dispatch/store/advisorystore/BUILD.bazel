@@ -4,6 +4,7 @@ go_library(
     name = "advisorystore",
     srcs = [
         "batch.go",
+        "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
         "recorder.go",

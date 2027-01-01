@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id.")
+	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id, or the id of a session that writes in its own name is over 1,024 bytes.")
 	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a session another person's credential proved theirs.")
 )
 
@@ -113,7 +113,7 @@ var (
 var (
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest, "A personal token's list of projects is longer than a token lists, names a project the minting credential does not see, or is given for a read-only token.")
 
-	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "A restricted member's personal token lists no project; it reads only the projects it lists.")
+	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, and a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold.")
 )
 
 var (
@@ -126,6 +126,8 @@ var (
 	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden, "The session's confirmed registration names a service, not a person, so the session does not move.")
 
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound, "No live reservation or assignment names the Sandbox: none was made, or the reservation expired before it was consumed.")
+
+	SessionMoveSourceRegistered = v2Only("SESSION_MOVE_SOURCE_REGISTERED", http.StatusConflict, "The legacy move's source session still has an Envoy registration: its registry entry may be live, unresponsive, or gone but not yet removed. The same assignment can succeed once the listener removes it.")
 )
 
 var (

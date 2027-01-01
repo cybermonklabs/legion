@@ -14,6 +14,7 @@ import { useConversationPage, useThreadsRuledOut } from "./conversation-switch";
 
 const KEY = "CORE-1";
 const STORED = "dispatch.conversation.page:alice";
+const NOTHING_WRITTEN = { spec: undefined, verification: undefined };
 const TOP: TreeIssue = { closed_at: null, conversation_nodes: true, parent: null };
 
 function choiceOn(treeOff: boolean, stored: string | null, search: string) {
@@ -35,7 +36,7 @@ function choiceOn(treeOff: boolean, stored: string | null, search: string) {
   );
   const hook = renderHook(
     () => {
-      const page = useConversationPage(KEY, TOP, undefined, search);
+      const page = useConversationPage(KEY, TOP, NOTHING_WRITTEN, search);
       return {
         shellTree: useConversationHere(pathname, search).tree,
         threads: page.threads,

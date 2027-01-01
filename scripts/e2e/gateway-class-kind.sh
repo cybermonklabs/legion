@@ -39,16 +39,26 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$? ended name
+  local status=$? ended name containers=()
+  trap '' INT TERM
   ended=$(run_status "$status")
   [ -z "$build_pid" ] || kill "$build_pid" 2>/dev/null || true
-  for name in "${drivers[@]}"; do
-    docker rm -f -v "$cluster-$name" "$cluster-nats-$name" >/dev/null 2>&1 || true
+  for name in "${drivers[@]}"; do containers+=("$cluster-$name" "$cluster-nats-$name"); done
+  for name in "${containers[@]}" "$pg"; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
   done
-  docker rm -f -v "$pg" >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown "$ended" "$evidence"
-  rm -rf "$work"
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "gateway class kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "gateway class kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -57,13 +67,14 @@ trap cleanup EXIT
 
 worker_image() {
   if [ -n "${LEGION_E2E_IMAGE:-}" ]; then
-    echo "$LEGION_E2E_IMAGE"
+    image=$LEGION_E2E_IMAGE
     return
   fi
   local head
   head=$(git -C "$root" rev-parse HEAD)
-  kind_sandbox_worker_image "$head" ||
+  kind_sandbox_worker_image "$head" >/dev/null ||
     fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 }
 
 copy_checkout() {
@@ -199,7 +210,7 @@ else
 fi
 note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
-image=$(worker_image)
+worker_image
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>)"
 note "worker image $image, for $(git -C "$root" rev-parse HEAD)"
 note "NATS image $nats_image"
@@ -302,7 +313,9 @@ expect_control control-c "${statuses[2]}" "case-4-inherited-priority=case-4 with
 pass
 
 begin broker-registrations
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
 pass

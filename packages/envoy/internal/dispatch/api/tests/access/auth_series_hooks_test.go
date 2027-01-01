@@ -4,7 +4,6 @@ package access_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -21,24 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func issueTreeNeedsCreatableSince(t *testing.T) int {
-	t.Helper()
-	var shipped pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &shipped); err != nil {
-		t.Fatal(err)
-	}
-	creates := 0
-	for _, typ := range shipped.Types {
-		if needs, declared := typ.Attributes.Lookup("needs"); typ.Name == "plan_task" && declared {
-			creates = needs.IssueTreeCreatableSince
-		}
-	}
-	if creates <= pmdoc.BuiltSchemaVersion() {
-		t.Fatalf("plan_task.needs creates issue-tree needs from %d, want a version above this build's %d", creates, pmdoc.BuiltSchemaVersion())
-	}
-	return creates
-}
 
 // A document write that names a block of another document by its qualified address reads its
 // writer's grants inside the write's transaction (refs.BlockTargets), in a package that knows no
@@ -75,11 +56,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 					t.Fatalf("seed %s's plan: %d %s", issue.Key, response.Code, response.Body.String())
 				}
 			}
-			var writer pmdoc.BlockSchema
-			if err := json.Unmarshal(apitest.ManifestAsOf(t, issueTreeNeedsCreatableSince(t)), &writer); err != nil {
-				t.Fatal(err)
-			}
-			restore, err := pmdoc.SetBlockSchemaForTest(writer)
+			restore, err := pmdoc.SetBlockSchemaForTest(apitest.IssueTreeNeedsSchema(t))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -53,11 +54,11 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 			return
 		}
 		var body any
-		switch key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v1/issues/"); {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = listing
+		switch key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), listing)
 		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/events"):
-			body = []json.RawMessage{}
+			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 			http.Error(rw, "not served", http.StatusNotFound)
@@ -109,12 +110,14 @@ func TestTaskChangesRefreshTheCommittedOrderBeforeAdmission(t *testing.T) {
 			http.NotFound(rw, r)
 		}
 	})
-	queue, err := newTaskIssueQueue(w, w.dispatch.(dispatch.TaskIssueClient), func(ctx context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	var wantRankRevision atomic.Int64
+	queue, err := newTaskIssueQueue(w, w.dispatch.(dispatch.TaskIssueClient), func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			state, err := w.records.RankState(ctx, tx, "CAPTURE")
-			if err == nil && (state.Decision == nil || state.Decision.Committed == nil || state.Decision.Committed.Revision != hint.Event ||
+			if err == nil && (state.Decision == nil || state.Decision.Committed == nil || state.Decision.Committed.Revision != wantRankRevision.Load() ||
 				!slices.Equal(state.Decision.Committed.Keys, []string{key})) {
-				t.Errorf("the %s read at event %d saw a stale order %+v", hint.Kind, hint.Event, state.Decision)
+				t.Errorf("the workflow read of %s at revision %d saw stale order %+v, want rank revision %d",
+					snapshot.Issue, snapshot.Revision, state.Decision, wantRankRevision.Load())
 			}
 			return err
 		})
@@ -123,6 +126,7 @@ func TestTaskChangesRefreshTheCommittedOrderBeforeAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, kind := range []string{"plan.recorded", "issue.pull_request_attribution_changed", "pull_request.finalized", report.TaskDependencyChangedEvent} {
+		wantRankRevision.Store(int64(i + 1))
 		done := make(chan error, 1)
 		hint := intake.IssueHint{Issue: key, Kind: kind, Event: int64(i + 1), Reload: true}
 		if !queue.offer(t.Context(), hint, func(err error) { done <- err }) {

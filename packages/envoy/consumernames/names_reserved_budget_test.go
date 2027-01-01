@@ -15,9 +15,9 @@ func TestACreatesBoundRunsFromItsReservation(t *testing.T) {
 		h := newHarness()
 		var candidate string
 		p1 := h.names("p1")
-		p1.cfg.Reserved = func(_ context.Context, _ string, op Op) error {
+		p1.cfg.Store = reservedStore{h.store, func(_ context.Context, op Op) {
 			if candidate != "" {
-				return nil
+				return
 			}
 			candidate = op.Candidate
 			synctest.Sleep(3 * time.Second)
@@ -31,8 +31,7 @@ func TestACreatesBoundRunsFromItsReservation(t *testing.T) {
 			if rec := h.store.record(t, key); slices.Contains(rec.Retired, candidate) {
 				t.Errorf("setup: after the third Cleanup the record still retires %s: %+v", candidate, rec)
 			}
-			return nil
-		}
+		}}
 		sel, _, err := p1.Ensure(ctx, key, CreateRequest{Create: h.server.create(key), First: first(1)})
 		if err != nil {
 			t.Fatalf("the first process's Ensure = %v", err)

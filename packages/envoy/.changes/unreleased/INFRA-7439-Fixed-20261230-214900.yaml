@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A question on a quote in a code block, and a question, a comment or a suggestion on a quote in
+  the front matter, is refused `400 INVALID_ANCHOR` in place of `500 DOC_SCHEMA` (`INTERNAL` on
+  `/api/v2`). The message names the place that cannot hold the mark and says what to quote
+  instead: "A question cannot stand on text in a code block. Quote a paragraph or a heading beside
+  it." The refusal stores nothing and writes no line at level ERROR. A comment or a suggestion on a
+  quote in a code block is placed as before.
+time: 2026-12-30T21:49:00Z
+custom:
+  Issue: INFRA-7439

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Where two terminals have one Claude Code session open, a message could show up to 5 seconds late
+  in one terminal if the other one connected at the moment that the first one asked for messages.
+  It now shows within about 250 ms of the moment that the first terminal is back in the message's
+  session. If the terminal was away from it for more than 10 seconds, as with a long start hook, the
+  message can still take a few seconds.
+time: 2026-12-31T22:50:00Z
+custom:
+  Issue: INFRA-8612

@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"time"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,3 +34,32 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 	}
 })
+
+type askProjectScope = apiaccess.AskProjectScope
+
+var (
+	projectScopeValues                = apiaccess.AskProjectKeys
+	inboxAskKind                      = apiaccess.AskFilterKind
+	workflowRecordVisibilitySQL       = apiaccess.WorkflowRecordVisibilitySQL
+	workflowRecordVisibleSQL          = apiaccess.WorkflowRecordVisibleSQL()
+	directConversationEventVisibleSQL = apiaccess.DirectConversationEventVisibleSQL
+)
+
+const (
+	eventProject       = apiaccess.EventRecordProjectSQL
+	eventFrom          = apiaccess.EventRecordFromSQL
+	eventHeaderColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(` + eventProject + `, ''), e.seq, e.type, e.actor, e.notify, e.created_at`
+)
+
+func (s *server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	through, _, err := s.Server.SinceHorizon(ctx, wait)
+	return through, err
+}
+
+func (s *server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
+	return core.CredentialArgumentIn(r.Context())
+}
+
+func (s *server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return apiaccess.Of(s.Server).ReadEventRows(ctx, who, query, arguments...)
+}

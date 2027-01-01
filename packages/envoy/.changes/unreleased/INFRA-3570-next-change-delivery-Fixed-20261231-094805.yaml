@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An issue's next change now waits until each current task that merges on its own is delivered, not only reported. Work with no changes counts once Dispatch finds its delivery ready. Of the next change, only the checks that such an undelivered merge waits for, with their inputs, run before that delivery. A task delegated to a child issue now finishes at the child's verified close, so it no longer holds the next change after that close.
+time: 2026-12-31T09:48:05Z
+custom:
+  Issue: INFRA-3570
