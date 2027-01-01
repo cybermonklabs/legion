@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -303,5 +304,42 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 				testwait.Eventually(t, "the refused search to give its turn back", func() bool { return len(try.turn) == 0 })
 			}
 		})
+	}
+}
+
+func TestARequestIsSentWhileTheRefusalOfTheRequestBeforeItIsStillBeingReported(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	conn := answeringServer(t, subject, "")
+	client := &Client{Conn: conn}
+	reports := make(chan error, 2)
+	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { reports <- err })
+	ctx, cancel := clock.WithShownDeadline(t.Context())
+	defer cancel()
+	refused := func(which string) uint64 {
+		t.Helper()
+		before := conn.Stats().OutMsgs
+		if _, err := client.requestConfirmed(ctx, subject, nil); !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("the %s request answered %v, want the server's refusal", which, err)
+		}
+		return conn.Stats().OutMsgs - before
+	}
+	if sent := refused("first"); sent != 1 {
+		t.Fatalf("the first request sent %d messages, want 1", sent)
+	}
+	first := testwait.Receive(t, "nats.go to report the first request's refusal", reports)
+	reportFirst := func(requestCtx context.Context) {
+		begun := time.Now()
+		client.onAsyncError(conn, first)
+		client.mu.Lock()
+		older := slices.ContainsFunc(client.deniedPublishes[subject], func(denial publishViolation) bool { return denial.at.Before(begun) })
+		client.mu.Unlock()
+		if !older {
+			<-requestCtx.Done()
+		}
+	}
+	client.beforeConfirmedPublish.Store(&reportFirst)
+	if sent := refused("second"); sent != 1 {
+		t.Fatalf("the second request sent %d messages, want 1: it took the refusal of the first, which that request had already answered with, as its own", sent)
 	}
 }

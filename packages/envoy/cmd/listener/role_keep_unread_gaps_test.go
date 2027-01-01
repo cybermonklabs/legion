@@ -655,6 +655,8 @@ func TestARecordDamagedAloneBesideANotedBlockHoldsUpNoSweep(t *testing.T) {
 	}
 	b.reads.Heal()
 	sweepAgain(t, b.cfg, sweep)
+	b.lane.await(t, 1)
+	awaitKeptHandoversIdle(t, &b.cfg, role)
 	b.requireHanded(t, "once the record can be read", role, owed)
 }
 
@@ -894,5 +896,42 @@ func TestALaterForwardWithNoAnswerLeavesNoMessageOfAReadableGapWithoutAWord(t *t
 	}
 	if cursor := rig.cursor(role); len(cursor.Gaps) != 0 || cursor.Kept != later.sequence || cursor.ForwardUnconfirmed != 0 {
 		t.Errorf("past the hour the cursor is %+v, want it kept at %d with no gap and no forward", cursor, later.sequence)
+	}
+}
+func TestAMessageOfAGapThatOnlyEndsWakesNoRole(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, deadLetter string
+		want             bool
+	}{
+		{name: "it is claimed for a dead letter", deadLetter: string(rolenotice.DeliveryMode)},
+		{name: "it is claimed for its expiry notice", deadLetter: string(rolenotice.Expired)},
+		{name: "it is claimed for a forward", want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const role = "blocked-claimed-wake"
+			ctx, b := testwait.Context(t), newBlockedLanes(t, takesAll)
+			item := listenerCopy(role, "ses_blocked_claimed_wake_sender", "a message in a gap")
+			ack, err := b.direct.PublishStoredAckKeptFor(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role), bus.Keep{})
+			if err != nil {
+				t.Fatalf("keep the message: %v", err)
+			}
+			claimed := ack.Sequence
+			finishKeptWalk(t, b.cfg)
+			gap := bus.KeptGap{From: claimed, Through: claimed, Unconfirmed: claimed, DeadLetter: row.deadLetter}
+			wait := keptLaneWait{
+				lane: keptLane{role: role}, from: claimed,
+				cursor: bus.KeptRoleCursor{Kept: claimed, Gaps: []bus.KeptGap{gap}},
+				walked: b.cfg.roleKeepDrains.walks.view(keptLane{role: role}, 0).parts[0].copies,
+			}
+
+			if wakes, err := keptLaneWakesItsRole(ctx, b.cfg, wait, time.Now(), roleKeepScanMax); err != nil || wakes != row.want {
+				t.Errorf("the scan of the lane wakes the role: %t (%v), want %t", wakes, err, row.want)
+			}
+			if wakes, err := walkedCopyWakesItsRole(ctx, b.cfg, wait, time.Now(), nil); err != nil || wakes != row.want {
+				t.Errorf("the walk's own list wakes the role: %t (%v), want %t", wakes, err, row.want)
+			}
+		})
 	}
 }

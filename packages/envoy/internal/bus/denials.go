@@ -84,31 +84,60 @@ func (c *Client) recordPublishDenial(nc *nats.Conn, violation error, at time.Tim
 	if nc != c.Conn && nc != c.installing {
 		return true
 	}
-	if c.deniedPublishes == nil {
-		c.deniedPublishes = make(map[string][]publishViolation)
-	}
 	for recorded, queue := range c.deniedPublishes {
-		spent := 0
-		for spent < len(queue) && at.Sub(queue[spent].at) > publishDenialRetention {
-			spent++
-		}
-		switch {
-		case spent == len(queue):
+		if kept := recentDenials(queue, at); len(kept) == 0 {
 			delete(c.deniedPublishes, recorded)
-		case spent > 0:
-			c.deniedPublishes[recorded] = slices.Delete(queue, 0, spent)
+		} else {
+			c.deniedPublishes[recorded] = kept
 		}
 	}
-	c.keepDeniedPublishes(subject, append(c.deniedPublishes[subject], publishViolation{violation: violation, at: at}))
-	c.signalRefusal()
+	if read := indexOfDenial(c.readDenials, violation); read >= 0 {
+		at = c.readDenials[read].at
+		c.readDenials = slices.Delete(c.readDenials, read, read+1)
+	}
+	c.insertDeniedPublish(subject, publishViolation{violation: violation, at: at})
 	return true
 }
 
-func (c *Client) keepDeniedPublishes(subject string, queue []publishViolation) {
-	if len(queue) > publishDenialDepth {
-		queue = slices.Delete(queue, 0, len(queue)-publishDenialDepth)
+func (c *Client) noteDenialReadBeforeItsReport(denied *publishDenied) {
+	if c == nil {
+		return
 	}
-	c.deniedPublishes[subject] = queue
+	at := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if indexOfDenial(c.deniedPublishes[denied.subject], denied.violation) >= 0 || indexOfDenial(c.readDenials, denied.violation) >= 0 {
+		return
+	}
+	c.readDenials = newestDenials(append(recentDenials(c.readDenials, at), publishViolation{violation: denied.violation, at: at}))
+}
+
+func indexOfDenial(denials []publishViolation, violation error) int {
+	return slices.IndexFunc(denials, func(denial publishViolation) bool { return SameError(denial.violation, violation) })
+}
+
+func recentDenials(denials []publishViolation, now time.Time) []publishViolation {
+	spent := 0
+	for spent < len(denials) && now.Sub(denials[spent].at) > publishDenialRetention {
+		spent++
+	}
+	return slices.Delete(denials, 0, spent)
+}
+
+func newestDenials(denials []publishViolation) []publishViolation {
+	return slices.Delete(denials, 0, max(0, len(denials)-publishDenialDepth))
+}
+
+func (c *Client) insertDeniedPublish(subject string, denial publishViolation) {
+	if c.deniedPublishes == nil {
+		c.deniedPublishes = make(map[string][]publishViolation)
+	}
+	queue := c.deniedPublishes[subject]
+	index, _ := slices.BinarySearchFunc(queue, denial.at, func(recorded publishViolation, at time.Time) int {
+		return recorded.at.Compare(at)
+	})
+	c.deniedPublishes[subject] = newestDenials(slices.Insert(queue, index, denial))
+	c.signalRefusal()
 }
 
 func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
@@ -173,15 +202,7 @@ func (c *Client) takeDeniedPublishOf(subjects []string, sentAt time.Time) (taken
 func (c *Client) putBackDeniedPublish(taken takenDenial) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.deniedPublishes == nil {
-		c.deniedPublishes = make(map[string][]publishViolation)
-	}
-	queue := c.deniedPublishes[taken.subject]
-	index, _ := slices.BinarySearchFunc(queue, taken.at, func(recorded publishViolation, at time.Time) int {
-		return recorded.at.Compare(at)
-	})
-	c.keepDeniedPublishes(taken.subject, slices.Insert(queue, index, taken.publishViolation))
-	c.signalRefusal()
+	c.insertDeniedPublish(taken.subject, taken.publishViolation)
 }
 
 func (c *Client) deniedPublishOf(subjects []string, sentAt time.Time) error {
@@ -240,6 +261,7 @@ func (c *Client) signalRefusal() {
 
 func (c *Client) clearPublishDenials() {
 	clear(c.deniedPublishes)
+	c.readDenials = nil
 }
 
 type publishDenied struct {

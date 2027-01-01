@@ -1258,6 +1258,7 @@ func main() {
 	handOver := context.AfterFunc(stopping, leaveOnSignal)
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
+	pushesCtx, stopPushes := context.WithCancel(context.Background())
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
@@ -1426,6 +1427,7 @@ func main() {
 		caches:      caches,
 		known:       known,
 		stopPasses:  stopPasses,
+		stopPushes:  stopPushes,
 		reports:     reports,
 		records:     records,
 		rewrites:    rewrites,
@@ -1514,7 +1516,9 @@ func main() {
 		ciDebounce:                   ciDebounce,
 		ciLegacyHeld:                 ciLegacyHeld,
 	}
-	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, deliveryConfig, roleWakeInterval,
+	walksDelivery := deliveryConfig
+	walksDelivery.clock = keptWalksClock()
+	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, walksDelivery, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
@@ -1529,11 +1533,8 @@ func main() {
 			mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
 				return mergestate.Open(ctx, client, cfg.NATSReplicas)
 			}, logger.Slog())
-			if mergeStateReady.listener.Load() != nil {
-				mergeState.WatchPushes(passesCtx, client)
-			}
 		}()
-		kvLoopsDone = append(kvLoopsDone, done)
+		kvLoopsDone = append(kvLoopsDone, done, mergeStateReady.startPushes(pushesCtx, client))
 		loops.mergeState = mergeStateReady
 	}
 	if err := parts.startIntakeReader(stopping, intakeCfg, webhookGate, webhookCfg, met, logger.Slog()); err != nil {
@@ -1691,6 +1692,7 @@ type listenerParts struct {
 	stopPasses   func()
 	stopIntake   context.CancelFunc
 	intakeDone   <-chan struct{}
+	stopPushes   func()
 	reports      *reportKeeper
 	records      *censusRecords
 	rewrites     *sessionRewrites
@@ -1769,6 +1771,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	shutdownErr := parts.server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
+	}
+	if parts.stopPushes != nil {
+		parts.stopPushes()
 	}
 	parts.endpoints.stop(shutdownCtx)
 	if !parts.rolePass.await(shutdownCtx) {
