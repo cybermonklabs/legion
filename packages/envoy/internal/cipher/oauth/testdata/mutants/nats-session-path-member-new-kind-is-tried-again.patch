@@ -4,7 +4,7 @@
 # must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/new-kind
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -989,8 +989,6 @@
+@@ -1020,8 +1020,6 @@
  	switch {
  	case errors.Is(err, dispatchread.ErrBrokerRefused):
  		return refusedByDispatch(err)
