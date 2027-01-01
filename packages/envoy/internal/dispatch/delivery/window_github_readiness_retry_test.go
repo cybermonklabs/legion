@@ -213,14 +213,163 @@ func readinessConflictAsked(t *testing.T, r *WindowReconcile, clk *clocktest.Fak
 	return next.Sub(clk.Now())
 }
 
-// GitHub's conflict result counts for nothing in readiness: Dispatch's git worker answers the
-// conflict with main. So a sweep covers #7 whatever GitHub answers, or before it has computed an
-// answer (""), also where GitHub's other answers would keep #7 out, and the readiness repair asks
-// GitHub no later read for that answer, neither at once nor when the base moves. Nor does the sweep
-// wake the repair, which sleeps with no end while nothing is owed. The rows where GitHub answers
-// MERGEABLE are the controls: they asked nothing before this change either.
+// seedNativeReadinessSubject makes #7 a Legion task subject (seedNativeConflictReadinessSubject), and
+// nativeReadinessTestPull is GitHub's answer for it with the task's pull request IDs and
+// GitHub's conflict result mergeable at base.
+func seedNativeReadinessSubject(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	seedWindowRepository(t, t.Context(), r.pool)
+	seedReadinessCoverage(t, r)
+	seedNativeConflictReadinessSubject(t, r, "acme/widgets")
+}
+
+func nativeReadinessTestPull(mergeable string) map[string]any {
+	p := readinessTestPull(mergeable, "base")
+	p["baseRefOid"] = "base"
+	p["fullDatabaseId"] = "700"
+	p["repository"] = map[string]any{"fullDatabaseId": "300"}
+	return p
+}
+
+// A Legion task subject's evidence still takes GitHub's own conflict result: the task workflow
+// answers YES only where GitHub answers MERGEABLE (workflowstore's forPull). GitHub computes that
+// result only once it is asked, and answers UNKNOWN until then. A sweep that gets UNKNOWN for a task
+// subject covers it, so the repository's clock moves, and the readiness repair asks again a few
+// seconds later with no event to come. The answer ends the questions. A pull request that is no task
+// subject asks for no such read (TestReadinessAsksGitHubForNoConflictResult).
 //
-// Fails where GitHub's UNKNOWN still makes a read due (windowConflictRetry) or wakes the repair.
+// Fails where GitHub's UNKNOWN for a task subject asks for no later read (Retry): the task waits for
+// the next sweep, five minutes later.
+func TestReadinessRepairAsksAgainForATaskSubjectsConflictResultGitHubHadNotComputed(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"MERGEABLE", "CONFLICTING"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(windowTestStart)
+			r, fake := newReadinessTestReconcileWithClock(t, clk)
+			seedNativeReadinessSubject(t, r)
+			pull := nativeReadinessTestPull("UNKNOWN")
+			fake.pulls = []map[string]any{pull}
+			fake.direct[7] = pull
+			primeReadiness(t, r)
+			var complete bool
+			if err := r.pool.QueryRow(t.Context(), `select github_readiness_complete_at is not null from merge_window_repositories
+				where repo = 'acme/widgets'`).Scan(&complete); err != nil || !complete {
+				t.Fatalf("an UNKNOWN conflict result kept the sweep incomplete: %t, %v", complete, err)
+			}
+			if got := readGitHubReadinessTest(t, r)["conflict"]; got != "UNKNOWN" {
+				t.Fatalf("setup: the sweep stored the conflict result %v, want UNKNOWN", got)
+			}
+			reads := readinessReadsOfSeven(fake)
+			wait := readinessConflictAsked(t, r, clk)
+			if wait <= 0 || wait > 5*time.Second || readinessReadsOfSeven(fake) != reads {
+				t.Fatalf("after a sweep that got UNKNOWN for the task subject the repair asks again in %v, with %d reads at once; want within 5s and none at once",
+					wait, readinessReadsOfSeven(fake)-reads)
+			}
+			fake.mu.Lock()
+			maps.Copy(pull, nativeReadinessTestPull(answer))
+			fake.mu.Unlock()
+			clk.Advance(wait)
+			if again := readinessConflictAsked(t, r, clk); again != 0 {
+				t.Errorf("after GitHub's answer the repair asks again in %v, want never", again)
+			}
+			if got := readGitHubReadinessTest(t, r)["conflict"]; got != answer {
+				t.Fatalf("the second question stored the conflict result %v, want %s", got, answer)
+			}
+			reads = readinessReadsOfSeven(fake)
+			clk.Advance(time.Hour)
+			if readinessConflictAsked(t, r, clk); readinessReadsOfSeven(fake) != reads {
+				t.Fatal("a later run of the repair read an answered pull request again")
+			}
+		})
+	}
+}
+
+// A task subject's conflict result that never comes is asked for later each time, at most at the
+// sweep's own interval, and a new base starts the waits again, since GitHub drops its answer there.
+//
+// Fails where each read that gets UNKNOWN again asks after the same time, or where a read at a new
+// base keeps the longer wait of the old base.
+func TestReadinessRepairAsksLaterEachTimeForATaskSubjectsConflictResultThatNeverComes(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	seedNativeReadinessSubject(t, r)
+	pull := nativeReadinessTestPull("UNKNOWN")
+	fake.pulls = []map[string]any{pull}
+	fake.direct[7] = pull
+	primeReadiness(t, r)
+	waits := []time.Duration{readinessConflictAsked(t, r, clk)}
+	for range 8 {
+		clk.Advance(waits[len(waits)-1])
+		waits = append(waits, readinessConflictAsked(t, r, clk))
+	}
+	if waits[0] <= 0 || waits[0] > 5*time.Second {
+		t.Fatalf("the repair's first wait is %v, want within 5s; waits %v", waits[0], waits)
+	}
+	for i := 1; i < len(waits); i++ {
+		if waits[i] < waits[i-1] || waits[i] == waits[i-1] && waits[i] != windowReadinessSweepInterval {
+			t.Fatalf("the repair asks again after %v; want longer each time up to %v", waits, windowReadinessSweepInterval)
+		}
+	}
+	if last := waits[len(waits)-1]; last != windowReadinessSweepInterval {
+		t.Fatalf("the repair's last wait is %v, want the sweep's %v; waits %v", last, windowReadinessSweepInterval, waits)
+	}
+	fake.mu.Lock()
+	fake.base = "base-2"
+	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
+	pull["baseRefOid"] = "base-2"
+	fake.mu.Unlock()
+	clk.Advance(waits[len(waits)-1])
+	if wait := readinessConflictAsked(t, r, clk); wait <= 0 || wait > 5*time.Second {
+		t.Fatalf("after a read at a new base the repair asks again in %v, want within 5s", wait)
+	}
+}
+
+// A task subject that GitHub's other answers keep out needs no conflict result: the task workflow
+// answers NO or nothing there whatever GitHub's conflict result, so an UNKNOWN asks for no later read.
+//
+// Fails where the targeted read of GitHub's conflict result also asks for a task subject that
+// cannot land.
+func TestReadinessRepairAsksNoConflictResultOfATaskSubjectThatCannotLand(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(map[string]any){
+		"draft":             func(p map[string]any) { p["isDraft"] = true },
+		"review_required":   func(p map[string]any) { p["reviewDecision"] = "REVIEW_REQUIRED" },
+		"changes_requested": func(p map[string]any) { p["reviewDecision"] = "CHANGES_REQUESTED" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(windowTestStart)
+			r, fake := newReadinessTestReconcileWithClock(t, clk)
+			seedNativeReadinessSubject(t, r)
+			pull := nativeReadinessTestPull("UNKNOWN")
+			change(pull)
+			fake.pulls = []map[string]any{pull}
+			fake.direct[7] = pull
+			primeReadiness(t, r)
+			if got := readGitHubReadinessTest(t, r)["conflict"]; got != "UNKNOWN" {
+				t.Fatalf("setup: the sweep stored the conflict result %v, want UNKNOWN", got)
+			}
+			reads := readinessReadsOfSeven(fake)
+			if wait := readinessConflictAsked(t, r, clk); wait != 0 || readinessReadsOfSeven(fake) != reads {
+				t.Fatalf("the repair asks again in %v after %d reads, want no question", wait, readinessReadsOfSeven(fake)-reads)
+			}
+		})
+	}
+}
+
+// GitHub's conflict result counts for nothing in the window's readiness: Dispatch's git worker
+// answers the conflict with main. So a sweep covers #7, a pull request that is no Legion task
+// subject, whatever GitHub answers, or before it has computed an answer (""), also where GitHub's
+// other answers would keep #7 out, and the readiness repair asks GitHub no later read for that
+// answer, neither at once nor when the base moves. Nor does the sweep wake the repair, which sleeps
+// with no end while nothing is owed. The rows where GitHub answers MERGEABLE are the controls: they
+// asked nothing before this change either. A task subject's evidence still takes GitHub's answer
+// (TestReadinessRepairAsksAgainForATaskSubjectsConflictResultGitHubHadNotComputed).
+//
+// Fails where GitHub's UNKNOWN makes a read due (windowConflictRetry) or wakes the repair for a pull
+// request that is no task subject.
 func TestReadinessAsksGitHubForNoConflictResult(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

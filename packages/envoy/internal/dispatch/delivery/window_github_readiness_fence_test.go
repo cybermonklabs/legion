@@ -256,6 +256,202 @@ func TestTheReadAfterAReviewEventTakesGitHubsDecision(t *testing.T) {
 	}
 }
 
+// readinessReviewEvent is GitHub's pull_request_review event of #7's review id by reviewer, in state
+// (approved, changes_requested, or dismissed for the review's dismissal), submitted at submittedAt,
+// where GitHub names head as #7's head.
+func readinessReviewEvent(t *testing.T, id int64, reviewer, state, head, submittedAt string) *contracts.Envelope {
+	t.Helper()
+	body := windowReviewBody(7, id, reviewer, state, head, head, submittedAt)
+	body["review"].(map[string]any)["node_id"] = fmt.Sprintf("review-%d", id)
+	if state == "dismissed" {
+		body["action"] = "dismissed"
+	}
+	return windowBodyEnvelope(t, fmt.Sprintf("%s-%d-%s", state, id, head), "pr.7.review", "pull_request_review", body)
+}
+
+// reviewAfter delivers events and then runs a sweep, in which GitHub answers #7's review decision
+// APPROVED, as a decision that lags a change request does. It answers the review fact the sweep
+// stored and the sweep's error.
+func reviewAfter(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, events ...*contracts.Envelope) (any, error) {
+	t.Helper()
+	for _, e := range events {
+		if _, err := readinessIntake(t, r).route(t.Context(), nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := readinessReadsOfSeven(fake)
+	err := r.sweepGitHubReadiness(t.Context())
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatal("the sweep did not read #7, so no read was checked")
+	}
+	return readGitHubReadinessTest(t, r)["review"], err
+}
+
+func primedReviewReadiness(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	return r, fake
+}
+
+// wantReviewHeld fails the test unless the sweep after a change request left the review fact
+// unread and #7 uncovered (an error).
+func wantReviewHeld(t *testing.T, step string, review any, err error) {
+	t.Helper()
+	if review != "" || err == nil {
+		t.Fatalf("%s: the read, GitHub answering APPROVED, stored the review %v (sweep error %v); want it unread and #7 uncovered", step, review, err)
+	}
+}
+
+func wantReviewTaken(t *testing.T, step string, review any, err error) {
+	t.Helper()
+	if review != "APPROVED" || err != nil {
+		t.Fatalf("%s: the read stored the review %v (sweep error %v); want GitHub's APPROVED", step, review, err)
+	}
+}
+
+// A change request stands until an event of its reviewer lifts it: the dismissal of the change
+// request lifts it, and a read after the dismissal takes GitHub's APPROVED. The dismissal of an
+// earlier review of the same reviewer, one GitHub took before the change request, lifts nothing.
+// Reviewers' logins are compared in any case.
+//
+// Fails where a read after a change request stores GitHub's APPROVED, where the dismissal of the
+// change request does not lift it, or where the dismissal of an earlier review does.
+func TestADismissalOfAChangeRequestLiftsItsHold(t *testing.T) {
+	t.Parallel()
+	t.Run("the_change_request", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "Bob", "dismissed", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "after the dismissal of Bob's change request", review, err)
+	})
+	t.Run("an_earlier_review", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 700, "bob", "approved", "head-7", "2026-09-03T12:02:00Z"))
+		wantReviewTaken(t, "setup: after Bob's approval", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 700, "bob", "dismissed", "head-7", "2026-09-03T12:02:00Z"))
+		wantReviewHeld(t, "after the dismissal of Bob's earlier approval", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "dismissed", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewTaken(t, "control: after the dismissal of Bob's change request", review, err)
+	})
+}
+
+// Each reviewer's change request stands on its own: after Bob's change request is lifted, Carol's
+// later change request holds, Bob's own approval lifts nothing of hers, and her approval lifts it.
+//
+// Fails where one reviewer's event lifts another reviewer's change request, or where a change request
+// after an earlier one was lifted does not hold.
+func TestALaterChangeRequestOfAnotherReviewerHoldsOnItsOwn(t *testing.T) {
+	t.Parallel()
+	r, fake := primedReviewReadiness(t)
+	review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+	wantReviewHeld(t, "after Bob's change request", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "dismissed", "head-7", "2026-09-03T12:03:00Z"))
+	wantReviewTaken(t, "after the dismissal of Bob's change request", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "carol", "changes_requested", "head-7", "2026-09-03T12:05:00Z"))
+	wantReviewHeld(t, "after Carol's change request", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 703, "bob", "approved", "head-7", "2026-09-03T12:06:00Z"))
+	wantReviewHeld(t, "after Bob's approval", review, err)
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 704, "carol", "approved", "head-7", "2026-09-03T12:07:00Z"))
+	wantReviewTaken(t, "after Carol's approval", review, err)
+}
+
+// A change request fails closed: with no event of its reviewer, no later read lifts it, however
+// much time passes and however often the readiness repair and the sweep read #7 while GitHub
+// answers APPROVED. The reviewer's own approval lifts it, so the hold does not block for ever.
+//
+// Fails where time or repeated reads lift a change request, or where its reviewer's approval does not.
+func TestAChangeRequestHoldsUntilAnEventOfItsReviewerLiftsIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+	wantReviewHeld(t, "after Bob's change request", review, err)
+	for round := range 3 {
+		clk.Advance(2 * time.Hour)
+		reads := readinessReadsOfSeven(fake)
+		_, _ = r.refreshGitHubReadiness(ctx)
+		if readinessReadsOfSeven(fake) == reads {
+			t.Fatalf("round %d: the readiness repair two hours on did not read #7, whose read stayed uncovered", round+1)
+		}
+		if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+			t.Fatalf("round %d: the repair's read with no event of Bob's stored the review %v; want it unread", round+1, got)
+		}
+		review, err := reviewAfter(t, r, fake)
+		wantReviewHeld(t, fmt.Sprintf("round %d, the sweep with no event of Bob's", round+1), review, err)
+	}
+	review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-7", "2026-09-03T12:04:00Z"))
+	wantReviewTaken(t, "control: after Bob's approval", review, err)
+}
+
+// GitHub keeps a change request across pushes, so a change request holds whichever head the pull
+// request moves to: one made before a push holds at the new head, and one whose event names an
+// earlier head, as a delivery after a later push does, holds too. The reviewer's approval at the new
+// head lifts it.
+//
+// Fails where a read at a new head, or the facts' move to it, drops a change request, or where a
+// change request whose event names an earlier head holds nothing.
+func TestAChangeRequestStandsAcrossAPush(t *testing.T) {
+	t.Parallel()
+	push := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, head string) {
+		t.Helper()
+		ctx := t.Context()
+		fake.mu.Lock()
+		pull := fake.pulls[0]
+		pull["headRefOid"] = head
+		pull["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
+			"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
+		fake.mu.Unlock()
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads set head_sha = $1 where lower(repo) = 'acme/widgets' and number = 7`, head); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set head_sha = $1 where repo = 'acme/widgets' and number = 7`, head); err != nil {
+			t.Fatal(err)
+		}
+		var row, facts string
+		if err := r.pool.QueryRow(ctx, `select (select string_agg(distinct head_sha, ',') from pull_request_heads
+				where lower(repo) = 'acme/widgets' and number = 7),
+			(select head_sha from pull_request_window_facts where repo = 'acme/widgets' and number = 7)`).Scan(&row, &facts); err != nil ||
+			row != head || facts != head {
+			t.Fatalf("setup: after the push #7's head rows are at %s and its facts at %s (%v), want %s", row, facts, err, head)
+		}
+	}
+	t.Run("a_request_before_the_push", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		review, err := reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request", review, err)
+		push(t, r, fake, "head-8")
+		review, err = reviewAfter(t, r, fake)
+		wantReviewHeld(t, "the read at the new head", review, err)
+		if got := readGitHubReadinessTest(t, r)["head"]; got != "head-8" {
+			t.Fatalf("the read at the new head stored the facts of %v, want head-8", got)
+		}
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-8", "2026-09-03T12:05:00Z"))
+		wantReviewTaken(t, "control: after Bob's approval at the new head", review, err)
+	})
+	t.Run("a_request_that_names_an_earlier_head", func(t *testing.T) {
+		t.Parallel()
+		r, fake := primedReviewReadiness(t)
+		push(t, r, fake, "head-8")
+		review, err := reviewAfter(t, r, fake)
+		wantReviewTaken(t, "setup: the read at the new head", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 701, "bob", "changes_requested", "head-7", "2026-09-03T12:03:00Z"))
+		wantReviewHeld(t, "after Bob's change request that names head-7", review, err)
+		review, err = reviewAfter(t, r, fake, readinessReviewEvent(t, 702, "bob", "approved", "head-8", "2026-09-03T12:05:00Z"))
+		wantReviewTaken(t, "control: after Bob's approval at the new head", review, err)
+	})
+}
+
 // A readiness pass reads a branch's rules once and keeps them for each later batch of the pass. A
 // ruleset wake after that read invalidates each pull request's facts; a later batch that reads a
 // pull request after the wake still holds the rules read before it, so it stores nothing: the
