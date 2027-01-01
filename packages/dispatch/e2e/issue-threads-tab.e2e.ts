@@ -768,7 +768,10 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
       await page.goto(threadsAt(key));
       await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
       await expect(
-        pane(page).getByText("Keep the mirror's checkpoint interval at 500?").first(),
+        pane(page)
+          .getByText("Keep the mirror's checkpoint interval at 500?")
+          .filter({ visible: true })
+          .first(),
         "the tab shows the ask, its newest thread, first"
       ).toBeVisible();
       await expect(
