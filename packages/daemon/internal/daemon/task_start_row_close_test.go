@@ -226,3 +226,59 @@ func TestAnEndRowNewerThanAStartRowBeforeTheRostersAnswerLeavesNoStart(t *testin
 		})
 	}
 }
+
+// A start row that waited for its claim's task start leaves no mark of that wait in the claim's machine once the row
+// has ended (INFRA-10393). The machine marks a start row whose run found its start still asked
+// (supervise.Machine.TaskStartWaitOf), so that a later run of the row asks for no start again. The mark is of no use
+// once the row has ended, and no other row takes its id, so a mark kept after the end stays in memory for the life of
+// the machine. The row ends at a later run, also where that run finishes it before it reaches the start: here a person
+// stops the worker while its start is asked, and the row's next run meets the claim's stop (store.ClaimStartStop). The
+// control is the row whose start the roster's pass makes: its next run finishes it, and the mark goes. The test fails
+// while an ended row's mark stays.
+func TestAStartRowLeavesNoMarkOfItsWaitOnceItEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		stop bool
+	}{
+		{name: "a person stops the worker while its start is asked, and the row's next run meets the stop", stop: true},
+		{name: "control: the roster's pass answers and the machine makes the start"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, asks := newRosterAsksRig(t, false)
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			rig.rosterPass("a roster pass after the end")
+			row := enqueueStartRow(t, rig, "Check the release notes of LEGION-208.")
+			runStartRow(t, rig, row)
+			if state, wait := startRowState(t, rig, row.ID), rig.machine.TaskStartWait(); state == "" || wait == nil || !rig.machine.WaitedForTaskStart(row.ID) {
+				t.Fatalf("the premise: after start row %d ran it is %q, its claim waits %v, and its wait is marked: %t; want the row open, waiting and marked\n%s",
+					row.ID, state, wait, rig.machine.WaitedForTaskStart(row.ID), asks.log())
+			}
+			if tc.stop {
+				rig.handle(supervise.RequestStop{Claim: rig.token, By: supervise.AskedByOperator})
+				if c := rig.claim(); !c.StopHolds() || c.StoppedStartRow < row.ID {
+					t.Fatalf("the premise: after the person's stop the tester's stop holds: %t, with mark %d; want it holding at start row %d or later",
+						c.StopHolds(), c.StoppedStartRow, row.ID)
+				}
+			} else {
+				rig.rosterPass("the roster pass after the row")
+				asks.answer(rig, "after the roster pass")
+				rig.boot()
+			}
+
+			runStartRow(t, rig, row)
+
+			if left := startRowState(t, rig, row.ID); left != "" {
+				t.Fatalf("the premise: after %s the next run of start row %d left it %q; want it finished\n%s", tc.name, row.ID, left, asks.log())
+			}
+			if rig.machine.WaitedForTaskStart(row.ID) {
+				t.Fatalf("after %s, start row %d has finished, and its claim's machine still marks its wait (WaitedForTaskStart); want the mark gone "+
+					"with the row\n%s", tc.name, row.ID, asks.log())
+			}
+		})
+	}
+}
