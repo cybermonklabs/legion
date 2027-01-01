@@ -320,7 +320,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_refusals"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_session_consumers.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}
+      {"accounts": ["CLIENTS", "MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}
       {"accounts": ["CLIENTS", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_session_consumers.*"}
@@ -1019,6 +1019,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}}
