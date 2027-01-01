@@ -99,15 +99,27 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 // a newer version of each text of every project.
 func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	t.Parallel()
+	var bodyFinished time.Time
+	t.Cleanup(func() {
+		if !bodyFinished.IsZero() {
+			t.Logf("ranking at a cut phase cleanup: %d ns", time.Since(bodyFinished).Nanoseconds())
+		}
+	})
+	fixtureStarted := time.Now()
 	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	t.Logf("ranking at a cut phase fixture acquisition: %d ns", time.Since(fixtureStarted).Nanoseconds())
 	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
+	planNumber := 0
 	planned := func(sql string, parameters searchkit.SearchParametersForTest) (read, lookedUp float64, byKind []string) {
 		t.Helper()
+		planNumber++
+		started := time.Now()
 		plan := searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: sql, Args: searchkit.SearchAsOfWordsArgumentsForTest(parameters)}, []string{
 			"drop index public.search_text_versions_search", "set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off",
 		}, "analyze")
+		t.Logf("ranking at a cut phase plan %d: %d ns", planNumber, time.Since(started).Nanoseconds())
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Relation != "search_text_versions" {
 				continue
@@ -124,17 +136,19 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 		}
 		return read, lookedUp, byKind
 	}
-	for _, kind := range []int{searchkit.SearchIssueKindForTest, searchkit.SearchAskKindForTest} {
+	for index, kind := range []int{searchkit.SearchIssueKindForTest, searchkit.SearchAskKindForTest} {
 		name := searchkit.SearchIndexedKindsForTest[kind]
 		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: searchkit.SearchDefaultLimitForTest,
 			Kinds: searchkit.SearchNoKindForTest &^ (1 << kind), Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 		var all, ofKind, withWords, ofProject float64
+		countStarted := time.Now()
 		if err := built.database.Pool.QueryRow(t.Context(), `
 			select count(*), count(*) filter (where kind = $1), count(*) filter (where kind = $1 and holds), count(*) filter (where kind = $1 and holds and project_key = $2)
 			from (select kind, project_key, search @@ websearch_to_tsquery('english', $3) as holds from search_text_versions where started_at <= $4) v`,
 			name, built.project, text, built.cut.Time()).Scan(&all, &ofKind, &withWords, &ofProject); err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("ranking at a cut phase count %d: %d ns", index+1, time.Since(countStarted).Nanoseconds())
 		if ofKind == all || ofProject == withWords || ofProject == 0 {
 			t.Fatalf("the corpus holds %v versions, %v of kind %s, %v of those with one of the words and %v of those in the project: the counts cannot tell the conditions apart", all, ofKind, name, withWords, ofProject)
 		}
@@ -167,6 +181,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	if _, _, byKind := planned(searchkit.SearchAsOfWordsQueryForTest(at, parameters.Kinds), parameters); len(byKind) == 0 {
 		t.Error("the control, a search that leaves out comments, finds no version by its kind: this plan could show no index condition")
 	}
+	bodyFinished = time.Now()
 }
 
 func newCutIssuesCorpus(t *testing.T) cutReadsCorpus {
@@ -820,7 +835,9 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutR
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
+			started := time.Now()
 			buildCutReadsCorpus(t, database, counts, options)
+			t.Logf("cut reads corpus fill: database=%s elapsed_ns=%d", database.Pool.Config().ConnConfig.Database, time.Since(started).Nanoseconds())
 			return nil
 		},
 	}
