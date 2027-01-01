@@ -83,7 +83,7 @@ func readSearchIndexRound(ctx context.Context, database *store.Store) (round sea
 		return round, err
 	}
 	ranking, err := database.SearchRanking(ctx, database.Pool)
-	if err != nil || ranking.Ranker() == store.RankerBuiltin {
+	if _ = ranking; err != nil {
 		return round, err
 	}
 	names, err := database.SearchIndexNames(ctx)
@@ -146,7 +146,7 @@ func logSearchIndexRound(ctx context.Context, logger *slog.Logger, round searchI
 	}
 	joins := "writes"
 	if upkeep.JoinsInSteps {
-		joins = "steps"
+		joins = "writes"
 	}
 	found := searchIndexRoundFound{smallSince: map[string]time.Time{}, queueFirst: round.Queue.First}
 	for _, index := range round.Indexes {
