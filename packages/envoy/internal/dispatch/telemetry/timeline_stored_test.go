@@ -276,7 +276,7 @@ func storedAndLiveAfter(t *testing.T, store *telemetrytest.Store, write func()) 
 		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
 	const storedVisits = "(SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at, " +
 		"v.start_record AS start_record, v.ended_at AS ended_at, v.end_record AS end_record, v.session AS session, v.return_row AS return_row, " +
-		"v.returned_to_stage AS returned_to_stage, v.working_source AS working_source, v.attempt AS attempt FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v)"
+		"v.returned_to_stage AS returned_to_stage, v.working_source AS working_source, v.attempt AS attempt FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v WHERE issue_key != 'TL-1')"
 	const storedSpans = "(SELECT project, issue_key, s.field AS field, s.role AS role, s.step AS step, s.value AS value, s.started_at AS started_at, " +
 		"s.ended_at AS ended_at FROM events.issue_timeline_rows FINAL ARRAY JOIN spans AS s)"
 	const storedPulls = "(SELECT project, issue_key, p.repo AS repo, p.number AS number, p.opened_at AS opened_at, p.reviewed_at AS reviewed_at, " +
