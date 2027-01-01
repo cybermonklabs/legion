@@ -19,7 +19,7 @@ import {
   myRepliesOwnerQuery,
   userStateQuery,
 } from "../../api/queries";
-import { pageRetry } from "../../api/query-client";
+import { pageRetry, useFailedRead } from "../../api/query-client";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
 import type {
   AskRead,
@@ -232,7 +232,9 @@ export function useIssueThreads(
   const comments = useInfiniteQuery({ ...commentRead, enabled: posts });
   const messages = useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" });
   const asks = useInfiniteQuery({ ...askRead, enabled: posts });
-  const lostFirstPages = useLostFirstPages();
+  const commentsLost = useLostFirstPage(commentRead.queryKey);
+  const messagesLost = useLostFirstPage(messageRead.queryKey);
+  const asksLost = useLostFirstPage(askRead.queryKey);
   const handoffs = useQuery({ ...handoffsQuery(key), enabled: section === "agents" });
   const marks = useQuery({ ...myRepliesOwnerQuery({ issue: key }), ...EVENT_FRESH });
   const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
@@ -453,15 +455,12 @@ export function useIssueThreads(
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const lost = reads.filter(lostRead).length + (handoffsLost ? 1 : 0);
-  const readKeys = new Map<unknown, QueryKey>([
-    [comments, commentRead.queryKey],
-    [messages, messageRead.queryKey],
-    [asks, askRead.queryKey],
+  const firstPageErrors = new Map<unknown, Error | undefined>([
+    [comments, comments.data && commentsLost],
+    [messages, messages.data && messagesLost],
+    [asks, asks.data && asksLost],
   ]);
-  const firstPageError = (read: unknown) => {
-    const queryKey = readKeys.get(read);
-    return queryKey === undefined ? undefined : lostFirstPages.get(hashKey(queryKey));
-  };
+  const firstPageError = (read: unknown) => firstPageErrors.get(read);
   const firstPageLost = (read: PostRead) =>
     read.isRefetchError || firstPageError(read) !== undefined;
   const stale =
@@ -539,35 +538,21 @@ export function useIssueThreads(
   };
 }
 
-const NO_HASHES: ReadonlyMap<string, Error> = new Map();
-
-function useLostFirstPages(): ReadonlyMap<string, Error> {
+function useLostFirstPage(queryKey: QueryKey): Error | undefined {
   const client = useQueryClient();
-  const [lost, setLost] = useState(NO_HASHES);
-  useEffect(
-    () =>
-      client.getQueryCache().subscribe((event) => {
-        if (event.type !== "updated") return;
-        const { action, query } = event;
-        if (!query.queryKey.includes(TAB_READ)) return;
-        const hash = query.queryHash;
-        if (query.state.fetchMeta?.fetchMore !== undefined) {
-          if (action.type === "success" && lost.has(hash)) query.invalidate();
-          return;
-        }
-        if (action.type === "error" && query.state.data !== undefined) {
-          setLost((was) =>
-            was.get(hash) === action.error ? was : new Map(was).set(hash, action.error)
-          );
-        } else if (action.type === "success" && action.manual !== true) {
-          setLost((was) =>
-            was.has(hash) ? new Map([...was].filter(([each]) => each !== hash)) : was
-          );
-        }
-      }),
-    [client, lost]
-  );
-  return lost;
+  const failed = useFailedRead(queryKey);
+  const lost = failed?.nextPage === false;
+  const hash = hashKey(queryKey);
+  useEffect(() => {
+    if (!lost) return;
+    return client.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryHash !== hash) return;
+      if (event.action.type === "success" && event.query.state.fetchMeta?.fetchMore !== undefined) {
+        event.query.invalidate();
+      }
+    });
+  }, [client, hash, lost]);
+  return lost ? failed.error : undefined;
 }
 
 const NO_ENTRIES: readonly IssueThreadsEntry[] = [];
