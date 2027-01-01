@@ -660,15 +660,20 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 			"bazel":  "shift; echo \"$(git rev-parse HEAD) $*\" >> '" + log + "'",
 			"remote": "shift; echo \"$*\" | sed 's/  */ /g; s/ $//; s/ --out .*//' >> '" + log + "'; for last; do :; done; case $* in *--out*) echo 'stored " + address + ", 1 bytes' > \"$last\" ;; esac",
 			"gcloud": "[ \"$*\" = 'storage cat " + address + "' ] && tar -C '" + filepath.Join(tools, "stored") + "' -czf - .",
-			"gh":     "echo \"$4\" >> '" + log + ".comments'",
+			"gh":     "case $3 in --body-file) read -r first; echo \"$first\" >> '" + log + ".comments'; cat > '" + log + ".message' ;; *) echo \"$4\" >> '" + log + ".comments' ;; esac",
 		} {
 			if err := testexec.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
+		const message = "store_test.go:9: got \"$HOME\", want `id`\n"
+		question := filepath.Join(tools, "question")
+		if err := os.WriteFile(question, []byte(message), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		targets := prove + " " + storeTest + "_shard_3 " + cold
 		lines, remote := "set -- "+targets+"\n", false
-		for line := range strings.Lines(strings.NewReplacer("<targets>", targets, "<target>", cold, "<test>", slow).Replace(failed)) {
+		for line := range strings.Lines(strings.NewReplacer("<targets>", targets, "<target>", cold, "<test>", slow, "<message>", question).Replace(failed)) {
 			command, isCommand := strings.CutPrefix(line, "     ")
 			if !isCommand {
 				remote = strings.HasPrefix(line, "   In a Legion pod, use ")
@@ -704,6 +709,9 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 		comments, err := os.ReadFile(log + ".comments")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if asked, err := os.ReadFile(log + ".message"); err != nil || string(asked) != message {
+			t.Errorf("%s: the comment that asks a reviewer gives the message as %q, %v; want %q", row.name, asked, err, message)
 		}
 		_, prefix, _ := strings.Cut(stdout, `startswith("`)
 		prefix, _, _ = strings.Cut(prefix, `"`)
