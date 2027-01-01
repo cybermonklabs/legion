@@ -49,12 +49,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"task-identities=true to include block_id on plan_task blocks only: the graph address " +
 		"(artifact ref_key, #, and the block's id), followed by @ and the first version in which that " +
 		"block was present as a plan_task without interruption up to the requested version.",
-	Handler:   (*core.Server).GetArtifactVersion,
+	Handler:   func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifactVersion(w, r) },
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
 	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut a version made after the cut is 404, as JSON and as a download."},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.ArtifactVersionText{}, Params: artifactVersionAsOfQuery{},
+		Status: http.StatusOK, Response: ArtifactVersionText{}, Params: artifactVersionAsOfQuery{},
 		Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},

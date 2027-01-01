@@ -9,14 +9,14 @@ type issueMapsTestHooks struct {
 	NearCopyGateRun     func()                          `json:"-" dispatch:"private"`
 }
 
-func (h *issueMapsTestHooks) beforeDuplicateRead(ctx context.Context) error {
+func (h *issueMapsTestHooks) BeforeDuplicateReadForAPI(ctx context.Context) error {
 	if h.BeforeDuplicateRead == nil {
 		return nil
 	}
 	return h.BeforeDuplicateRead(ctx)
 }
 
-func (h *issueMapsTestHooks) beforeNearCopyGate() {
+func (h *issueMapsTestHooks) BeforeNearCopyGate() {
 	if h.NearCopyGateRun != nil {
 		h.NearCopyGateRun()
 	}

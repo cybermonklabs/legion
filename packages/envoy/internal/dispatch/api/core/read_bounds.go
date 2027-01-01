@@ -13,7 +13,7 @@ import (
 const (
 	PodViewReadBound = podview.SeriesTimeout + httpanswer.OwnBoundMargin
 
-	fileOpenReadBound = files.OpenTimeout + httpanswer.OwnBoundMargin
+	FileOpenReadBound = files.OpenTimeout + httpanswer.OwnBoundMargin
 )
 
 func DeclareReadBoundAtCut(w http.ResponseWriter, r *http.Request, bound time.Duration) bool {
