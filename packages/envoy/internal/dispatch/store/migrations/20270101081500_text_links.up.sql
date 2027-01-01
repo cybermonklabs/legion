@@ -21,8 +21,13 @@
 --
 -- A save waits for none of the large texts (text_links_large): it marks the text as to_build and copies
 -- nothing. The job then calls text_links_follow for a text of any size, under the lock that a save takes.
--- One call removes and writes at most 5,000 rows each, and answers true where more can be left. The rows
--- that still differ say what the next call has to do, so a save between two calls changes nothing about it.
+-- One call removes at most 5,000 rows, and changes and adds at most 5,000 together. It answers true where
+-- more can be left. The rows that still differ say what the next call has to do, so a save between two calls
+-- changes nothing about it.
+--
+-- text_links_follow updates a row that stands and inserts only one that is missing. A row's insert runs its
+-- triggers before PostgreSQL looks for a conflict, and a row-security stamp locks the text there. A delete or
+-- a move of the text would hold that lock while it waits for the old rows that the save has changed.
 --
 -- text_links_follow brings two lists of the links of one text together by hash joins alone, since only
 -- those use the whole key whatever the planner expects. Where it expects few links, it also takes a nested
@@ -166,22 +171,32 @@ begin
       and held.to_kind = old.to_kind and held.to_id = old.to_id
     returning held.kind
   ),
-  put as (
-    insert into public.text_links as held
-      (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version, source_seq, source_event)
-    select of_kind, of_id, w.block_id, w.kind, w.to_kind, w.to_id, w.created_at, w.created_version, w.source_seq, w.source_event
+  differ as materialized (
+    select w.block_id, w.kind, w.to_kind, w.to_id, w.created_at, w.created_version, w.source_seq, w.source_event, h.from_id is not null as stands
     from want w
-    where not exists (select from public.text_links h where h.from_kind = of_kind and h.from_id = of_id
+    left join public.text_links h on h.from_kind = of_kind and h.from_id = of_id
       and h.block_id = w.block_id and h.kind = w.kind and h.to_kind = w.to_kind and h.to_id = w.to_id
-      and (h.created_at, h.created_version, h.source_seq, h.source_event)
-        is not distinct from (w.created_at, w.created_version, w.source_seq, w.source_event))
+    where h.from_id is null or (h.created_at, h.created_version, h.source_seq, h.source_event)
+      is distinct from (w.created_at, w.created_version, w.source_seq, w.source_event)
     limit most
+  ),
+  changed as (
+    update public.text_links held set
+      created_at = d.created_at, created_version = d.created_version, source_seq = d.source_seq, source_event = d.source_event
+    from differ d
+    where d.stands and held.from_kind = of_kind and held.from_id = of_id and held.block_id = d.block_id and held.kind = d.kind
+      and held.to_kind = d.to_kind and held.to_id = d.to_id
+  ),
+  put as (
+    insert into public.text_links
+      (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version, source_seq, source_event)
+    select of_kind, of_id, d.block_id, d.kind, d.to_kind, d.to_id, d.created_at, d.created_version, d.source_seq, d.source_event
+    from differ d where not d.stands
     on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do update set
       created_at = excluded.created_at, created_version = excluded.created_version,
       source_seq = excluded.source_seq, source_event = excluded.source_event
-    returning held.kind
   )
-  select (select count(*) from gone), (select count(*) from put) into removed, written;
+  select (select count(*) from gone), (select count(*) from differ) into removed, written;
   if removed = most or written = most then
     return true;
   end if;

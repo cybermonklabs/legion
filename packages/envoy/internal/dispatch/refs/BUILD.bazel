@@ -265,6 +265,7 @@ go_test(
         "text_links_keys_hooks_test.go",
         "text_links_large_test.go",
         "text_links_marks_test.go",
+        "text_links_stamp_test.go",
         "text_links_world_test.go",
         "version_texts_test.go",
         "visibility_census_author_test.go",

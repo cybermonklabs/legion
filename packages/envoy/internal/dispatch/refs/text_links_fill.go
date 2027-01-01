@@ -91,9 +91,9 @@ type textLinksFillPlace struct {
 // keeps the texts that it leaves in its place, and each step behind it marks one of them and does
 // nothing else, as store.MarkTableCopyOpen asks.
 //
-// A rebuild of such a text can write refs alone, and so without any of these rows. If it has written its
-// rows of text_links and has not ended, the copy has to wait for it. Fill and Again wait for a moment only,
-// because an edit of the text waits for them meanwhile. Then they leave the text to a later try.
+// Every writer of the server holds one of these rows by then. One that held none could have written rows of
+// text_links that the copy has to wait for. Fill and Again wait for a moment only, because an edit of the text
+// waits for them meanwhile. Then they leave the text to a later try.
 //
 // A save waits for the whole step that holds its text. So a step stops a statement that runs for longer
 // than textLinksHoldAtMost. Fill then takes a single text, and leaves one that is still too slow to Again.

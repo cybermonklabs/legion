@@ -79,10 +79,11 @@ func TestASaveLeavesALargeTextToTheJob(t *testing.T) {
 	}
 }
 
-// A step deletes and writes 5,000 rows at most and the next one goes on with the same text at once. A save
-// between two steps changes what is left to do.
+// A step deletes 5,000 rows at most, and changes and adds 5,000 at most together. The next one goes on with the
+// same text at once. A save between two steps changes what is left to do.
 //
-// Control: without the limit, the first step does the whole text.
+// Control: without the limit, the first step does the whole text, and with one limit for the changes and another for the
+// additions it writes 6,000 rows.
 func TestTheJobCopiesALargeTextInParts(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
@@ -107,6 +108,26 @@ func TestTheJobCopiesALargeTextInParts(t *testing.T) {
 	w.save(t, `delete from refs where from_id = $1 and to_id in (select to_id from text_links where from_id = $1::uuid and to_id like 'NEW-%' limit 10)`, document.ID)
 	step(0, 5990)
 	w.requireEqual(t, "after both parts")
+
+	w.save(t, `update refs set created_at = '2026-10-01Z' where from_id = $1 and to_id in (select to_id from refs where from_id = $1 order by to_id limit 3000)`, document.ID)
+	w.linkWholeText(t, document, "MORE", 1, 3000)
+	job = w.newJob()
+	for _, want := range []struct {
+		written int
+		open    []string
+	}{{5000, []string{mark}}, {6000, nil}} {
+		if more, err := job.Step(t.Context()); err != nil || !more {
+			t.Fatalf("a step of the job ended with %t, %v", more, err)
+		}
+		var changed int
+		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from text_links where from_id = $1 and created_at = '2026-10-01Z'`, document.ID).Scan(&changed); err != nil {
+			t.Fatal(err)
+		}
+		if added, open := w.copiedRows(t, document, "MORE"), w.open(t); changed+added != want.written || !slices.Equal(open, want.open) {
+			t.Errorf("text_links holds %d changed and %d added rows, and table_copy_open %q, want %d together and %q", changed, added, open, want.written, want.open)
+		}
+	}
+	w.requireEqual(t, "after links changed and others came")
 }
 
 // PostgreSQL takes the text for a small one here, because it read the tables while they were empty or has

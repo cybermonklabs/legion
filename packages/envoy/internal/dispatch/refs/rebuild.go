@@ -133,6 +133,12 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.ExecLockWait(ctx, tx, `
+		select 1 from messages m
+		where m.issue_key is null and exists (select from refs r where r.from_kind = 'message' and r.from_id = m.id::text)
+		order by m.id for key share`); err != nil {
+		return 0, fmt.Errorf("hold the direct messages that lose their references: %w", err)
+	}
 	orphans, err := tx.Exec(ctx, `
 		delete from refs r
 		where not exists (
@@ -279,7 +285,7 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	}
 	if owner != nil {
 		err = store.LockOwnerAndRead(ctx, tx, *owner, read, []any{id}, dest...)
-	} else {
+	} else if err = holdDirectItem(ctx, tx, ItemKind(kind), id); err == nil {
 		err = tx.QueryRow(ctx, read, id).Scan(dest...)
 	}
 	switch {
@@ -289,6 +295,14 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 		return false, fmt.Errorf("read %s %s under its owner: %w", kind, id, err)
 	}
 	return true, nil
+}
+
+func holdDirectItem(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) error {
+	tables, err := kind.tables()
+	if err != nil {
+		return err
+	}
+	return store.ExecLockWait(ctx, tx, `select 1 from `+tables.items+` where id = $1::uuid for key share`, id)
 }
 
 func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.Owner, bool, error) {
