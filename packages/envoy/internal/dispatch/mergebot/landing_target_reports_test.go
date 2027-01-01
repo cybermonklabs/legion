@@ -240,6 +240,22 @@ The owner review is present.
 		}
 	})
 
+	t.Run("refused_merge_posts_nothing_on_the_member_that_left", func(t *testing.T) {
+		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			r.b.Writes.(*landingGitHub).refuse[4] = "Pull Request is not mergeable"
+		})
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || landingFailure(t, r) == "" {
+			t.Fatalf("merges = %v, landing failure %q; want #1 and #3 merged and the refusal of #4 to fail the landing; logs=%s", merges, landingFailure(t, r), r.logs.String())
+		}
+		if g.check("head-4") != "failure" || g.check("head-2") == "failure" {
+			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on the refused head alone, not on #2, which left; posts=%v",
+				g.check("head-4"), g.check("head-2"), g.posts())
+		}
+		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != mergebot.LeftOwnFailure {
+			t.Fatalf("departures = %+v; want #2's own failure alone", got)
+		}
+	})
+
 	t.Run("checks_before_first_merge", func(t *testing.T) {
 		reads := 0
 		r, g, staging := rejectedPostRuleCase(t, 4, func(r *stagingRig) {
