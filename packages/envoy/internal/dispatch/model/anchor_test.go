@@ -53,6 +53,30 @@ func TestDecodeAnchorStillFailsOnAnotherMalformedField(t *testing.T) {
 	}
 }
 
+func TestAnAnchorReadsThatItsQuoteIsAPartAndAnswersNothingOfIt(t *testing.T) {
+	for _, artifactID := range []string{`"11111111-1111-4111-8111-111111111111"`, `5`} {
+		for _, stored := range []struct {
+			field string
+			want  bool
+		}{{`, "quote_is_part": true`, true}, {`, "quote_is_part": null`, false}, {``, false}} {
+			var anchor Anchor
+			if err := DecodeAnchor([]byte(`{"artifact_id": `+artifactID+`, "mark_id": "m-1", "version": 2, "quote": "q"`+stored.field+`}`), &anchor); err != nil {
+				t.Fatalf("decode the anchor of %s%s: %v", artifactID, stored.field, err)
+			}
+			if anchor.QuoteIsPart != stored.want || anchor.Quote != "q" {
+				t.Errorf("%s%s reads as %#v, want QuoteIsPart %t and the quote", artifactID, stored.field, anchor, stored.want)
+			}
+			answered, err := json.Marshal(anchor)
+			if err != nil {
+				t.Fatalf("encode the anchor: %v", err)
+			}
+			if fields := map[string]any{}; json.Unmarshal(answered, &fields) != nil || len(fields) != 6 {
+				t.Errorf("the answer is %s, want the six fields of an anchor", answered)
+			}
+		}
+	}
+}
+
 func TestAnchorEncodesArtifactIDAsAString(t *testing.T) {
 	encoded, err := json.Marshal(Anchor{ArtifactID: "11111111-1111-4111-8111-111111111111", MarkID: "m-1", Version: 2, Quote: "q"})
 	if err != nil {

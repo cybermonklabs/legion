@@ -119,26 +119,26 @@ func TestARowTakesNoPlaceOfAnotherRowOfItsMark(t *testing.T) {
 		want              string
 		beside            []string
 	}{
-		{"its words gone, the other row's words left", "own:the|red:a [green]", "blue", []PlaceRow{{mark, "green", "red"}}, "", nil},
-		{"its words gone, the other row's words changed", "own:the|red:a [azure]", "blue", []PlaceRow{{mark, "green", "red"}}, "", nil},
-		{"its words gone, the other row's words left, and its block gone", "own:the|red:a [green]", "blue", []PlaceRow{{mark, "green", "gone"}}, "", nil},
-		{"its words a part of those of the other row, whose block is gone", "own:the|red:a [blue sky]", "blue", []PlaceRow{{mark, "blue sky", "gone"}}, "", nil},
-		{"words of neither row, and the other row's block gone", "own:the|red:a [azure]", "blue", []PlaceRow{{mark, "green", "gone"}}, "azure", nil},
-		{"its words, and the other row's in its block", "own:the [blue]|red:a [azure]", "blue", []PlaceRow{{mark, "green", "red"}}, "blue", nil},
-		{"its words, and the other row's without its block", "x:the [blue]|red:a [green]", "blue", []PlaceRow{{mark, "green", "gone"}}, "blue", nil},
-		{"its words, and words of neither row", "own:the [blue]|red:a [azure]", "blue", []PlaceRow{{mark, "green", "gone"}}, "blue", []string{"azure"}},
-		{"other words in a block that no row names", "own:the|red:a [green]|x:[azure]", "blue", []PlaceRow{{mark, "green", "red"}}, "green azure", nil},
-		{"its words in the other row's block", "own:the|red:a [blue]", "blue", []PlaceRow{{mark, "green", "red"}}, "blue", nil},
-		{"a part of its words in the other row's block", "own:the|red:a [blue]", "deep blue", []PlaceRow{{mark, "blue", "red"}}, "", nil},
-		{"its words a part of the other row's words", "own:the|red:a [blue sky]", "blue", []PlaceRow{{mark, "blue sky", "red"}}, "", nil},
-		{"the same words in the other row's block", "own:the|red:a [blue]", "blue", []PlaceRow{{mark, "blue", "red"}}, "", nil},
-		{"the same words in the other row's block, no block of its own named", "x:the|red:a [blue]", "blue", []PlaceRow{{mark, "blue", "red"}}, "", nil},
-		{"its words moved beside the same words of the other row", "x:the|red:a [blue] and [blue]", "blue", []PlaceRow{{mark, "blue", "red"}}, "blue", nil},
-		{"its words moved below the same words of the other row", "red:a [blue]|x:the [blue!]", "blue", []PlaceRow{{mark, "blue", "red"}}, "blue!", nil},
-		{"its words moved around those of the other row", "x:the|red:a [deep blue]", "deep blue", []PlaceRow{{mark, "blue", "red"}}, "deep blue", nil},
-		{"its words on two paragraphs, one of them the other row's", "x:the [blue]|red:[sky] now", "blue sky", []PlaceRow{{mark, "sky", "red"}}, "blue sky", nil},
-		{"other words in its own block", "own:the [green]|red:a [green]", "blue", []PlaceRow{{mark, "green", "red"}}, "green", nil},
-		{"the other row names its block too", "own:the|red:a [green]", "blue", []PlaceRow{{mark, "green", "own"}}, "green", nil},
+		{"its words gone, the other row's words left", "own:the|red:a [green]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "red"}}, "", nil},
+		{"its words gone, the other row's words changed", "own:the|red:a [azure]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "red"}}, "", nil},
+		{"its words gone, the other row's words left, and its block gone", "own:the|red:a [green]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "gone"}}, "", nil},
+		{"its words a part of those of the other row, whose block is gone", "own:the|red:a [blue sky]", "blue", []PlaceRow{{Mark: mark, Quote: "blue sky", BlockID: "gone"}}, "", nil},
+		{"words of neither row, and the other row's block gone", "own:the|red:a [azure]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "gone"}}, "azure", nil},
+		{"its words, and the other row's in its block", "own:the [blue]|red:a [azure]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "red"}}, "blue", nil},
+		{"its words, and the other row's without its block", "x:the [blue]|red:a [green]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "gone"}}, "blue", nil},
+		{"its words, and words of neither row", "own:the [blue]|red:a [azure]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "gone"}}, "blue", []string{"azure"}},
+		{"other words in a block that no row names", "own:the|red:a [green]|x:[azure]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "red"}}, "green azure", nil},
+		{"its words in the other row's block", "own:the|red:a [blue]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "red"}}, "blue", nil},
+		{"a part of its words in the other row's block", "own:the|red:a [blue]", "deep blue", []PlaceRow{{Mark: mark, Quote: "blue", BlockID: "red"}}, "", nil},
+		{"its words a part of the other row's words", "own:the|red:a [blue sky]", "blue", []PlaceRow{{Mark: mark, Quote: "blue sky", BlockID: "red"}}, "", nil},
+		{"the same words in the other row's block", "own:the|red:a [blue]", "blue", []PlaceRow{{Mark: mark, Quote: "blue", BlockID: "red"}}, "", nil},
+		{"the same words in the other row's block, no block of its own named", "x:the|red:a [blue]", "blue", []PlaceRow{{Mark: mark, Quote: "blue", BlockID: "red"}}, "", nil},
+		{"its words moved beside the same words of the other row", "x:the|red:a [blue] and [blue]", "blue", []PlaceRow{{Mark: mark, Quote: "blue", BlockID: "red"}}, "blue", nil},
+		{"its words moved below the same words of the other row", "red:a [blue]|x:the [blue!]", "blue", []PlaceRow{{Mark: mark, Quote: "blue", BlockID: "red"}}, "blue!", nil},
+		{"its words moved around those of the other row", "x:the|red:a [deep blue]", "deep blue", []PlaceRow{{Mark: mark, Quote: "blue", BlockID: "red"}}, "deep blue", nil},
+		{"its words on two paragraphs, one of them the other row's", "x:the [blue]|red:[sky] now", "blue sky", []PlaceRow{{Mark: mark, Quote: "sky", BlockID: "red"}}, "blue sky", nil},
+		{"other words in its own block", "own:the [green]|red:a [green]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "red"}}, "green", nil},
+		{"the other row names its block too", "own:the|red:a [green]", "blue", []PlaceRow{{Mark: mark, Quote: "green", BlockID: "own"}}, "green", nil},
 	} {
 		own := PlaceRow{Mark: mark, Quote: row.quote, BlockID: "own"}
 		place, found, err := NewPlaceFinder(NewQuoteFinder(placeLayout(row.text)), append([]PlaceRow{own}, row.others...)).Find(own)
@@ -411,6 +411,49 @@ func TestThePlaceOfAQuoteInManyEqualParagraphsBuildsOneText(t *testing.T) {
 	t.Logf("1,500 equal paragraphs: %d bytes; 12,000: %d bytes", few, many)
 	if many > 16*few {
 		t.Errorf("a quote of half of 12,000 equal paragraphs allocated %d bytes, more than 16 times the %d of 1,500", many, few)
+	}
+}
+
+func TestAPlaceOfOnePartTakesTheMarkedTextThatTouchesIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, text, quote string
+		part              bool
+		want, reads       string
+		beside            []string
+		isPart            bool
+	}{
+		{"parted", "own:A [blue]|x:x|y:[ sky].", "blue sky", false, "own:A [blue]|x:x|y: sky.", "blue", []string{" sky"}, true},
+		{"parted and changed", "own:A [azure]|x:x|y:[ sky].", "blue sky", false, "own:A [azure]|x:x|y: sky.", "azure", []string{" sky"}, true},
+		{"parted, the other part changed", "own:A [blue]|x:x|y:[ sea].", "blue sky", false, "own:A [blue]|x:x|y: sea.", "blue", []string{" sea"}, true},
+		{"a changed copy beside the changed original", "own:[azure sky]|x:x|y:[grey sky]", "blue sky", false, "own:[azure sky]|x:x|y:grey sky", "azure sky", []string{"grey sky"}, false},
+		{"together again", "own:A [azure]|y:[ sky].", "azure", true, "own:A [azure]|y:[ sky].", "azure  sky", nil, false},
+		{"together with no part recorded", "own:A [azure]|y:[ sky].", "azure", false, "own:A [azure]|y: sky.", "azure", []string{" sky"}, false},
+		{"still apart", "own:A [blue]|x:x|y:[ sky].", "blue", true, "own:A [blue]|x:x|y: sky.", "blue", []string{" sky"}, true},
+		{"the other part deleted", "own:A [blue]|x:x", "blue", true, "own:A [blue]|x:x", "blue", nil, true},
+		{"the other part deleted and this one changed", "own:A [azure]|x:x", "blue", true, "own:A [azure]|x:x", "azure", nil, true},
+		{"the quote deleted and the other part left", "x:x|y:[ sky].", "blue", true, "x:x|y:[ sky].", " sky", nil, true},
+		{"together in one paragraph", "own:A [blue sky].", "blue", true, "own:A [blue sky].", "blue sky", nil, false},
+		{"together and changed in one step", "own:A [azure]|y:[ sky].", "blue", true, "own:A [azure]|y:[ sky].", "azure  sky", nil, false},
+		{"a copy between the parts", "own:[blue]|y:[blue]|z:[sky]", "blue", true, "own:[blue]|y:blue|z:sky", "blue", []string{"sky"}, true},
+		{"the quote moved out while the other part came back", "own:[blue sky]|x:x|y:[blue]", "blue", true, "own:[blue sky]|x:x|y:blue", "blue sky", []string{"blue"}, true},
+		{"the same with no part recorded", "own:[blue sky]|x:x|y:[blue]", "blue", false, "own:[blue sky]|x:x|y:blue", "blue sky", nil, false},
+		{"together, and both parts hold the quote", "x:x|y:[pump]|z:[pump twice]", "pump", true, "x:x|y:[pump]|z:[pump twice]", "pump pump twice", nil, false},
+		{"together in the other order", "x:x|y:[pump twice]|z:[pump]", "pump", true, "x:x|y:[pump twice]|z:[pump]", "pump twice pump", nil, false},
+		{"together and changed, and both parts hold the quote", "x:x|y:[pumps]|z:[pump twice]", "pump", true, "x:x|y:[pumps]|z:[pump twice]", "pumps pump twice", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			doc, find := placeLayout(row.text), PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: row.quote, BlockID: "own", QuoteIsPart: row.part}
+			place, found, err := NewPlaceFinder(NewQuoteFinder(doc), []PlaceRow{find}).Find(find)
+			if err != nil || !found {
+				t.Fatalf("find the place: %t, %v", found, err)
+			}
+			at := layoutOf(doc, func(position int, _ bool) bool { return place.Range.From <= position && position < place.Range.To })
+			if beside := quotesOf(place.Beside); at != row.want || place.Quote != row.reads || !slices.Equal(beside, row.beside) || place.IsPart != row.isPart {
+				t.Errorf("the place is %q, reads %q, beside it %q, one part %t; want %q, %q, %q, %t",
+					at, place.Quote, beside, place.IsPart, row.want, row.reads, row.beside, row.isPart)
+			}
+		})
 	}
 }
 

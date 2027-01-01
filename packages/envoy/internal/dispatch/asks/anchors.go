@@ -14,9 +14,10 @@ import (
 // RefreshedAnchor is what a new version of a document leaves of the text that an ask quotes, and
 // the block that holds the text, or nil.
 type RefreshedAnchor struct {
-	ID, Quote string
-	Orphaned  bool
-	BlockID   *string
+	ID, Quote   string
+	Orphaned    bool
+	BlockID     *string
+	QuoteIsPart bool
 }
 
 // RefreshAnchors sets the anchors of asks, open and closed, and returns an event for each in their
@@ -26,9 +27,10 @@ func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchor
 		return nil, nil
 	}
 	ids, quotes, orphaned := make([]string, len(anchors)), make([]string, len(anchors)), make([]bool, len(anchors))
-	blocks, cleared := make([]*string, len(anchors)), make([]*string, len(anchors))
+	blocks, cleared, partial := make([]*string, len(anchors)), make([]*string, len(anchors)), make([]bool, len(anchors))
 	for index, anchor := range anchors {
 		ids[index], quotes[index], orphaned[index], blocks[index] = anchor.ID, anchor.Quote, anchor.Orphaned, anchor.BlockID
+		partial[index] = anchor.QuoteIsPart
 	}
 	if _, err := u.read(ctx, lock, true, `a.id = any($1::uuid[])`, ids); err != nil {
 		return nil, fmt.Errorf("load refreshed asks: %w", err)
@@ -47,6 +49,7 @@ func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchor
 		}
 		refreshed := *next.ask.Anchor
 		refreshed.Quote, refreshed.Orphaned, refreshed.BlockID = anchor.Quote, anchor.Orphaned, anchor.BlockID
+		refreshed.QuoteIsPart = anchor.QuoteIsPart
 		refresh, _ := model.AnchorRefreshOf(*next.ask.Anchor, refreshed)
 		if refresh.ClearedBlockID != "" {
 			cleared[index] = &refresh.ClearedBlockID
@@ -63,16 +66,17 @@ func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchor
 			set anchor = jsonb_set(
 				jsonb_set(
 					jsonb_set(
-						jsonb_set(target.anchor, '{quote}', to_jsonb(refreshed.quote)),
+						jsonb_set(target.anchor - 'quote_is_part', '{quote}', to_jsonb(refreshed.quote)),
 						'{orphaned}', to_jsonb(refreshed.orphaned)),
 					'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
 				'{cleared_block_id}',
 				coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
 				refreshed.cleared is not null)
-			from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[])
-				as refreshed(id, quote, orphaned, block_id, cleared)
+				|| case when refreshed.partial then '{"quote_is_part": true}'::jsonb else '{}'::jsonb end
+			from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[], $6::boolean[])
+				as refreshed(id, quote, orphaned, block_id, cleared, partial)
 			where target.id = refreshed.id
-		`, ids, quotes, orphaned, blocks, cleared)
+		`, ids, quotes, orphaned, blocks, cleared, partial)
 		return nil
 	})
 }
@@ -86,6 +90,7 @@ func (u *Unsent) handRefresh(ask Ask, scope string, refresh model.AnchorRefresh,
 type storedAnchor struct {
 	model.Anchor
 	ClearedBlockID string `json:"cleared_block_id,omitempty"`
+	QuoteIsPart    bool   `json:"quote_is_part,omitempty"`
 }
 
 // LegacySpelledAnchorsUnchecked returns the ids of the asks, of every owner, whose anchor names its
