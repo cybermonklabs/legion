@@ -67,11 +67,8 @@ import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
-import {
-  type MarginDrawer,
-  MarginSlotProvider,
-  useMarginDrawerState,
-} from "./features/issue-page/margin-slot";
+import { useMarginDrawerState } from "./features/issue-page/margin-drawer-state";
+import { type MarginDrawer, MarginSlotProvider } from "./features/issue-page/margin-slot";
 import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";

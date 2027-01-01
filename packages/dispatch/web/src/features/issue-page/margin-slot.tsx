@@ -1,17 +1,4 @@
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-
-import { useMediaQuery } from "../shell/useDialog";
-import { useUserPreference } from "../shell/userPreference";
-import { useFollowing } from "./slots/following";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 
 export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
 
@@ -24,6 +11,10 @@ const MarginDrawsSlotContext = createContext(false);
 export type MarginDrawerCause = "reader" | "automatic" | "refusal";
 
 export const DOCKED_DRAWER_QUERY = "(min-width: 1280px)";
+
+export const DOCK_TOP_PROPERTY = "--issue-dock-top";
+
+export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(${DOCK_TOP_PROPERTY}, 0px))))`;
 
 export interface MarginDrawer {
   readonly closedByReader: () => boolean;
@@ -45,60 +36,6 @@ export interface MarginDrawerPage {
   }) => { readonly besideDocument: boolean; readonly id: string } | undefined;
   readonly takesLeaveFocus: () => boolean;
   readonly words: { readonly close: string; readonly details: string };
-}
-
-interface HeldOpen {
-  readonly open: boolean;
-  readonly owner: string | undefined;
-  readonly wide: boolean;
-}
-
-const SHUT = "shut";
-
-export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
-  const following = useFollowing();
-  const wide = useMediaQuery(DOCKED_DRAWER_QUERY);
-  const [shutWhenWide, setShutWhenWide] = useUserPreference(
-    "issue.drawer",
-    (stored) => stored === SHUT,
-    (shut) => (shut ? SHUT : "open")
-  );
-  const [held, setHeld] = useState<HeldOpen | undefined>(undefined);
-  const current =
-    held !== undefined && held.owner === owner && held.wide === wide ? held : undefined;
-  const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const readerClose = useRef<{
-    closed: boolean;
-    following: string;
-    owner: string | undefined;
-  } | null>(null);
-  if (readerClose.current === null) readerClose.current = { closed: false, following, owner };
-  const visit = readerClose.current;
-  if (visit.following !== following) {
-    visit.following = following;
-    visit.closed = false;
-  }
-  visit.owner = owner;
-  const open =
-    owner !== undefined &&
-    (current?.open ?? (wide && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
-  return useMemo(
-    () => ({
-      closedByReader: () => visit.following === following && visit.closed,
-      open,
-      openedByCall: current?.open === true,
-      page,
-      setOpen: (next: boolean, cause: MarginDrawerCause) => {
-        if (visit.following !== following || visit.owner !== owner) return;
-        if (cause === "automatic" && next && visit.closed) return;
-        if (cause === "reader") visit.closed = !next;
-        if (cause === "reader" && wide) setShutWhenWide(!next);
-        setHeld({ open: next, owner, wide });
-      },
-      setPage,
-    }),
-    [current, following, open, owner, page, setShutWhenWide, visit, wide]
-  );
 }
 
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);

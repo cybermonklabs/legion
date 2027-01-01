@@ -14,7 +14,8 @@ import { DESKTOP_WIDTH, issue, OVERLAY_WIDTH, stubViewport } from "../margin/mar
 import { buildIssuePath } from "../refs/page-routes";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";
-import { type MarginDrawer, useMarginDrawer, useMarginDrawerState } from "./margin-slot";
+import { useMarginDrawerState } from "./margin-drawer-state";
+import { type MarginDrawer, useMarginDrawer } from "./margin-slot";
 import { useFollowing } from "./slots/following";
 
 function Controls(): ReactNode {

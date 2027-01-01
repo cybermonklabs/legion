@@ -3,12 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
+import { EVENT_FRESH } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
-import { EVENT_FRESH } from "../refs/reference-queries";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry } from "./history-entries";

@@ -17,6 +17,7 @@ import { useContext } from "react";
 import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
+import { EVENT_FRESH, refetchFailedOnFocus } from "../../api/query-client";
 import { owesRefresh } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -40,13 +41,7 @@ import {
 import { buildDispatchReference, type DispatchReferenceRoute } from "./routes";
 import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
 
-const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
-  query.state.status === "error" ? "always" : false;
-
-export const EVENT_FRESH = {
-  refetchOnWindowFocus: refetchFailedOnFocus,
-  staleTime: Number.POSITIVE_INFINITY,
-} as const;
+export { EVENT_FRESH };
 
 function answeredMissing(error: unknown): boolean {
   return answeredNotFound(error) && !isNoRoute(error) && !isNotOfferedYet(error);

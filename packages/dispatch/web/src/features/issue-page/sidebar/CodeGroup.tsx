@@ -2,7 +2,7 @@ import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
+import { EVENT_FRESH } from "../../../api/query-client";
 import type { IssueDetails } from "../../../api/types";
 import { CappedGroup } from "../../../components/CappedGroup";
 import { ListMoreControl } from "../../../components/ShowMore";
@@ -16,7 +16,6 @@ import {
 } from "../../issue/IssueComponentsLine";
 import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-queries";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";

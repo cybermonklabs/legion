@@ -1,8 +1,6 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
-export const DOCK_TOP_PROPERTY = "--issue-dock-top";
-
-export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(${DOCK_TOP_PROPERTY}, 0px))))`;
+import { DOCK_TOP_PROPERTY } from "./margin-slot";
 
 export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => void }): ReactNode {
   const box = useRef<HTMLDivElement | null>(null);

@@ -25,9 +25,9 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DOCKED_DRAWER_HEIGHT } from "../issue-page/DrawerDock";
 import {
   DETAILS_ATTRIBUTE,
+  DOCKED_DRAWER_HEIGHT,
   DOCKED_DRAWER_QUERY,
   type MarginDrawer,
 } from "../issue-page/margin-slot";
