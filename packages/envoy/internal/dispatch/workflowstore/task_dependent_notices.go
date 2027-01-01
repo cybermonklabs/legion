@@ -18,6 +18,8 @@ type TaskDependentNotice struct {
 	Receipt          string
 	Change           string
 	Check            string
+	// Fix is the CI fix attempt that a failed CI job of the input started, when the change is one.
+	Fix string
 }
 
 type taskNoticeAttempt struct {
@@ -49,6 +51,7 @@ type taskNoticeChange struct {
 	receipt string
 	change  string
 	check   string
+	fix     string
 }
 
 type TaskNoticeBasis struct {
@@ -56,6 +59,7 @@ type TaskNoticeBasis struct {
 	attested map[taskNoticeRevision]bool
 	failing  map[string]bool
 	ci       map[taskNoticeCIFailure]bool
+	defects  map[TaskDefect]bool
 }
 
 func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
@@ -64,6 +68,10 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		attested: make(map[taskNoticeRevision]bool),
 		failing:  make(map[string]bool),
 		ci:       make(map[taskNoticeCIFailure]bool, len(w.CIFailures)),
+		defects:  make(map[TaskDefect]bool, len(w.Defects)),
+	}
+	for _, defect := range w.Defects {
+		basis.defects[defect] = true
 	}
 	for _, a := range w.Attempts {
 		basis.attempts[a.ID] = taskNoticeAttempt{
@@ -82,6 +90,17 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		basis.attested[taskNoticeRevision{change.input.TaskKey, change.commit}] = true
 	}
 	return basis
+}
+
+// NewDefects returns the defects recorded after before was read, in the workflow's order.
+func (w *TaskWorkflow) NewDefects(before TaskNoticeBasis) []TaskDefect {
+	var added []TaskDefect
+	for _, defect := range w.Defects {
+		if !before.defects[defect] {
+			added = append(added, defect)
+		}
+	}
+	return added
 }
 
 func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentNotice {
@@ -127,7 +146,7 @@ func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentN
 				notices = append(notices, TaskDependentNotice{
 					Session: launch.Session, DependentTask: a.Task, DependentAttempt: a.ID,
 					InputTask: change.input.Task, InputAttempt: change.input.ID, Revision: change.commit,
-					Receipt: change.receipt, Change: change.change, Check: change.check,
+					Receipt: change.receipt, Change: change.change, Check: change.check, Fix: change.fix,
 				})
 			}
 		}
@@ -144,7 +163,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 		if !previous.current || previous.failed || w.byAttempt[a.ID].decision != report.TaskFail || a.Report == nil {
 			continue
 		}
-		targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+		targets, valid := w.reportFailureTargets(a)
 		if !valid {
 			continue
 		}
@@ -163,7 +182,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 			continue
 		}
 		failed[input.ID] = true
-		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check})
+		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: failure.Fix})
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -238,19 +257,25 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 	return unresolved
 }
 
-// ActiveCIFixTargets returns the running repairs already holding the exact accepted finding.
+// ActiveCIFixTargets returns the running repairs already holding the exact accepted finding. The
+// checks decide a tester's report, but a tester that states a failure still sends its finding to
+// the fix, whatever the checks decide and before they decide.
 func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttempt {
 	a := w.Attempt(attempt)
-	if a == nil || a.Report == nil || a.Report.ID != receipt || w.byAttempt[a.ID].decision != report.TaskFail {
+	if a == nil || a.Report == nil || a.Report.ID != receipt {
 		return nil
 	}
-	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+	stated := PlanTask(a.Definition).Testing() && a.Report.Verdict == "fail"
+	if w.byAttempt[a.ID].decision != report.TaskFail && !stated {
+		return nil
+	}
+	targets, valid := w.reportFailureTargets(a)
 	if !valid {
 		return nil
 	}
 	var fixes []*TaskAttempt
 	for _, round := range w.FailureRounds {
-		if !slices.Contains(round.Members, attempt) || !slices.Contains(round.Reports, receipt) {
+		if !slices.Contains(round.Members, attempt) || !slices.Contains(round.Reports, receipt) && !stated {
 			continue
 		}
 		for _, failure := range w.CIFailures {

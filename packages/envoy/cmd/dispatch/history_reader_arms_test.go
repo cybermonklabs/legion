@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,8 +23,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -67,6 +74,45 @@ func startCostArmsWith(t *testing.T, envoyURL string, settings map[string]string
 	t.Logf("arm %q is this working copy's build, serving %s", head.name, costDatabaseName(head.databaseURL))
 	t.Logf("arm %q is %s, serving %s", base.name, older, costDatabaseName(base.databaseURL))
 	return head, base
+}
+
+func baseBuild(t *testing.T) string {
+	t.Helper()
+	return baseBuildOf(t, testbaseline.Commit(t), testbaseline.Variable)
+}
+
+func baseBuildOf(t *testing.T, commit, variable string) string {
+	t.Helper()
+	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
+	source := testtmp.Dir(t, filepath.Join("packages", "envoy"))
+	archive := exec.Command("git", "-C", root, "archive", commit)
+	extract := exec.Command("tar", "-x", "-C", source)
+	pipe, err := archive.StdoutPipe()
+	if err != nil {
+		t.Fatalf("read the tree of %s: %v", commit, err)
+	}
+	var problems strings.Builder
+	archive.Stderr = &problems
+	extract.Stdin = pipe
+	if err := extract.Start(); err != nil {
+		t.Fatalf("extract the tree of %s: %v", commit, err)
+	}
+	if err := archive.Start(); err != nil {
+		t.Fatalf("read the tree of %s: %v", commit, err)
+	}
+	if err := archive.Wait(); err != nil {
+		t.Fatalf("read the tree of %s: %v\n%s", commit, err, problems.String())
+	}
+	if err := extract.Wait(); err != nil {
+		t.Fatalf("extract the tree of %s: %v", commit, err)
+	}
+	command := cmdtest.StampedCommand("envoy-dispatch-base", commit, serverTag)
+	command.Dir = filepath.Join(source, "packages", "envoy")
+	command.Target = "./cmd/dispatch"
+	command.Env = os.Environ()
+	binary := cmdtest.BuildCommand(t, command)
+	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
+	return binary
 }
 
 func startCostArm(t *testing.T, name string, head bool, settings map[string]string, options dispatchOptions) *costArm {
@@ -265,7 +311,7 @@ func costShapeName(shape string) string {
 	return shape
 }
 
-func costBlockIndexDrained(t *testing.T, arm *costArm, within time.Duration) {
+func costBlockIndexDrained(t *testing.T, arm *costArm) {
 	t.Helper()
 	owedRead := `select count(*) from document_block_versions where version is null`
 	if arm.head {
@@ -275,18 +321,10 @@ func costBlockIndexDrained(t *testing.T, arm *costArm, within time.Duration) {
 			                               where event_id < (select coalesce(max(id), 0) from events))
 			          then 0 else 1 end)`
 	}
-	deadline := time.Now().Add(within)
-	for {
+	testwait.UntilPolling(t, 200*time.Millisecond, arm.name+" to owe no document a block index", func() (withOutput[string], bool) {
 		owed := arm.count(t, owedRead)
-		if owed == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: %d document(s) were still owed a block index after %s:\n%s",
-				arm.name, owed, within, arm.server.Output.String())
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return readWith(fmt.Sprintf("%d still owed", owed), arm.server.Output), owed == 0
+	})
 }
 
 const costLeaseWait = 5 * time.Minute

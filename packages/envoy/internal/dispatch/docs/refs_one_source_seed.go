@@ -2,10 +2,9 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -72,7 +71,12 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		if err := ctx.Err(); err != nil {
 			return spent, err
 		}
-		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, s.origins, clock.Real())
+		started := time.Now()
+		batch, err := s.seedOneSourceBatch(ctx, seeder.size)
+		if errors.Is(err, errIndexSchemaOvertaken) {
+			spent += time.Since(started)
+			continue
+		}
 		if err != nil {
 			// Retry the uncommitted cursor position with the smallest batch.
 			seeder.size = 1

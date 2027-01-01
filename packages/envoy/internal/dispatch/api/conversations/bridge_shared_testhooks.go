@@ -39,7 +39,7 @@ func CommentBodyV2RevisionForTest(v *commentBodyV2) *int { return &v.revision }
 
 const CommentListCacheBytesForTest = CommentListCacheBytes
 
-type CommentThreadFollowerForTest = commentThreadFollower
+type CommentThreadFollowerForTest = CommentThreadFollower
 
 type CommentThreadFollowersForTest = commentThreadFollowers
 
@@ -81,7 +81,7 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
 
-type PostHistoryReadForTest = postHistoryRead
+const PossiblySentSupersededTextForTest = possiblySentSupersededText
 
 func RelaySettleAttemptStateForTest(v *RelaySettle) *string { return &v.attemptState }
 
@@ -126,6 +126,12 @@ type SendOutcomeForTest = SendOutcome
 
 func SendOutcomeQueuedForTest(v *SendOutcome) bool { return v.queued }
 
+const SessionAnswersOldestForTest = sessionAnswersOldest
+
 type SessionAnswersV2ForTest = sessionAnswersV2
 
 const SessionAnswersWindowForTest = sessionAnswersWindow
+
+const UndeliverableMentionGoneForTest = undeliverableMentionGone
+
+const UntriedSupersededTextForTest = untriedSupersededText

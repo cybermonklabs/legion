@@ -3,7 +3,6 @@
 package checks_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,20 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const calloutListSpecTail = "\n:::callout{#c1}\n- An item.\n:::\n"
-
-func useServedBlockSchema(t *testing.T) {
-	t.Helper()
-	var schema pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
-		t.Fatalf("decode the served block schema: %v", err)
-	}
-	pmdoctest.UseBlockSchema(t, schema)
-}
 
 func installParagraphsOnlyCalloutsAtFirstWriteCheck(t *testing.T, service *docs.Service) *bool {
 	t.Helper()
@@ -61,7 +50,7 @@ func requireApprovalRefusedUnderTheInstall(t *testing.T, handler http.Handler, r
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAPersonsApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSchema(t *testing.T) {
-	useServedBlockSchema(t)
+	apitest.UseServedBlockSchema(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", Settle: time.Hour})
 	tree := testserver.SeedSpecFormTree(t, handler, database, deps)
 	issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A spec judged across an install",
@@ -73,7 +62,7 @@ func TestAPersonsApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSch
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAParentApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSchema(t *testing.T) {
-	useServedBlockSchema(t)
+	apitest.UseServedBlockSchema(t)
 	f := testserver.NewParentApprovalFixture(t)
 	child := apitest.AsOfIssue(t, f.Rig.Handler, map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Read the archive title",
@@ -90,7 +79,7 @@ func TestAParentApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSche
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAnApprovalRequestATighteningInstallOvertakesIsJudgedAgainBeforeOpeningAnAsk(t *testing.T) {
-	useServedBlockSchema(t)
+	apitest.UseServedBlockSchema(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", Settle: time.Hour})
 	tree := testserver.SeedSpecFormTree(t, handler, database, deps)
 	spec := "# Spec\n\n" + apitest.FormRequirement("clean", "Dispatch shows each record.") + calloutListSpecTail
@@ -112,29 +101,18 @@ func TestAnApprovalRequestATighteningInstallOvertakesIsJudgedAgainBeforeOpeningA
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnApprovalTwoInstallsOvertakeAnswers503AndStoresNothing(t *testing.T) {
-	useServedBlockSchema(t)
-	installAtEachWriteCheck := func(t *testing.T, service *docs.Service) {
+func TestAnApprovalTwoInstallsOvertakeStoresWhatAnApprovalWithNoneStores(t *testing.T) {
+	apitest.UseServedBlockSchema(t)
+	requireSame := func(t *testing.T, approve func(t *testing.T, installs ...pmdoc.BlockSchema) (formState, int32)) {
 		t.Helper()
-		checks := 0
-		service.OnWriteSchemaCheckForTest(func() {
-			checks++
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1+checks%2*pmdoc.BuiltSchemaVersion())); err != nil {
-				t.Errorf("install at write check %d: %v", checks, err)
-			}
-		})
-		testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
-	}
-	requireOvertaken := func(t *testing.T, database *store.Store, service *docs.Service, issue, artifactID string, send func() *httptest.ResponseRecorder) {
-		t.Helper()
-		before := readFormState(t, database, issue)
-		installAtEachWriteCheck(t, service)
-		apitest.RequireSchemaOvertook(t, "the write on "+artifactID, send(), docs.ErrSchemaChangedDuringWrite)
-		if after := readFormState(t, database, issue); after != before {
-			t.Errorf("the refused write changed events, reviews or asks from %+v to %+v", before, after)
+		want, _ := approve(t)
+		got, checks := approve(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1), pmdoctest.CalloutKindCreatableSince(t, 1))
+		if checks < 3 {
+			t.Fatalf("the write made %d schema checks, want one after its second install", checks)
 		}
-		service.OnWriteSchemaCheckForTest(nil)
-		apitest.RequireTaken(t, "the same write with no install", send(), http.StatusCreated)
+		if got != want {
+			t.Errorf("the write two installs overtook left events, reviews and asks %+v, want those of the write with no install, %+v", got, want)
+		}
 	}
 	for _, row := range []struct {
 		route string
@@ -150,22 +128,28 @@ func TestAnApprovalTwoInstallsOvertakeAnswers503AndStoresNothing(t *testing.T) {
 		}},
 	} {
 		t.Run("POST /api/v2/artifacts/{id}/"+row.route, func(t *testing.T) {
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", Settle: time.Hour})
-			tree := testserver.SeedSpecFormTree(t, handler, database, deps)
-			issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A spec judged across two installs",
-				"# Spec\n\n"+apitest.FormRequirement("clean", "Dispatch shows each record."))
-			requireOvertaken(t, database, deps.Docs.(*docs.Service), issue.Key, issue.PrimaryArtifactID, func() *httptest.ResponseRecorder {
-				return row.send(t, tree.Handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/"+row.route)
+			requireSame(t, func(t *testing.T, installs ...pmdoc.BlockSchema) (formState, int32) {
+				t.Helper()
+				handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", Settle: time.Hour})
+				tree := testserver.SeedSpecFormTree(t, handler, database, deps)
+				issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A spec judged across two installs",
+					"# Spec\n\n"+apitest.FormRequirement("clean", "Dispatch shows each record."))
+				checks := apitest.InstallAtDocumentCheck(t, deps.Docs.(*docs.Service), installs...)
+				apitest.RequireTaken(t, "the write", row.send(t, tree.Handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/"+row.route), http.StatusCreated)
+				return readFormState(t, database, issue.Key), checks.Load()
 			})
 		})
 	}
 	t.Run("POST /api/v2/issues/{key}/parent-approvals", func(t *testing.T) {
-		f := testserver.NewParentApprovalFixture(t)
-		child := f.Child(t, f.ParentRequirementRef())
-		requireOvertaken(t, f.Rig.Database, f.Rig.Deps.Docs.(*docs.Service), child.Key, child.PrimaryArtifactID, func() *httptest.ResponseRecorder {
-			return f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{
+		requireSame(t, func(t *testing.T, installs ...pmdoc.BlockSchema) (formState, int32) {
+			t.Helper()
+			f := testserver.NewParentApprovalFixture(t)
+			child := f.Child(t, f.ParentRequirementRef())
+			checks := apitest.InstallAtDocumentCheck(t, f.Rig.Deps.Docs.(*docs.Service), installs...)
+			apitest.RequireTaken(t, "the parent's approval", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{
 				"spec_version": 1, "divides": map[string]string{"read-title": f.ParentRequirementRef()},
-			})
+			}), http.StatusCreated)
+			return readFormState(t, f.Rig.Database, child.Key), checks.Load()
 		})
 	})
 }

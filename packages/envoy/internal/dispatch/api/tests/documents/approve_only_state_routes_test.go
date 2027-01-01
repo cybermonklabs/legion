@@ -8,11 +8,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -35,13 +36,13 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
 	apitest.CreateReferenceAPIProject(t, rig.Handler, "KEP")
 	issue := apitest.CreateSpecIssue(t, rig.Handler, "KEP", "A spec to decide about.\n")
-	uploaded := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "choices.md", "actor": apitest.SessionActor(),
 		"content": ":::decision{#keep-v1}\nKeep the v1 decision, for the first reason.\n:::\n\n" +
 			":::decision{#keep-v2}\nKeep the v2 decision, for the second reason.\n:::\n",
 	})
 	apitest.RequireAgentWrite(t, "the agent's decisions", uploaded, http.StatusCreated)
-	decisions := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
+	decisions := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, uploaded).Artifact
 	for _, version := range []struct {
 		testserver.ApproveOnlyVersion
 		block string

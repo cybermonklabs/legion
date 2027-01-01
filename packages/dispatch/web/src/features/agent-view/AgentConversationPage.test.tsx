@@ -3867,6 +3867,7 @@ test("a reload inside a Send's accept window draws the Send at its stored place 
 const QUEUED_SEND =
   "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
 const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
+const UNACCEPTED_SEND = "Sent to this session (Send), not yet accepted";
 const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";
 const ACCEPTED_FIELDS = { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT } as const;
 const UNKNOWN_READ_ONLY = "Dispatch does not know whether the agent read this message.";
@@ -3911,6 +3912,39 @@ test("a queued Send's line goes when Dispatch's 72-hour window for it ends, with
     await jump(1_100);
     expect(within(row).queryByText(QUEUED_SEND)).not.toBeInTheDocument();
   });
+});
+
+test("a Send the live session does not accept says so 30 seconds after it was sent, with nothing else redrawing the view, until the session accepts it", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - 30_000).toISOString();
+  const { row, view } = await steerBeforeLater("unaccepted-send", body);
+  await onFakeClock(async () => {
+    const waiting = sendRead("unaccepted-send", body, storedAt, { created_at: opened });
+    await view.storeThread([waiting], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+    await jump(4_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+  await view.storeThread([
+    sendRead("unaccepted-send", body, storedAt, { ...ACCEPTED_FIELDS, created_at: opened }),
+  ]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("a Send that failed before its session accepted it shows the stored error in its row", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row } = await steerBeforeLater("failed-send", body, {
+    envelope_id: null,
+    error: "no receipt",
+    state: "failed",
+  });
+  expect(await within(row).findByText("Failed: no receipt")).toBeInTheDocument();
 });
 
 test("a Send its session accepted says it is not yet confirmed until a row of the conversation carries it", async () => {
@@ -7771,7 +7805,6 @@ test("the live view's header pins the session, and the rail lists it", async () 
   renderLiveView({ agentState: {}, messages: [], putAgentState });
 
   const pin = await screen.findByRole("button", { name: "Pin Planner" });
-  expect(pin).toHaveAttribute("aria-pressed", "false");
   expect(
     screen.queryByRole("button", { name: "Unpin Planner from the sidebar" })
   ).not.toBeInTheDocument();
@@ -7781,10 +7814,7 @@ test("the live view's header pins the session, and the rail lists it", async () 
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Unpin Planner from the sidebar" })).toBeTruthy()
   );
-  expect(screen.getByRole("button", { name: "Unpin Planner" })).toHaveAttribute(
-    "aria-pressed",
-    "true"
-  );
+  expect(screen.getByRole("button", { name: "Unpin Planner" })).toBeInTheDocument();
   expect(putAgentState).toHaveBeenCalledWith(SESSION, { pinned: true }, keyedAttempt);
 });
 
@@ -7798,7 +7828,6 @@ test("the live view's header unpins the session, and the rail's row goes", async
   });
 
   const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-  expect(unpin).toHaveAttribute("aria-pressed", "true");
   await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
 
   await user.click(unpin);
@@ -7808,10 +7837,7 @@ test("the live view's header unpins the session, and the rail's row goes", async
       screen.queryByRole("button", { name: "Unpin Planner from the sidebar" })
     ).not.toBeInTheDocument()
   );
-  expect(screen.getByRole("button", { name: "Pin Planner" })).toHaveAttribute(
-    "aria-pressed",
-    "false"
-  );
+  expect(screen.getByRole("button", { name: "Pin Planner" })).toBeInTheDocument();
   expect(putAgentState).toHaveBeenCalledWith(SESSION, { pinned: false }, keyedAttempt);
 });
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,13 +58,11 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 
 var errRetirementReason = errors.New("docs: a retirement needs a reason")
 
-var retirementEvents = events.NewBroker()
-
-func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string) (Retirement, error) {
-	return retireDocument(ctx, tx, artifactID, actor, reason, nil)
+func RetireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string) (Retirement, error) {
+	return retireDocument(ctx, tx, broker, artifactID, actor, reason, nil)
 }
 
-func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
+func retireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return Retirement{}, errRetirementReason
@@ -115,7 +114,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	event, err := retirementEvents.Append(ctx, tx, documentOwnerEvent(model.DocumentRetired, owner, artifactID, actor,
+	event, err := broker.Append(ctx, tx, documentOwnerEvent(model.DocumentRetired, owner, artifactID, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
 			SupersededApproval: superseded, VersionsThrough: versionsThrough,
@@ -126,11 +125,10 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	signals, err := announceDocumentRetired(ctx, tx, artifactID)
-	if err != nil {
-		return Retirement{}, err
-	}
-	return Retirement{Event: event, SupersededApproval: superseded, Signals: signals}, nil
+	return Retirement{
+		Event: event, SupersededApproval: superseded,
+		Signals: handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRetired}),
+	}, nil
 }
 
 func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey string, at time.Time, actor model.Actor) ([]graphstore.Tuple, error) {

@@ -39,8 +39,16 @@ func DeriveAsOfCorpus(ctx context.Context, database *store.Store) (bool, map[str
 		return false, nil, nil
 	}
 	if !filled {
-		if _, err := database.Pool.Exec(ctx, corpusDerivation); err != nil {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			return false, nil, fmt.Errorf("begin deriving the present tables: %w", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, corpusDerivation); err != nil {
 			return false, nil, fmt.Errorf("derive the present tables from the copy: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, nil, fmt.Errorf("commit the present tables: %w", err)
 		}
 		for _, table := range derivedTables {
 			if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public."+table); err != nil {

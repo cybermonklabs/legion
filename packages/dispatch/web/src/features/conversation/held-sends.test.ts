@@ -392,8 +392,7 @@ test("a send to a session lands with its press and the read of its conversation"
 
 test("a refusal survives a reload with the draft written over it, until it is discarded", async () => {
   const tab = keptTab();
-  const refused = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValueOnce(refused);
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValueOnce(verdict);
   const before = heldOf(tab).held;
   try {
     before.send(agentKey, agentSend);
@@ -408,8 +407,8 @@ test("a refusal survives a reload with the draft written over it, until it is di
     expect(held).toMatchObject({ draft: rewritten, status: "refused" });
     expect(held?.request).toEqual(agentSend);
     expect(held?.status === "refused" && held.refusal).toMatchObject({
-      code: "KEY_REUSED",
-      status: 422,
+      code: "COMMENT_INPUT",
+      status: 400,
     });
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
     expect(after.discard(agentKey)).toBe(true);
@@ -594,6 +593,33 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
       delivery: "steer",
       reply_to: "comment-3",
     });
+  } finally {
+    createComment.mockRestore();
+    tab.close();
+  }
+});
+
+test("a held comment on several table cells keeps its anchor across a reload", async () => {
+  const tab = keptTab();
+  const createComment = spyOn(api, "createComment").mockReturnValue(
+    Promise.withResolvers<Comment>().promise
+  );
+  const key: MutationKey = ["margin-composer", "send-apart"];
+  const anchor = {
+    apart: true,
+    artifact: "artifact-1",
+    mark_id: "mark-1",
+    quote: "b1\nb2",
+  } as const;
+  try {
+    heldOf(tab).held.send(key, { ...request, anchor, sendKey: "send-apart" });
+    await settle();
+    pressedLongAgo(tab, "send-apart");
+
+    const { held: after, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    expect(after.get(key)?.request.anchor).toEqual(anchor);
   } finally {
     createComment.mockRestore();
     tab.close();
