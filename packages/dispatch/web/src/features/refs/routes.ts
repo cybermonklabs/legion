@@ -1,12 +1,16 @@
 import { shortSessionId } from "@legion/contracts/actor-label";
-import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { decodeBlockId, ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import {
   isPendingPictureAddress,
   isSessionId,
   SESSION_ID_PATTERN,
 } from "@legion/contracts/dispatch-text-rules";
-import { ASK_URGENCIES, ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
+import {
+  ASK_URGENCIES,
+  ISSUE_STATUSES,
+  PROJECT_KEY_PATTERN,
+} from "@legion/contracts/dispatch-tools-constants";
 import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
@@ -27,7 +31,6 @@ import {
   type InboxFilterField,
   type IssueRoute,
   isPlainIssueRoute,
-  issueKeyPattern,
   PROJECT_TABS,
   type ProjectDocumentRoute,
   type ProjectRoute,
@@ -35,7 +38,6 @@ import {
   parseProjectPath,
   plainIssueTab,
   projectDocumentRoute,
-  projectKeyPattern,
 } from "./page-routes";
 import { partyReference, roleTokenOnlyPattern } from "./party-mention";
 import { pageInBound, routeInBound } from "./target-id";
@@ -104,8 +106,6 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
   urgency: INBOX_URGENCY_VALUES,
 };
 
-const issueKeyOnlyPattern = new RegExp(`^${issueKeyPattern}$`);
-const projectKeyOnlyPattern = new RegExp(`^${projectKeyPattern}$`);
 const artifactSlugOnlyPattern = new RegExp(`^${artifactSlugPattern}$`);
 const issueArtifactReferencePattern = new RegExp(
   `^artifact/(${artifactSlugPattern})(?:@v([1-9]\\d*))?$`
@@ -146,7 +146,7 @@ export function parseIssueListReference(source: string): IssueListQuery | undefi
   const priorities = new Set<string>();
   for (const [name, value] of new URLSearchParams(source.slice(issueQueryPrefix.length - 1))) {
     if (value === "" || hasControlCharacter(value)) return undefined;
-    if (name === "project" && projectKeyOnlyPattern.test(value)) projects.add(value);
+    if (name === "project" && PROJECT_KEY_PATTERN.test(value)) projects.add(value);
     else if (name === "status" && (ISSUE_STATUSES as readonly string[]).includes(value)) {
       statuses.add(value);
     } else if (name === "label" && /\P{White_Space}/u.test(value)) labels.add(value);
@@ -181,7 +181,7 @@ export function isProjectRoute(
   );
 }
 
-function agentArtifactRoute(
+export function agentArtifactRoute(
   session: string,
   slug: string,
   versionValue: string | null | undefined
@@ -253,7 +253,7 @@ export function parseNodeReference(value: string): DispatchReferenceRoute | unde
   if (key === undefined) {
     return undefined;
   }
-  if (issueKeyOnlyPattern.test(key)) {
+  if (ISSUE_KEY_PATTERN.test(key)) {
     return parseIssueReference(key, target);
   }
   if (key === "agent") {
@@ -280,7 +280,7 @@ export function parseNodeReference(value: string): DispatchReferenceRoute | unde
       ? { kind: "person", login: target }
       : undefined;
   }
-  if (!projectKeyOnlyPattern.test(key) || target === undefined) {
+  if (!PROJECT_KEY_PATTERN.test(key) || target === undefined) {
     return undefined;
   }
   const component = target.match(componentReferencePattern);

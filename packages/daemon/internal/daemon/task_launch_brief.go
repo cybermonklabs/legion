@@ -171,7 +171,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 // reportedTask is what the end of a task's text tells its agent about the report. Dispatch takes a
 // failed task by its ID alone, which the rest of the text does not give.
 func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, p report.Placement) taskway.Task {
-	task := taskway.Task{Role: definition.Role, Type: definition.Type, Production: checksProduction(definition),
+	task := taskway.Task{Role: definition.Role, Type: definition.Type, Production: legacyProductionTask(definition.BlockID),
 		Revision: p.Revision, Repository: p.Repository, PullRequest: p.PullRequest}
 	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 		return slot.Key == attempt.TaskKey && slot.Serves != nil
@@ -298,9 +298,5 @@ func taskBriefReportPath(issue, attempt, receipt string) string {
 }
 
 func taskUsesReviewRange(task dispatch.WorkflowTask) bool {
-	return !checksProduction(task) && report.IsReviewTaskRole(task.Role, task.Type)
-}
-
-func checksProduction(task dispatch.WorkflowTask) bool {
-	return strings.HasPrefix(task.BlockID, "generated/production/")
+	return !legacyProductionTask(task.BlockID) && report.IsReviewTaskRole(task.Role, task.Type)
 }

@@ -1960,6 +1960,7 @@ describe("executeDispatchTool", () => {
     kind: "doc",
     versions: [],
   };
+  const C_SHARP_NOTES = { ...RUNBOOK, id: "doc-2", slug: "c-notes-md", name: "C# notes.md" };
   const TWIN_COMMENT = "6f1d2c3b-0000-4f60-8b7c-9d0e1f2a3b4c";
   const OTHER_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   const DOCUMENT_COMMENT = "6f1d2c3b-4a6f-4f60-8b7c-9d0e1f2a3b4c";
@@ -1982,6 +1983,8 @@ describe("executeDispatchTool", () => {
           return listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT);
         case "GET /api/v1/artifacts/doc-1/comments":
           return listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
+        case "GET /api/v1/artifacts/doc-2/comments":
+          return listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
         case "GET /api/v1/issues/LEGION-3/comments":
           return response([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]);
         case "POST /api/v1/issues/LEGION-3/comments":
@@ -1989,18 +1992,22 @@ describe("executeDispatchTool", () => {
         case "GET /api/v1/projects/CORE/artifacts/runbook.md":
         case "GET /api/v1/projects/CORE/artifacts/runbook-md":
           return response(RUNBOOK);
+        case "GET /api/v1/projects/CORE/artifacts/C%23%20notes.md":
+          return response(C_SHARP_NOTES);
         case "POST /api/v1/issues/DSP-42/comments":
           return response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201);
         case "POST /api/v2/artifacts/doc-1/comments":
+        case "POST /api/v2/artifacts/doc-2/comments":
           return response({ id: "comment-2", issue_key: null, ask_id: null }, 201);
       }
       if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
-        return response({ items: [RUNBOOK], limit: 200, offset: 0, total: 1 });
+        return response({ items: [RUNBOOK, C_SHARP_NOTES], limit: 200, offset: 0, total: 2 });
       }
       throw new Error(`unexpected request: ${method} ${path}`);
     });
   const ON_ISSUE = { path: "/api/v1/issues/DSP-42/comments", id: NAMED_COMMENT };
   const ON_DOCUMENT = { path: "/api/v2/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
+  const ON_C_SHARP_NOTES = { path: "/api/v2/artifacts/doc-2/comments", id: DOCUMENT_COMMENT };
 
   test.each([
     ["a unique start", { issue: "DSP-42", reply_to: "6f1d2c3b-4a" }, ON_ISSUE, undefined],
@@ -2062,6 +2069,18 @@ describe("executeDispatchTool", () => {
       "a block of a project document's comment",
       { reply_to: "dispatch://CORE/artifact/runbook-md/comment/6f1d2c3b-4a#b-b2" },
       ON_DOCUMENT,
+      "b2",
+    ],
+    [
+      "a comment reference by a document's name that holds #",
+      { reply_to: `dispatch://CORE/artifact/C# notes.md/comment/${DOCUMENT_COMMENT}` },
+      ON_C_SHARP_NOTES,
+      undefined,
+    ],
+    [
+      "a block of a comment by a document's name that holds #",
+      { reply_to: "dispatch://CORE/artifact/C# notes.md/comment/6f1d2c3b-4a#b-b2" },
+      ON_C_SHARP_NOTES,
       "b2",
     ],
   ])(
@@ -4753,6 +4772,26 @@ describe("executeDispatchTool", () => {
     });
     expect(unmarked).toContain("Coverage: the spec marks no requirements\nExternal links:");
 
+    for (const [more, others] of [
+      [1, "The index of 1 other document is behind its text"],
+      [2, "The indexes of 2 other documents are behind their text"],
+    ] as const) {
+      const behind = await read({
+        issue: "DSP-7",
+        spec_artifact_id: "artifact-7",
+        has_plan: true,
+        requirements: [],
+        gaps: ["r1 has no check"],
+        index_owed: {
+          documents: [{ artifact_id: "artifact-8", issue: "DSP-7", slug: "verification-md" }],
+          more,
+        },
+      });
+      expect(behind).toContain(
+        `Coverage: r1 has no check\nThe index of dispatch://DSP-7/artifact/verification-md is behind its text; this answer can be old.\n${others}; this answer can be old.\nExternal links:`
+      );
+    }
+
     const covered = await read({
       issue: "DSP-7",
       spec_artifact_id: "artifact-7",
@@ -6341,6 +6380,21 @@ describe("executeDispatchTool", () => {
       "Session session-1 runs as service example-ns/example-public with a read-only credential: it may read, and Dispatch refuses every write it makes. Its credential holds the scope read."
     );
 
+    const lost = await whoami({
+      kind: "agent",
+      owner: "alice",
+      service: null,
+      session: "session-1",
+      project: null,
+      project_scope: "named",
+      project_lost: true,
+      scopes: ["read"],
+      cut: null,
+    });
+    expect(lost).toBe(
+      "Session session-1 acts for alice with a read-only credential: it may read, and Dispatch refuses every write it makes. Its token lost the project that it named. Its credential holds the scope read."
+    );
+
     const writer = await whoami({
       kind: "agent",
       owner: "alice",
@@ -6451,6 +6505,21 @@ describe("executeDispatchTool", () => {
         "It names no one project, so it may write wherever a token that names no project may.",
       ],
       ["Dispatch refuses every write it makes", "agent-secrets login"],
+    ],
+    [
+      "a named token that lost its project is told which writes Dispatch refuses it",
+      {
+        service: "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main",
+        project: null,
+        project_scope: "named",
+        project_lost: true,
+      },
+      false,
+      [
+        "and writes as that service",
+        "Its token lost the project that it named, so Dispatch refuses it every write that belongs to the whole deployment and every write in a private project.",
+      ],
+      ["It names no one project", "may write wherever", "Its token names project"],
     ],
   ] as const)("dispatch_whoami: %s", async (_, answer, signInRequired, says, never) => {
     const fetchImpl = async (): Promise<Response> =>
@@ -9178,6 +9247,10 @@ describe("executeDispatchTool", () => {
         const absent = () => notFound(`no block "b9" in comment ${comment}`);
         await expect(readBlock(`${commentRef}#b-b9`, absent, absent).result).rejects.toThrow(
           new Error(`No block b9 in ${commentRef}.`)
+        );
+        const named = "dispatch://CORE/artifact/C# notes.md";
+        await expect(readBlock(`${named}#b-b9`, absent, absent).result).rejects.toThrow(
+          new Error(`No block b9 in ${named}.`)
         );
       });
 
@@ -11995,7 +12068,11 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_request_approval prints the spec's coverage, nothing for a covered spec, says when it was not read, and asks for requirement blocks only on an issue that does not work in its conversation tree", async () => {
-    const request = async (coverage: readonly string[], unread = false, tree?: boolean) => {
+    const request = async (
+      coverage: readonly string[],
+      more: Record<string, unknown> = {},
+      tree?: boolean
+    ) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -12033,7 +12110,7 @@ describe("executeDispatchTool", () => {
                 artifact_id: "artifact-42",
                 version: 3,
                 coverage,
-                ...(unread ? { coverage_unread: true } : {}),
+                ...more,
               },
               201
             ),
@@ -12064,18 +12141,26 @@ describe("executeDispatchTool", () => {
     expect(unmarked).toStartWith("Approval requested for spec.md");
     expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no requirements. ${advice}`);
     expect(await request([])).not.toContain("Coverage of spec.md");
-    const unread = await request([], true);
+    const behind = await request([], {
+      index_owed: {
+        documents: [{ artifact_id: "artifact-8", issue: "DSP-42", slug: "verification-md" }],
+      },
+    });
+    expect(behind).toEndWith(
+      "\nThe index of dispatch://DSP-42/artifact/verification-md is behind its text; this answer can be old."
+    );
+    const unread = await request([], { coverage_unread: true });
     expect(unread).toStartWith("Approval requested for spec.md");
     expect(unread).toEndWith(
       "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
     );
-    expect(await request(["r1 has no check"], false, false)).toEndWith(
+    expect(await request(["r1 has no check"], {}, false)).toEndWith(
       `\nCoverage of spec.md: r1 has no check. ${advice}`
     );
-    const tree = await request(["the spec marks no requirements"], false, true);
+    const tree = await request(["the spec marks no requirements"], {}, true);
     expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no requirements.");
     expect(tree).not.toContain("requirement block");
-    const treeUnread = await request([], true, true);
+    const treeUnread = await request([], { coverage_unread: true }, true);
     expect(treeUnread).toEndWith(
       "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
     );
@@ -19436,10 +19521,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = (() => {
       throw new Error("network must not be called");
     }) as unknown as typeof fetch;
-    const problems = async (replyTo: string) => {
+    const problems = async (
+      replyTo: string,
+      owner: { readonly issue?: string } = { issue: "DSP-1" }
+    ) => {
       const error = await executeDispatchTool({
         tool: "dispatch_comment",
-        args: { issue: "DSP-1", body: "Yes", reply_to: replyTo },
+        args: { ...owner, body: "Yes", reply_to: replyTo },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -19463,6 +19551,13 @@ describe("executeDispatchTool", () => {
     ]);
     expect(await problems(`dispatch://DSP-1/comment/${parent}#b-b2@v1`)).toEqual([
       `reply_to dispatch://DSP-1/comment/${parent}#b-b2@v1 names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    const named = `dispatch://CORE/artifact/C# notes.md/comment/${parent}#b-b2@v1`;
+    expect(await problems(named, {})).toEqual([
+      `reply_to ${named} names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    expect(await problems("dispatch://CORE/artifact/C# notes.md#b-goal")).toEqual([
+      "reply_to dispatch://CORE/artifact/C# notes.md#b-goal names a block of a document, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>)",
     ]);
     const part = `dispatch://DSP-1/ask/${parent}#b-b3`;
     expect(await problems(part)).toEqual([
