@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
@@ -141,6 +142,40 @@ func (b *Bot) stagingChecks(repo string, s mergewindow.Snapshot) ([]string, bool
 		return slices.Clone(list), true
 	}
 	return stagingCheckList(s), true
+}
+
+// CheckWait is how long the bot waits by default for the listed checks at a staging commit to end
+// (spec R21): GitHub's event for the end of a check can be lost. After a wait, the bot reads the
+// checks again; if one still runs or never started, it waits once more for the same time, and then
+// the run has no result. A staging waits from its push run's completion, and a landing from its
+// staging's pass.
+const CheckWait = 10 * time.Minute
+
+// ParseCheckWait reads DISPATCH_MERGE_BOT_CHECK_WAIT: a Go duration such as 10m, blank for
+// CheckWait. Both waits end before a completed staging run stalls (StagingStallAfter), so a wait is
+// shorter than half of that bound.
+func ParseCheckWait(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return CheckWait, nil
+	}
+	wait, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("want a duration such as 10m: %w", err)
+	}
+	if wait <= 0 || 2*wait >= StagingStallAfter {
+		return 0, fmt.Errorf("the wait %s must be above zero and shorter than %s, so that both waits end before a completed staging run stalls", wait, StagingStallAfter/2)
+	}
+	return wait, nil
+}
+
+// checkWaits is how long the bot waits in all for a listed check to end: the deployment's wait
+// (CheckWait), twice.
+func (b *Bot) checkWaits() time.Duration {
+	if b.CheckWait > 0 {
+		return 2 * b.CheckWait
+	}
+	return 2 * CheckWait
 }
 
 // checksJudgement is what the checks of a staging's list say at its commit (spec R21). Failed holds

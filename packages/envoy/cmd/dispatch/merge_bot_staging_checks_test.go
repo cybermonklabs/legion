@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -55,6 +56,43 @@ func TestMergeBotStagingChecksSetting(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_STAGING_CHECKS: ") || !strings.Contains(err.Error(), row.refusal) {
 				t.Fatalf("boot error = %v; want the staging checks refusal %q", err, row.refusal)
+			}
+		})
+	}
+}
+
+// DISPATCH_MERGE_BOT_CHECK_WAIT reaches boot and the bot as a duration, 10 minutes where unset,
+// and refuses a value that is no duration, zero or less, or so long that both waits outlast the
+// stall of a completed staging run.
+func TestMergeBotCheckWaitSetting(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, wait, refusal string
+		want                time.Duration
+	}{
+		{name: "unset", want: mergebot.CheckWait},
+		{name: "set", wait: " 4m ", want: 4 * time.Minute},
+		{name: "not a duration", wait: "ten", refusal: "want a duration such as 10m"},
+		{name: "zero", wait: "0s", refusal: "must be above zero and shorter than 15m0s"},
+		{name: "half the stall", wait: "15m", refusal: "must be above zero and shorter than 15m0s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_CHECK_WAIT":    row.wait,
+			}))
+			if row.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_CHECK_WAIT: ") || !strings.Contains(err.Error(), row.refusal) {
+					t.Fatalf("boot error = %v; want the check wait refusal %q", err, row.refusal)
+				}
+				return
+			}
+			if err != nil || boot.MergeBotCheckWait != row.want {
+				t.Fatalf("boot check wait = %s, %v; want %s", boot.MergeBotCheckWait, err, row.want)
+			}
+			if bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, mergeBotWriter{}, nil); bot.CheckWait != row.want {
+				t.Fatalf("the bot's check wait = %s; want %s", bot.CheckWait, row.want)
 			}
 		})
 	}

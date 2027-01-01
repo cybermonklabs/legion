@@ -774,7 +774,8 @@ func testerGitHubStaging(t *testing.T, conclusion string) (*stagingRig, *landing
 	r := newStagingRig(t)
 	g := wireLandingGitHub(r)
 	r.b.NewStagingTester = mergebot.TesterGitHub
-	job := mergebot.RunJob{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: conclusion, Steps: 1}
+	// The job is the required check ci-ok's run (stagingReads.ChecksAt reads the jobs as checks).
+	job := mergebot.RunJob{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: conclusion, Steps: 1}
 	if conclusion == "failure" {
 		job.FailedSteps, job.FailedInGroupsStep = 1, true
 	}

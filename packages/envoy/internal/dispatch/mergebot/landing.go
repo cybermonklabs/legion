@@ -38,9 +38,11 @@ type landing struct {
 	writes LandWrites
 	s      Staging
 	merged map[string]bool
+	// now is the database's time at the step, against which a wait for a check is measured.
+	now    time.Time
 }
 
-func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
+func (b *Bot) landStaging(ctx context.Context, s Staging, now time.Time) (bool, error) {
 	store, reads, writes, err := b.landSurfaces()
 	if err != nil {
 		return false, err
@@ -50,7 +52,7 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, now: now}).step(ctx)
 	})
 	return false, err
 }
@@ -163,7 +165,8 @@ func (l *landing) step(ctx context.Context) error {
 // reports. The GitHub tester's proof is the checks of the staging's list at the staging commit, read
 // again and judged as the staging's verdict judged them (judgeStagingChecks, spec R21): a listed
 // check that failed, a list with no success, or one that cannot be read or is empty, gives no proof;
-// a listed check missing there or still running makes the landing wait until it ends.
+// a listed check missing there or still running makes the landing wait until it ends, for both of
+// the deployment's waits from the staging's pass (checkWaits), and then gives no proof.
 func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot) (string, bool, error) {
 	if l.s.Tester != TesterBuild {
 		list, read := l.b.stagingChecks(l.s.Repo, snapshot)
@@ -178,6 +181,8 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		switch state, wait := judged.State(); {
 		case state == RunRed:
 			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", judged.FailedNames[0], l.s.SHA), false, nil
+		case wait && (l.s.TestedAt.IsZero() || l.now.Sub(l.s.TestedAt) >= l.b.checkWaits()):
+			return fmt.Sprintf("the required check %s did not end at the staging commit %s within %s of the staging's pass", judged.Waiting, l.s.SHA, l.b.checkWaits()), false, nil
 		case wait:
 			return "", true, nil
 		case len(judged.NoResult) > 0:

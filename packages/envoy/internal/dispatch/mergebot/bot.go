@@ -125,6 +125,9 @@ type Bot struct {
 	// staging commit, by repository; a repository it names no list for takes the checks its rules
 	// require (stagingChecks, spec R21).
 	StagingChecks StagingCheckLists
+	// CheckWait is the deployment's wait for a listed check to end (DISPATCH_MERGE_BOT_CHECK_WAIT),
+	// CheckWait where zero; the bot waits it twice (checkWaits).
+	CheckWait     time.Duration
 	Store         BotStore
 	GitHub        GitHubReads
 	Stagings      StagingStore

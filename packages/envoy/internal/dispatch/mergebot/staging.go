@@ -354,7 +354,7 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
-		return b.landStaging(ctx, s)
+		return b.landStaging(ctx, s, dbNow)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
 	if errors.Is(err, errPeerReadPending) {
@@ -562,7 +562,12 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		state, wait = RunRed, false
 	}
 	if wait {
-		return false, nil
+		if dbNow.Sub(push.CompletedAt) < b.checkWaits() {
+			return false, nil
+		}
+		// The listed check still runs, or never started, after both of the deployment's waits from
+		// the run's completion (CheckWait): the run has no result, and the bot tests the commit again.
+		return b.cancelStaging(ctx, s, push, []string{checks.Waiting}, nil, PushOutsideCancel)
 	}
 	if state == RunIncomplete {
 		return b.cancelStaging(ctx, s, push, checks.LostWork(), nil, PushOutsideCancel)
