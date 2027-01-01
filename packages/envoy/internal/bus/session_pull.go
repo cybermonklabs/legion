@@ -270,12 +270,14 @@ func (p *SessionPull) seed(msgs []*nats.Msg, held uint64, read int, through uint
 // its first unread message. Once the session answered a frame of the pull (FrameSent, FrameAnswered),
 // each request asks for sessionPullBatch messages. Until then the pull sends no request while a
 // frame waits for its answer, asks for twice as many after a request that was filled, and for as
-// many again after one that ran out. It sends the next request once the server ends the one before
-// on that request's own reply subject: each request names a byte limit that no sessionPullBatch
-// messages reach, so the server answers a filled request with 409 Batch Completed, and one that ran
-// out with 408 at its expiry, 409 Leadership Change or 409 Message Size Exceeds MaxBytes. Where the
-// server ends a request with no answer, Next fails with ErrSessionPullStalled once it has heard
-// nothing for its stall bound: two heartbeats, unless SetPullStall sets another.
+// many again after one that ran out. A request for more than one message, after the listener settled
+// a silent session's first messages itself, can still search past the message that the session is
+// then sent. It sends the next request once the server ends the one before on that request's own
+// reply subject: each request names a byte limit that no sessionPullBatch messages reach, so the
+// server answers a filled request with 409 Batch Completed, and one that ran out with 408 at its
+// expiry, 409 Leadership Change or 409 Message Size Exceeds MaxBytes. Where the server ends a
+// request with no answer, Next fails with ErrSessionPullStalled once it has heard nothing for its
+// stall bound: two heartbeats, unless SetPullStall sets another.
 // After StopPulls, and until AllowPulls, it fails with ErrSessionPullStopped.
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, options ...PullOption) (*SessionPull, error) {
 	if !consumerNameToken(name) {

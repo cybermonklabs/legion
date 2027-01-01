@@ -251,6 +251,7 @@ exports_files(
 workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",
