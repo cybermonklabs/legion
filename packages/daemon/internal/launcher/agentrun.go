@@ -417,7 +417,7 @@ func generationOfRun(run string) (uint64, error) {
 func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	line := shimwire.LauncherTurnEnd{
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
-		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD,
+		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction,
 	}
 	if end.Launch != (journal.Launch{}) {
 		line.Launch = &shimwire.LauncherTaskLaunch{BindingID: end.Launch.BindingID}
@@ -451,7 +451,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			WantsTask: state.WantsTask, EndsUnsent: state.EndsUnsent, Unsaved: d.active.unsaved}
+			WantsTask: state.WantsTask, EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -613,6 +613,9 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
 	if state == "" {
 		return agentrun.Settings{}, nil, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
+	}
+	if m.cfg.Actor && filepath.Clean(state) != m.stateHome() {
+		return agentrun.Settings{}, nil, fmt.Errorf("the start's XDG_STATE_HOME is %s, not %s, the state home of role %s, where the actor's launcher lists the saved reports", state, m.stateHome(), m.role)
 	}
 	root := cmp.Or(m.cfg.RolesDir, m.private)
 	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
