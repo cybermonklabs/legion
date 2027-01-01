@@ -190,6 +190,15 @@ type StackPlace struct {
 // CrossRepository is whether its head branch is in another repository than its base, a fork, as
 // GitHub's isCrossRepository or a pull_request event's head repository last said it. It is false
 // also where neither has said; the merge bot takes no pull request from a fork (mergebot.Ready).
+//
+// ReadinessBeforePush is whether GitHubReadiness may count although its Base is behind the head of
+// the default branch, the pull request's base: a push there takes no answer of GitHub's away, and the
+// last one counts until a newer read replaces it. It is false for a member of a staging that passed
+// and lands: what is about to land counts only at the head it lands on.
+//
+// ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),
+// set only once that read has been owed for more than GitHubReadBound (BuildSnapshot): its GitHub
+// facts are then its own unread fact, which names that time, and no other pull request's.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -220,10 +229,12 @@ type PullRequest struct {
 	ChangesRequested                  []string
 	ReviewDecision                    string
 	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
+	ReadinessBeforePush               bool             `json:",omitempty"`
 	Labels                            []string
-	CrossRepository                   bool      `json:",omitempty"`
-	RequiredCheckStart                time.Time `json:",omitzero"`
-	RunningHolderEnded                bool      `json:",omitempty"`
+	CrossRepository                   bool       `json:",omitempty"`
+	ReadOwedSince                     *time.Time `json:",omitempty"`
+	RequiredCheckStart                time.Time  `json:",omitzero"`
+	RunningHolderEnded                bool       `json:",omitempty"`
 }
 
 type CommitStatus struct {

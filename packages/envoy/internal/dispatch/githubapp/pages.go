@@ -640,16 +640,20 @@ type ReviewRule struct {
 // BranchRuleResult is a branch's required checks; by required status check, the integration_id
 // of each App a rule takes it from alone (CheckApps, ascending, a check no rule pins to an App
 // absent); whether a merge_queue rule applies (MergeQueue); what its pull_request rules require of
-// reviews; and its validator, if a single short page supplied one. NotModified tells the caller to
-// keep its cached result.
+// reviews; the merge methods they all allow (MergeMethods, nil where none names any); a version of
+// those requirements that does not depend on the token (Version); and its validator, if a single
+// short page supplied one. NotModified tells the caller to keep its cached result. BranchRuleChecks
+// sets neither MergeMethods nor Version yet: a reader of its result gets nil and "".
 type BranchRuleResult struct {
-	Reviews     ReviewRule
-	Required    []string
-	CheckApps   map[string][]int64
-	MergeQueue  bool
-	ETag        string
-	NotModified bool
-	ByRuleset   map[int64][]BranchRuleEvidence
+	Reviews      ReviewRule
+	Required     []string
+	CheckApps    map[string][]int64
+	MergeQueue   bool
+	MergeMethods []string
+	Version      string
+	ETag         string
+	NotModified  bool
+	ByRuleset    map[int64][]BranchRuleEvidence
 }
 
 // BranchRuleEvidence preserves the policy returned by GitHub before deriving the aggregate.

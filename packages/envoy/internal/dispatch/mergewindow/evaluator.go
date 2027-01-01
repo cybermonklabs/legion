@@ -59,27 +59,30 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool                *store.Pool
-	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub              *githubapp.Client
-	Worker              *conflicts.Client
-	ContentsTokens      githubapp.RepositoryTokenSource
-	ReadOnly            bool
-	Repos               []string
-	ClaimRepos          []string
-	QueueCaps           QueueCaps
-	Log                 *slog.Logger
-	Clock               clock.Clock
-	Build               string
-	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement      func(repo string) bool
-	OnPass              func(ctx context.Context, repo string)
-	Bot                 BotView
-	CIGate              []string
-	Labels              LabelWrites
-	LabelBudget         time.Duration
-	FactWait            time.Duration
-	Events              *events.Broker
+	Pool           *store.Pool
+	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub         *githubapp.Client
+	Worker         *conflicts.Client
+	ContentsTokens githubapp.RepositoryTokenSource
+	ReadOnly       bool
+	Repos          []string
+	ClaimRepos     []string
+	QueueCaps      QueueCaps
+	Log            *slog.Logger
+	Clock          clock.Clock
+	Build          string
+	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement func(repo string) bool
+	OnPass         func(ctx context.Context, repo string)
+	Bot            BotView
+	CIGate         []string
+	Labels         LabelWrites
+	LabelBudget    time.Duration
+	FactWait       time.Duration
+	Events         *events.Broker
+	// Rules reads the rules GitHub applies to each repository's default branch at each decision
+	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
+	Rules               BranchRulesReader
 	leaseMu             sync.Mutex
 	RunningHolderLimits RunningHolderLimits
 
@@ -90,6 +93,7 @@ type Evaluator struct {
 	work             map[string]*workerMemo
 	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
+	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool

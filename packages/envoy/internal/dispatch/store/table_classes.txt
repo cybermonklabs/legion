@@ -251,6 +251,7 @@ meaning_vectors_repeat_queue server content
 meaning_vectors_residency server content
 meaning_vectors_residency_epochs none content
 meaning_vectors_stale_sweep server content
+merge_bot_build_journal owned repositories
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
 merge_bot_marks server repositories
@@ -270,6 +271,7 @@ merge_bot_staging_left link repositories
 merge_bot_staging_prefixes server repositories
 merge_bot_staging_pushes owned repositories
 merge_bot_stagings owned repositories
+merge_bot_target_report_chunks owned repositories
 merge_bot_tells link repositories
 merge_bot_tree_checks link repositories
 merge_bot_tree_claims server repositories

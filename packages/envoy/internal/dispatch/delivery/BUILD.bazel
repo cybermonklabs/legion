@@ -100,6 +100,7 @@ go_library(
         "task_pull_evidence.go",
         "unowned.go",
         "window_apply.go",
+        "window_branch_rules.go",
         "window_checks.go",
         "window_code_owners.go",
         "window_event_checks.go",
