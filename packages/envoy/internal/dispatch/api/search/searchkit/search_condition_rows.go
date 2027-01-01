@@ -141,7 +141,8 @@ func (p SearchParameters) rowsThatMeetTheCondition(ctx context.Context, tx pgx.T
 		items, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	})
-	return items, tx.SendBatch(ctx, batch).Close()
+	err = tx.SendBatch(ctx, batch).Close()
+	return items, err
 }
 
 func (p SearchParameters) readableOf(ctx context.Context, tx pgx.Tx, engine searchEngine, asked SearchKinds, met []string, whole bool) (searchConditionRows, error) {

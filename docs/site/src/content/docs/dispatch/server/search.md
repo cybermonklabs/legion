@@ -30,7 +30,8 @@ Use a post's own write time for `updated_since`: its issue's `updated_at` advanc
 The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
 Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
 A row that the reader may not read never counts toward the cut of a keyword list, neither of the one list (`SearchKeywordListRows`) nor of one kind (`SearchKindDepth`).
-It does count toward the limits of the lookup of a condition (`searchBM25ConditionCandidateLimit`, and for the one list `searchConditionListed`), which bound the cost of the read.
+It does count toward the limits of the lookup of a condition (`searchBM25ConditionCandidateLimit`, and for the one list the 20,000 rows of `searchConditionMetShare`), which bound the cost of the read.
+The number of rows up to which the one list takes a kind from that lookup (`searchConditionListed`) counts only rows that the reader may read.
 On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
 In a search of the present that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
 The capped count does so too, except for status comments where the reader may not read every project: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
@@ -163,7 +164,7 @@ Its total holds the rows whose `search` column matches, as a capped count does, 
 The `search` column of a comment, an ask or a message comes from the very text that the index holds, so a scan does not unpack it to test the words again.
 It does where the text has 131,072 bytes or more (`SearchKeywordListUncutText`), because PostgreSQL's limit can cut the column of such a text.
 The column of an issue or a document is always tested: a document's text begins with its name, which its column does not hold.
-A search that names kinds, and one without a condition that reads the own index of each kind, sends a capped count of its own.
+A search without a condition that names kinds, or that reads the own index of each kind, sends a capped count of its own.
 That count runs after the page.
 Where it runs out of the search's time, the answer keeps its page, `total` is `reachable` and `total_capped` is true.
 A search with a condition first looks up the rows that meet it, its quotes and excluded words included (`SearchParameters.conditionRows`), however many rows hold its words.
@@ -176,7 +177,7 @@ The second tests every filter, keeps the rows that the reader may read and count
 Without free workers and with its pages on the disk, a phrase whose words stand in very many rows can take longer than a search may: so can a second large phrase beside the build of a meaning graph, and with uploaded files the slowest phrase that was measured.
 A kind with at most 4,000 of them (`searchConditionListed`) takes its best 100 from those and is not scanned.
 For documents that number is 500, because the exact score of a long text costs as much as many steps of a scan.
-Documents with more matches are scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
+A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
 Where more than 20,000 rows meet the condition (`searchConditionMetShare`), the lookup stops, each kind is scanned with the condition as its test, and the second statement counts up to 1,001.
 The rows of every project count towards those 20,000, but the search sends the same statements on both sides of that number, so they tell a reader nothing of other rows.
 A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
