@@ -23,6 +23,11 @@ const BASE = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none 
 
 const BARE = `${CONTROL_FACE} bg-transparent px-2 not-aria-disabled:hover:bg-surface-hover`;
 
+export const HELD =
+  "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
+
+export const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-md border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
+
 export function hasSharedLook(variant: string): variant is SharedLook {
   return variant === "plain" || variant in VARIANT;
 }
