@@ -140,7 +140,8 @@ func New(t testing.TB) *Hub {
 }
 
 // Begin starts the servers that the StatefulSet declares, on text and with no client, and makes the
-// Endpoints of their Service.
+// Endpoints of their Service. Each server has its routes in the order in which a reload puts them: the
+// server sorts that list in place, also while it still connects a route.
 func (h *Hub) Begin(text string) {
 	h.t.Helper()
 	addresses := make([]corev1.EndpointAddress, len(Members))
@@ -232,8 +233,6 @@ func (h *Hub) Beside(text string, joined bool) (name string, end func()) {
 	return name, func() { h.Stop(i) }
 }
 
-// start gives the server its routes in the order in which a reload puts them: the server sorts that list in
-// place, also while it still connects a route.
 func (h *Hub) start(i int, name, text string, peers []string) *member {
 	h.t.Helper()
 	dir := h.t.TempDir()

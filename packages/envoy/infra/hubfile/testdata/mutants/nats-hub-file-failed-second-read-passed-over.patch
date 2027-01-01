@@ -3,12 +3,12 @@
 # must fail: TestAHubThatCannotBeReadAgainIsNotPassedOver
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -129,7 +129,7 @@
- func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (map[string]File, error) {
- 	hub, err := kubeclient.StatefulSet(ctx, client, namespace, statefulSet)
+@@ -162,7 +162,7 @@
+ 	}
+ 	after, err := kubeclient.StatefulSet(ctx, client, namespace, statefulSet)
  	if err != nil {
 -		return nil, err
 +		after = hub
  	}
- 	first, count := kubeclient.DeclaredRange(hub)
- 	selector, err := metav1.LabelSelectorAsSelector(hub.Spec.Selector)
+ 	switch found := len(files); {
+ 	case after.ResourceVersion != hub.ResourceVersion:

@@ -2620,12 +2620,12 @@ A deploy that names its targets, such as `pulumi up --target` with the URN of th
 
 **The stack makes the ConfigMap `envoy-deny-proofs` in the hub's namespace, empty, and `AccountGate` depends on it.**
 The hub component does not make it, and an update that has to compare fails without it and names it.
+The stack's declaration of it never changes the live data: else a later deploy takes the key `layout` away, or brings an old one back.
 
 **The first deploy of a new hub with accounts needs no second one.**
 One deploy can make the hub, this ConfigMap and the stores.
 It waits for the servers, compares them, and only then starts the Job that makes the stores.
 No login service has to run for the comparison.
-The stack's declaration of it never changes the live data: else a later deploy takes the key `layout` away, or brings an old one back.
 
 **It asks in each update,** and in a preview it reads and starts nothing.
 It compares where one of these holds, and else reads some objects and changes none:

@@ -1009,7 +1009,6 @@ func roleTokenErrorCode(code string) func(error) bool {
 	}
 }
 
-// withoutAWSCredentials leaves the AWS SDK no credential source of the process environment.
 func withoutAWSCredentials(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE",

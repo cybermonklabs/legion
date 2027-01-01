@@ -48,8 +48,6 @@ const (
 	newHubStoresJob   = "/apis/batch/v1/namespaces/" + accountgatetest.Namespace + "/jobs/example-stores"
 )
 
-// jobsAPI is a hubAPI that runs each Job at once, in the request that makes it: the comparison's by its command,
-// and every other one as one that succeeds.
 type jobsAPI struct {
 	*hubAPI
 	open accountgate.Opener
@@ -199,7 +197,6 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 	return err
 }
 
-// deploy is one update, whose servers start once it has written the StatefulSet.
 func (h *newHub) deploy() error {
 	h.t.Helper()
 	ended := make(chan error, 1)
@@ -216,7 +213,6 @@ func (h *newHub) deploy() error {
 	return <-ended
 }
 
-// servers runs three real servers on the file that the StatefulSet names, each as its pod, with no client.
 func (h *newHub) servers() {
 	h.t.Helper()
 	cluster, err := kubeclient.Open(h.kubeconfig)
@@ -252,7 +248,7 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing
 			h.args.Kubeconfig, h.args.Namespace = pulumi.String(h.kubeconfig), accountgatetest.Namespace
 			h.args.Name, h.args.ServiceName = accountgatetest.StatefulSet, accountgatetest.Service
 			h.stack = newPulumiStack(t, plugins, "new-hub", h.program)
-			require.NoError(t, h.stack.Workspace().SetEnvVar("PULUMI_DEBUG_PROVIDERS", fmt.Sprintf("envoy-infra:%d", serveEnvoyInfra(t))))
+			h.stack.Workspace().SetEnvVar("PULUMI_DEBUG_PROVIDERS", fmt.Sprintf("envoy-infra:%d", serveEnvoyInfra(t)))
 
 			var err error
 			writes := h.api.writesOf(func() { err = h.deploy() })

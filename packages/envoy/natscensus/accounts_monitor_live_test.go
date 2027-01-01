@@ -181,7 +181,7 @@ func TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor(t *test
 	requireHeard(t, ids, read, names...)
 
 	port.servers = port.servers[:2]
-	for _, routes := range []map[string]string{{}, {"n-1": `{"routes":[]}`}} {
+	for _, routes := range []map[string]string{{}, {"n-1": `{"routes":[]}`}, {"n-2": `{"routes":[]}`}} {
 		port.routes = routes
 		read, err = port.read(t)
 		requirePartial(t, err, "n-10")
