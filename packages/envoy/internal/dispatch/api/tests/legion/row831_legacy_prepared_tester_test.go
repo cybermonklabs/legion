@@ -239,11 +239,10 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 					t.Fatalf("the same bound pull should have unread repository proof: %+v, %v", current, err)
 				}
 				mark = len(apitest.AccessLines(t, logged))
-				replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the retained zero-ID preparation",
-					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding), http.StatusOK))
-				if calls, count := providerCalls(mark), launchCount(); replayed.Placement == nil ||
-					*replayed.Placement != placement || count != 1 || calls != 0 {
-					t.Fatalf("unread replay placement=%+v want=%+v launches=%d provider calls=%d", replayed.Placement, placement, count, calls)
+				apitest.RequireRefusedNaming(t, "refuse the same binding until its repository proof returns",
+					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if calls, count := providerCalls(mark), launchCount(); count != 1 || calls != 0 {
+					t.Fatalf("the refused replay changed the retained launch or read the provider: launches=%d provider calls=%d", count, calls)
 				}
 				wrongBinding := binding
 				wrongBinding.BindingID = uuid.NewString()
@@ -252,6 +251,26 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, wrongBinding), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				if calls, count := providerCalls(mark), launchCount(); count != 1 || calls != 0 {
 					t.Fatalf("different binding changed the retained launch or read the provider: launches=%d provider calls=%d", count, calls)
+				}
+				pull := apitest.AfterMergePull(issue.Key, number, head, branch, "main", "", "")
+				pull["state"], pull["merged"], pull["updated_at"] = "open", false, at.Format(time.RFC3339Nano)
+				delete(pull, "merged_at")
+				delete(pull, "merge_commit_sha")
+				rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/pulls/"+strconv.Itoa(number), func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, pull)
+				})
+				runLegacyPullReconcile(t, rig)
+				current, err = workflowstore.ReadTaskPullHead(ctx, pool, repo, number)
+				if err != nil || current.InRepository == nil || !*current.InRepository ||
+					current.RepositoryID != originalRepoID || current.PullRequestID != originalPullID {
+					t.Fatalf("the recovery sweep did not prove the bound pull: %+v, %v", current, err)
+				}
+				mark = len(apitest.AccessLines(t, logged))
+				replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the retained zero-ID preparation after recovery",
+					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding), http.StatusOK))
+				if calls, count := providerCalls(mark), launchCount(); replayed.Placement == nil ||
+					*replayed.Placement != placement || count != 1 || calls != 0 {
+					t.Fatalf("recovered replay placement=%+v want=%+v launches=%d provider calls=%d", replayed.Placement, placement, count, calls)
 				}
 			}
 		})
