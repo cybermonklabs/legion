@@ -98,6 +98,8 @@ func nativeHoles() []nativeHole {
 		sessionsMail                         = "notifications.envoy.mailbox.session.>"
 		sessionsAnswers                      = "_INBOX_envoy.session.*.*.catchup.>"
 		sessionsList                         = "envoy.catchup.v1.*.session.>"
+		sessionsRoleCalls                    = "envoy.roles.v1.*.session.>"
+		sessionsRoleAnswers                  = "_INBOX_envoy.session.*.*.roles.>"
 		outcomesPurge                        = "$JS.API.STREAM.PURGE.KV_envoy_role_outcomes"
 		leasesCreate                         = "$JS.API.STREAM.CREATE.KV_envoy_role_leases"
 		mailCreate                           = "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.>"
@@ -190,6 +192,9 @@ func nativeHoles() []nativeHole {
 		{"clients-stream-answers-under-another-name", sessionAnswer, stream(sessions, clients, "ordinary.x", natslayout.MapTo("_INBOX_envoy.session.ses_a.c.catchup.x")), RuleSessionAnswer, "_INBOX_envoy.session.ses_a.c.catchup.x"},
 		{"another-account-answers", sessionAnswer, service(fanout, sessions, sessionsAnswers, ""), RuleSessionAnswer, sessionsAnswers},
 		{"an-answer-by-its-exact-name", sessionAnswer, service(clients, sessions, "_INBOX_envoy.session.ses_a.c.catchup.x", ""), RuleSessionAnswer, "_INBOX_envoy.session.ses_a.c.catchup.x"},
+		{"a-program-sends-a-sessions-call", sessionService, also(auditRead, one("envoy.roles.v1.send.session.>"), nil), RuleSessionService, sessionsRoleCalls},
+		{"a-program-hears-a-sessions-call", sessionService, also(auditRead, nil, one(sessionsRoleCalls)), RuleSessionService, sessionsRoleCalls},
+		{"a-program-answers-a-session", sessionService, also(auditRead, one(sessionsRoleAnswers), nil), RuleSessionService, sessionsRoleAnswers},
 		{"clients-stream-a-name-of-catch-up", catchupLiveExport, stream(sessions, clients, "envoy.catchup.v1.ses_a.live.x", natslayout.SameName()), RuleCatchupLiveExport, "envoy.catchup.v1.ses_a.live.x"},
 		{"a-sessions-call-as-a-service", catchupSessionImport, service(sessions, clients, sessionsList, ""), RuleCatchupSessionImport, sessionsList},
 		{"a-sessions-call-into-another-account", catchupSessionImport, stream(readService, sessions, sessionsList, natslayout.SameName()), RuleCatchupSessionImport, sessionsList},

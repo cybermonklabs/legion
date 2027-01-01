@@ -71,6 +71,7 @@ var rules = []func(*judge){
 	writesAndAnswers,
 	sessionServerCall,
 	sessionAnswer,
+	sessionService,
 	liveMailSender,
 	daemonAnswers,
 	auditReports,

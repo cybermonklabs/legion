@@ -4,13 +4,13 @@
 # must fail: TestTheVerifierRefusesEachHoleAtNative/a-sessions-call-into-another-account
 --- a/packages/envoy/natslayout/verify/native_rules.go
 +++ b/packages/envoy/natslayout/verify/native_rules.go
-@@ -298,6 +298,9 @@
+@@ -347,6 +347,9 @@
  }
  
  func catchupSessionImportAtNative(j *judge) {
 +	if j.onNewServers() {
 +		return
 +	}
- 	reached := func(subjects ...string) bool {
- 		return slices.ContainsFunc(subjects, func(subject string) bool {
- 			return slices.ContainsFunc(natslayout.SessionCallSubjects(), func(call string) bool { return natsgrant.SubjectsOverlap(subject, call) })
+ 	var calls []string
+ 	for _, service := range sessionServices {
+ 		calls = append(calls, service.calls)
