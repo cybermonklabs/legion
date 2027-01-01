@@ -169,7 +169,6 @@ type Service struct {
 	formsDutyIdle               time.Duration
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
-	objectPassFinished          atomic.Int64
 	maxPendingItems             int
 	roomItemLimit               int
 	afterEditNoticeIDs          func(ids []string)
