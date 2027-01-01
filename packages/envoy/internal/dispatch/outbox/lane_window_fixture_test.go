@@ -489,14 +489,6 @@ func expireAcknowledgement(t *testing.T, acknowledgements *clocktest.Fake, what 
 	acknowledgements.Set(armed[len(armed)-1])
 }
 
-func newOldServerScene(t *testing.T) (*laneScene, *clocktest.Fake) {
-	t.Helper()
-	acknowledgements := clocktest.New(time.Now())
-	return newLaneScene(t, envoybustest.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
-		return "2.13.9", nil
-	}), envoybustest.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
-}
-
 func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.Fake) {
 	t.Helper()
 	written := scene.append(t, 20, 0, 0, 0)

@@ -50,22 +50,20 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   issue's Sandbox and the role Secrets it owned`.
   The pod's disk went with the pod before the Sandbox did;
 
-- **the pod is closed**: the later cleanup of the pod of a child that left the workflow while its tree runs on, or of an issue that closed in a tree that lingers, subject to the close's pod, turn and retro checks, without a read of its workspace ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+- **the pod is closed**: the later cleanup of the pod of a child that left the workflow while its tree runs on, subject to the close's pod and turn checks, without a read of its workspace ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   No pod that a live claim of an issue in the workflow holds is released for idle time, and the next start of a claim of the issue brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
 
 - **the tree's root leaves the workflow**: the tree lingers, and every issue of it gets the same durable suspend effect, a child still in progress included (`beginLinger`, `internal/workflow/linger.go`).
   An issue whose retro keeps an agent is the exception, and its pod stays for that agent.
-  So is a child that the daemon had recorded as closed: its own close ended its pod, and a pod that still stands goes by the cleanup above.
   Where the operator runs a tree under the root's key, the root leaves that tree alone and no pod goes (`leaveUnderOperator`);
 
 - **the project is released**: the release reads no workspace and asks no role to push; it stops each issue pod's claims and deletes its Sandbox by the same suspension (`stopAndDelete`, `internal/daemon/projectrelease_pod.go`; [Releasing a project's pods](releasing-a-projects-pods.md)).
   It leaves a pod standing, and says why, where it could not record the stop of a claim, settle a replacement of the pod or delete the Sandbox, and where the release finished or the daemon stopped as the delete began;
 
-- **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), except the Sandbox of an issue that now lives in another tree
-  — a child carried into a tree of its own, or one that waits for its slot there — whose Sandbox the cleanup relabels for that tree, leaving its pod and the unpushed work on its disk; while a claim of that issue still runs outside its tree, the cleanup leaves the Sandbox as it is;
+- **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
+  — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since there is no disk left to hand it;
 
-- **the orphan sweep** deletes a Sandbox of a tree whose cleanup confirmed or that has no lifecycle (`ReconcileOrphans`, `internal/runtime/sandbox/sandbox.go`), taking its pod, and the pod its disk.
-  It keeps a Sandbox whose issue lives in another tree, by the cleanup's rule, and gives it that tree's label;
+- **the orphan sweep** deletes a Sandbox of a tree whose cleanup confirmed or that has no lifecycle (`ReconcileOrphans`, `internal/runtime/sandbox/sandbox.go`), taking its pod, and the pod its disk;
 
 - **the node goes**, or the kubelet evicts the pod, or anything else outside the pod ends it.
   Agent Sandbox recreates a `Running` Sandbox's pod under the same name at once, and that pod brings a claim of its own:

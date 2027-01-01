@@ -40,7 +40,12 @@ export function IssueLoadError({
         </p>
       ) : (
         <div className="mt-2">
-          <QueryError message="Couldn't load this issue." onRetry={onRetry} retrying={retrying} />
+          <QueryError
+            error={error}
+            message="Couldn't load this issue."
+            onRetry={onRetry}
+            retrying={retrying}
+          />
         </div>
       )}
       <Link
