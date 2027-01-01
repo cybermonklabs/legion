@@ -70,6 +70,16 @@ func fillVersionWords(t *testing.T, database *Store, beside ...string) int {
 	return filled.Number
 }
 
+func makeVersionWords(t *testing.T, database *Store) {
+	t.Helper()
+	var known bool
+	if err := database.Pool.QueryRow(t.Context(), `select to_regprocedure('document_version_words(text)') is not null`).Scan(&known); err != nil {
+		t.Fatalf("read whether the schema makes words after the save: %v", err)
+	}
+	for known && fillVersionWords(t, database) != 0 {
+	}
+}
+
 func TestEachVersionWithoutWordsGetsTheWordsOfItsSaveOldestFirst(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -129,8 +139,7 @@ func TestEachSaveWithoutWordsTellsThePresentSearch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
-	for fillVersionWords(t, database) != 0 {
-	}
+	makeVersionWords(t, database)
 	execFixture(t, t.Context(), database, "empty the queue of the present search", `delete from search_items_queue`)
 	insertDocumentVersion(t, database, document, 2, "The sextant lies aft.")
 	insertDocumentVersion(t, database, document, 3, "The belaying pin lies aft.")
@@ -235,6 +244,7 @@ func TestNoWriteWaitsWhileTheWordsOfAVersionAreMade(t *testing.T) {
 	if err := testwait.Receive(t, "the words of version 1", filled); err != nil {
 		t.Fatal(err)
 	}
+	makeVersionWords(t, database)
 	var version, newest bool
 	if err := database.Pool.QueryRow(ctx, `
 		select v.summary = 'Named meanwhile' and v.search @@ 'marlinspik', d.number = 2 and d.search @@ 'sextant' and not d.search @@ 'marlinspik'
@@ -243,7 +253,7 @@ func TestNoWriteWaitsWhileTheWordsOfAVersionAreMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !version || !newest {
-		t.Errorf("version 1 has its words and its new name: %t; document_search keeps what the next save wrote: %t", version, newest)
+		t.Errorf("version 1 has its words and its new name: %t; document_search has those of the next save alone: %t", version, newest)
 	}
 }
 
@@ -251,6 +261,7 @@ func TestASaveMayLeaveItsWordsOutWhileLittleTextWaitsForAShortTime(t *testing.T)
 	t.Parallel()
 	database := openTestStore(t)
 	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+	makeVersionWords(t, database)
 	for _, waits := range []struct {
 		name  string
 		bytes int

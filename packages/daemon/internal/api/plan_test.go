@@ -159,9 +159,6 @@ func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch
 		return nil, err
 	}
 	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
-	if write.ProductionCheckRole != nil {
-		selected.ProductionCheckRole = *write.ProductionCheckRole
-	}
 	if document := write.PlanDocument; document != nil {
 		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
 	}

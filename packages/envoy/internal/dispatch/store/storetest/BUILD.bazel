@@ -69,6 +69,7 @@ go_library(
         "upkeep_clock.go",
         "vector_writes.go",
         "version_form.go",
+        "version_words.go",
         "window_membership.go",
         "write_oracle_nohooks.go",
         "write_oracle_testhooks.go",
