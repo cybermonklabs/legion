@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -35,10 +36,15 @@ type lossTally struct {
 
 type lossTour struct {
 	*testserver.RouteTour
-	caller  *testserver.BrokerCaller
-	deps    core.Deps
-	told    int
-	tallies map[string]*lossTally
+	caller         *testserver.BrokerCaller
+	deps           core.Deps
+	told           int
+	setupElapsed   time.Duration
+	publicElapsed  time.Duration
+	stepElapsed    time.Duration
+	privateElapsed time.Duration
+	sendElapsed    time.Duration
+	tallies        map[string]*lossTally
 }
 
 type lossToken func(testserver.TourRequest) (*testserver.BrokerCaller, ciphertoken.Introspection)
@@ -64,12 +70,20 @@ func newLossTour(t *testing.T) *lossTour {
 
 func (walk *lossTour) setUp(t *testing.T, step testserver.TourStep) testserver.TourRequest {
 	t.Helper()
+	start := time.Now()
 	apitest.AccessWrite(t, walk.Database, "make "+veiledProject+" public", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, walk.deps.Events, veiledProject, model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
+	publicEnd := time.Now()
 	_, request := step.SetupMethod(t, walk.RouteTour)
+	stepEnd := time.Now()
 	testserver.MakeProjectPrivate(t, walk.Database, walk.deps, veiledProject)
+	privateEnd := time.Now()
+	walk.publicElapsed += publicEnd.Sub(start)
+	walk.stepElapsed += stepEnd.Sub(publicEnd)
+	walk.privateElapsed += privateEnd.Sub(stepEnd)
+	walk.setupElapsed += privateEnd.Sub(start)
 	return request
 }
 
@@ -83,7 +97,10 @@ func (walk *lossTour) send(t *testing.T, route core.ApiRouteForTest, request tes
 	if route.Method != http.MethodGet {
 		key = uuid.NewString()
 	}
-	return walk.Send(t, route, request, key)
+	start := time.Now()
+	response := walk.Send(t, route, request, key)
+	walk.sendElapsed += time.Since(start)
+	return response
 }
 
 func (walk *lossTour) visit(t *testing.T, step testserver.TourStep, losses []projectLoss) {
@@ -183,7 +200,10 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 func walkTheHandlersAfterALoss(t *testing.T) {
 	t.Helper()
 	part := testPartOf(t, lossTourParts, lossTourTests())
+	start := time.Now()
 	walk := newLossTour(t)
+	t.Logf("access-phase %s fixtures %d", t.Name(), time.Since(start).Nanoseconds())
+	start = time.Now()
 	losses := slices.DeleteFunc(projectLosses(), func(loss projectLoss) bool { return !slices.Equal(loss.listed, []string{veiledProject}) })
 	visited := 0
 	for index, step := range testserver.TourSteps() {
@@ -193,6 +213,12 @@ func walkTheHandlersAfterALoss(t *testing.T) {
 		visited++
 		walk.visit(t, step, losses)
 	}
+	t.Logf("access-phase %s lost_projects %d", t.Name(), walk.setupElapsed.Nanoseconds())
+	t.Logf("access-phase %s route_requests %d", t.Name(), walk.sendElapsed.Nanoseconds())
+	t.Logf("access-phase %s tour_total %d", t.Name(), time.Since(start).Nanoseconds())
+	t.Logf("access-phase %s public %d", t.Name(), walk.publicElapsed.Nanoseconds())
+	t.Logf("access-phase %s step %d", t.Name(), walk.stepElapsed.Nanoseconds())
+	t.Logf("access-phase %s private %d", t.Name(), walk.privateElapsed.Nanoseconds())
 	var all lossTally
 	for name, tally := range walk.tallies {
 		all.allowed, all.refused, all.named = all.allowed+tally.allowed, all.refused+tally.refused, all.named+tally.named
