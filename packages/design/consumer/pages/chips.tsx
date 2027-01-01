@@ -1,6 +1,7 @@
 import {
   type BarSize,
   Chip,
+  ChipSize,
   ChipText,
   type ChipTone,
   ChoiceChips,
@@ -118,6 +119,10 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       </div>
       <div className={CONTROL_WRAP} data-row="text">
         <ChipText label="Owner" value={{ value: "Ada" }} wrap />
+      </div>
+      <div className={CONTROL_WRAP} data-row="size">
+        <Chip label="Rewritten" onClick={onPress} size="page" />
+        <ChipSize label="Rewritten" />
       </div>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />

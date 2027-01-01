@@ -24,7 +24,6 @@ import { PeoplePicker } from "../../components/PeoplePicker";
 import {
   focusBorder,
   focusRing,
-  groupFocusVisibleRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
   pageField,
@@ -135,7 +134,6 @@ const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
     focusBorder,
     focusRing,
     focusVisibleRing,
-    groupFocusVisibleRing,
     hasFocusVisibleRing,
     ...tokens(pageField).filter((token) => token.startsWith("focus:")),
   ].flatMap(tokens)

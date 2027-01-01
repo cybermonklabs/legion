@@ -181,7 +181,6 @@ export const focusBorder = "focus:border-focus";
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 export const focusWithinRing = "focus-within:ring-focus";
-export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
 export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
@@ -433,18 +432,6 @@ export const badgePrimary = {
   bg: "bg-badge-info",
   text: "text-badge-info-ink",
 };
-export const badgePrimaryHoverBg = "hover:bg-badge-info-hover";
-export const badgeBlockingHoverBg = "hover:bg-badge-danger-hover";
-registerText(
-  "primary badge text on its hover",
-  BADGE_PRIMARY_TEXT,
-  THEME_COLORS["badge-info-hover"]
-);
-registerText(
-  "blocking badge text on its hover",
-  BADGE_BLOCKING_TEXT,
-  THEME_COLORS["badge-danger-hover"]
-);
 
 export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
 
@@ -567,10 +554,6 @@ registerText(
   TEXT_SECONDARY,
   SURFACE_MUTED
 );
-export const badgePrimaryOutline =
-  "border border-badge-info-outline text-badge-info-ink hover:bg-callout-info";
-registerText("primary outline badge text on surface", BADGE_PRIMARY_TEXT, SURFACE);
-export const badgePrimaryEdge = "border-badge-info-edge";
 
 export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
 export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";

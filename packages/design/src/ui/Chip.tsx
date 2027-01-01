@@ -100,6 +100,17 @@ export function ChipText({ label, tone = "neutral", value, wrap = false }: ChipT
   );
 }
 
+export function ChipSize({ label }: { readonly label: string }) {
+  const look = lookOf({ selected: undefined, size: "page", tone: "neutral", wrap: false });
+  return (
+    <span
+      aria-hidden="true"
+      className={`invisible ${SHAPE} ${look} before:content-[attr(data-chip-size)]`}
+      data-chip-size={label}
+    />
+  );
+}
+
 export type ChipProps = Omit<
   ComponentPropsWithRef<"button">,
   | "aria-disabled"
