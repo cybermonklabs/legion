@@ -867,8 +867,16 @@ func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T)
 		t.Error("LiftHold answered nil after the limit had ended the step")
 	}
 	s.requireCounts(t, 1, 0, notRead)
+	s.process.requireNobodyLeft()
+}
 
-	s = newStepStore(t, "step-longer")
+func TestAStepGoesOnToTheLimitOfItsOwn(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-longer")
+	sleeps := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_sleep(0.2)`)
+		return err
+	}
 	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
 	for what, hold := range map[string]time.Duration{"longer": time.Minute, "without a limit": -1} {
 		if err := s.process.pool.InBackground(turnBackground(t), s.step(what, hold, sleeps)); err != nil || s.stored(t, what) != 1 {
@@ -876,10 +884,15 @@ func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T)
 		}
 	}
 	s.requireCounts(t, 0, 0, 2)
+	var ended *HoldEndedError
 	if err := s.process.pool.InBackground(turnBackground(t), s.step("longer", 300*time.Millisecond, untilItsLimit)); !errors.As(err, &ended) {
 		t.Errorf("a step past its own longer limit: %v, want a HoldEndedError", err)
 	}
 	s.requireCounts(t, 1, 0, 3)
+	if err := s.process.pool.InBackground(turnBackground(t), s.step("usual", 0, untilItsLimit)); !errors.As(err, &ended) || ended.Limit != 100*time.Millisecond {
+		t.Errorf("a step that states no limit, past the usual one: %v, want a HoldEndedError at 100ms", err)
+	}
+	s.requireCounts(t, 2, 0, notRead)
 	s.process.requireNobodyLeft()
 }
 

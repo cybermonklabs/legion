@@ -56,6 +56,7 @@ export {
   CONTROL_ROW,
   CONTROL_TARGET,
   CONTROL_WRAP,
+  NAVIGATION_GAP,
 } from "./control-size";
 export {
   AlertDialog,

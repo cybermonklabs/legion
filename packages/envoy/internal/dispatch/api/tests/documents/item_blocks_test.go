@@ -368,6 +368,72 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	}
 }
 
+// The reads of an item's links do not ask whether the block that held a link is still there. So
+// each write that takes a block out of a comment, a message or an ask must take its links too.
+func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	source := apitest.CreateInteractionIssue(t, handler, "TEST", "Where the links stand", "before")
+	target := apitest.CreateInteractionIssue(t, handler, "CITED", "What they name", "before")
+	uncited := apitest.DecodeBody[struct {
+		ReferencedByCount int `json:"referenced_by_count"`
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+target.Key, nil, "alice")).ReferencedByCount
+	cites := "cites dispatch://" + target.Key + "."
+	body := map[string]any{"body": "One.\n\nTwo " + cites}
+
+	comment := apitest.CreateThreadComment(t, handler, source.Key, body, "alice").ID
+	gone := apitest.CreateThreadComment(t, handler, source.Key, body, "alice").ID
+	message := apitest.CreateIssueMessage(t, handler, source.Key, body, "alice").ID
+	unsent := apitest.CreateIssueMessage(t, handler, source.Key, body, "alice").ID
+	options := []map[string]string{{"label": "REST", "description": "It " + cites}, {"label": "gRPC"}}
+	open := apitest.CreatePartAsk(t, handler, source.Key, "Which transport?", options...)
+	ask := apitest.CreatePartAsk(t, handler, source.Key, "Which day?", map[string]string{"label": "Monday"})
+	answered := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Monday "+cites)
+	older := apitest.CreateIssueMessage(t, handler, source.Key, map[string]any{"body": "One."}, "alice").ID
+	for _, statement := range []string{
+		`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+			values ($1::uuid, 'b2', 'message/' || $1 || '#b2', 1, 'paragraph', 'sum', 'Two', now(), now())`,
+		`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
+			values ($1::uuid, 'b2', 'message/' || $1 || '#b2', 'issue', '` + target.Key + `', 'mentions')`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement, older); err != nil {
+			t.Fatalf("leave a block that only an older grammar reads: %v", err)
+		}
+	}
+	send := func(method, path string, body any) func() {
+		return func() {
+			t.Helper()
+			if response := apitest.DispatchRequest(t, handler, method, path, body, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("%s %s: status=%d body=%s", method, path, response.Code, response.Body.String())
+			}
+		}
+	}
+	writes := []struct {
+		what string
+		run  func()
+	}{
+		{"a comment's edit", send(http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "One."})},
+		{"a comment's deletion", send(http.MethodDelete, "/api/v1/comments/"+gone, nil)},
+		{"a message's edit", send(http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "One."})},
+		{"a message's deletion", send(http.MethodDelete, "/api/v1/messages/"+unsent, nil)},
+		{"an ask's edit", func() { apitest.EditPartAskOptions(t, handler, open.ID, "drop an option", options[1]) }},
+		{"a changed answer", send(http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+			"selected": []string{"Monday"}, "expected_edited_at": answered.EditedAt, "expected_answer_at": answered.Answer.At,
+		})},
+		{"an index that was owed", func() {
+			if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, apitest.OweBlockGrammar(t, database, "message", older), apitest.TestOrigins); err != nil || !indexed {
+				t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
+			}
+		}},
+	}
+	apitest.RequireIssueBacklinkCount(t, handler, target.Key, uncited+len(writes))
+	for index, write := range writes {
+		write.run()
+		t.Logf("%s takes its link, so %d are left", write.what, len(writes)-index-1)
+		apitest.RequireIssueBacklinkCount(t, handler, target.Key, uncited+len(writes)-index-1)
+	}
+}
+
 // R7: a mention in a comment starts at the block holding it, one row per (block, target), so a
 // comment citing one target from two paragraphs holds two; the comment's own refs row stays. The
 // graph reads the block's edge in place of the comment's: ?from= the comment lists the mention

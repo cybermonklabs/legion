@@ -112,7 +112,7 @@ func TestAFinalRouteStreamsAndHidesAsTheReplacedOne(t *testing.T) {
 			}
 			ids := map[string]string{"/api/v2/asks/{id}/rewrite": w.drive.Values["ask"], "/api/v2/definitions/{id}": w.drive.Values["definition"]}
 			table := readCallerAnswers(t).byRow(t)
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				if kind.only != nil {
 					continue
 				}

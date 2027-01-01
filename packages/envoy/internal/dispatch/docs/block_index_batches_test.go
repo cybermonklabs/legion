@@ -449,12 +449,28 @@ func retyped(t *testing.T, node *pmdoc.Node) *pmdoc.Node {
 
 const batchedRuns = 24
 
-func TestBatchesLeaveTheIndexOfOnePass(t *testing.T) {
+var batchedStarts = []string{"never indexed", "indexed empty", "indexed whole"}
+
+func TestBatchesOfADocumentNeverIndexedLeaveTheIndexOfOnePass(t *testing.T) {
 	t.Parallel()
+	requireIndexesOfOnePass(t, "never indexed")
+}
+
+func TestBatchesOfADocumentIndexedEmptyLeaveTheIndexOfOnePass(t *testing.T) {
+	t.Parallel()
+	requireIndexesOfOnePass(t, "indexed empty")
+}
+
+func TestBatchesOfADocumentIndexedWholeLeaveTheIndexOfOnePass(t *testing.T) {
+	t.Parallel()
+	requireIndexesOfOnePass(t, "indexed whole")
+}
+
+func requireIndexesOfOnePass(t *testing.T, start string) {
+	t.Helper()
 	database, service := batchService(t)
-	batchesOfATextThatAnotherBlockHeld(t, database, service)
-	inBatches := 0
-	for run := range batchedRuns {
+	runs, inBatches := batchedRuns/len(batchedStarts), 0
+	for run := slices.Index(batchedStarts, start); run < batchedRuns; run += len(batchedStarts) {
 		if randomBatches(t, database, service, run) {
 			inBatches++
 		}
@@ -462,15 +478,16 @@ func TestBatchesLeaveTheIndexOfOnePass(t *testing.T) {
 			return
 		}
 	}
-	if inBatches < batchedRuns/2 {
-		t.Fatalf("%d of %d runs committed more than once, so this test proves little", inBatches, batchedRuns)
+	if inBatches < runs/2 {
+		t.Fatalf("%d of %d runs committed more than once, so this test proves little", inBatches, runs)
 	}
 }
 
 // A batch records the second text of a block at version 2. Version 3 gives the block a text that another block has held
 // since version 1, and a reader takes the newest row of a block.
-func batchesOfATextThatAnotherBlockHeld(t *testing.T, database *store.Store, service *Service) {
-	t.Helper()
+func TestBatchesOfATextThatAnotherBlockHeldLeaveTheIndexOfOnePass(t *testing.T) {
+	t.Parallel()
+	database, service := batchService(t)
 	d := newBatchedDocument(t, database, service, "overtaken-text", "The first text.\n\nThe second text.\n")
 	d.edit(t, reworded(t, 0, "A new text."))
 	keepRows(t, database, d.id, "before", indexRows)
@@ -566,7 +583,7 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	t.Helper()
 	ctx := testwait.Context(t)
 	random := rand.New(rand.NewPCG(uint64(run), 7364))
-	start := []string{"never indexed", "indexed empty", "indexed whole"}[run%3]
+	start := batchedStarts[run%len(batchedStarts)]
 	what := fmt.Sprintf("run %d, %s", run, start)
 	slug := fmt.Sprintf("batches-%d", run)
 	service.blockBatchSize = defaultBlockBatchSize
