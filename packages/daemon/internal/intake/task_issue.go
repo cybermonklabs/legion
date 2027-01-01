@@ -321,9 +321,9 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	return event, true, nil
 }
 
-// DispatchEventNotStoredError is an issue worker's answer to a notification whose event Dispatch does
-// not store: Dispatch holds no event of the notification's id under its issue. The intake drops such
-// a notification once, as the read back of each Dispatch event drops it.
+// DispatchEventNotStoredError reports a required event that Dispatch does not store. The intake
+// drops a notification only when that event matches the notification and the worker had no other
+// failure.
 type DispatchEventNotStoredError struct {
 	Issue    string
 	Event    int64
@@ -334,10 +334,9 @@ func (e *DispatchEventNotStoredError) Error() string {
 	return fmt.Sprintf("Dispatch stores no event %d for %s (notified at revision %d)", e.Event, e.Issue, e.Revision)
 }
 
-// DispatchEventUnconfirmedError is an issue worker's answer to a notification whose revision the
-// issue's workflow read does not reach yet. Dispatch's read usually catches up within moments, so the
-// intake gives the notification back. Once the notification is older than unconfirmedNotificationAge,
-// the intake reads its event by id, and drops it once if Dispatch does not store it.
+// DispatchEventUnconfirmedError reports a workflow read that has yet to reach the notification's
+// revision. When this is the worker's only failure and the notification is old enough, intake
+// checks the event by ID and drops the notification if Dispatch does not store it.
 type DispatchEventUnconfirmedError struct {
 	Issue    string
 	Event    int64
@@ -358,15 +357,13 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return nil, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 	}
 	return taskCloseFactOf(event)
 }
 
-// ReadTaskStopReached reads back the stop another issue's stop delivered to this one, by the stored
-// identity its notification named, as the regular consumer reads every Dispatch fact back before it
-// applies. Found is false where Dispatch does not store that event: the regular consumer drops such
-// a notification, and so does the issue worker.
+// ReadTaskStopReached reads the stop notice by the event identity in the notification.
+// It returns found=false and no error when Dispatch does not store the event.
 func ReadTaskStopReached(ctx context.Context, read taskIssueEventReader, hint IssueHint) (StopReached, bool, error) {
 	if hint.Kind != StopReachedEventType {
 		return StopReached{}, false, fmt.Errorf("the notification of %s at revision %d is %s, not %s", hint.Issue, hint.Revision, hint.Kind, StopReachedEventType)
@@ -464,7 +461,7 @@ func ReadTaskChildClosure(ctx context.Context, read taskIssueEventReader, snapsh
 		return TaskCloseObservation{}, err
 	}
 	if !found {
-		return TaskCloseObservation{}, fmt.Errorf("Dispatch status event %d of %s is unavailable", source.EventID, snapshot.Issue)
+		return TaskCloseObservation{}, &DispatchEventNotStoredError{Issue: snapshot.Issue, Event: source.EventID, Revision: source.Sequence}
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
@@ -567,7 +564,7 @@ func ReadTaskChildTodoSource(ctx context.Context, read taskIssueEventReader, sna
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("Dispatch todo event %d of %s is unavailable", source.EventID, local.Key)
+		return nil, &DispatchEventNotStoredError{Issue: local.Key, Event: source.EventID, Revision: source.Sequence}
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
@@ -857,7 +854,7 @@ func ReadTaskIssueChange(ctx context.Context, read taskIssueEventReader, hint Is
 		return TaskIssueLifecycle{}, DispatchIssue{}, err
 	}
 	if !found {
-		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return TaskIssueLifecycle{}, DispatchIssue{}, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 	}
 	return decodeTaskIssueLifecycle(event)
 }
@@ -1657,7 +1654,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			err = errors.Join(err, readErr)
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()), "intake: the issue worker could not settle the notification", message,
+			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()),
+				"intake: the issue worker could not settle the notification and is returning it for retry", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
 			c.returnDispatchMessage(message, metadata)
 			return
@@ -1670,21 +1668,44 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	return true
 }
 
+func soleIssueNotificationError(err error) error {
+	for err != nil {
+		switch cause := err.(type) {
+		case *DispatchEventNotStoredError, *DispatchEventUnconfirmedError:
+			return cause
+		case interface{ Unwrap() []error }:
+			children := cause.Unwrap()
+			if len(children) != 1 {
+				return nil
+			}
+			err = children[0]
+		default:
+			err = errors.Unwrap(err)
+		}
+	}
+	return nil
+}
+
 func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
+	if hint.Event <= 0 || hint.Revision <= 0 || !projectIssueKey(hint.Issue, c.spec.Project) {
+		return false, nil
+	}
 	names := func(issue string, event, revision int64) bool {
 		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
 	}
-	var notStored *DispatchEventNotStoredError
-	if errors.As(err, &notStored) && names(notStored.Issue, notStored.Event, notStored.Revision) {
-		return true, nil
-	}
-	var unconfirmed *DispatchEventUnconfirmedError
-	if !errors.As(err, &unconfirmed) || !names(unconfirmed.Issue, unconfirmed.Event, unconfirmed.Revision) ||
-		c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
+	switch cause := soleIssueNotificationError(err).(type) {
+	case *DispatchEventNotStoredError:
+		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), nil
+	case *DispatchEventUnconfirmedError:
+		if cause == nil || !names(cause.Issue, cause.Event, cause.Revision) ||
+			c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
+			return false, nil
+		}
+		_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
+		return readErr == nil && !found, readErr
+	default:
 		return false, nil
 	}
-	_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
-	return readErr == nil && !found, readErr
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
