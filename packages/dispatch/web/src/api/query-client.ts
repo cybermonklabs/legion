@@ -1,3 +1,4 @@
+import type { DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -24,7 +25,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { keepAskRefusals } from "./ask-refusals";
 import {
@@ -47,7 +47,6 @@ import {
   sharedRead,
 } from "./read-purpose";
 import { referencedByOwners } from "./referenced-by-owners";
-import type { DispatchEvent } from "./types";
 
 export const refetchFailedOnFocus = (query: {
   readonly state: { readonly status: QueryStatus };

@@ -1,8 +1,7 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails, UserState } from "../../api/types";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
