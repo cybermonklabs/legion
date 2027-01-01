@@ -69,7 +69,7 @@ start_tables_replay ready
 in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "decisions-step=$(rline2 'server-log-read -dir /var/run/server-log -since-time=' ' -timestamps')" "wait=$(rline 'sh start-tables-ready sh -c')" "waited=$(rline 'cat /work/logs/start-tables-ready.rc')" \
   "pg-statements=$(rline 'loadgen pg-statements')" "load=$(rline 'run -source mix')"
 args=$(grep -A12 -- '^start-tables-ready ' "$fake/runner-starts")
-grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -out /work/steps/ready/start-tables\.json$' <<<"$args" ||
+grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -search-read /work/steps/ready/search-read\.json -out /work/steps/ready/start-tables\.json$' <<<"$args" ||
   fail "the wait before the load has no limit, does not carry the worker's start or reads no document_scope_questions: $args"
 jq -e '.servers | length > 0 and all(.[]; .runs_step and .finished_at != null)' "$run_dir/steps/ready/decisions-step.json" >/dev/null ||
   fail "the run's record does not say when each server finished a tick of its decisions step: $(cat "$run_dir/steps/ready/decisions-step.json")"
@@ -93,6 +93,73 @@ run_cluster down --namespace "$ns"
 pass "a worker that never logs a finished tick of its decisions step ends replay-mix with the worker named, before any load"
 }
 
+readonly search_read_line="dispatch: read the pages of search_items into the memory of the database's machine"
+
+search_read_replay() {
+  local name=$1 profile=$tmp/start-tables-search-profile.json
+  printf '{"version":3,"sample":1}\n' >"$profile"
+  printf 'source "%s"\n%s\nmain "$@"\n' "$cluster" "$2" >"$tmp/cluster-short-wait.sh"
+  set +e
+  FAKE_SEARCH_READ_LINE=$search_read_line bash "$tmp/cluster-short-wait.sh" replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m \
+    --search-profile "$profile" --expect-search-read "$search_read_line" >"$tmp/out" 2>&1
+  RC=$?
+  set -e
+}
+
+part_start_tables_replay_search_read() {
+local read
+FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-search-read"
+FAKE_SEARCH_READ=2026-12-22T09:05:12.5Z FAKE_SEARCH_READ_FROM=3 search_read_replay warm SEARCH_READ_POLL_SECONDS=1
+((RC == 0)) || fail "replay-mix --expect-search-read exited $RC: $(cat "$tmp/out")"
+read=$(awk -v b="$base" 'NR > b && index($0, "-since-time=2026-12-22T09:00:00.25Z -timestamps") && ++n == 3 { print NR; exit }' "$fake/kubectl.log")
+in_order "third-read=$read" "roll=$(rline 'rollout status deployment/dispatch ')" "statements=$(rline 'loadgen pg-statements')" "load=$(rline 'run -source mix')"
+jq -e '.expected and .database_started_at == "2026-12-22T09:00:00.25Z" and .read_at == "2026-12-22T09:05:12.5Z" and .pod != null and .limit_s == 1200 and .waited_s >= 1' "$run_dir/steps/warm/search-read.json" >/dev/null ||
+  fail "the run's record does not say when the pages were in memory: $(cat "$run_dir/steps/warm/search-read.json")"
+run_cluster down --namespace "$ns"
+pass "with --expect-search-read the servers are rolled and the load starts only after one of them has logged that it read search_items into memory since the database's start"
+}
+
+part_start_tables_replay_search_read_old() {
+FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-search-read-old"
+FAKE_SEARCH_READ=2026-12-22T08:59:59Z search_read_replay cold 'SEARCH_READ_LIMIT_SECONDS=1 SEARCH_READ_POLL_SECONDS=1'
+{ ((RC != 0)) && grep -qF "replay-mix cold: no Dispatch server of the run logged '$search_read_line' since the database's start at 2026-12-22T09:00:00.25Z" "$tmp/out"; } ||
+  fail "replay-mix took a line from before the database's start, or does not name what was missing (exit $RC): $(cat "$tmp/out")"
+[ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load after the failed wait"
+run_cluster down --namespace "$ns"
+pass "a line from before the database's start does not count: at the limit replay-mix ends with the line and the start named, before any load"
+}
+
+part_start_tables_search_read_kept() {
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  RUN_DIR=$tmp/search-read-kept RUNNER_POD=runner db_start=2026-12-22T09:00:00.25Z OPT[expect-search-read]=$search_read_line
+  # shellcheck disable=SC2034
+  PREWARM_REQUESTED_AT=2026-12-22T11:59:30Z PREWARM_ACCEPTING_AT=2026-12-22T12:00:05Z PREWARM_READY_AT=2026-12-22T12:00:06Z
+  mkdir -p "$RUN_DIR/tmp" "$RUN_DIR"/steps/{shape,headroom-1.2,prewarm-stop,prewarm-restart}
+  runner_exec() { [[ $* != *"# database-start"* ]] || echo "$db_start"; }
+  runner_put() { :; }
+  step_job_files() { :; }
+  dispatch_pods_started() { echo 'dispatch-1|dispatch|2026-12-22T09:01:00Z'; }
+  kube_read() {
+    case $* in
+      *"cat /work/steps/prewarm-stop/prewarm-stop.json") jq -n --arg d "$db_start" '{search_read: {expected: true, database_started_at: $d, read_at: "2026-12-22T12:04:00Z", pod: "dispatch-2"}}' ;;
+      *) echo read >>"$RUN_DIR/log-reads" && printf '2026-12-22T09:05:00Z time=2026-12-22T09:05:00Z level=INFO msg="%s"\n' "$search_read_line" ;;
+    esac
+  }
+  replay_search_read shape
+  replay_search_read headroom-1.2
+  db_start=2026-12-22T12:00:00.5Z
+  shape_prewarm_report stop
+  replay_search_read prewarm-restart
+) >"$tmp/out" 2>&1 || fail "the steps after the first one's wait ended the run: $(cat "$tmp/out")"
+[ "$(wc -l <"$tmp/search-read-kept/log-reads")" = 1 ] || fail "a later step read the servers' logs again for a line that comes once after each start of the database: $(cat "$tmp/out")"
+jq -es '[.[] | [.database_started_at, .read_at, .waited_s]] == [["2026-12-22T09:00:00.25Z", "2026-12-22T09:05:00Z", 0], ["2026-12-22T12:00:00.5Z", "2026-12-22T12:04:00Z", 0]]' \
+  "$tmp/search-read-kept/steps/headroom-1.2/search-read.json" "$tmp/search-read-kept/steps/prewarm-restart/search-read.json" >/dev/null ||
+  fail "a later step's record is not of the read since the database's last start: $(cat "$tmp"/search-read-kept/steps/*/search-read.json)"
+pass "the read of search_items is waited for once after each start of the database: a later step takes it from the step that saw it, and the step after a restart from the restart's report"
+}
+
 part_start_tables_replay_held() {
 FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-replay-held"
 FAKE_RC_FAIL_JOB=start-tables-held start_tables_replay held
@@ -109,9 +176,10 @@ FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-other"
 FAKE_DECISIONS_STEP=absent FAKE_RC_FAIL_JOB=start-tables-other start_tables_replay other
 ((RC == 0)) && [ -n "$(rline 'run -source mix')" ] || fail "a failed count held the load of a build that clears no such table (exit $RC): $(cat "$tmp/out")"
 args=$(grep -A12 -- '^start-tables-other ' "$fake/runner-starts")
-[[ $args == *" -no-wait the run's servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one"*" -scope-questions -decisions-step /work/steps/other/decisions-step.json -out /work/steps/other/start-tables.json"* && $args != *" -limit "* ]] ||
+[[ $args == *" -no-wait the run's servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one"*" -scope-questions -decisions-step /work/steps/other/decisions-step.json -search-read /work/steps/other/search-read.json -out /work/steps/other/start-tables.json"* && $args != *" -limit "* ]] ||
   fail "a build that does not list DISPATCH_SEARCH_KEYWORD_LIST waited, or its record does not say why it did not: $args"
 grep -qE "replay-mix other: none of the [1-9][0-9]* Dispatch servers names the decision step" "$tmp/out" || fail "replay-mix does not say that it waited for no decisions step: $(cat "$tmp/out")"
+jq -e '. == {expected: false}' "$run_dir/steps/other/search-read.json" >/dev/null || fail "the record of a run with no --expect-search-read does not say that nothing was waited for: $(cat "$run_dir/steps/other/search-read.json")"
 grep -qF "replay-mix other: loadgen start-tables failed, so the run's record lacks start-tables.json" "$tmp/out" || fail "replay-mix does not say that its record lacks the count: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 pass "a build that does not list DISPATCH_SEARCH_KEYWORD_LIST has the tables counted and its load held by neither"

@@ -71,6 +71,34 @@ func prewarmStep(t *testing.T, perWindowMS []int64, tailS int, tailMS int64) str
 	return dir
 }
 
+func TestPrewarmReportTimesTheReadOfSearchItemsFromTheDatabasesStart(t *testing.T) {
+	const line = "dispatch: read the pages of search_items into the memory of the database's machine"
+	started := prewarmServerStarted
+	for _, c := range []struct {
+		at   []time.Duration
+		want *float64
+	}{{[]time.Duration{-time.Minute, 312 * time.Second}, new(312.0)}, {[]time.Duration{-time.Minute}, nil}} {
+		step := prewarmStep(t, slices.Repeat([]int64{100}, 12), 0, 0)
+		var log strings.Builder
+		for _, at := range c.at {
+			fmt.Fprintf(&log, "time=%s level=INFO msg=%q pages=12\n", started.Add(at).Format(time.RFC3339Nano), line)
+		}
+		if err := os.WriteFile(filepath.Join(step, "final-metrics-dispatch-worker-1.log"), []byte(log.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := prewarmReportCommand(t.Context(), []string{"-step", step, "-name", "a", "-restart-at", prewarmRestartAt.Format(time.RFC3339),
+			"-accepting-at", prewarmReadyAt.Format(time.RFC3339), "-ready-at", prewarmReadyAt.Format(time.RFC3339),
+			"-walkable", walkableFile(t, started, &prewarmReadyAt), "-search-read-line", line}, cloudsqlTestTokens, loggingPacing{}); err != nil {
+			t.Fatal(err)
+		}
+		r := readPrewarmReport(t, filepath.Join(step, "prewarm-a.json")).SearchRead
+		if r == nil || !r.Expected || r.DatabaseStartedAt == nil || !r.DatabaseStartedAt.Equal(started) || (r.ReadAt == nil) != (c.want == nil) ||
+			(c.want != nil && (*r.SinceDatabaseStartS != *c.want || r.Pod != "dispatch-worker-1")) {
+			t.Errorf("with the line %v from the database's start, the restart's report holds %+v, want %v s", c.at, r, orNull(c.want))
+		}
+	}
+}
+
 func writeArrivals(t *testing.T, dir string, seconds int, offered func(second int) int) {
 	t.Helper()
 	var f arrivalsFile
