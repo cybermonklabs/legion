@@ -44,7 +44,7 @@ func TestMergeBotBuildPartsHeldMigration(t *testing.T) {
 		ctx := t.Context()
 		db := openMigratedTestStore(t, version)
 		execFixture(t, ctx, db, "journal a refused Job", journal, "job_refused")
-		if _, err := db.Pool.Exec(ctx, string(down)); err != nil {
+		if err := runScript(ctx, db, string(down)); err != nil {
 			t.Fatalf("roll back with no parts_held row: %v", err)
 		}
 		if definition, validated := kindCheck(t, db); validated || strings.Contains(definition, "parts_held") || !strings.Contains(definition, "job_refused") {
@@ -61,7 +61,7 @@ func TestMergeBotBuildPartsHeldMigration(t *testing.T) {
 		ctx := t.Context()
 		db := openMigratedTestStore(t, version)
 		execFixture(t, ctx, db, "journal a held run", journal, "parts_held")
-		_, err := db.Pool.Exec(ctx, string(down))
+		err := runScript(ctx, db, string(down))
 		requireRefused(t, err, pgerrcode.ObjectNotInPrerequisiteState, "parts_held rows exist; nothing changed", "roll back with a parts_held row")
 		if definition, _ := kindCheck(t, db); !strings.Contains(definition, "parts_held") {
 			t.Fatalf("the kind check after the refused rollback is %q; want it unchanged, with parts_held", definition)
