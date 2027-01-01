@@ -601,6 +601,37 @@ test("a Stop before the server has named the run keeps the card and offers Conti
   }
 });
 
+test("a Stop before the server has named the run shows the run's own state once it is named, with the change it made", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    const made = (await starts(body)) as ChangeRun;
+    const changed = { ...made, undoable: true };
+    bar.runs.set(made.id, changed);
+    return changed;
+  });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    expect(endWords()).toBe("Stopped · nothing was changed");
+    held.resolve();
+    await flush();
+    await tick(2000, 100);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toHaveLength(1);
+    expect(runView().textContent).not.toContain("nothing was changed");
+    expect(within(runView()).getByRole("button", { name: /^Undo/u })).toBeDefined();
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
 async function stoppedBeforeItStarted(): Promise<{
   readonly bar: ReturnType<typeof openBar>;
   readonly release: () => void;
