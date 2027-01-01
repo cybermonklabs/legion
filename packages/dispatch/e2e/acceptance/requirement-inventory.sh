@@ -155,7 +155,7 @@ each_page() {
   while :; do
     get "$path${separator}limit=200&offset=$offset" "$dir/page" || return 1
     jq -c ".items[] | $filter" "$dir/page" >>"$out" 2>"$dir/jq" || {
-      why="GET $path answered no list: $(head -c 300 "$dir/page" | tr '\t\n' '  ')"
+      why="GET $path answered a list this script cannot read: $(head -c 300 "$dir/jq" | tr '\t\n' '  ') $(head -c 200 "$dir/page" | tr '\t\n' '  ')"
       return 1
     }
     number total .total "$dir/page" "GET $path" || return 1
@@ -279,6 +279,8 @@ read_conversation() {
 # read_links writes, for each document that holds a typed block, the edges of the reference graph from
 # its blocks to an ask, a comment or a message, or to a part of one: the block the edge is at, the node
 # and the node's issue. A block index the server still owes answers 409, and the issue reads UNKNOWN.
+# It reads one edge an item, with its direction and its node. An item of any other shape stops the
+# read, so a change of the route's answer reads UNKNOWN and not as a document that links nothing.
 read_links() {
   local slug primary ref
   : >"$dir/links.jsonl"
@@ -291,7 +293,10 @@ read_links() {
     [[ "$primary" != true ]] || ref="dispatch://$key/spec"
     # shellcheck disable=SC2016 # the filter names jq variables, not shell ones
     each_page "/api/v2/references?from=$(q "$ref")" \
-      'select(.direction == "out")
+      'if (.direction | type) != "string" or (.node | type) != "object" or (.node.kind | type) != "string" then
+        error("GET /api/v2/references answered an item with no direction or no node kind, which this script reads as one edge an item; the item holds the keys " + (keys | join(",")))
+      else . end
+      | select(.direction == "out")
       | (if .node.kind == "block" and ((.node.parent.kind // "") | test("^(ask|comment|message)$"))
           then .node.parent + {issue_key: .node.issue_key} else .node end) as $n
       | select($n.kind == "ask" or $n.kind == "comment" or $n.kind == "message")
