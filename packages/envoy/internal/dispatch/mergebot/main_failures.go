@@ -114,7 +114,7 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, s Staging, push
 	if !ok || again.State != BuildPassed && again.State != BuildFailed {
 		return nil, errors.New("the second run has no accepted result")
 	}
-	if again.missingUnlisted() || again.TargetsUnlisted {
+	if again.missingUnlisted() || again.TargetsUnlisted || !again.reportsRecorded {
 		return nil, nil
 	}
 	failedAgain := map[string]bool{}

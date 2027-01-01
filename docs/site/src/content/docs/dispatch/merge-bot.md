@@ -598,7 +598,7 @@ If they stay unreadable, are gone, or no longer give the failures that the entry
 The bot checks those base runs, and the failures that they give, before it reads the members' changes, so such a staging stalls also while the members' changes cannot be read.
 A cause that the journal already holds for the run, from any pod, stays the verdict, and the store starts no second run after it.
 Once a second run of the push is recorded, no pod finalizes the entry: the next step follows the second run.
-A staging that holds a verdict takes no further push.
+A staging that holds a verdict records no further push intent.
 The result journals each test with missing output.
 If any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead, also when no failed target is left to run again.
 A failed result that an earlier version recorded with only one missing output also runs again in full, because it does not list the other tests with missing output.
@@ -612,7 +612,7 @@ A flaky test is a test with a test attempt of status `FAILED` or `TIMEOUT` on th
 The record worker writes each flaky test on the same document, with the second run, the staging commit, the link to the first run's evidence object and the owner of its fix read at the staging's base, in stage, drain and land mode.
 A test that failed to build in another configuration of the first run is flaky by the same rule.
 A target that Bazel blocked on the first run, a test with no such attempt, for example one that only failed to build, and a target that is not a test run again but are never flaky.
-A second run with no result, such as one where every target passes but a test's output is missing, writes no flaky test; its repeat, which tests the same targets after the same first run, writes them.
+A second run with no result, such as one where every target passes but a test's output is missing, or one whose journaled result has no recorded target reports, writes no flaky test; its repeat, which tests the same targets after the same first run, writes them.
 In a second run that fails, a test with missing output is not flaky, and another test of that run that passes with its output still is.
 A second run that an earlier version recorded with only one missing output, or whose failed result does not list its failed and blocked targets, writes no flaky test, because it does not say which tests passed.
 The bot judges the failures of the second run and of each later push by the rules below, and a result that the bot judges schedules no further named run.

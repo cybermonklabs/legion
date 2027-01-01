@@ -332,7 +332,7 @@ func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
 	})
 }
 
-// A staging that holds a verdict takes no further push: a land-mode pass stays in flight to land,
+// A staging that holds a verdict records no further push intent: a land-mode pass stays in flight to land,
 // and a pod that judged the run before that verdict cannot start another run of it.
 func TestIntendPushRefusesAPushAfterAVerdict(t *testing.T) {
 	t.Parallel()
