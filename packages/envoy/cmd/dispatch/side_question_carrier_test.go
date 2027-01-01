@@ -38,6 +38,9 @@ type release70Listener struct {
 	rolesOnSend  []string
 	registryRead int
 	registryDown bool
+	registryGone bool
+	state        listenerwire.SessionState
+	lastSeen     int64
 	stored       map[string]bool
 }
 
@@ -52,7 +55,13 @@ func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error":"the registry cannot be read"}`))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{SessionID: session, State: listenerwire.SessionLive, Roles: slices.Clone(l.roles)})
+		if l.registryGone {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"session not found"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{SessionID: session, State: cmp.Or(l.state, listenerwire.SessionLive),
+			LastSeen: l.lastSeen, Roles: slices.Clone(l.roles)})
 		return
 	}
 	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
@@ -680,8 +689,10 @@ func TestTheCarrierListsAnUnprovenQuestionAgainUntilARunProvesIt(t *testing.T) {
 func TestTheCarrierResendsAKeptQuestionOnlyInsideItsDeadline(t *testing.T) {
 	t.Parallel()
 	rig := newCarrierRig(t)
+	lastSeen := time.Now().Add(-3 * time.Hour).UnixMilli()
 	rig.listener.mu.Lock()
 	rig.listener.kept = true
+	rig.listener.state, rig.listener.lastSeen = listenerwire.SessionState("stopped"), lastSeen
 	rig.listener.mu.Unlock()
 	rig.sendAsThisRelease(t)
 	rig.age(t, time.Hour)
@@ -691,16 +702,71 @@ func TestTheCarrierResendsAKeptQuestionOnlyInsideItsDeadline(t *testing.T) {
 	}
 	rig.age(t, model.IntentMaxRetryAge+time.Second)
 	expired := "definition " + rig.id + ": session " + carriedWriter + ": expired: "
+	proof := "proof: the earlier listener last saw session " + carriedWriter + " at " + time.UnixMilli(lastSeen).UTC().Format(time.RFC3339) +
+		" (state stopped), more than 15m0s before its copy was first kept at "
 	code, printed := rig.carry(t)
-	if code != 0 || !strings.Contains(printed, expired) || !strings.Contains(printed, "; deadline "+rig.deadline(t)+"\n") ||
+	if code != 0 || !strings.Contains(printed, expired) || !strings.Contains(printed, proof) || !strings.Contains(printed, "; deadline "+rig.deadline(t)+"\n") ||
 		!strings.Contains(printed, "carry-side-questions: 1 side questions owed after the way back") || !strings.Contains(printed, ", expired 1\n") {
-		t.Fatalf("the run past created_at + %s exited %d, want 0 with the kept question printed expired with its deadline, as this release's forward path expires an untaken kept copy\n%s",
-			model.IntentMaxRetryAge, code, printed)
+		t.Fatalf("the run past created_at + %s exited %d, want 0 with the kept question printed expired with %q and its deadline: its writer was last seen 3 h before the keep, so it had no live session for the rest of the question's time\n%s",
+			model.IntentMaxRetryAge, code, proof, printed)
 	}
 	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
 		t.Fatalf("the run after the expiry exited %d, want 0 with nothing listed: an expired question is listed once\n%s", code, printed)
 	}
 	if sends, _ := rig.listener.taken(); len(sends) != 1 {
 		t.Fatalf("the listener took %d sends, want the one inside the question's deadline: a resend past it may store a second copy", len(sends))
+	}
+}
+
+func TestTheCarrierExpiresAKeptQuestionOnlyWithProofItsWriterWasNotLiveAfterTheKeep(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		lastSeen  time.Duration
+		state     listenerwire.SessionState
+		seenAgain bool
+		gone      bool
+	}{
+		{"the writer was seen after the keep, before the deadline", -3 * time.Hour, listenerwire.SessionUnresponsive, true, false},
+		{"the writer was last seen 5 minutes before the keep", -5 * time.Minute, listenerwire.SessionUnresponsive, false, false},
+		{"the earlier listener holds no record of the writer", -3 * time.Hour, listenerwire.SessionState("stopped"), false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			rig.listener.mu.Lock()
+			rig.listener.kept = true
+			rig.listener.state, rig.listener.lastSeen = row.state, time.Now().Add(row.lastSeen).UnixMilli()
+			rig.listener.mu.Unlock()
+			rig.sendAsThisRelease(t)
+			rig.age(t, time.Hour)
+			rig.lapseAsRelease82(t)
+			if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, ": kept; deadline ") {
+				t.Fatalf("the first run exited %d, want 3 with the question kept\n%s", code, printed)
+			}
+			rig.listener.mu.Lock()
+			if row.seenAgain {
+				rig.listener.lastSeen = time.Now().UnixMilli()
+			}
+			rig.listener.registryGone = row.gone
+			rig.listener.mu.Unlock()
+			rig.age(t, model.IntentMaxRetryAge+time.Second)
+			unproven := "definition " + rig.id + ": session " + carriedWriter + ": unproven: "
+			deadline := "; deadline " + rig.deadline(t) + "\n"
+			for run := 2; run <= 3; run++ {
+				code, printed := rig.carry(t)
+				if code != 3 || !strings.Contains(printed, unproven) || !strings.Contains(printed, deadline) || strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": expired") ||
+					!strings.Contains(printed, ", unproven 1") {
+					t.Fatalf("run %d past the deadline exited %d, want 3 with %q and its deadline, never expired: nothing proves that %s had no live session after the keep (RunbookOrderReview v8 finding 3)\n%s",
+						run, code, unproven, carriedWriter, printed)
+				}
+			}
+			if got := rig.read(t); got.Sent || !got.Owed {
+				t.Fatalf("after the runs past the deadline: %+v, want it owed and unsent, not settled", got)
+			}
+			if sends, _ := rig.listener.taken(); len(sends) != 1 {
+				t.Fatalf("the listener took %d sends, want the one inside the question's deadline", len(sends))
+			}
+		})
 	}
 }
