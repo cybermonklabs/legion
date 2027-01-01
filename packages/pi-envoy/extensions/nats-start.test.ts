@@ -405,9 +405,7 @@ describe("envoy OMP extension", () => {
       };
       try {
         await withPacedReads(undefined, async () => {
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?paced-switch"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-switch");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
           await onPassClock(async (clock) => {
@@ -455,9 +453,7 @@ describe("envoy OMP extension", () => {
         await withPacedReads(
           () => held.promise,
           async () => {
-            const { default: envoyExtension }: EnvoyModule = await import(
-              "./envoy.ts?paced-tool"
-            );
+            const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-tool");
             const fixture = createPi();
             await envoyExtension(fixture.pi);
             const follow = fixture.tools.find(({ name }) => name === "envoy_subscribe");

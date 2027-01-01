@@ -113,15 +113,19 @@ ${this.#authorization}
     await Promise.all([...this.#members.keys()].map((index) => this.stopServer(index)));
   }
 
+  /** A server logs what it refused a client at the latest when it ends that client's connection. */
+  async emptied(): Promise<void> {
+    await until("the servers to have ended each client connection", async () =>
+      (await this.#read("connz", ({ num_connections }) => num_connections)).every(
+        (count) => count === 0
+      )
+    );
+  }
+
   refusals(): string[] {
     return this.#journals
       .flatMap((journal) => readFileSync(journal, "utf-8").split("\n"))
       .filter((line) => /Violation/i.test(line));
-  }
-
-  async hasNoClient(): Promise<boolean> {
-    const clients = await this.#read("connz", ({ num_connections }) => num_connections);
-    return clients.every((count) => count === 0);
   }
 
   async users(index: ServerIndex): Promise<string[]> {
