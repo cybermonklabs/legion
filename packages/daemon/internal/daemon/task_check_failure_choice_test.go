@@ -56,6 +56,7 @@ type ciFailureChoiceCase struct {
 	cancelTester, crash, gone, runningRetro                          bool
 	briefMarkFault, briefWriteFault, briefWithoutCheck               bool
 	handover                                                         bool
+	readAfterCrash, staleRetry                                       bool
 }
 
 func TestACIFailureChoosesTheNamedCheckerBeforeItsFirstSend(t *testing.T) {
@@ -91,7 +92,20 @@ func TestACIFailureWaitingForItsHolderLetsLaterRoleMessagesThrough(t *testing.T)
 }
 
 func TestACIFailureKeepsItsFirstGenericRecipientAfterALostReply(t *testing.T) {
-	testCIFailureChoice(t, ciFailureChoiceCase{lost: true})
+	t.Run("named brief omits the failure", func(t *testing.T) {
+		testCIFailureChoice(t, ciFailureChoiceCase{lost: true, briefWithoutCheck: true})
+	})
+	t.Run("named checker already read the failure", func(t *testing.T) {
+		testCIFailureChoice(t, ciFailureChoiceCase{lost: true})
+	})
+}
+
+func TestACIFailureInANamedBriefSettlesAnUnsentGenericPublication(t *testing.T) {
+	testCIFailureChoice(t, ciFailureChoiceCase{crash: true, readAfterCrash: true})
+}
+
+func TestACIFailureAlreadyReceivedIsNotRepeatedWhenItsHeadReturns(t *testing.T) {
+	testCIFailureChoice(t, ciFailureChoiceCase{lost: true, staleRetry: true})
 }
 
 func TestACIFailureRollsBackItsChosenRecipientWhenPublicationCannotBeStored(t *testing.T) {
@@ -283,6 +297,47 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		runner.settle(ctx, row, answer)
 		now = now.Add(time.Hour)
 	}
+	if tc.staleRetry {
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{1})
+		countMarks := func(want int) {
+			t.Helper()
+			var count int
+			if err := st.Pool().QueryRow(ctx, `select count(*) from processed_events
+				where starts_with(event_id, $1) and strpos(event_id, $2) > 0`, issue+":", pull.Head).Scan(&count); err != nil || count != want {
+				t.Fatalf("head %s notice marks=%d, want %d: %v", pull.Head, count, want, err)
+			}
+			t.Logf("current head=%s, original head notice marks=%d", board.snapshot.PullRequests[0].Head, count)
+		}
+		countMarks(2)
+		board.snapshot.PullRequests[0].Head = reloadFailureOtherHead
+		restarted := &outbox{pool: st.Pool(), records: runner.records, supervisor: r.sup, dispatch: board, project: r.project,
+			dispatchProject: "LEGION", notices: runner.notices, log: quietLogger(), now: runner.now}
+		row := claimedRow(t, restarted, rowID)
+		restarted.settle(ctx, row, restarted.execute(ctx, row))
+		if _, pending := outboxRowOf(t, st.Pool(), rowID); pending {
+			t.Fatal("the stale retry did not settle")
+		}
+		if len(sends) != 1 {
+			t.Fatalf("the stale retry published instead of discarding: %+v", sends)
+		}
+		countMarks(0)
+		board.snapshot.PullRequests[0].Head = pull.Head
+		if err := w.tellTaskCheckFailures(ctx, board.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		var next int64
+		if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'role_message'`, issue).Scan(&next); err != nil || next == rowID {
+			t.Fatalf("the returning head did not queue a new row: old=%d new=%d: %v", rowID, next, err)
+		}
+		row = claimedRow(t, restarted, next)
+		restarted.settle(ctx, row, restarted.execute(ctx, row))
+		if _, pending := outboxRowOf(t, st.Pool(), next); pending {
+			t.Fatal("the new row did not settle")
+		}
+		t.Logf("old row=%d, returning head row=%d, publications=%+v", rowID, next, sends)
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{1})
+		return
+	}
 	var replacement *idleRigController
 	if tc.lost {
 		if status, body := sessions.listener.freeClaims(genericSession.session); status != http.StatusNoContent {
@@ -315,9 +370,10 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, namedSession}, []int{0, 1})
 		return
 	}
+	var savedKey string
+	var row record.OutboxRow
 	if tc.crash {
 		crashed := errors.New("daemon stopped after saving the recipient and before making the request")
-		var savedKey string
 		runner.notices = ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 			var pinned, saved string
 			if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'session',
@@ -330,11 +386,19 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			savedKey = key
 			return notify.Published{}, crashed
 		}}
-		row := claimedRow(t, runner, rowID)
+		row = claimedRow(t, runner, rowID)
 		if answer := runner.execute(ctx, row); !errors.Is(answer, crashed) {
 			t.Fatalf("first execution did not stop before the request: %v", answer)
 		}
 		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{0})
+	}
+	if tc.readAfterCrash {
+		now = now.Add(time.Hour)
+		runner = &outbox{pool: st.Pool(), records: runner.records, supervisor: r.sup, dispatch: board, project: r.project,
+			dispatchProject: "LEGION", notices: publisher, log: quietLogger(), now: runner.now,
+			readNoticeSession: publisher.ReadSessionRegistration}
+	}
+	if tc.crash && !tc.readAfterCrash {
 		recipient := genericSession
 		if tc.gone {
 			releaseCIFailureClaim(t, sessions, genericSession)
@@ -621,7 +685,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			return publisher.Publish(ctx, topic, message, payload, sentKey)
 		}}
 	}
-	if tc.lost {
+	if tc.lost && tc.briefWithoutCheck {
 		row := claimedRow(t, runner, rowID)
 		answer := runner.execute(ctx, row)
 		runner.settle(ctx, row, answer)
@@ -633,7 +697,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		register(genericSession, generic)
 		now = now.Add(time.Hour)
 	}
-	row := claimedRow(t, runner, rowID)
+	row = claimedRow(t, runner, rowID)
 	runner.settle(ctx, row, runner.execute(ctx, row))
 	if _, pending := outboxRowOf(t, st.Pool(), rowID); pending {
 		t.Fatal("the original role row did not settle")
@@ -644,8 +708,12 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	if tc.lost {
 		receivers = append(receivers, replacement)
 		want = []int{1, 0, 0}
-		if len(sends) != 2 || sends[0].topic != notify.RoleTopicPrefix+string(generic) || sends[1].topic != sends[0].topic ||
-			sends[0].key == "" || sends[1].key != sends[0].key {
+		wantSends := 1
+		if tc.briefWithoutCheck {
+			wantSends = 2
+		}
+		if len(sends) != wantSends || sends[0].topic != notify.RoleTopicPrefix+string(generic) ||
+			sends[0].key == "" || wantSends == 2 && (sends[1].topic != sends[0].topic || sends[1].key != sends[0].key) {
 			t.Errorf("the uncertain send was retried with a different recipient or identity: %+v", sends)
 		}
 	}
@@ -653,7 +721,10 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		want[0] = 1
 	}
 	if tc.storeFault || tc.briefWithoutCheck {
-		want[1], wantBrief = 1, 0
+		wantBrief = 0
+	}
+	if tc.storeFault || tc.briefWithoutCheck && !tc.lost {
+		want[1] = 1
 	}
 	t.Logf("named brief=%d", namedBrief)
 	if namedBrief != wantBrief {

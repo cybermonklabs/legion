@@ -284,13 +284,13 @@ func (r *outbox) sendKey(ctx context.Context, row record.OutboxRow) (string, err
 	if row.FirstPublish != nil {
 		return row.FirstPublish.DedupeKey, nil
 	}
+	if check := row.TaskCheckFailure; check != nil {
+		identity := strings.Join([]string{"task-ci-failure", row.Issue, strings.ToLower(check.Repository), check.Head, check.Check}, "\x00")
+		return "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(), nil
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return "", err
-	}
-	if check := row.TaskCheckFailure; check != nil && check.Attempt != "" {
-		identity := strings.Join([]string{"task-ci-failure", row.Issue, strings.ToLower(check.Repository), check.Head, check.Check}, "\x00")
-		return "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(), nil
 	}
 	legacyCopy := false
 	if notice, ok := payload.(record.Notice); ok && notice.ResendOf != 0 && row.Refusals == 0 {
@@ -2832,10 +2832,28 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			if check == nil {
 				return errors.New("the saved CI notice target has no failed check")
 			}
-			if _, _, err := r.currentTaskCheckFailure(ctx, row, originalRole, *check); err != nil {
+			snapshot, pull, err := r.currentTaskCheckFailure(ctx, row, originalRole, *check)
+			if err != nil {
 				return err
 			}
-			_, err := r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
+			if target.Attempt == "" && check.Attempt == "" && snapshot.Plan != nil && !taskMergerRuns(snapshot, pull) {
+				_, named, err := selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
+				if err != nil {
+					return err
+				}
+				if named.Session != "" && named.EndedAt == nil && named.ExecutionEndedAt == nil {
+					read, err := r.taskCheckInLaunchBrief(ctx, named, *check)
+					if err != nil && !errors.Is(err, errTaskBriefUnread) {
+						return err
+					}
+					if read {
+						return finishTaskNotice(row, record.TaskNoticeTarget{
+							TaskLaunch: named.TaskLaunch, BindingID: named.BindingID, Session: named.Session, Role: string(named.Claim),
+						})
+					}
+				}
+			}
+			_, err = r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
 				json.RawMessage(first.Payload), false, nil)
 			if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrRefused) {
 				return wait.Routine(wait.Errorf("the CI notice for %s waits for its holder: %w", row.Issue, err))
@@ -3137,7 +3155,7 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 		}
 		var fallback claim.Role
 		fallback, launch, err = selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
-		if err == nil && launch.Attempt == "" {
+		if err == nil && launch.Attempt == "" && launch.Claim == "" {
 			role, err = r.taskCheckFailureRoleDelivery(ctx, row.Issue, fallback)
 		}
 	case !legacy && taskCheckAttemptCurrent(snapshot, check):

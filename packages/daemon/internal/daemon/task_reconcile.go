@@ -3644,7 +3644,7 @@ func taskCheckFailureLaunch(ctx context.Context, pool *store.Pool, snapshot disp
 	var pending store.SavedTaskLaunch
 	for _, slot := range slots {
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-		if !found || !attempt.Current || attempt.TaskKey != slot.Key || attempt.Report != nil || slot.ClosedAt != nil || slot.Cancelled {
+		if !found || !attempt.Current || attempt.TaskKey != slot.Key || slot.ClosedAt != nil || slot.Cancelled {
 			continue
 		}
 		launch, found, err := store.LatestTaskLaunch(ctx, pool, snapshot.Issue, slot.Key, attempt.ID)
@@ -3652,9 +3652,12 @@ func taskCheckFailureLaunch(ctx context.Context, pool *store.Pool, snapshot disp
 			return store.SavedTaskLaunch{}, err
 		}
 		if found && launch.Claim != "" {
+			if attempt.Report != nil {
+				return store.SavedTaskLaunch{Claim: launch.Claim}, nil
+			}
 			return launch, nil
 		}
-		if pending.Attempt == "" {
+		if attempt.Report == nil && pending.Attempt == "" {
 			pending.Task, pending.Attempt = slot.Key, attempt.ID
 		}
 	}
