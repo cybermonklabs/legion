@@ -1107,8 +1107,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     }
     entry.signal.throwIfAborted();
     const message = messageOf(entry);
-    if (!message.startsTurn && tellNotRun === undefined) {
-      if (quietBeside(entry) >= QUIET_CARDS_MAX) return atOnce(keepAsLine(entry));
+    if (!message.startsTurn) {
+      if (quietBeside(entry) >= QUIET_CARDS_MAX) {
+        const told = Promise.resolve(tellNotRun?.());
+        return atOnce(told.then(() => keepAsLine(entry)));
+      }
       entry.isQuiet = true;
     }
     const mayOwe = message.startsTurn && tellNotRun === undefined;

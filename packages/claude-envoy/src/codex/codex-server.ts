@@ -2343,6 +2343,7 @@ function startCodexThreadRuntime(
           : { connection: NO_CONNECTION, stop: () => undefined, liveView: true }
       connection = dialled.connection
       stopNatsKeeper = dialled.stop
+      notReady = "it registers this session with Envoy"
       await requireActive()
       const admission = dialled.followSession === undefined ? undefined : sessionAdmission(id.id)
       const admitting = admittingMoves(admission, id)
