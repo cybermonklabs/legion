@@ -24,14 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// listedTodoRig is the native route (taskSynchronize): writeRoot runs in its slot, and its child
-// writeChild, which the root's stop left done at generation 1, has a todo at sequence 2 in its
-// Dispatch event log, written by mover. The issue worker's lifecycle handlers are admission's.
+// listedTodoRig drives the native listing and the child's own todo event.
 type listedTodoRig struct {
 	t     *testing.T
 	w     *workflowRuntime
 	queue *taskIssueQueue
 	todo  dispatch.WorkflowSnapshot
+	seq   int64
 }
 
 func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any) listedTodoRig {
@@ -53,6 +52,11 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	})
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
+	return placedListedTodoRig(t, w, snapshot)
+}
+
+func placedListedTodoRig(t *testing.T, w *workflowRuntime, snapshot dispatch.WorkflowSnapshot) listedTodoRig {
+	t.Helper()
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
 		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
@@ -62,7 +66,7 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	t.Cleanup(cancel)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
-	return listedTodoRig{t: t, w: w, queue: queue, todo: snapshot}
+	return listedTodoRig{t: t, w: w, queue: queue, todo: snapshot, seq: snapshot.Revision}
 }
 
 // listed is the native listing (reconcileIssues, reconcileTaskAdmission) of the child at the todo's
@@ -71,9 +75,9 @@ func (r listedTodoRig) listed() {
 	r.t.Helper()
 	under := writeRoot
 	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
-		Parent: &under, LastSeq: 2}
+		Parent: &under, LastSeq: r.seq}
 	if err := r.w.reconcileTaskAdmission(r.t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
-		r.t.Fatalf("the listing of %s at sequence 2: %v", writeChild, err)
+		r.t.Fatalf("the listing of %s at sequence %d: %v", writeChild, r.seq, err)
 	}
 	if _, err := r.w.applyOwedAdmissionPass(r.t.Context(), "listed-todo-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
 		r.t.Fatalf("the admission pass after the listing of %s: %v", writeChild, err)
@@ -83,8 +87,117 @@ func (r listedTodoRig) listed() {
 // todoEvent is the person's todo of the child, delivered to the issue worker as its own event.
 func (r listedTodoRig) todoEvent() {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2), r.queue.work.dispatch.IssueEvent); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, r.seq), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the person's todo of %s: %v", writeChild, err)
+	}
+}
+
+func newRunningChildTodoRig(t *testing.T, mover dispatch.Actor, statusRole string, cursor int64) listedTodoRig {
+	t.Helper()
+	under := map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}
+	moved := map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}
+	if statusRole != "" {
+		moved["status_role"] = statusRole
+	}
+	log := []json.RawMessage{
+		nativeStatusMove(writeChild, 4, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "in_progress", under),
+		nativeStatusMove(writeChild, 5, mover, "todo", moved),
+	}
+	w, client, _ := writeBoard(t, "todo", 5, log, nil)
+	w.dispatch = heldChildLog{client}
+	parent := writeRoot
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+		Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B",
+		LastDispatchSeq: cursor, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 5,
+		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
+	return placedListedTodoRig(t, w, snapshot)
+}
+
+func TestARunningChildsListedTodoDecidesAsItsOwnEventDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		mover      dispatch.Actor
+		statusRole string
+	}{
+		{name: "a person's todo", mover: dispatch.Actor{Kind: "user", ID: "a-person"}},
+		{name: "a controller's todo", mover: dispatch.Actor{Kind: "session", ID: "ses-controller"}, statusRole: string(claim.RoleController)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			list := func(t *testing.T, cursor int64, replay int) *record.Issue {
+				t.Helper()
+				r := newRunningChildTodoRig(t, tc.mover, tc.statusRole, cursor)
+				listAndWaitForReplay(t, r, replay)
+				got := readIssue(t, r.w.pool, writeChild)
+				if got.Generation != 2 || got.ReadmittedSeq != 5 || got.LastDispatchSeq != 5 {
+					t.Errorf("the listing alone leaves generation %d, re-admission %d and cursor %d; want generation 2 on its todo at 5",
+						got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
+				}
+				r.todoEvent()
+				return readIssue(t, r.w.pool, writeChild)
+			}
+			var byEvent, byListing *record.Issue
+			t.Run("event first", func(t *testing.T) {
+				r := newRunningChildTodoRig(t, tc.mover, tc.statusRole, 3)
+				r.todoEvent()
+				r.listed()
+				byEvent = readIssue(t, r.w.pool, writeChild)
+			})
+			t.Run("listing first with the daemon echo pending", func(t *testing.T) { byListing = list(t, 3, 2) })
+			t.Run("listing first with only one status change pending", func(t *testing.T) { list(t, 4, 0) })
+			if byEvent == nil || byListing == nil {
+				t.Fatalf("%s has no record after one of the two orders: event first %v, listing first %v", writeChild, byEvent != nil, byListing != nil)
+			}
+			if byEvent.Generation != 2 || byEvent.ReadmittedSeq != 5 {
+				t.Fatalf("control: %s after its own todo event at sequence 5 stands at generation %d, re-admitted at %d; want generation 2 on sequence 5",
+					writeChild, byEvent.Generation, byEvent.ReadmittedSeq)
+			}
+			if byListing.Generation != byEvent.Generation || byListing.ReadmittedSeq != byEvent.ReadmittedSeq || byListing.LastDispatchSeq != byEvent.LastDispatchSeq {
+				t.Fatalf("%s listed at its todo before the event stands at generation %d, re-admitted at %d, sequence %d, status %s (Dispatch status %s); "+
+					"its own event first gives generation %d, re-admitted at %d, sequence %d: the listing must decide the todo as the event does",
+					writeChild, byListing.Generation, byListing.ReadmittedSeq, byListing.LastDispatchSeq, byListing.Status, byListing.DispatchStatus,
+					byEvent.Generation, byEvent.ReadmittedSeq, byEvent.LastDispatchSeq)
+			}
+		})
+	}
+}
+
+func listAndWaitForReplay(t *testing.T, r listedTodoRig, want int) {
+	t.Helper()
+	ready := make(chan struct{})
+	r.queue.ready = ready
+	var applied atomic.Int32
+	r.queue.apply = func(context.Context, dispatch.WorkflowSnapshot) error {
+		applied.Add(1)
+		return nil
+	}
+	r.listed()
+	r.queue.mu.Lock()
+	queued := r.queue.issues[writeChild] != nil
+	r.queue.mu.Unlock()
+	close(ready)
+	if queued != (want > 0) {
+		t.Errorf("the listing offered replay = %t, want %d stored events applied", queued, want)
+		if queued {
+			t.FailNow()
+		}
+		return
+	}
+	if want == 0 {
+		return
+	}
+	testwait.Eventually(t, "the issue worker applies every event the listing offered", func() bool {
+		if int(applied.Load()) < want {
+			return false
+		}
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0
+	})
+	if got := int(applied.Load()); got != want {
+		t.Errorf("the listing replay applied %d events, want %d", got, want)
 	}
 }
 
@@ -500,6 +613,296 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 	}
 }
 
+type probeMove struct {
+	seq    int64
+	by     dispatch.Actor
+	status string
+	role   string
+	title  bool
+	labels []string
+	label  string
+}
+
+func newProbeRig(t *testing.T, shown string, moves []probeMove, seed func(*record.Issue)) heldChildRig {
+	t.Helper()
+	var log []json.RawMessage
+	last := int64(0)
+	for _, m := range moves {
+		fields := map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}
+		if m.role != "" {
+			fields["status_role"] = m.role
+		}
+		if m.title {
+			fields["title"], fields["changed"] = "a new title", []string{"title"}
+		}
+		if m.labels != nil {
+			fields["labels"] = m.labels
+		}
+		if m.label != "" {
+			fields["legion_label_change"], fields["changed"] = m.label, []string{"labels"}
+		}
+		log = append(log, nativeStatusMove(writeChild, m.seq, m.by, m.status, fields))
+		last = m.seq
+	}
+	w, client, _ := writeBoard(t, "todo", last, log, nil)
+	w.dispatch = heldChildLog{client}
+	parent := writeRoot
+	child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+		Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: shown, Rank: "B",
+		LastDispatchSeq: 4, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	if seed != nil {
+		seed(&child)
+	}
+	putOutboxIssue(t, w.pool, w.records, child)
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ('legion-capture-probe-architect', 'capture', $1, $1, 'architect', 1, 'ses-agent', '', 'idle', '', 0, 0, 0, 0)`, writeRoot)
+		return err
+	})
+	snaps := &heldChildSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
+		Revision: last, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
+	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ready := make(chan struct{})
+	close(ready)
+	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	w.taskIssues, w.life = queue, life
+	return heldChildRig{t: t, w: w, queue: queue, snaps: snaps}
+}
+
+type listedChildOutcome struct {
+	generation uint64
+	readmitted int64
+	stoppedBy  string
+	stoppedAt  int64
+	phase      phase.Phase
+	waiting    bool
+	checks     string
+}
+
+// TestProbeListedTodoAgainstItsHistory: each history ends at todo. The listing that reads its end first
+// must leave the child as its own events leave it.
+func TestProbeListedTodoAgainstItsHistory(t *testing.T) {
+	t.Parallel()
+	person, agent := dispatch.Actor{Kind: "user", ID: "a-person"}, dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	controller := dispatch.Actor{Kind: "session", ID: "ses-controller"}
+	role := string(claim.RoleController)
+	entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	openCheck := record.StoredWait{Entered: entered, EnteredGeneration: 1,
+		Checks: []record.WaitCheck{{ID: "c-child", When: "merge", Answer: "no result", Since: entered}}}
+	wait, err := json.Marshal(openCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelled := func(child *record.Issue) { child.HandedOver = true }
+	verifying := func(child *record.Issue) {
+		child.Phase, child.CloseWaitSince, child.CloseWait = phase.Verifying, &entered, wait
+	}
+	reentered := func(at, stoppedAt int64) listedChildOutcome {
+		return listedChildOutcome{generation: 2, readmitted: at, stoppedAt: stoppedAt, phase: phase.Planning}
+	}
+	stopped := listedChildOutcome{generation: 1, stoppedBy: writeChild, stoppedAt: 5, phase: phase.Done}
+	keptCheck := listedChildOutcome{generation: 1, phase: phase.Verifying, waiting: true, checks: string(wait)}
+	for _, tc := range []struct {
+		name  string
+		moves []probeMove
+		seed  func(*record.Issue)
+		want  listedChildOutcome
+	}{
+		{"a agent todo", []probeMove{{seq: 5, by: agent, status: "todo"}}, nil, listedChildOutcome{generation: 1, phase: phase.Admitted}},
+		{"b person todo, agent in_progress, agent todo", []probeMove{{seq: 5, by: person, status: "todo"}, {seq: 6, by: agent, status: "in_progress"}, {seq: 7, by: agent, status: "todo"}}, nil, reentered(5, 0)},
+		{"c person backlog, agent todo", []probeMove{{seq: 5, by: person, status: "backlog"}, {seq: 6, by: agent, status: "todo"}}, nil, stopped},
+		{"d agent backlog, same agent todo", []probeMove{{seq: 5, by: agent, status: "backlog"}, {seq: 6, by: agent, status: "todo"}}, nil, reentered(6, 5)},
+		{"e parent park by the agent, agent todo", []probeMove{{seq: 5, by: agent, status: "backlog", role: "managing_parent"}, {seq: 6, by: agent, status: "todo"}}, nil, reentered(6, 0)},
+		{"f person backlog, person todo, agent retitle", []probeMove{{seq: 5, by: person, status: "backlog"}, {seq: 6, by: person, status: "todo"}, {seq: 7, by: agent, status: "todo", title: true}}, nil, reentered(6, 0)},
+		{"g agent todo, person in_progress, person todo", []probeMove{{seq: 5, by: agent, status: "todo"}, {seq: 6, by: person, status: "in_progress"}, {seq: 7, by: person, status: "todo"}}, nil, reentered(7, 0)},
+		{"h controller backlog, agent todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: agent, status: "todo"}}, nil, stopped},
+		{"i person todo", []probeMove{{seq: 5, by: person, status: "todo"}}, nil, reentered(5, 0)},
+		{"j person removes the label, person todo", []probeMove{{seq: 5, by: person, status: "in_progress", label: "removed"}, {seq: 6, by: person, status: "todo"}}, labelled, reentered(6, 0)},
+		{"k verifying: controller backlog, person todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: person, status: "todo"}}, verifying, keptCheck},
+		{"l verifying: person todo", []probeMove{{seq: 5, by: person, status: "todo"}}, verifying, reentered(5, 0)},
+		{"m verifying: controller backlog, controller todo", []probeMove{{seq: 5, by: controller, status: "backlog", role: role}, {seq: 6, by: controller, status: "todo", role: role}}, verifying, keptCheck},
+		{"n agent backlog as managing parent, agent todo", []probeMove{{seq: 5, by: agent, status: "backlog", role: "managing_parent"}, {seq: 6, by: agent, status: "todo"}}, nil, reentered(6, 0)},
+	} {
+		for _, shown := range []string{"in_progress", "todo"} {
+			t.Run(tc.name+", record shows "+shown, func(t *testing.T) {
+				t.Parallel()
+				last := tc.moves[len(tc.moves)-1].seq
+				var replay int
+				if len(tc.moves) > 1 {
+					for _, move := range tc.moves {
+						if !move.title {
+							replay++
+						}
+					}
+				}
+				var beforeDelivery listedChildOutcome
+				run := func(order string) (out listedChildOutcome) {
+					t.Run(order, func(t *testing.T) {
+						r := newProbeRig(t, shown, tc.moves, tc.seed)
+						settle := func() {
+							testwait.Eventually(t, "the issue worker is idle", func() bool {
+								r.queue.mu.Lock()
+								defer r.queue.mu.Unlock()
+								return len(r.queue.issues) == 0
+							})
+						}
+						view := func() listedChildOutcome {
+							got := readIssue(t, r.w.pool, writeChild)
+							out := listedChildOutcome{generation: got.Generation, readmitted: got.ReadmittedSeq,
+								stoppedBy: got.StoppedBy, stoppedAt: got.StopSeq, phase: got.Phase, waiting: got.CloseWaitSince != nil}
+							if len(got.CloseWait) != 0 && string(got.CloseWait) != "null" {
+								var current record.StoredWait
+								if err := json.Unmarshal(got.CloseWait, &current); err != nil {
+									t.Fatalf("decode %s's verification wait: %v", writeChild, err)
+								}
+								encoded, err := json.Marshal(current)
+								if err != nil {
+									t.Fatalf("encode %s's verification wait: %v", writeChild, err)
+								}
+								out.checks = string(encoded)
+							}
+							return out
+						}
+						if order == "listing" {
+							listAndWaitForReplay(t, listedTodoRig{t: t, w: r.w, queue: r.queue, seq: last}, replay)
+							beforeDelivery = view()
+						}
+						for _, m := range tc.moves {
+							if order == "prompt" {
+								r.snaps.at(m.status, m.seq)
+							} else {
+								r.snaps.at("todo", last)
+							}
+							hint := intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1000 + m.seq, Revision: m.seq,
+								Lifecycle: m.label == "removed" || !m.title && (dispatch.Parked(m.status) || m.status == "todo")}
+							if err := r.queue.reconcile(t.Context(), hint); err != nil {
+								t.Fatalf("event %d: %v", m.seq, err)
+							}
+							settle()
+						}
+						r.listing(last)
+						out = view()
+					})
+					return out
+				}
+				prompt, late, listing := run("prompt"), run("late"), run("listing")
+				if prompt != tc.want || late != tc.want {
+					t.Errorf("the event orders left prompt %+v and late %+v, want %+v", prompt, late, tc.want)
+				}
+				if beforeDelivery != late {
+					t.Errorf("the listing without deliveries left %+v; want %+v from late events", beforeDelivery, late)
+				}
+				t.Logf("RESULT %s | shown %s | prompt: %+v | late: %+v | listing first: %+v", tc.name, shown, prompt, late, listing)
+				if listing != prompt && listing != late {
+					t.Errorf("DIFFERS from both event orders")
+				}
+			})
+		}
+	}
+}
+
+func TestListedTodoReplayKeepsAnEarlierRestart(t *testing.T) {
+	t.Parallel()
+	for _, listingFirst := range []bool{false, true} {
+		name := "notifications first"
+		if listingFirst {
+			name = "listing first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			parent := writeRoot
+			child := record.Issue{Key: writeChild, Parent: &parent, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+				Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B",
+				LastDispatchSeq: 4, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(5, daemon, "in_progress", false),
+				listedProofMove(6, listedProofPerson, "todo", false),
+				listedProofNotice(7, 9),
+			}, child, liveProofRoot())
+			if listingFirst {
+				r.snaps.at(7, false)
+				listAndWaitForReplay(t, listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 7}, 3)
+			} else {
+				r.snaps.at(5, false)
+				r.snaps.snapshot.Status = "in_progress"
+				echo := intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1005, Revision: 5}
+				if err := r.queue.reconcile(t.Context(), echo); err != nil {
+					t.Fatalf("apply the daemon's in_progress at 5: %v", err)
+				}
+				r.snaps.at(6, false)
+				r.snaps.snapshot.Status = "todo"
+				if err := r.queue.reconcile(t.Context(), nativeLifecycleHint(writeChild, 6)); err != nil {
+					t.Fatalf("apply the person's todo at 6: %v", err)
+				}
+				r.notice(7)
+			}
+			if got := r.child(); got.Generation != 2 || got.ReadmittedSeq != 6 || got.StoppedBy != listedProofSource || got.StopSeq != 7 {
+				t.Fatalf("the child after todo 6 and stop 7 has generation %d, readmitted at %d, stopped by %q at %d; want generation 2 from 6 held by %s at 7",
+					got.Generation, got.ReadmittedSeq, got.StoppedBy, got.StopSeq, listedProofSource)
+			}
+		})
+	}
+}
+
+func TestListedTodoReplayRetriesBeforeALaterNotification(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	agent := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: 5, by: person, status: "todo"},
+		{seq: 6, by: agent, status: "in_progress"},
+		{seq: 7, by: agent, status: "todo"},
+	}, nil)
+	gate := &listedProofGate{Client: r.w.dispatch, event: 1005, reached: make(chan struct{}), release: make(chan struct{}), failed: make(chan struct{})}
+	r.w.dispatch = gate
+	listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 7}.listed()
+	testwait.Receive(t, "the listing starts reading the person's todo at 5", gate.reached)
+	close(gate.release)
+	testwait.Eventually(t, "the failed todo read defers its replay", func() bool {
+		events, _ := owedListedReplay(r.queue, writeChild)
+		return len(events) > 0 && events[0] == 1005
+	})
+
+	later := nativeLifecycleHint(writeChild, 7)
+	delivered := make(chan error, 1)
+	if r.queue.offer(t.Context(), later, func(err error) { delivered <- err }) {
+		if err := testwait.Receive(t, "the worker decides whether to apply the later todo", delivered); err == nil {
+			if got := readIssue(t, r.w.pool, writeChild); got.Generation != 2 || got.ReadmittedSeq != 5 {
+				t.Errorf("the worker applied todo 7 before retrying todo 5: generation %d, readmitted at %d, cursor %d",
+					got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
+			}
+		}
+	}
+
+	r.queue.retry(t.Context())
+	testwait.Eventually(t, "the ordered replay is no longer pending", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+	})
+	if got := readIssue(t, r.w.pool, writeChild); got.Generation != 2 || got.ReadmittedSeq != 5 {
+		t.Fatalf("after retrying todo 5, the child has generation %d, readmitted at %d, cursor %d; want generation 2 from 5",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
+	}
+	if !r.queue.offer(t.Context(), later, func(err error) { delivered <- err }) {
+		t.Fatal("the worker refused the later notification when the replay was done")
+	}
+	if err := testwait.Receive(t, "the worker applies the later notification after retry", delivered); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, r.w.pool, writeChild); got.Generation != 2 || got.ReadmittedSeq != 5 {
+		t.Fatalf("after redelivery of todo 7, the child has generation %d, readmitted at %d; want the one restart from 5",
+			got.Generation, got.ReadmittedSeq)
+	}
+}
+
 func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -541,5 +944,226 @@ func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing
 			t.Fatalf("after %s %s stands at %s/%s, sequence %d, generation %d, its close applied %d times: want it closed once at its verified close (sequence 2)",
 				read, writeChild, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, applied)
 		}
+	}
+}
+
+// A listing must decide the last todo when the issue worker cannot take it.
+// An earlier stop still belongs to the worker and must hold through the final todo.
+func TestListedTodoSettlesPastEventsTheWorkerCannotTake(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	rootDaemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(nativeReadmitKey)}
+	for _, tc := range []struct {
+		name            string
+		phase           phase.Phase
+		firstActor      dispatch.Actor
+		firstStatus     string
+		wantGeneration  uint64
+		wantEarlierStop bool
+	}{
+		{"done root after a session's in_progress", phase.Done, session, "in_progress", 2, false},
+		{"done root after the daemon's testing", phase.Done, rootDaemon, "testing", 2, false},
+		{"verifying root after a session's in_progress", phase.Verifying, session, "in_progress", 2, false},
+		{"verifying root after the daemon's testing", phase.Verifying, rootDaemon, "testing", 2, false},
+		{"verifying root after a person's backlog", phase.Verifying, person, "backlog", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const listed = 6
+			events := []json.RawMessage{
+				nativeStatusMove(nativeReadmitKey, 5, tc.firstActor, tc.firstStatus, nil),
+				nativeStatusMove(nativeReadmitKey, listed, session, "todo", nil),
+			}
+			r := newNativeReadmitRig(t, events, nil)
+			summary := dispatch.IssueSummary{Key: nativeReadmitKey, Title: nativeReadmitKey, Status: "todo", Rank: "A",
+				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed}
+			r.client.issues = map[string]dispatch.Issue{nativeReadmitKey: {
+				Key: nativeReadmitKey, Project: "LEGION", Title: nativeReadmitKey, Status: "todo", Rank: "A",
+				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed,
+			}}
+			r.client.listed = []dispatch.IssueSummary{summary}
+			r.w.dispatch = heldChildLog{r.client}
+			root := r.issue()
+			root.LastDispatchSeq = 4
+			if tc.phase == phase.Verifying {
+				entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+				wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
+					Checks: []record.WaitCheck{{ID: "c-root", When: "merge", Answer: "no result", Since: entered}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				root.Phase, root.Status, root.DispatchStatus = phase.Verifying, "testing", "in_progress"
+				root.CloseWaitSince, root.CloseWait = &entered, wait
+			}
+			putOutboxIssue(t, r.w.pool, r.w.records, root)
+			r.queue.client = missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{
+				Issue: nativeReadmitKey, Project: "LEGION", Open: true, Status: "todo", Revision: listed,
+				Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+			}}
+			list := func(pass int) {
+				t.Helper()
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("listed-with-skipped-move-%d", pass),
+					intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkListedTodoStopsReoffering(t, r.w, r.queue, nativeReadmitKey, listed, tc.wantGeneration, tc.wantEarlierStop, list)
+		})
+	}
+	t.Run("child after the daemon's in_progress and todo", func(t *testing.T) {
+		t.Parallel()
+		daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+		r := newProbeRig(t, "in_progress", []probeMove{
+			{seq: 5, by: daemon, status: "in_progress"},
+			{seq: 6, by: daemon, status: "todo"},
+		}, nil)
+		checkListedTodoStopsReoffering(t, r.w, r.queue, writeChild, 6, 2, false, func(int) {
+			listedTodoRig{t: t, w: r.w, queue: r.queue, seq: 6}.listed()
+		})
+	})
+}
+
+func checkListedTodoStopsReoffering(t *testing.T, w *workflowRuntime, queue *taskIssueQueue, key string,
+	revision int64, generation uint64, earlierStop bool, list func(int),
+) {
+	t.Helper()
+	for pass := range 2 {
+		ready := make(chan struct{})
+		queue.ready = ready
+		list(pass)
+		queue.mu.Lock()
+		offered := queue.issues[key] != nil
+		queue.mu.Unlock()
+		close(ready)
+		testwait.Eventually(t, "the issue worker finishes the listed history", func() bool {
+			queue.mu.Lock()
+			defer queue.mu.Unlock()
+			return len(queue.issues) == 0
+		})
+		if offered != (earlierStop && pass == 0) {
+			t.Errorf("listing %d offered replay = %t, want %t", pass+1, offered, earlierStop && pass == 0)
+		}
+		got := readIssue(t, w.pool, key)
+		if earlierStop && (got.StoppedBy != key || got.StopSeq != revision-1) {
+			t.Errorf("after listing %d the person's stop stands at %d by %q, want %d by %s",
+				pass+1, got.StopSeq, got.StoppedBy, revision-1, key)
+		}
+		if got.Generation != generation || (!earlierStop || pass == 1) && got.LastDispatchSeq != revision {
+			t.Errorf("after listing %d %s stands at generation %d and sequence %d, want generation %d and sequence %d",
+				pass+1, key, got.Generation, got.LastDispatchSeq, generation, revision)
+		}
+	}
+}
+
+func TestAListingReadmitsARootAfterASupersededTodo(t *testing.T) {
+	t.Parallel()
+	const listed = 7
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newNativeReadmitRig(t, []json.RawMessage{
+		nativeStatusMove(nativeReadmitKey, 5, person, "todo", nil),
+		nativeStatusMove(nativeReadmitKey, 6, session, "in_progress", nil),
+		nativeStatusMove(nativeReadmitKey, listed, session, "todo", nil),
+	}, nil)
+	summary := dispatch.IssueSummary{Key: nativeReadmitKey, Title: nativeReadmitKey, Status: "todo", Rank: "A",
+		HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed}
+	r.client.listed = []dispatch.IssueSummary{summary}
+	r.client.issues = map[string]dispatch.Issue{nativeReadmitKey: {
+		Key: nativeReadmitKey, Project: "LEGION", Title: nativeReadmitKey, Status: "todo", Rank: "A",
+		HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed,
+	}}
+	r.w.dispatch = heldChildLog{r.client}
+	root := r.issue()
+	entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
+		Checks: []record.WaitCheck{{ID: "c-root", When: "merge", Answer: "no result", Since: entered}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.LastDispatchSeq = 4
+	root.Phase, root.Status, root.DispatchStatus = phase.Verifying, "testing", "in_progress"
+	root.CloseWaitSince, root.CloseWait = &entered, wait
+	putOutboxIssue(t, r.w.pool, r.w.records, root)
+	r.queue.client = missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{
+		Issue: nativeReadmitKey, Project: "LEGION", Open: true, Status: "todo", Revision: listed,
+		Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+	}}
+
+	// Allow the listing to leave earlier events to the worker. A second listing must settle
+	// the last todo even if the worker skipped an earlier move.
+	ready := make(chan struct{})
+	r.queue.ready = ready
+	close(ready)
+	for pass := range 2 {
+		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("after-superseded-todo-%d", pass),
+			intake.OwedPass{Since: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the issue worker finishes without a replay retry", func() bool {
+			r.queue.mu.Lock()
+			defer r.queue.mu.Unlock()
+			return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+		})
+	}
+	got := r.issue()
+	if got.Generation != 2 || got.ReadmittedSeq != listed || got.LastDispatchSeq != listed || got.StoppedBy != "" {
+		t.Fatalf("after two listings the root stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at todo %d",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
+	}
+}
+
+func TestAListingReadmitsAnUnboundChildAfterASupersededTodo(t *testing.T) {
+	t.Parallel()
+	const listed = 7
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: 5, by: session, status: "todo"},
+		{seq: 6, by: session, status: "in_progress"},
+		{seq: listed, by: daemon, status: "todo"},
+	}, nil)
+	r.snaps.snapshot.Parent = nil
+	for range 2 {
+		r.listing(listed)
+	}
+	got := readIssue(t, r.w.pool, writeChild)
+	if got.Generation != 2 || got.ReadmittedSeq != listed || got.LastDispatchSeq != listed || got.StoppedBy != "" {
+		t.Fatalf("after two listings the unbound child stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at todo %d",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
+	}
+}
+
+// A listing can read a todo before Dispatch stores a stop after it. The last listed move applies as
+// its own notification does, so the worker also takes the stop stored after the listing.
+func TestAListedReplayTakesAStopStoredAfterTheListing(t *testing.T) {
+	t.Parallel()
+	const listed = 6
+	parent := writeRoot
+	child := record.Issue{Key: writeChild, Parent: &parent, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B",
+		LastDispatchSeq: 4, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newListedProofRig(t, []json.RawMessage{
+		listedProofMove(5, daemon, "in_progress", false),
+		listedProofMove(listed, session, "todo", false),
+		listedProofNotice(listed+1, 9),
+	}, child, liveProofRoot())
+	// The worker reads the issue at 7, after Dispatch stored the stop notice that the listing at 6 did not see.
+	r.snaps.at(listed+1, false)
+	listAndWaitForReplay(t, listedTodoRig{t: t, w: r.w, queue: r.queue, seq: listed}, 2)
+	got := r.child()
+	t.Logf("after the replay %s stands at generation %d, readmitted at %d, cursor %d, stopped by %q at %d",
+		writeChild, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, got.StopSeq)
+	if got.StoppedBy != listedProofSource || got.StopSeq != listed+1 {
+		t.Fatalf("after the replay of the history listed at %d, %s is stopped by %q at %d; want the stop of %s stored at %d",
+			listed, writeChild, got.StoppedBy, got.StopSeq, listedProofSource, listed+1)
 	}
 }
