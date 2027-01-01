@@ -102,7 +102,7 @@ func beginWrite(t *testing.T, writer context.Context, request *store.Pool, role,
 	must(t, err)
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(writer)) })
 	for _, statement := range []string{`set local role none`, prepare, `set local role ` + role} {
-		if _, err := store.ConnForTest(tx).Exec(writer, statement); err != nil {
+		if _, err := storetest.ConnOf(tx).Exec(writer, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
