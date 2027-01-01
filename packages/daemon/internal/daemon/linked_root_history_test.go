@@ -277,7 +277,7 @@ func TestATodoOfARunningRootTakesTheUnreadVerifiedCloseBeforeIt(t *testing.T) {
 			t.Run(todo.name+", "+edit.name, func(t *testing.T) {
 				t.Parallel()
 				h := newHistoryRig(t, edit)
-				hints := h.storeAll([]rootStep{editRoot, verifiedClose, todo.step})
+				hints := h.storeAll([]rootStep{editRoot, provenClose, todo.step})
 				h.deliver(hints[2])
 				h.admit()
 				if got := h.end(); got.Ends != todo.ends || got.Generation != todo.generation || !got.ClosedOnChecks || got.Failing != "" {
@@ -301,7 +301,7 @@ func TestAListingReadsTheLogOfARootOnceForEachCloseItTakes(t *testing.T) {
 				verified bool
 			}{
 				{shows: "a running root", steps: []rootStep{begunByPerson}},
-				{shows: "its verified close", steps: []rootStep{verifiedClose}, reads: 1, verified: true},
+				{shows: "its verified close", steps: []rootStep{provenClose}, reads: 1, verified: true},
 				{shows: "nothing new", verified: true},
 				{shows: "an edit of the closed root", steps: []rootStep{editRoot}, verified: true},
 				{shows: "a todo and a person's close", steps: []rootStep{todoRoot, otherClose}, reads: 1},
@@ -523,7 +523,7 @@ func TestAStopOfARootIsTakenThoughTheHistoryBeforeItDoesNotSettle(t *testing.T) 
 			t.Run(edit.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				h := newHistoryRig(t, edit)
-				h.store(verifiedClose)
+				h.store(provenClose)
 				h.board.store(xpRoot, "result.recorded", gcPerson, map[string]any{"issue": xpRoot, "check_issue": xpRoot,
 					"check_block_id": "default-doc", "verdict": "fail", "commit_sha": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"})
 				h.store(rootStep{status: "in_progress"})

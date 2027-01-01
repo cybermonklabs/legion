@@ -145,7 +145,7 @@ func TestAListingReadsTheLogOnlyOfAWaitingRootAndOnceForEachChange(t *testing.T)
 		"a running root": {stands(), 0, 0},
 		"a running root that Dispatch shows at todo": {stands(todoRoot), 1, 0},
 		"a root in the backlog":                      {stands(parkRoot), 1, 1},
-		"a done root":                                {stands(verifiedClose), 0, 0},
+		"a done root":                                {stands(provenClose), 0, 0},
 	} {
 		for _, edit := range []rootEdit{renameOfAFreeRoot, {name: "a rename of a linked root", field: "title", before: idleParent, after: idleParent}} {
 			t.Run(name+", "+edit.name, func(t *testing.T) {

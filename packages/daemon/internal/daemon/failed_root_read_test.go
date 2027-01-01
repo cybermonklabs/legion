@@ -115,31 +115,31 @@ const failedReadParts = 3
 func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 	t.Helper()
 	for i, history := range []rootHistory{
-		{name: "known close, todo, a person's close, todo", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
-		{name: "known close, todo, a person's close, a session's todo", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose, sessionTodo}, ends: "runs"},
-		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose}, ends: "stopped"},
-		{name: "a close, todo, a person's close, todo", steps: []rootStep{verifiedClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
-		{name: "a close", steps: []rootStep{verifiedClose}, ends: "stopped"},
+		{name: "known close, todo, a person's close, todo", known: 1, steps: []rootStep{provenClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
+		{name: "known close, todo, a person's close, a session's todo", known: 1, steps: []rootStep{provenClose, todoRoot, otherClose, sessionTodo}, ends: "runs"},
+		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{provenClose, todoRoot, otherClose}, ends: "stopped"},
+		{name: "a close, todo, a person's close, todo", steps: []rootStep{provenClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
+		{name: "a close", steps: []rootStep{provenClose}, ends: "stopped"},
 		{name: "a person's close, label removed", steps: []rootStep{otherClose, unlabelled}, ends: "stopped"},
-		{name: "a close, label removed", steps: []rootStep{verifiedClose, unlabelled}, ends: "stopped"},
+		{name: "a close, label removed", steps: []rootStep{provenClose, unlabelled}, ends: "stopped"},
 		{name: "known park, todo", known: 1, steps: []rootStep{parkRoot, todoRoot}, ends: "runs"},
 		{name: "park, edit", steps: []rootStep{parkRoot, editRoot}, ends: "stopped", placeHeld: true},
 		{name: "label removed, a person's close", steps: []rootStep{unlabelled, otherClose}, ends: "stopped"},
-		{name: "label removed, a close", steps: []rootStep{unlabelled, verifiedClose}, ends: "stopped"},
-		{name: "a close, park, a person's close", steps: []rootStep{verifiedClose, parkRoot, otherClose}, ends: "stopped"},
-		{name: "a close, todo, a person's close", steps: []rootStep{verifiedClose, todoRoot, otherClose}, ends: "stopped"},
-		{name: "a close, an asked todo, a person's close", steps: []rootStep{verifiedClose, askedTodo, otherClose}, ends: "stopped"},
+		{name: "label removed, a close", steps: []rootStep{unlabelled, provenClose}, ends: "stopped"},
+		{name: "a close, park, a person's close", steps: []rootStep{provenClose, parkRoot, otherClose}, ends: "stopped"},
+		{name: "a close, todo, a person's close", steps: []rootStep{provenClose, todoRoot, otherClose}, ends: "stopped"},
+		{name: "a close, an asked todo, a person's close", steps: []rootStep{provenClose, askedTodo, otherClose}, ends: "stopped"},
 		{name: "a person's close, todo", steps: []rootStep{otherClose, todoRoot}, ends: "runs"},
 		{name: "a person's close, an asked todo", steps: []rootStep{otherClose, askedTodo}, ends: "runs"},
 		{name: "a stop from above, park", steps: []rootStep{stopFromAbove, parkRoot}, ends: "stopped"},
 		{name: "a stop from above, label removed", steps: []rootStep{stopFromAbove, unlabelled}, ends: "stopped"},
 		{name: "a stop from above, a person's close", steps: []rootStep{stopFromAbove, otherClose}, ends: "stopped"},
-		{name: "a stop from above, a close", steps: []rootStep{stopFromAbove, verifiedClose}, ends: "stopped"},
+		{name: "a stop from above, a close", steps: []rootStep{stopFromAbove, provenClose}, ends: "stopped"},
 		{name: "a stop from above, an asked todo", steps: []rootStep{stopFromAbove, askedTodo}, ends: "runs"},
 		{name: "a stop from above, todo", steps: []rootStep{stopFromAbove, todoRoot}, ends: "runs"},
 		{name: "park, an asked todo", steps: []rootStep{parkRoot, askedTodo}, ends: "runs"},
 		{name: "a session's park, an asked todo", steps: []rootStep{sessionPark, askedTodo}, ends: "runs"},
-		{name: "known close, park", known: 1, steps: []rootStep{verifiedClose, parkRoot}, ends: "stopped"},
+		{name: "known close, park", known: 1, steps: []rootStep{provenClose, parkRoot}, ends: "stopped"},
 	} {
 		if i%failedReadParts != part-1 {
 			continue
@@ -226,7 +226,7 @@ func TestALogThatCannotBeUsedHoldsAReadmittedRootsStartOnlyAfterAVerifiedClose(t
 		waits bool
 	}{
 		{name: "after a park", ends: parkRoot},
-		{name: "after a verified close", ends: verifiedClose, waits: true},
+		{name: "after a verified close", ends: provenClose, waits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -253,9 +253,9 @@ func TestACloseAndALaterTodoThatListingsShowAreTakenWhereTheLogCannotBeUsed(t *t
 	t.Parallel()
 	for _, history := range []rootHistory{
 		{name: "edit, a person's close", steps: []rootStep{editRoot, otherClose}},
-		{name: "edit, a verified close", steps: []rootStep{editRoot, verifiedClose}},
+		{name: "edit, a verified close", steps: []rootStep{editRoot, provenClose}},
 		{name: "a person's close, label removed", steps: []rootStep{otherClose, unlabelled}},
-		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose}},
+		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{provenClose, todoRoot, otherClose}},
 	} {
 		for _, edit := range []rootEdit{renameOfAFreeRoot, linkUnderALiveTree} {
 			for lacks := range len(history.steps) - history.known + 1 {

@@ -41,7 +41,7 @@ func sameEndWhereATaskBinds(t *testing.T, edit rootEdit, history rootHistory, or
 
 func TestASessionsTodoReopensNoVerifiedCloseOfARootATaskBinds(t *testing.T) {
 	t.Parallel()
-	history := rootHistory{steps: []rootStep{verifiedClose, editRoot, {status: "todo", session: "ses_other"}}}
+	history := rootHistory{steps: []rootStep{provenClose, editRoot, {status: "todo", session: "ses_other"}}}
 	got := endOfHistory(t, linkToATask, history, "in order")
 	if got.Ends != "stopped" || !got.ClosedOnChecks || got.Generation != 1 || got.ReadmittedSeq != 0 {
 		t.Errorf("the root ends at %+v, want its verified close to stand", got)
@@ -54,7 +54,7 @@ func TestAListingOfAnEditKeepsTheVerifiedCloseOfARoot(t *testing.T) {
 		t.Run(edit.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHistoryRig(t, edit)
-			h.deliver(h.store(verifiedClose), h.store(failedCheck))
+			h.deliver(h.store(provenClose), h.store(failedCheck))
 			h.admit()
 			h.store(editRoot)
 			h.list(false)

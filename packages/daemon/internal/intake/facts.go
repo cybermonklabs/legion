@@ -153,6 +153,7 @@ type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
+	Claim   claim.Token
 }
 
 // TaskRootHistoryRead bounds a read of a root's history that leaves the status after it to apply as it stands: the

@@ -16,37 +16,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func newClosedRetroRig(t *testing.T) *pacedLaunchRig {
-	t.Helper()
-	const retro = "generated/retro/1/default/build"
-	task := dispatch.WorkflowTask{ID: retro, BlockID: retro, Role: "retro", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
-	return newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
-		s.Open, s.Status, s.PullRequests = false, "done", openPullAt(pacedLaunchHead)
-		grantOwnTeamPlan(s)
-	})
-}
-
-func (p *pacedLaunchRig) refusedUntilConfirmed(revision string) {
+func (p *pacedLaunchRig) refusedUntilConfirmed(refusal *dispatch.Error, revision string) {
 	p.t.Helper()
-	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return refusal } })
 	p.deliverSettled()
-	p.waiting(1, staleLaunch.Code)
+	p.waiting(1, refusal.Code)
 	p.nextPacedRead(1)
-	p.waiting(2, staleLaunch.Code)
+	p.waiting(2, refusal.Code)
 	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
 	p.nextPacedRead(2)
 	p.started(revision)
-}
-
-func TestARefusedRetroOfAClosedIssueStartsFromAPacedRead(t *testing.T) {
-	t.Parallel()
-	newClosedRetroRig(t).refusedUntilConfirmed(pacedLaunchHead)
-}
-
-func TestARefusedRetroIsNotAskedAgainOnceItsTeamClosedItsPlan(t *testing.T) {
-	t.Parallel()
-	p := newClosedRetroRig(t)
-	p.lostWhenRefused(func() { closeTeamPlan(p.dispatch.snapshot) })
 }
 
 func newOutsideLaunchRig(t *testing.T, key string) (*pacedLaunchRig, *dispatch.WorkflowSnapshot) {
@@ -83,7 +62,7 @@ func TestARefusedOutsideLaunchStartsFromAPacedRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p, _ := newOutsideLaunchRig(t, key)
-			p.refusedUntilConfirmed("")
+			p.refusedUntilConfirmed(staleLaunch, "")
 		})
 	}
 }

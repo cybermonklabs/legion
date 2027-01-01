@@ -52,6 +52,22 @@ func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 	return loc
 }
 
+func TestNoTaskProcessIsFoundInAPodBuiltWithoutItsSlot(t *testing.T) {
+	t.Parallel()
+	g := planRig(t, withOptions(brokered))
+	loc := podBuiltBeforeCoder(t, g)
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1); err != nil || ok {
+		t.Errorf("the search for coder's process in a pod without coder = %+v, %t, %v; want none and no error", found, ok, err)
+	}
+	unreported, err := claim.NewToken("legion", testTree, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, unreported, 1); err == nil || ok {
+		t.Errorf("the search for the reviewer's process before its launcher in pod %s reported = %+v, %t, %v; want an error", loc.Sandbox.PodUID, found, ok, err)
+	}
+}
+
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {
 	t.Parallel()
 	g := planRig(t, withOptions(brokered))

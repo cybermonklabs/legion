@@ -347,12 +347,12 @@ func TestTheControllersTodoReopensAVerifiedCloseOnlyStraightFromDone(t *testing.
 		ends                  string
 		closeUnreadWhereBound bool
 	}{
-		{"straight from done", []rootStep{verifiedClose, controlTodo, editRoot}, "runs", false},
-		{"straight from done, after the edit", []rootStep{verifiedClose, editRoot, controlTodo}, "runs", false},
-		{"after a person's park", []rootStep{verifiedClose, parkRoot, controlTodo, editRoot}, "stopped", false},
-		{"after the controller's own park", []rootStep{verifiedClose, {status: "backlog", session: "ses_controller", role: "controller"}, controlTodo, editRoot}, "stopped", false},
-		{"after a person's in_progress", []rootStep{verifiedClose, begunByPerson, controlTodo, editRoot}, "stopped", true},
-		{"after a session's in_progress", []rootStep{verifiedClose, begunBySome, controlTodo, editRoot}, "stopped", true},
+		{"straight from done", []rootStep{provenClose, controlTodo, editRoot}, "runs", false},
+		{"straight from done, after the edit", []rootStep{provenClose, editRoot, controlTodo}, "runs", false},
+		{"after a person's park", []rootStep{provenClose, parkRoot, controlTodo, editRoot}, "stopped", false},
+		{"after the controller's own park", []rootStep{provenClose, {status: "backlog", session: "ses_controller", role: "controller"}, controlTodo, editRoot}, "stopped", false},
+		{"after a person's in_progress", []rootStep{provenClose, begunByPerson, controlTodo, editRoot}, "stopped", true},
+		{"after a session's in_progress", []rootStep{provenClose, begunBySome, controlTodo, editRoot}, "stopped", true},
 	} {
 		for _, edit := range slices.Concat([]rootEdit{renameOfAFreeRoot}, linkEdits, taskEdits) {
 			t.Run(tc.name+", "+edit.name, func(t *testing.T) {
