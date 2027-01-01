@@ -372,40 +372,50 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 			}
 		}
 
-		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
-			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost)...); err != nil {
+		held := false
+		saveWithoutSources := func(on txBeginner, setup []string) {
+			if err := rolledBack(t, on, func(tx pgx.Tx) error {
+				if err := inReplicaRole(t.Context(), tx, setup...); err != nil {
+					return err
+				}
+				if err := saveKept(t.Context(), tx, name); err != nil {
+					held = unlessForeignKeyHolds(err) == nil
+					return unlessForeignKeyHolds(err)
+				}
+				requireClosed("a save", tx)
+				if err := saveSources(tx); err != nil {
+					return err
+				}
+				requireAsBefore("a save in one transaction with its sources", tx)
+				return nil
+			}); err != nil {
+				t.Errorf("save %s without its sources: %v", name, err)
+			}
+		}
+		setup := slices.Concat(unkeyed, lost)
+		if err := rolledBack(t, catalog.database.Pool, func(withoutSources pgx.Tx) error {
+			if err := inReplicaRole(t.Context(), withoutSources, setup...); err != nil {
 				return err
 			}
-			if err := fillAlone(t.Context(), tx, name); err != nil {
-				return unlessForeignKeyHolds(err)
+			if err := rolledBack(t, withoutSources, func(tx pgx.Tx) error {
+				if err := fillAlone(t.Context(), tx, name); err != nil {
+					return unlessForeignKeyHolds(err)
+				}
+				requireClosed("the fill", tx)
+				if err := saveSources(tx); err != nil {
+					return err
+				}
+				requireAsBefore("the fill", tx)
+				return nil
+			}); err != nil {
+				t.Errorf("fill %s without its sources: %v", name, err)
 			}
-			requireClosed("the fill", tx)
-			if err := saveSources(tx); err != nil {
-				return err
-			}
-			requireAsBefore("the fill", tx)
+
+			saveWithoutSources(withoutSources, takeAway(name))
 			return nil
 		}); err != nil {
 			t.Errorf("fill %s without its sources: %v", name, err)
-		}
-
-		held := false
-		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
-			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...); err != nil {
-				return err
-			}
-			if err := saveKept(t.Context(), tx, name); err != nil {
-				held = unlessForeignKeyHolds(err) == nil
-				return unlessForeignKeyHolds(err)
-			}
-			requireClosed("a save", tx)
-			if err := saveSources(tx); err != nil {
-				return err
-			}
-			requireAsBefore("a save in one transaction with its sources", tx)
-			return nil
-		}); err != nil {
-			t.Errorf("save %s without its sources: %v", name, err)
+			saveWithoutSources(catalog.database.Pool, slices.Concat(setup, takeAway(name)))
 		}
 		if held {
 			continue
