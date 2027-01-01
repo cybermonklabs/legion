@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,30 +46,7 @@ func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t 
 		requireStatus(t, rig.call(t, http.MethodGet, outsider, path, ""), http.StatusOK, path+" before the move")
 	}
 
-	lost.Close()
-	known.Disconnected()
-	writes := testnats.Connect(t, url)
-	writer := openKnownSessionsOn(t, writes, time.Now)
-	registerScoped(t, writer, person, []string{"PRIV"}, moved)
-	js, err := writes.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	records, err := js.KeyValue(bus.KnownSessionBucket)
-	if err != nil {
-		t.Fatalf("open the known-session bucket: %v", err)
-	}
-	record, err := records.Get(moved)
-	if err != nil {
-		t.Fatalf("read the record of %s: %v", moved, err)
-	}
-	registerScoped(t, writer, person, []string{"INFRA"}, "ses_after_the_move")
-	writer.StopWatch()
-	server.FlipStored(t, "KV_"+bus.KnownSessionBucket, record.Value())
-	if err := known.Rewatch(testwait.Context(t), testnats.Connect(t, url)); err != nil {
-		t.Fatalf("read the known-session bucket over a new connection: %v", err)
-	}
-	testwait.Eventually(t, "the listener's copy to be read whole without the damaged record", func() bool { return known.Look().Unread(moved) })
+	damageMoveIntoPriv(t, server, lost, known, person, moved)()
 
 	for _, path := range lookups {
 		if answer := rig.call(t, http.MethodGet, outsider, path, ""); answer.Code != http.StatusServiceUnavailable {
@@ -93,6 +72,109 @@ func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t 
 	if hidden, err := (&edgeScope{projects: []string{"INFRA"}}).hidesNamed(rig.deps.sessions, known, moved); err == nil {
 		t.Errorf("an edge caller for INFRA is told that %s is hidden %t, want an error", moved, hidden)
 	}
+}
+
+// TestAListHidesASessionThatEndsWhileTheListLearnsOfItsDamagedRecord: a registration in PRIV hides a session
+// whose record the listener holds as it was in INFRA. Under one list the registration ends, and the
+// listener finds that the newer record is damaged. A caller who may not see PRIV gets the list without the
+// session before that, under it and after it. The list reads the record of an earlier session first, and
+// the test makes the turn at that read.
+func TestAListHidesASessionThatEndsWhileTheListLearnsOfItsDamagedRecord(t *testing.T) {
+	t.Parallel()
+	const earlier, moved, person = "ses_a_listed_first", "ses_moved_under_the_list", "person:ada@example.com"
+	for name, list := range map[string]struct {
+		path   string
+		silent time.Duration
+	}{
+		"the interests, a live session": {"/v1/interests/", 0},
+		"the sessions, a silent one":    {"/v1/sessions?include=unresponsive", session.GoneHorizon + time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.makePrivate(t, "PRIV")
+			server, url := testnats.Start(t)
+			lost := testnats.Connect(t, url)
+			var turn atomic.Pointer[func()]
+			known := openKnownSessionsOn(t, lost, func() time.Time {
+				if step := turn.Swap(nil); step != nil {
+					(*step)()
+				}
+				return time.Now()
+			})
+			replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithScanIdleTimeout(time.Second))
+			registerScoped(t, known, person, []string{"INFRA"}, earlier, moved)
+			for _, each := range []struct {
+				id, project string
+				silent      time.Duration
+			}{{earlier, "INFRA", session.GoneHorizon + time.Minute}, {moved, "PRIV", list.silent}} {
+				rig.placeElsewhere(t, each.id, each.project)
+				heard := rig.harness.sessionClock.Now().Add(-each.silent).UnixMilli()
+				rawPut(t, rig, bus.SessionBucket, each.id, map[string]any{"session_id": each.id, "machine_id": "shared-listener",
+					"projects": []string{each.project}, "broker_token": true, "updated_at": heard, "credential_at": heard})
+				testwait.Eventually(t, "the listener's copy of the registration of "+each.id, func() bool {
+					entry, state := rig.deps.sessions.Lookup(each.id)
+					return entry.UpdatedAt == heard && (state == session.Gone) == (each.silent > 0)
+				})
+				startSessionStandIn(t, rig.url, each.id, nil)
+			}
+			rig.deps.known = known
+			rig.rebuildRoutes()
+			findDamage := damageMoveIntoPriv(t, server, lost, known, person, moved)
+			outsider := rig.namedToken(privIntruder, "INFRA")
+			requireHidden := func(when string) {
+				t.Helper()
+				answer := rig.call(t, http.MethodGet, outsider, list.path, "")
+				if body := answer.Body.String(); answer.Code != http.StatusOK || !strings.Contains(body, earlier) || strings.Contains(body, moved) {
+					t.Errorf("%s, %s by a token that does not name PRIV answers %d %s, want %d with %s and without %s",
+						when, list.path, answer.Code, body, http.StatusOK, earlier, moved)
+				}
+			}
+
+			requireHidden("before the registration ends")
+			ends := func() {
+				deleteSessionEntry(t, rig, moved)
+				findDamage()
+			}
+			turn.Store(&ends)
+			requireHidden("while the registration ends")
+			if turn.Load() != nil {
+				t.Fatalf("UNKNOWN: %s read no record, so the registration did not end under it", list.path)
+			}
+			requireHidden("after the registration ended")
+		})
+	}
+}
+
+// damageMoveIntoPriv cuts known off from its bucket on server, moves moved's record into PRIV there, and
+// damages that record. The function that it returns has known read the bucket again until it finds the damage.
+func damageMoveIntoPriv(t *testing.T, server *testnats.Server, lost *natsgo.Conn, known *session.KnownSessions, person, moved string) (findDamage func()) {
+	t.Helper()
+	lost.Close()
+	known.Disconnected()
+	writes := testnats.Connect(t, server.URL())
+	writer := openKnownSessionsOn(t, writes, time.Now)
+	registerScoped(t, writer, person, []string{"PRIV"}, moved)
+	record, err := knownRecords(t, writes, func(js natsgo.JetStreamContext) (natsgo.KeyValue, error) {
+		return js.KeyValue(bus.KnownSessionBucket)
+	}).Get(moved)
+	if err != nil {
+		t.Fatalf("read the record of %s: %v", moved, err)
+	}
+	registerScoped(t, writer, person, []string{"INFRA"}, "ses_after_the_move")
+	writer.StopWatch()
+	server.FlipStored(t, "KV_"+bus.KnownSessionBucket, record.Value())
+	return func() {
+		t.Helper()
+		if err := known.Rewatch(testwait.Context(t), testnats.Connect(t, server.URL())); err != nil {
+			t.Fatalf("read the known-session bucket over a new connection: %v", err)
+		}
+		testwait.Eventually(t, "the listener's copy to be read whole without the damaged record", func() bool { return recordUnread(known, moved) })
+	}
+}
+
+func recordUnread(known *session.KnownSessions, sessionID string) bool {
+	return known.Look().Unread(sessionID)
 }
 
 // TestASessionThatMovedIntoPrivPastAClosedBlockIsNotShownForLong: the newest record of the known-session
@@ -139,7 +221,7 @@ func TestASessionThatMovedIntoPrivPastAClosedBlockIsNotShownForLong(t *testing.T
 	if err := known.Rewatch(testwait.Context(t), again); err != nil {
 		t.Fatalf("read the known-session bucket over a new connection: %v", err)
 	}
-	testwait.Eventually(t, "the listener's copy to be read whole without the record in the closed block", func() bool { return known.Look().Unread(unread) })
+	testwait.Eventually(t, "the listener's copy to be read whole without the record in the closed block", func() bool { return recordUnread(known, unread) })
 	outsider := rig.namedToken(privIntruder, "INFRA")
 	lookups := []string{"/v1/registry/" + moved + "?include=unresponsive,stopped", "/v1/interests/" + moved}
 	for _, path := range lookups {
