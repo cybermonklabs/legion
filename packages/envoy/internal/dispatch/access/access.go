@@ -348,8 +348,9 @@ func PersonClause(loginExpr, viewerParam string) string {
 // record. An id longer than store.MaxSessionIDBytes has no row to say what it used, so it does not
 // pass either.
 //
-// A viewer that is not open is passed a session that acted in a project the viewer sees, and never
-// one that acted in a private project the viewer does not see.
+// A viewer that is not open is passed the agents of its own person alone: a session that no credential
+// of another person used (agent_sessions.person), or whose newest tie names the person
+// (SessionOfPersonSQL). A private project that the viewer does not see hides such a session too.
 //
 // While a project is private and session_projects_filled holds no row, no session passes but the
 // viewer's own: a pair that hides a session can still be missing.
@@ -389,12 +390,12 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
 		select id collate "C" as id from unnest($1::text[]) as roster(id)
 	), viewer as materialized (
-		select session, sees, open_viewer, all_sessions, has_private,
+		select session, person, sees, open_viewer, all_sessions, has_private,
 			not all_sessions and case when has_private then
 				exists (select 1 from session_projects_filled)
 			else not open_viewer end as check_projects
 		from (
-			select $2::jsonb->>'session' as session,
+			select $2::jsonb->>'session' as session, $2::jsonb->>'person' as person,
 				case when jsonb_typeof($2::jsonb->'sees') = 'array' then $2::jsonb->'sees' else '[]'::jsonb end as sees,
 				coalesce(($2::jsonb->>'open')::boolean, false) as open_viewer,
 				coalesce(($2::jsonb->>'all')::boolean, false) as all_sessions,
@@ -408,7 +409,7 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 		select id, recorded,
 			case when used_keys is null then project_key in (select key from sees)
 				else (select sees from viewer) ?& (used_keys || project_key) end as seen,
-			used_keys is null and project_key in (select key from hidden_projects) as hidden
+			(select not open_viewer from viewer) and exists (select from hidden_projects unseen where unseen.key = any(used_keys || project_key)) as hidden
 		from (
 			select session_id collate "C" as id, project_key, null::text[] as used_keys, true as recorded
 			from public.session_projects
@@ -416,11 +417,11 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			union all
 			select id collate "C", project_key, target_project_keys, false
 			from public.agent_sessions
-			where (select open_viewer and check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
+			where (select check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
 			union all
 			select session_id collate "C", project_key, null::text[], false
 			from public.session_reached_projects
-			where (select open_viewer and check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+			where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
 		) facts
 	), tied as materialized (
 		select id from (
@@ -430,6 +431,11 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 		) unrecorded
 		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id collate "default" offset 0)
 			or id in (select id from placed) and public.dispatch_session_recorded(id collate "default")
+	), own as materialized (
+		select listed.id from listed cross join viewer
+		where viewer.check_projects and not viewer.open_viewer and (
+			exists (select from public.agent_sessions used where used.id collate "C" = listed.id and used.person = viewer.person offset 0)
+			or ` + SessionOfPersonSQL(`listed.id collate "default"`, "viewer.person") + `)
 	)
 	select listed.id from listed cross join viewer
 	where viewer.all_sessions or listed.id = viewer.session
@@ -438,8 +444,7 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			when viewer.open_viewer then octet_length(listed.id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
 				and listed.id not in (select id from placed where not seen)
 				and (listed.id in (select id from placed where recorded) or listed.id in (select id from tied))
-			when listed.id in (select id from placed where seen) then not viewer.has_private or listed.id not in (select id from placed where hidden)
-			else false end)`
+			else listed.id in (select id from own) and (not viewer.has_private or listed.id not in (select id from placed where hidden)) end)`
 
 const rosterIDs = `(select $1::text[])::text[]`
 
@@ -486,6 +491,15 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// AddressedSessionClause passes a viewer that is not open an agent that it may write to and whose answers it then reads: an
+// agent that SessionClause passes, and each other one of which a login named a project that the viewer sees, as the delivery
+// asks it (SessionLoginClause). A private project that the viewer does not see hides the agent. Like SessionContentClause it
+// passes no viewer that sees less than its person, since an answer can hold whatever the person may see. An open viewer is
+// passed nothing: SessionClause says all for it.
+func AddressedSessionClause(sessionExpr, viewerParam string) string {
+	return clause("AddressedSessionClause", `(not `+ViewerFlag(viewerParam, "open")+` and session_addressed_visible((`+sessionExpr+`), `+viewerParam+`::jsonb))`)
+}
+
 func roleProjectsSQL(roleExpr string) string {
 	keys := store.RoleProjectKeysSQL("claim.role")
 	return `(select array[` + strings.Join(keys[:], ", ") + `] from (select (` + roleExpr + `) as role) claim)`
@@ -510,7 +524,8 @@ func RoleProjectClause(keyExpr, viewerParam string) string {
 // session holds it. Any other role it passes to a viewer when a session that holds
 // it now (its held_by tuple not retracted since) passes SessionClause for that viewer, and to an
 // open viewer as well when no session that holds it now fails SessionClause, a role nobody holds
-// included. So a role held only by sessions of a private project the viewer does not see reaches no
+// included. To a viewer who is not open it passes a role whose name gives a project that they see as well: that tells them
+// nothing of who holds it. So a role held only by sessions of a private project the viewer does not see reaches no
 // viewer that may not read one of them, and a role one of whose holders the viewer may read reaches
 // it, the hidden holder staying hidden wherever holders are listed. A deployment that holds no
 // private project skips the read of the role's project and the open viewer's read of the holders:
@@ -532,11 +547,12 @@ func RoleClause(roleExpr, viewerParam string) string {
 			offset 0)`
 	return clause("RoleClause", fmt.Sprintf(`(%[1]s
 		or (%[6]s
-			and ((%[2]s and (not %[3]s or not %[4]s)) or %[5]s)))`,
+			and ((%[2]s and (not %[3]s or not %[4]s)) or %[5]s or not %[2]s and exists (
+				select from unnest(%[7]s) named(key) where %[8]s offset 0))))`,
 		ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), ViewerFlag(viewerParam, "private"),
 		`public.dispatch_role_held_hidden((`+roleExpr+`), `+viewerParam+`::jsonb)`, holder, `(`+EveryRowSeen(viewerParam)+` or not exists (
 				select from unnest(`+roleProjectsSQL(roleExpr)+`) named(key)
-				where not `+RoleProjectClause("named.key", viewerParam)+` offset 0))`))
+				where not `+RoleProjectClause("named.key", viewerParam)+` offset 0))`, roleProjectsSQL(roleExpr), ProjectClause("named.key", viewerParam)))
 }
 
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",

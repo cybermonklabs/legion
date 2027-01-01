@@ -2,16 +2,11 @@ import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import type { RecordView } from "@legion/envoy-client/host/records";
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
 import {
-  type NativePath,
   openSessionTransport,
   type RelayStart,
   type SessionTransport,
   type SessionTransportSetup,
 } from "@legion/envoy-client/host/session-transport";
-
-export interface NativeBuild extends NativePath {
-  readonly removalRequestsAndReports: boolean;
-}
 
 export interface SessionWaySetup
   extends Omit<SessionTransportSetup, "mail" | "save" | "startRelay" | "view"> {
@@ -27,6 +22,7 @@ export interface SessionWay {
   readonly sessionID: string;
   readonly records: RecordRuntime;
   readonly transport: SessionTransport;
+  readonly unnamedStops: Set<string>;
   readonly started: Promise<void>;
   readonly relay: RelayStart | undefined;
   readonly hasLeft: boolean;
@@ -75,6 +71,7 @@ export function openSessionWay({
     sessionID: setup.sessionId,
     records,
     transport,
+    unnamedStops: new Set(),
     started: transport.start(),
     get relay() {
       return relay;
