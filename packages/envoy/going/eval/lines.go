@@ -194,3 +194,32 @@ func quantile(sorted []float64, q float64) float64 {
 	}
 	return sorted[int(math.Ceil(q*float64(len(sorted))))-1]
 }
+
+// LineRightFloor is the least share of a run's readings of the line cases that must give a right
+// first line. With one try a case it is the share of the cases.
+const LineRightFloor = 0.95
+
+// LineMillisFloor is the time in milliseconds that the 95th percentile of a run's readings must
+// stay under: the bound the bar waits for a first line before it shows one.
+const LineMillisFloor = 500.0
+
+// Misses answers each floor the report misses: fewer than LineRightFloor of its readings giving a
+// right line, a 95th percentile of LineMillisFloor or more, or no reading at all. None means the
+// run meets them.
+func (r LineReport) Misses() []string {
+	if r.Tries == 0 {
+		return []string{"the run made no reading"}
+	}
+	right := 0
+	for _, row := range r.Rows {
+		right += row.Right
+	}
+	var misses []string
+	if share := float64(right) / float64(r.Tries); share < LineRightFloor {
+		misses = append(misses, fmt.Sprintf("%d of %d readings (%.1f%%) give a right line, under %.0f%%", right, r.Tries, 100*share, 100*LineRightFloor))
+	}
+	if r.Millis95 >= LineMillisFloor {
+		misses = append(misses, fmt.Sprintf("the 95th percentile of the readings took %.0f ms, not under %.0f ms", r.Millis95, LineMillisFloor))
+	}
+	return misses
+}

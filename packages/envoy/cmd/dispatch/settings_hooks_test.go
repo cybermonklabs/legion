@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -537,6 +538,42 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 		refusedWith(t, map[string]string{name: "commit"}, name+`="commit" (expected hold, rollback or unset)`)
+	},
+	clockOffsetSetting: func(t *testing.T) {
+		unset := resolveWith(t, nil)
+		var plain routes.AppContextOptions
+		appTestHooks(unset, &plain)
+		if unset.ClockOffset != 0 || plain.Clock != nil || testHookAgentNow(envGetter(nil)) != nil {
+			t.Errorf("%s unset: ClockOffset = %s, server clock %v, agent's now set %t; want the real time for both", clockOffsetSetting,
+				unset.ClockOffset, plain.Clock, testHookAgentNow(envGetter(nil)) != nil)
+		}
+		const offset = -1000 * time.Hour
+		server := map[string]string{clockOffsetSetting: offset.String()}
+		boot := resolveWith(t, server)
+		if boot.ClockOffset != offset {
+			t.Fatalf("%s=%s: ClockOffset = %s", clockOffsetSetting, offset, boot.ClockOffset)
+		}
+		var built routes.AppContextOptions
+		appTestHooks(boot, &built)
+		passed := map[string]string{}
+		for _, setting := range agentModelSettings(envGetter(server)) {
+			name, value, _ := strings.Cut(setting, "=")
+			passed[name] = value
+		}
+		agentNow := testHookAgentNow(envGetter(passed))
+		if built.Clock == nil || agentNow == nil {
+			t.Fatalf("%s=%s: server clock %v, agent's now set %t (its server passed it %v); want both moved", clockOffsetSetting, offset,
+				built.Clock, agentNow != nil, slices.Sorted(maps.Keys(passed)))
+		}
+		for who, now := range map[string]func() time.Time{"the server's clock": built.Clock.Now, "the agent's now": agentNow} {
+			if moved := time.Until(now()); moved > offset || moved < offset-time.Minute {
+				t.Errorf("%s=%s: %s reads %s from the real time, want %s", clockOffsetSetting, offset, who, moved, offset)
+			}
+		}
+		for _, invalid := range []string{"soon", "2026-11-18T12:00:00Z"} {
+			refusedWith(t, map[string]string{clockOffsetSetting: invalid},
+				fmt.Sprintf("%s=%q (expected a Go duration, such as -1000h or 90m)", clockOffsetSetting, invalid))
+		}
 	},
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
