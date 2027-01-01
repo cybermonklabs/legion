@@ -92,6 +92,7 @@ export function conversation(request: Request): string {
 interface Turn {
   readonly request: Request;
   readonly index: number;
+  readonly client: AbortSignal;
   reply(blocks: readonly Block[], inputTokens?: number, outputTokens?: number): void;
 }
 
@@ -187,18 +188,23 @@ async function startSession(
   await prepare?.({ home, workspace });
 
   const turns: Turn[] = [];
-  const clients: AbortSignal[] = [];
+  const unanswered = new Set<AbortSignal>();
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const { requests, base } = serveStandin(teardown, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
-      clients.push(request.signal);
+      const client = request.signal;
+      unanswered.add(client);
+      client.addEventListener("abort", () => unanswered.delete(client), { once: true });
       turns.push({
         request: { path: url.pathname, body },
         index,
-        reply: (blocks, inputTokens, outputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens, outputTokens)),
+        client,
+        reply: (blocks, inputTokens, outputTokens) => {
+          unanswered.delete(client);
+          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens, outputTokens));
+        },
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -215,20 +221,20 @@ async function startSession(
         items: [],
       });
     }
-    const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
+    const accept = url.pathname.match(/^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/);
     if (accept !== null) {
       const messageID = accept[1] as string;
       const message = stored.get(messageID);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
       return Response.json({
-        message_id: messageID,
+        comment_id: messageID,
         body: message.body,
         delivery: message.mode,
         accepted_as: "user_turn",
         attempt: Number(accept[2]),
       });
     }
-    if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
+    if (/^\/api\/v1\/comments\/[^/]+\/direct-replies$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
     return Response.json({
@@ -342,7 +348,7 @@ async function startSession(
       const turn = await until(
         what,
         () => {
-          while (clients[taken]?.aborted) taken += 1;
+          while (turns[taken]?.client.aborted) taken += 1;
           return turns[taken];
         },
         closed
@@ -373,6 +379,7 @@ async function startSession(
       const eventID = `dispatch-${label}`;
       if (mode !== "btw") stored.set(messageID, { body, mode });
       const actor = { id: "alice", kind: "user" };
+      const target = `session:${sid}`;
       const envelope = JSON.stringify({
         dedupe_key: label,
         event_id: eventID,
@@ -387,14 +394,18 @@ async function startSession(
               ...(broadcastID === undefined ? {} : { broadcast_id: broadcastID }),
               created_at: "2026-11-07T00:00:00Z",
               deliveries: [],
+              artifact_id: null,
+              artifact_name: "",
+              ask_id: null,
+              direct_session_id: sid,
               id: messageID,
-              in_reply_to: null,
               issue_key: null,
-              target: `session:${sid}`,
+              mentions: [{ target, delivery: mode, session_id: sid }],
+              reply_to: null,
             },
-            type: "message.created",
+            type: "comment.created",
           },
-          delivery: { attempt: 1, mode },
+          delivery: { attempt: 1, mode, comment_id: messageID, target },
         }),
         payload_summary: body,
         source: "dispatch",
@@ -409,7 +420,7 @@ async function startSession(
           `Dispatch's accept of ${label}`,
           () =>
             requests.some((request) =>
-              request.path.startsWith(`/api/v1/messages/${messageID}/deliveries/`)
+              request.path.startsWith(`/api/v2/comments/${messageID}/deliveries/`)
             )
               ? true
               : undefined,
@@ -422,15 +433,16 @@ async function startSession(
       const body = await until(
         what,
         () =>
-          requests.find((request) => request.path === `/api/v1/messages/${message.messageID}/reply`)
-            ?.body,
+          requests.find(
+            (request) => request.path === `/api/v1/comments/${message.messageID}/direct-replies`
+          )?.body,
         closed
       );
       return typeof body.body === "string" ? body.body : JSON.stringify(body);
     },
     replied(message) {
       return requests.some(
-        (request) => request.path === `/api/v1/messages/${message.messageID}/reply`
+        (request) => request.path === `/api/v1/comments/${message.messageID}/direct-replies`
       );
     },
     async arm() {
@@ -512,6 +524,11 @@ async function startSession(
           const response = await session.command({ type: "get_state" });
           return RpcStateSchema.parse(response.data).isSettled ? true : undefined;
         },
+        closed
+      );
+      await until(
+        "the model requests that no test answered to close",
+        () => (unanswered.size === 0 ? true : undefined),
         closed
       );
     },

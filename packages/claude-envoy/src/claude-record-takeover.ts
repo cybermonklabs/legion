@@ -88,7 +88,14 @@ export function personIdentity(
     sessionId,
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
-    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
+    person: {
+      resource: "comment",
+      id,
+      attempt,
+      mode,
+      target: `session:${sessionId}`,
+      direct: true,
+    },
   }
 }
 
@@ -342,7 +349,7 @@ export async function takeOverClaudeRecords(options: {
                   state,
                   answer: {
                     kind: "dispatch-answer",
-                    resource: "message",
+                    resource: "comment",
                     id,
                     attempt,
                     mode,
@@ -497,11 +504,13 @@ export function claudeRecordStateWriter(
     now: runtime.now,
     inOrder: write,
     saved: async () => restored.state,
+    current: async () => savedFollows(await runtime.read()).state,
     append: (change) => runtime.append([runtime.record("follow-change", change)]),
     appendIf: runtime.appendIf,
   })
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
+    followAgain: follows.followAgain,
     claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot

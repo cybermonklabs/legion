@@ -330,44 +330,6 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 	})
 }
 
-func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAMessage(t *testing.T) {
-	fixture := fillCapabilityMatrixAlone(t, "messages")
-	t.Parallel()
-	rig, person := newHiddenPairRig(t, fixture, "person-broker")
-	posted, message := matrixMessagedKey(matrixMessagedIssue), matrixMessageID(matrixRootMessage)
-	requireCommandFormsJudged(t, rig, []commandForm{
-		{name: "a message in reply to a link", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By its link.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
-			want: apitest.WantAllowed(),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "By its link.", "in_reply_to": message}}},
-		{name: "a message in reply to an id in another spelling", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By a URN.", "in_reply_to": "urn:uuid:" + strings.ToUpper(message)},
-			want: apitest.WantAllowed(),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "By a URN.", "in_reply_to": message}}},
-		{name: "a message in reply to a passage whose id a full stop ends", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b1."},
-			want: apitest.WantDenied("INVALID_MESSAGE"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b1."}}},
-		{name: "a message of a picture alone", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": " ", "images": []any{"shot.png"}},
-			want: wantInputNotResolved("images"), gaps: []string{"images"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages", body: map[string]any{"body": pictureOf(posted)}}},
-		{name: "a message in reply to a link that names no issue of its own", command: "dispatch_message", class: person,
-			policy: map[string]any{"body": "On the session's issue.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
-			want:   wantInputNotResolved("issue"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "On the session's issue.", "in_reply_to": message}}},
-		{name: "a message in reply to a passage the message lacks", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b9"},
-			want: apitest.WantDenied("INVALID_MESSAGE"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b9"}}},
-	})
-}
-
 func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAnUpload(t *testing.T) {
 	fixture := fillCapabilityMatrixAlone(t, "uploads")
 	t.Parallel()
@@ -552,8 +514,8 @@ func TestAReplyNamesItsCommentByTheLinksTheCommandTakes(t *testing.T) {
 		call := requestkit.CommandCallOfForTest("dispatch_comment", goingtools.Arguments{"reply_to": goingtools.ArgumentString(reply)})
 		return requestkit.CommandCallTextForTest(&call, "reply_to"), requestkit.CommandCallTextForTest(&call, "reply_to_block")
 	}
-	for _, link := range []string{"CORE-1", "CORE/artifact/notes", "CORE/artifact/notes.md", "CORE/artifact/C# notes.md"} {
-		for end, want := range map[string]string{"": "", "#b-b1": "b1"} {
+	for _, link := range []string{"CORE-1", "CORE/artifact/notes", "CORE/artifact/notes.md", "CORE/artifact/C# notes.md", "CORE/artifact/a#b#c.md"} {
+		for end, want := range map[string]string{"": "", "#b-b1": "b1", "#b-q%3A1": "q:1", "#b-a#b-c": "a#b-c"} {
 			reply := "dispatch://" + link + "/comment/" + id + end
 			if comment, block := sent(reply); comment != id || block != want {
 				t.Errorf("a reply to %s is sent to the comment %q and its block %q, want %s and %q", reply, comment, block, id, want)
@@ -561,7 +523,8 @@ func TestAReplyNamesItsCommentByTheLinksTheCommandTakes(t *testing.T) {
 		}
 	}
 	for _, refused := range []string{"CORE-1/ask/" + id, "CORE-1/artifact/spec/comment/" + id, "CORE/artifact/notes@v2/comment/" + id,
-		"CORE/artifact/C#b-1/comment/" + id, "CORE-1/comment/" + id + "#b-b1@v2"} {
+		"CORE/artifact/C#b-1/comment/" + id, "CORE/artifact/C# notes#b-1.md/comment/" + id, "CORE-1/comment/" + id + "#b-b1@v2",
+		"CORE/artifact/C# notes.md/comment/" + id + "#b-b1@v2", "CORE/artifact/C# notes.md/comment/" + id + "#b-"} {
 		if comment, block := sent("dispatch://" + refused); comment != "dispatch://"+refused || block != "" {
 			t.Errorf("a reply to dispatch://%s, which the command refuses, is sent to the comment %q and its block %q", refused, comment, block)
 		}
@@ -628,7 +591,7 @@ func TestATargetIDIsShownInTheSpellingItsRouteReads(t *testing.T) {
 	const id, digits = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13", "5b8e4a107c3d4e2f9a610d2c4b6e8f13"
 	for given, want := range map[string]string{id: id, digits: id, strings.ToUpper(id): id, "{" + id + "}": id, "urn:uuid:" + id: id,
 		"urn:uuid:" + digits: "urn:uuid:" + digits, id[:13]: id[:13]} {
-		for _, kind := range []string{"ask", "comment", "message"} {
+		for _, kind := range []string{"ask", "comment"} {
 			if sent := requestkit.CommandCallOfForTest("dispatch_edit_"+kind, goingtools.Arguments{kind: goingtools.ArgumentString(given)}); requestkit.CommandCallTextForTest(&sent, kind) != want {
 				t.Errorf("the %s %q is sent as %q, want %s", kind, given, requestkit.CommandCallTextForTest(&sent, kind), want)
 			}
@@ -864,7 +827,6 @@ func requireHiddenReferenceAnsweredAsMissing(t *testing.T, rig testserver.Capabi
 	}{
 		{"dispatch_issue_update", map[string]any{"title": "Renamed by reference"}},
 		{"dispatch_comment", map[string]any{"body": "By reference."}},
-		{"dispatch_message", map[string]any{"body": "By reference."}},
 		{"dispatch_doc_edit", map[string]any{"ops": matrixEditOps}},
 	} {
 		ask := func(reference string) string {

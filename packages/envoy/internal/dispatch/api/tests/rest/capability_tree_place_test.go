@@ -163,7 +163,7 @@ var treePlaces = []treePlace{
 	{name: "under the issue", places: map[string]string{"under": "top"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "under a post", places: map[string]string{"under": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "under a question", places: map[string]string{"under": "question"}, comment: treePlaceTaken, ask: treePlaceTaken},
-	{name: "under a message", places: map[string]string{"under": "message"}, ask: treePlaceTaken},
+	{name: "under a message", places: map[string]string{"under": "message"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "under a thread that starts at a passage", places: map[string]string{"under": "quoting"},
 		comment: new(apitest.WantRuleAtCall("REQUEST_TOO_LARGE").Created()), ask: treePlaceTaken},
 	{name: "under a remark that its author keeps", places: map[string]string{"under": "own"},
@@ -317,27 +317,6 @@ func TestTheCheckJudgesACommentsPlaceInTheTreeAsItsCall(t *testing.T) {
 
 func TestTheCheckJudgesAnAsksPlaceInTheTreeAsItsCall(t *testing.T) {
 	runTreePlaces(t, "dispatch_ask")
-}
-
-func TestTheCheckLeavesACommentUnderAMessageToTheMessagesCommand(t *testing.T) {
-	storetest.OpenFilled(t, treePlacesFixture(t))
-	t.Parallel()
-	rig := newTreePlaceRig(t)
-	caller := rig.Class(t, "browser")
-	message := rig.addresses["message"]
-	for _, under := range []string{message, treeNodes["message"].address(capabilityMissingID)} {
-		answer := rig.Ask(t, caller, "dispatch_comment", map[string]string{"issue": treeIssue}, map[string]any{"body": "A reply to the message.", "under": under}).Answer
-		if answer.Decision != "at-call" || len(answer.Steps) != 0 || len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" ||
-			!strings.Contains(answer.Gaps[0].Message, "dispatch_message") || !strings.Contains(answer.Gaps[0].Message, "in_reply_to") {
-			t.Errorf("a comment under %s answered %+v, want at-call, no step and a ROUTE_NOT_CHOSEN gap that names dispatch_message with in_reply_to", under, answer)
-		}
-	}
-	targets, policy := map[string]string{"issue": treeIssue}, map[string]any{"body": "A reply to the message.", "in_reply_to": message[strings.LastIndex(message, "/")+1:]}
-	step := apitest.OneStep(t, "a reply to the message", rig.Ask(t, caller, "dispatch_message", targets, policy).Answer)
-	if step.Verdict != "allowed" {
-		t.Errorf("a reply to the message answered %+v, want allowed", step)
-	}
-	requirePairedWithCall(t, "a reply to the message", step, rig.MakeCall(t, caller, "dispatch_message", callArguments(targets, policy), nil))
 }
 
 func TestTheCheckOfAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue(t *testing.T) {

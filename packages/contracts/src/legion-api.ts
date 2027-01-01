@@ -28,14 +28,6 @@ const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 const timestamp = z.iso.datetime({ offset: true });
 
-export const LegionRepositoryVisibilityResponse = /* @__PURE__ */ lazySchema(
-  "LegionRepositoryVisibilityResponse",
-  () =>
-    z.object({
-      visibility: z.string(),
-      readAt: timestamp,
-    })
-);
 const dispatchPriority = /* @__PURE__ */ lazySchema("dispatchPriority", () =>
   z.number().int().min(0).max(3).nullable().optional()
 );

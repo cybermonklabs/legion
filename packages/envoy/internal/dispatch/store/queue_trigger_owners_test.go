@@ -3,13 +3,12 @@ package store
 import (
 	"cmp"
 	"context"
-	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -25,9 +24,11 @@ const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry colla
 	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
 	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
 
-var queueWrites = []struct {
+type queueWrite struct {
 	name, function, before, write, stored, bridged string
-}{
+}
+
+var queueWrites = []queueWrite{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
 		write:  `insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'See CORE-2')`,
 		stored: "forms:comment:c2 grammar:comment:c2"},
@@ -66,6 +67,14 @@ var queueWrites = []struct {
 // copies what its message owes.
 func storedByTheSet(stored, bridged string) string {
 	return cmp.Or(bridged, stored)
+}
+
+var movedAskThread = queueWrite{
+	name: "an ask that moves queues its comments and their replies", function: "refs_grammar_owe_ask_scope()",
+	before: `insert into comments (id, issue_key, author, body, ask_id, reply_to) values
+		('@c3', 'CORE-1', '@alice', 'On it', '@a1', null), ('@c4', 'CORE-1', '@alice', 'Yes', null, '@c3'), ('@c5', 'CORE-1', '@alice', 'No', null, '@c4')`,
+	write:  `update asks set block_artifact_id = '@d2' where id = '@a1'`,
+	stored: "forms:ask:a1 grammar:ask:a1 grammar:comment:c3 grammar:comment:c4 grammar:comment:c5 grammar:scope:d1 grammar:scope:d2",
 }
 
 func queueSQL(statement string) string {
@@ -134,10 +143,9 @@ func queueRequest(t *testing.T, tx pgx.Tx) {
 	queueExec(t, tx, "set local role dispatch_app")
 }
 
-func wantQueueRefusal(t *testing.T, what string, err error) {
+func wantInsufficientPrivilege(t *testing.T, what string, err error) {
 	t.Helper()
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+	if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("%s: %v, want SQLSTATE %s", what, err, pgerrcode.InsufficientPrivilege)
 	}
 }
@@ -147,7 +155,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
-	for _, test := range queueWrites {
+	for _, test := range append(slices.Clone(queueWrites), movedAskThread) {
 		t.Run(test.name, func(t *testing.T) {
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)
@@ -166,7 +174,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 				queueExec(t, tx, "alter function public."+test.function+" security invoker")
 				queueRequest(t, tx)
 				_, err := tx.Exec(t.Context(), queueSQL(test.write))
-				wantQueueRefusal(t, "the write while "+test.function+" has the rights of its caller", err)
+				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 			})
 		})
 	}

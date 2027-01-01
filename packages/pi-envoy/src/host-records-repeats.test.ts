@@ -252,7 +252,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
   test(
     "a direct post typed just before a kill is found by its own row, and is neither typed nor shown again",
     inRow(async () => {
-      const raw = personMail({ post: true });
+      const raw = personMail();
       const journal = new ConfirmedJournal();
       const killed = await bootRecordedHost("post-killed", journal);
       journal.hold((row) => row.type === "custom" && names(row, '"kind":"completion"'));
@@ -303,7 +303,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
   describe("a Retry of a message that an earlier build typed", () => {
     const WORDS = "Where is the dashboard?";
     const TOLD = {
-      path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+      path: `/api/v1/comments/${RECORDED_MESSAGE}/direct-replies`,
       body: expect.objectContaining({ attempt: 2, error: SHOWN_BEFORE_UPDATE_REFUSAL }),
     };
     const retryAs = (mode: "aside" | "steer") =>
@@ -675,7 +675,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
       await inRow(async () => {
         const words = "Which branch is this?";
         const raw = personMail({ mode: "btw", body: words });
-        const first = dispatchReaching("reply", reached);
+        const first = dispatchReaching("direct-replies", reached);
         const journal = new ConfirmedJournal();
         const killed = await bootRecordedHost(`btw-killed-${reached}`, journal, {
           dispatch: first.dispatch,
@@ -758,11 +758,6 @@ describe("a handled message stays handled while its conversation lasts", () => {
       { shown: 1, asked: 0, told: 0 },
     ],
     ["a person's message", (body: string) => personMail({ body }), { shown: 1, asked: 0, told: 0 }],
-    [
-      "a person's direct post",
-      (body: string) => personMail({ body, post: true }),
-      { shown: 1, asked: 0, told: 0 },
-    ],
     [
       "a side question",
       (body: string) => personMail({ body, mode: "btw" }),

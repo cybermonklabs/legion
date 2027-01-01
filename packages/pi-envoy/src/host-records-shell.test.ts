@@ -65,8 +65,8 @@ describe("a person's shell command runs at most once", () => {
         const one = holdRequest(dispatch, "first-shot");
         const two = holdRequest(dispatch, "second-shot");
         const relay = (sequence: number, mail: PersonMail): string => {
-          const inbox = host.relay(sequence, personMail({ post: true, body: said, ...mail }));
-          dispatch.stores(personMail({ post: true, body: RUNLINE }));
+          const inbox = host.relay(sequence, personMail({ body: said, ...mail }));
+          dispatch.stores(personMail({ body: RUNLINE }));
           return inbox;
         };
         host.relay(1, pictured("first-shot"));
@@ -100,7 +100,7 @@ describe("a person's shell command runs at most once", () => {
     "a copy for another recipient that comes after a kill does not run, and its person is told that the result is not known",
     inRow(async () => {
       const cwd = workDirectory();
-      const raw = personMail({ post: true, body: COMMAND });
+      const raw = personMail({ body: COMMAND });
       const host = await bootRecordedHost("command-elsewhere", new ConfirmedJournal(), { cwd });
       host.relay(1, raw);
       await until(
@@ -137,7 +137,7 @@ describe("a person's shell command runs at most once", () => {
 
   const expectToldNotKnown = (dispatch: RecordedDispatch): void => {
     expect(dispatch.replies.map(({ path }) => path)).toEqual([
-      `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+      `/api/v1/comments/${RECORDED_MESSAGE}/direct-replies`,
     ]);
     expect(["ran", "refused", "not_sent"]).not.toContain(dispatch.replies[0]?.body.command_outcome);
   };
@@ -672,7 +672,7 @@ describe("a person's shell command runs at most once", () => {
         const body = kind === "shell" ? "!echo run >> runs" : "/compact";
         const raw = personMail({ body });
         const label = `${kind}-${at.replaceAll(" ", "-")}`;
-        const first = dispatchReaching("accept", reached);
+        const first = dispatchReaching("state", reached);
         const journal = new ConfirmedJournal();
         const killed = await bootRecordedHost(`killed-${label}`, journal, {
           cwd,
@@ -695,7 +695,7 @@ describe("a person's shell command runs at most once", () => {
         if (runs === 0) {
           const answer = dispatch.answer.bind(dispatch);
           dispatch.answer = (url, init) => {
-            if (/\/deliveries\/1\/accept$/.test(url.pathname)) {
+            if (/\/deliveries\/1\/state$/.test(url.pathname)) {
               retakes += 1;
               return Response.json({ code: "ACCEPT_STALE", error: "too late" }, { status: 409 });
             }
@@ -752,20 +752,17 @@ describe("a person's shell command runs at most once", () => {
     }
   );
 
-  test.each(
-    (["message", "post"] as const).flatMap((kind) => [
-      { kind, records: "hold its take", runs: 1 },
-      { kind, records: "were put back to before it", runs: 0 },
-    ])
-  )(
-    "a command in a $kind that Dispatch gave to a killed process runs $runs times where the records $records",
-    async ({ kind, runs }) =>
+  test.each([
+    { records: "hold its take", runs: 1 },
+    { records: "were put back to before it", runs: 0 },
+  ])(
+    "a command in a post that Dispatch gave to a killed process runs $runs times where the records $records",
+    async ({ runs }) =>
       await inRow(async () => {
         const cwd = workDirectory();
-        const label = `command-given-${kind}-${runs}`;
-        const isPost = kind === "post";
-        const raw = personMail({ post: isPost, body: RUNLINE });
-        const first = dispatchReaching(isPost ? "state" : "accept", "stored");
+        const label = `command-given-${runs}`;
+        const raw = personMail({ body: RUNLINE });
+        const first = dispatchReaching("state", "stored");
         const journal = new ConfirmedJournal();
         const killed = await bootRecordedHost(label, journal, { cwd, dispatch: first.dispatch });
         const before = journal.reopened();

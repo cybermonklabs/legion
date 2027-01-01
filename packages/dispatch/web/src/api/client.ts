@@ -307,6 +307,7 @@ export interface WriteRequest<T = unknown> {
   readonly body?: unknown;
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
+  readonly repeatActsAgain?: true;
   readonly [answeredWith]?: T;
 }
 
@@ -542,6 +543,7 @@ export function isRetryableQueryError(error: unknown): boolean {
 }
 
 const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
   if (!(error instanceof ApiError) || error.status !== 503) return undefined;
@@ -685,7 +687,17 @@ export function createArtifactCommentRequest(
 }
 
 export function askHandOnRequest(id: string, askedOf: string) {
-  return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
+  return {
+    ...writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }),
+    repeatActsAgain: true as const,
+  };
+}
+
+export function claimReleaseRequest(key: string) {
+  return {
+    ...writeRequest("delete", "/api/v1/issues/{key}/claim", { key }),
+    repeatActsAgain: true as const,
+  };
 }
 
 export function projectAccessRequest(
@@ -1323,7 +1335,7 @@ export class DispatchApiClient {
       );
       if (!response.ok) {
         const refusal = await errorFrom(response);
-        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        if (refusal.status === 410 && apiErrorCodeIn(refusal, ENDED_ROUTE_CODES)) noteEndedRoute();
         throw refusal;
       }
       return response;
@@ -1631,7 +1643,7 @@ export class DispatchApiClient {
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v2/me/agent-tokens/{id}", { id }, bounds);
+    await this.remove("/api/v2/tokens/{id}", { id }, bounds);
   }
 
   listUsers(): Promise<DispatchUser[]> {
@@ -1642,8 +1654,17 @@ export class DispatchApiClient {
     );
   }
 
-  async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
-    const answer = await this.read("/api/v1/issues", {}, query);
+  async listIssues(
+    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
+  ) {
+    const answer = await this.read(
+      "/api/v1/issues",
+      {},
+      {
+        ...query,
+        project: query.project === undefined ? undefined : [query.project],
+      }
+    );
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
   async listIssuePage(
@@ -1717,7 +1738,7 @@ export class DispatchApiClient {
   }
 
   releaseIssueClaim(key: string, bounds: WriteBounds) {
-    return this.remove("/api/v1/issues/{key}/claim", { key }, bounds);
+    return this.send(claimReleaseRequest(key), bounds);
   }
 
   async getIssueEvents(

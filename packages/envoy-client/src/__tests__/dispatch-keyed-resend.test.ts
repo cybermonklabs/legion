@@ -160,9 +160,9 @@ test("accept resends the explicit invocation key and first handoff proof after a
   const key = "50ea8ecd-8c18-4e56-a11a-c8a13aba3364";
   const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const actor = { kind: "session" as const, id: "session-1" };
-  const path = "/api/v1/messages/message-1/deliveries/2/accept";
-  const accepted = routeAnswer("POST /api/v1/messages/{id}/deliveries/{attempt}/accept", {
-    message_id: "message-1",
+  const path = "/api/v2/comments/comment-1/deliveries/2/state";
+  const accepted = routeAnswer("PUT /api/v2/comments/{id}/deliveries/{attempt}/state", {
+    comment_id: "comment-1",
     session_id: "session-1",
     attempt: 2,
     body: "Ship it.",
@@ -201,13 +201,13 @@ test("accept resends the explicit invocation key and first handoff proof after a
   });
 
   await expect(
-    client.acceptMessageDelivery("message-1", 2, { actor, firstHandling: { key, token } })
+    client.acceptCommentDelivery("comment-1", 2, { actor, firstHandling: { key, token } })
   ).resolves.toMatchObject({ attempt: 2, body: "Ship it.", accepted_as: "user_turn" });
 
   expect(sent).toHaveLength(2);
   for (const { body, ...request } of sent) {
-    expect(request).toEqual({ method: "POST", path, key });
-    expect(JSON.parse(body)).toEqual({ actor, first_handling: token });
+    expect(request).toEqual({ method: "PUT", path, key });
+    expect(JSON.parse(body)).toEqual({ state: "accepted", actor, first_handling: token });
   }
   expect(sent[1]?.body).toBe(sent[0]?.body);
 });

@@ -30,10 +30,10 @@ type leftOutDrive struct {
 }
 
 func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
-	fixture := fillCapabilityMatrixAlone(t, "asks", "comments", "documents", "messages", "records")
+	fixture := fillCapabilityMatrixAlone(t, "asks", "comments", "documents", "records")
 	t.Parallel()
 	rig, session := newHiddenPairRig(t, fixture, "person-broker")
-	contract, checks := testserver.NewTourContract(t), testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath)
+	contract := testserver.NewTourContract(t)
 	covered := map[string][]string{}
 	for _, drive := range leftOutDrives(t, rig) {
 		method, pattern, _ := strings.Cut(drive.route, " ")
@@ -109,46 +109,18 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			}
 		}
 	}
-	t.Run("caller-refusal-without-attempt-stays-denied", func(t *testing.T) {
-		for _, row := range []struct {
-			name  string
-			class apitest.CredentialClass
-			code  string
-		}{
-			{name: "browser", class: rig.Class(t, "browser"), code: "REPLY_FORBIDDEN"},
-			{name: "personal-without-actor", class: rig.Class(t, "writing-personal"), code: "ACTOR_KIND"},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				class := row.class
-				class.Acting = false
-				checked := rig.Ask(t, class, "dispatch_message", map[string]string{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)}, nil).Response
-				contract.Hold(t, checks, checked)
-				answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, checked)
-				if len(answer.Steps) != 1 {
-					t.Fatalf("%s: %d steps, want one: %+v", row.name, len(answer.Steps), answer)
-				}
-				step := answer.Steps[0]
-				if answer.Decision != "denied" || step.Verdict != "denied" || step.Code != row.code {
-					t.Errorf("%s reply without attempt answered %+v, want denied %s", row.name, answer, row.code)
-				}
-			})
-		}
-	})
 }
 
 var assumedArguments = map[string][]string{
 	"dispatch_ask":              {"question"},
 	"dispatch_comment":          {"body"},
 	"dispatch_edit_comment":     {"body"},
-	"dispatch_edit_message":     {"body"},
 	"dispatch_handoff_write":    {"body"},
 	"dispatch_issue":            {"title"},
-	"dispatch_message":          {"body"},
 	"dispatch_plan_approve":     {"issue"},
 	"dispatch_project":          {"name"},
 	"dispatch_request_approval": {"summary"},
 	"dispatch_resolve_ask":      {"reason"},
-	"dispatch_send_to_agent":    {"body"},
 }
 
 func requiredArgumentTests() []func(*testing.T) {
@@ -309,6 +281,8 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 			body: map[string]any{"state": "answered", "text": "This one.", "expected_edited_at": nil}},
 		{route: "PUT /api/v2/asks/{id}/state", values: ask, body: map[string]any{"state": "resolved", "reason": "Settled."}, prose: []string{"reason"}},
 		{route: "PUT /api/v2/asks/{id}/state", values: ask, body: map[string]any{"state": "retracted", "reason": "Settled."}, prose: []string{"reason"}},
+		{route: "POST /api/v2/agents/{session_id}/comments", values: core.StepPathForTest{"session_id": apitest.UnreadableRowRecipient},
+			body: map[string]any{"body": "A post.", "delivery": "btw"}, prose: []string{"body"}},
 		{route: "PATCH /api/v2/comments/{id}", class: "browser", values: core.StepPathForTest{"id": matrixPersonsComment},
 			body: map[string]any{"body": "Reworded."}, prose: []string{"body"}},
 		{route: "POST /api/v2/artifacts/{id}/plan-reviews", values: core.StepPathForTest{"id": read(matrixDocument(matrixPlan)["artifact"])},
@@ -317,6 +291,9 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 			defers: []string{"project", "title"}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, body: map[string]any{"status": "in_progress", "include_children": true},
 			defers: []string{"status"}},
+		{route: "POST /api/v2/issues/{key}/close", values: issue, defers: []string{"request_id", "expected_revision"},
+			body: map[string]any{"request_id": "01234567-0000-4000-8000-0000000000c1",
+				"expected_revision": json.Number(read(`select last_seq::text from issues where key = '` + apitest.CapabilityTitled + `'`))}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"advances_revision"}, refused: "ADVANCES_INPUT",
 			body: map[string]any{"advances": []any{capabilityMissingID, apitest.CapabilityPrivateComment}, "advances_revision": 0}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"expected_sequence"}, refused: "STATUS_WRITE_NOT_PERMITTED",
@@ -334,13 +311,6 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 			defers: []string{"ops.*.with", "precondition.document"},
 			body: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "with": "beta"}},
 				"precondition": map[string]any{"document": matrixStaleToken}}},
-		{route: "POST /api/v2/issues/{key}/messages", values: issue, body: map[string]any{"body": "A message."}, prose: []string{"body"}},
-		{route: "POST /api/v2/agents/{session_id}/messages", values: core.StepPathForTest{"session_id": apitest.UnreadableRowRecipient},
-			body: map[string]any{"body": "A message.", "delivery": "btw"}, defers: []string{"delivery"}, prose: []string{"body"}},
-		{route: "POST /api/v2/messages/{id}/replies", values: core.StepPathForTest{"id": matrixMessageID(matrixTargetedIssueMessage)},
-			body: map[string]any{"attempt": 1, "body": "A reply."}, defers: []string{"attempt"}},
-		{route: "PATCH /api/v2/messages/{id}", values: core.StepPathForTest{"id": matrixMessageID(matrixSessionMessage)},
-			body: map[string]any{"body": "Reworded."}, prose: []string{"body"}},
 		{route: "PUT /api/v2/results/{id}/state", class: "browser", values: core.StepPathForTest{"id": read(matrixRetractedResult)},
 			body: map[string]any{"state": "retracted", "reason": matrixRetractedReason}, prose: []string{"reason"}},
 		{route: "POST /api/v2/issues/{key}/results", values: recorded, defers: []string{"check", "commit", "verdict"},

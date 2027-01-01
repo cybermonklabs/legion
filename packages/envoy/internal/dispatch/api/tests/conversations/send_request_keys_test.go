@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveConversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -71,7 +71,7 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	}
 	for login, wants := range map[string]map[string]string{"alice": aliceWants, "bob": bobWants} {
 		v1 := map[string]string{}
-		for _, read := range apitest.DecodeBody[[]apiMoveConversations.AgentConversationReadForTest](t, conversations("/api/v1/agents/s1/messages", login)) {
+		for _, read := range apitest.DecodeBody[[]apiconversations.AgentConversationReadForTest](t, conversations("/api/v1/agents/s1/messages", login)) {
 			v1[read.Message.ID] = gives(read.Message.SendRequestKey)
 			for _, reply := range read.Replies {
 				v1[reply.ID] = gives(reply.SendRequestKey)

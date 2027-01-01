@@ -83,7 +83,8 @@ const send = (
   source: "dispatch",
   eventId,
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: "owned",
     target: "session:session/1",
     mode: "steer",

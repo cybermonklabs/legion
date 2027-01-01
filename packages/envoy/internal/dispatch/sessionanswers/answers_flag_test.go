@@ -68,7 +68,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 		target := "session:" + session
 		m := f.message(fixtureMessage{author: alice, body: body, target: &target, at: at})
 		f.messageCreated(m)
-		f.messageDelivery(m, session, "steer", "pending", at)
+		f.messageAttempt(m, session, "steer", "pending", at)
 		f.exec(`update comment_deliveries set state = 'sent' where comment_id = $1 and attempt = 1`, m.ID)
 		commentReceipt(eventOwner{}, m.ID, target, session, "sent", at.Add(time.Second))
 		f.sendReceipt(model.IntentPostMessage, m.ID, target, at)
@@ -90,7 +90,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	broadcastCopy := f.message(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(time.Second),
 		broadcast: f.broadcast(alice, "Stand down.", "steer")})
 	f.messageCreated(broadcastCopy)
-	f.messageDelivery(broadcastCopy, answersReader, "steer", "queued", broadcastCopy.CreatedAt)
+	f.messageAttempt(broadcastCopy, answersReader, "steer", "queued", broadcastCopy.CreatedAt)
 	commentReceipt(eventOwner{}, broadcastCopy.ID, toReader, answersReader, "queued", broadcastCopy.CreatedAt)
 	f.sendReceipt(model.IntentPostBroadcast, broadcastCopy.ID, toReader, broadcastCopy.CreatedAt)
 
@@ -115,7 +115,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 
 	repeatedMessage := f.message(fixtureMessage{author: alice, body: "The base sent this message.", target: &toReader, at: at.Add(7 * time.Second)})
 	f.messageCreated(repeatedMessage)
-	f.messageDelivery(repeatedMessage, answersReader, "steer", "sent", repeatedMessage.CreatedAt)
+	f.messageAttempt(repeatedMessage, answersReader, "steer", "sent", repeatedMessage.CreatedAt)
 	repeated(eventOwner{}, repeatedMessage.ID, true, repeatedMessage.CreatedAt)
 	f.sendReceipt(model.IntentPostMessage, repeatedMessage.ID, toReader, repeatedMessage.CreatedAt)
 

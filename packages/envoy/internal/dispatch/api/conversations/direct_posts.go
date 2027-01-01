@@ -56,8 +56,8 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if input.Urgency != nil && !conversationkit.ValidMessageUrgency(*input.Urgency) {
-		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
+	if err := input.urgencyRefusal(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	seen, err := s.SeesAgent(r.Context(), session)
@@ -141,6 +141,13 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor,
 		comment.Deliveries = core.AttemptsAsCommitted(comment.Deliveries)
 	}
 	return comment, unseen, nil
+}
+
+func (input directPostInput) urgencyRefusal() error {
+	if input.Urgency == nil || conversationkit.ValidMessageUrgency(*input.Urgency) {
+		return nil
+	}
+	return core.Errorf(apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 }
 
 func (input directPostInput) Comment() core.CommentInput {
@@ -486,6 +493,7 @@ var agentCommentRootsCTE = `
 		union
 		select d.comment_id from comment_deliveries d join comments c on c.id = d.comment_id
 		where c.reply_to is null and d.session_id = $3::text
+		  and ` + access.DeliveryClause("d.target", "d.session_id", "$4") + `
 	),
 	roots as (
 		select c.id,
@@ -544,6 +552,7 @@ func (s *Server) agentCommentReads(
 	if err != nil {
 		return nil, 0, err
 	}
+	access.KeepReader(ctx, viewer)
 	args[3] = access.VisibilityArgument(viewer)
 	var total int
 	if count != "" {

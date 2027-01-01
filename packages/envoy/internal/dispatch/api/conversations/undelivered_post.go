@@ -23,6 +23,17 @@ var undeliveredCommentQuery = `
 	from comments c left join artifacts ar on ar.id = c.artifact_id
 	where c.id = $1`
 
+const undeliveredSendersQuery = `
+	select distinct sender from (
+		select actor as sender from events where id = $1
+		union all
+		select author from comments where id = nullif($2::text, '')::uuid
+		union all
+		select requested_by from comment_deliveries
+		where comment_id = nullif($2::text, '')::uuid and target = $3 and attempt = any($4::int[])
+	) senders
+	where sender ->> 'kind' <> 'system'`
+
 const firstTryQuery = `
 	select min(first_tried_at), coalesce(bool_and(attempt_count = 0 and last_error is null), false)
 	from delivery_intents

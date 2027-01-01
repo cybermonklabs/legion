@@ -68,6 +68,7 @@ go_test(
         "changed_by_run_test.go",
         "conversation_plan_test.go",
         "conversation_rules_test.go",
+        "direct_post_parties_test.go",
         "document_block_values_test.go",
         "graphstoretest_copies_test.go",
         "history_test.go",
@@ -109,6 +110,7 @@ go_test(
     services = ["postgres_dispatch"],
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/model",

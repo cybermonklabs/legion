@@ -27,7 +27,19 @@ const (
 	KindCheck       = "check"
 )
 
-// TupleOfIssue, TupleServes and TupleInformedBy are the tuples only a requirement or a check
+// KindSupersession is the kind of the mark that supersedes a branch of an issue's conversation. It is
+// written and stored as a requirement is, but with no text and no place: it stands under its head, an
+// ask or a comment of its issue, by part_of. AttributeOf is a value tuple of it, OfAnswer
+// where the head is the ask's answer and not the ask. Settled says that a person agreed to it. The rows
+// it takes, and whether it holds with no agreement, are computed where the conversation is read
+// (issuetree) and stored nowhere.
+const (
+	KindSupersession = "supersession"
+	AttributeOf      = "of"
+	OfAnswer         = "answer"
+)
+
+// TupleOfIssue, TupleServes and TupleInformedBy are the tuples only a node of these kinds
 // carries: the issue it belongs to, a requirement a check serves, and each further node of the
 // issue that informed a requirement beside its source. AttributePlace is the place a write named for a node
 // of the conversation tree among its siblings (SiblingPlaceSQL): a requirement, a check, an ask or a
@@ -42,8 +54,11 @@ const (
 	AttributePlace  = "place"
 )
 
-// IsConversationKind reports whether kind is a requirement or a check.
-func IsConversationKind(kind string) bool { return kind == KindRequirement || kind == KindCheck }
+// IsConversationKind reports whether kind is a requirement, a check or a supersession: the kinds
+// whose every write the rules of this file hold.
+func IsConversationKind(kind string) bool {
+	return kind == KindRequirement || kind == KindCheck || kind == KindSupersession
+}
 
 // MaySettleConversationNode reports whether a writer makes a requirement's or a check's state as
 // a person's own act: its request's credential holds approve, which a signed-in browser's does
@@ -101,16 +116,22 @@ func (e *ConversationMoveError) Error() string {
 	return fmt.Sprintf("the %s %s is %s, and no write moves it to %s", e.Kind, e.ID, e.From, e.To)
 }
 
-// ConversationLinkError refuses a part_of or a serves from a requirement or a check to a node it
-// may not name: a part_of names its source, an ask a person answered, a person's comment, an
-// agent's that a person replied to, a constraint every reader of the issue sees, or, for a check, a
-// requirement of the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one of the issue's documents, or in a thread that starts there,
+// ConversationLinkError refuses a part_of or a serves from a node IsConversationKind names to a node
+// it may not name. A supersession's part_of names its head, an ask or a comment of its issue. Any
+// other part_of names a source, an ask a person answered, a person's comment, an agent's that a
+// person replied to, a constraint every reader of the issue sees, or, for a check, a requirement of
+// the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one
+// of the issue's documents, or in a thread that starts there,
 // is judged by the same rule as any other comment of the issue.
 type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
 func (e *ConversationLinkError) Error() string {
 	if e.Link == TupleServes {
 		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
+	}
+	if e.Kind == KindSupersession {
+		return fmt.Sprintf("a supersession needs as under an ask or a comment of its own issue that every reader "+
+			"of the issue sees, and %s/%s is none; a deleted comment does not count", e.ToKind, e.ToID)
 	}
 	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment, "+
 		"on a document's text or not, an agent's comment a person replied to, a constraint every reader "+
@@ -278,8 +299,9 @@ type conversationLink struct {
 }
 
 var conversationSourceKinds = map[string][]string{
-	KindRequirement: {KindAsk, KindComment, KindMessage, KindConstraint},
-	KindCheck:       {KindAsk, KindComment, KindMessage, KindConstraint, KindRequirement},
+	KindRequirement:  {KindAsk, KindComment, KindMessage, KindConstraint},
+	KindCheck:        {KindAsk, KindComment, KindMessage, KindConstraint, KindRequirement},
+	KindSupersession: {KindAsk, KindComment, KindMessage},
 }
 
 func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, []conversationLink, error) {
@@ -648,6 +670,11 @@ func conversationLinksFrom(linked string) string {
 			order by o.seq desc limit 1)) as key
 	) issue
 	where not coalesce(case
+		when linked.kind = '` + KindSupersession + `' then case
+			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
+			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
+				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
+		end
 		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
 		when linked.to_kind = '` + KindAsk + `' then exists (
 			select 1 from asks a

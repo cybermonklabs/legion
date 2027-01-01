@@ -111,7 +111,7 @@ func TestReleasedNumberedAgentsUnansweredQuestionWakesItsOwnClaim(t *testing.T) 
 		reply.Kind = answer.NotAnswered
 		return reply, nil
 	}
-	handoff := messageHandoff(numberedImplementerSession, "m-numbered", 1, "Run the suite?")
+	handoff := postHandoff(numberedImplementerSession, "m-numbered", 1, "Run the suite?")
 	handoff.RoleToken = string(numberedImplementerToken)
 	r.receive(handoff)
 	r.drain()
@@ -129,7 +129,7 @@ func TestReleasedNumberedAgentsUnansweredQuestionWakesItsOwnClaim(t *testing.T) 
 
 func TestIdleReleasedAgentsQuestionIsAnsweredAndWakesNothing(t *testing.T) {
 	r, _ := releasedRig(t)
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+	r.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
 	if q := r.only(); q.State != store.QuestionPosted || q.Wake || r.answerCount() != 1 {
 		t.Fatalf("question = %s, wake %t, after %d answers; want posted once with no wake", q.State, q.Wake, r.answerCount())
@@ -226,7 +226,7 @@ func TestIdleReleasedAgentsRepliesTheLoopDoesNotPostWakeIt(t *testing.T) {
 		if err := r.st.AddAnswerSpend(r.ctx, project, testNow, 50); err != nil {
 			t.Fatal(err)
 		}
-		r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+		r.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 		r.drain()
 		if r.answerCount() != 0 {
 			t.Fatalf("answers = %d; want none over the limit", r.answerCount())
@@ -321,7 +321,7 @@ func assertWakeNamesWrites(t *testing.T, r *rig, want string) {
 
 func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 	const asked = "Merge PR 7 and say so on LEGION-12?"
-	const want = "user:person@example.com sent you, in a Dispatch message on LEGION-9 (dispatch://LEGION-9/message/m-1), while you were stopped:\n" + asked +
+	const want = "user:person@example.com sent you, in a Dispatch comment mentioning the agent on LEGION-9 (dispatch://LEGION-9/comment/m-1), while you were stopped:\n" + asked +
 		"\n\nThe Legion daemon's answer loop had already run these writes in your name for this message." +
 		" gh writes: `gh pr merge` on acme/widgets (exit 0); `gh pr review` on acme/widgets (no exit status)." +
 		" Dispatch writes: `dispatch comment` (exit 0); `dispatch message` (no exit status)." +
@@ -353,7 +353,7 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 			r, path := releasedRig(t)
 			before := fileContent(t, path)
 			faulting(r, tc.reply)
-			r.receive(messageHandoff("ses_tester", "m-1", 1, asked))
+			r.receive(postHandoff("ses_tester", "m-1", 1, asked))
 			r.drain()
 			assertWoken(t, r, path, before, asked)
 			assertWakeNamesWrites(t, r, want)
@@ -365,7 +365,7 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 		r.cfg.Store = &failCallsAfterAppended{Store: r.cfg.Store}
 		r.restart()
 		faulting(r, withNoCall)
-		r.receive(messageHandoff("ses_tester", "m-1", 1, asked))
+		r.receive(postHandoff("ses_tester", "m-1", 1, asked))
 		r.scheduleOnce()
 		if q := r.only(); q.State != store.QuestionAppended || len(r.rec.wakes) != 0 {
 			t.Fatalf("question = %s, wakes %+v after the failed read; want it appended and the agent given nothing", q.State, r.rec.wakes)

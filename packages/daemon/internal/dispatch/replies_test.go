@@ -15,7 +15,6 @@ import (
 func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	const tester, architect = `{"kind":"session","id":"ses_tester"}`, `{"kind":"session","id":"ses_architect"}`
 	bodies := map[string]string{
-		"/api/v2/messages/m-1/replies":        `{"attempt":2,"body":"Plum.","actor":` + tester + `}`,
 		"/api/v2/comments/c-1/replies":        `{"target":"role:legion-legion-legion-9-tester","attempt":1,"body":"Pear.","actor":` + tester + `}`,
 		"/api/v2/issues/LEGION-9/comments":    `{"body":"Fig.","ask_id":"a-1","actor":` + architect + `}`,
 		"/api/v2/issues/LEGION-10/comments":   `{"body":"Kiwi.","reply_to":"c-6","actor":` + tester + `}`,
@@ -40,9 +39,6 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	defer server.Close()
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
 	ctx := context.Background()
-	if err := client.ReplyToMessage(ctx, "m-1", 2, "ses_tester", "Plum."); err != nil {
-		t.Fatal(err)
-	}
 	if err := client.ReplyToComment(ctx, "c-1", "role:legion-legion-legion-9-tester", 1, "ses_tester", "Pear."); err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +53,8 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(got) != 6 {
-		t.Fatalf("routes called = %v, want all five, the direct reply twice", got)
+	if len(got) != 5 {
+		t.Fatalf("routes called = %v, want all four, the direct reply twice", got)
 	}
 }
 

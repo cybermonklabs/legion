@@ -1,4 +1,4 @@
-import type { AgentComment, AgentCommentRow, CommentDelivery } from "../../api/types";
+import type { AgentComment, AgentCommentRow, CommentDelivery, MyReplyRow } from "../../api/types";
 import { type ComposerOwner, threadWith } from "../conversation/composer-model";
 import { attemptsToSession } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
@@ -59,6 +59,24 @@ export function agentReplyTo(
       ...(node.issue_key === null
         ? {}
         : { to: buildIssuePath({ id: node.id, key: node.issue_key, kind: "comment" }) }),
+    },
+  };
+}
+
+export function unreadAgentReplyTo(
+  agent: { readonly session_id: string },
+  reply: MyReplyRow["reply"]
+): AgentReply {
+  return {
+    owner: { kind: "session", sessionId: agent.session_id },
+    target: {
+      actor: reply.author,
+      excerpt: reply.first_line,
+      ...(reply.first_line_tree === undefined ? {} : { excerptTree: reply.first_line_tree }),
+      id: reply.id,
+      parentKind: "comment",
+      questionDocument: reply.question_document ?? null,
+      thread: threadWith(`session:${agent.session_id}`, []),
     },
   };
 }

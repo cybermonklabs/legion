@@ -113,6 +113,9 @@ func goingSteps(routes []core.ApiRoute, entry core.GoingAction, arguments goingt
 	if reason := apigoing.CheckGoingOneOf(entry.Action, called); reason != "" {
 		return nil, nil, core.Errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
 	}
+	if reason := apigoing.CheckGoingEndedClose(entry.Action, called); reason != "" {
+		return nil, nil, core.Errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
+	}
 	var steps []requestkit.PlannedStep
 	for _, call := range requestkit.CommandCallsOf(entry.Action, called) {
 		step, uncovered := goingStep(routes, entry, call, session)
@@ -134,9 +137,6 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call requestkit.C
 	called := call.Arguments
 	for _, name := range call.Ignored {
 		gaps = append(gaps, requestkit.InputNotDeclaredGap(name))
-	}
-	if call.Elsewhere != "" {
-		return nil, append(gaps, requestkit.RouteNotChosenGap(call.Elsewhere))
 	}
 	route, path, chosen := apigoing.ChooseGoingRoute(entry, called, session)
 	if !chosen {

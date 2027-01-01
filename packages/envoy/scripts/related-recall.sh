@@ -37,7 +37,8 @@ def refs($projects):
       | select(($token | sub("-[0-9]+$"; "")) as $prefix | any($projects[]; . == $prefix))
       | {offset, key: $token}) ];
 $row[0].closed_at as $closed
-| ([.[] | select(.reply_to == null and .ask_id == null and .anchor == null and .body != null and $closed != null and (.created_at | t) <= $closed)]
+| ([.[] | select(.reply_to == null and .ask_id == null and .anchor == null)
+    | select(.body != null and $closed != null and (.created_at | t) <= $closed)]
    | sort_by(.created_at | t) | last) as $reason
 | ($reason.body // "") as $body
 | ($body | refs($projects)) as $refs

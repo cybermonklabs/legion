@@ -4,11 +4,8 @@ package api
 
 import (
 	"context"
-	apiMoveContext "context"
 	apicontext "context"
-	apiMoveHttp "net/http"
 	apihttp "net/http"
-	apiMoveTime "time"
 
 	"log/slog"
 	"net/http"
@@ -25,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -45,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	apievents "github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 	apimodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -91,7 +86,7 @@ type GateReaderFieldsForTest struct {
 }
 
 func GateReaderSForTest(v *apidelivery.GateReader) *server {
-	return func(state *apiMoveCore.Server) *server {
+	return func(state *apicore.Server) *server {
 		if state == nil {
 			return nil
 		}
@@ -139,7 +134,26 @@ func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failur
 
 var ReadClassRefusalsForTest = readClassRefusals
 
-var RegisterForTest = register
+// RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
+// process, is woken by an events.LogWaker of its own while it runs.
+func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
+	served := register(mux, lifetime, deps)
+	if deps.Notices != nil {
+		return served
+	}
+	relay := served.EventRelay
+	relay.WakesForTest(func(ctx context.Context) {
+		pool, err := deps.Store.Pool.EventWakes()
+		if err != nil {
+			slog.Error("dispatch: open the pool that wakes a test server's event stream relay", "error", err)
+			return
+		}
+		waker := events.NewLogWaker(pool)
+		waker.Readers = relay.Wake
+		waker.Run(ctx)
+	})
+	return served
+}
 
 var RegisterWithForTest = registerWith
 
@@ -205,8 +219,8 @@ var ServerBrokerTokenActorForTest = (*server).BrokerTokenActor
 
 func ServerBrokerTokenCheckForTest(v *server) *func(*http.Request) error { return &v.BrokerTokenCheck }
 
-var ServerBrokerTokenStillLiveForTest = func(apiMoveServer *server, arg0 *apiMoveHttp.Request) error {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).BrokerTokenStillLive(arg0)
+var ServerBrokerTokenStillLiveForTest = func(s *server, arg0 *apihttp.Request) error {
+	return (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive(arg0)
 }
 
 func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) error {
@@ -257,8 +271,8 @@ var ServerDocumentSocketHandlerForTest = func(s *server, socket apidocuments.Doc
 
 func ServerDuplicateBoundForTest(v *server) *time.Duration { return &v.DuplicateBound }
 
-var ServerEventFeedHeadForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context) (int64, error) {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).EventFeedHead(arg0)
+var ServerEventFeedHeadForTest = func(s *server, arg0 apicontext.Context) (int64, error) {
+	return (&apiaccess.Server{Server: s.Server}).EventFeedHead(arg0)
 }
 
 func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
@@ -279,14 +293,12 @@ var ServerGateCallerScopesForTest = func(s *server, route apicore.ApiRoute, next
 	return apirequestkit.Of(s.Server).GateCallerScopes(route, next)
 }
 
-var ServerGoingBodiesForTest = func(apiMoveServer *server, arg0 string, arg1 apiMoveModel.Actor) func(apiMoveContext.Context, []going.Hit) (map[string]going.Body, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingBodies(arg0, arg1)
+var ServerGoingBodiesForTest = func(s *server, arg0 string, arg1 apimodel.Actor) func(apicontext.Context, []going.Hit) (map[string]going.Body, error) {
+	return (&apigoing.Server{Server: s.Server}).GoingBodies(arg0, arg1)
 }
 
-func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
-
-var ServerGoingSearchForTest = func(apiMoveServer *server, arg0 searchorigin.Origin, arg1 string, arg2 apiMoveModel.Actor, arg3 apiMoveModel.Actor) func(apiMoveContext.Context, string) (going.Found, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingSearch(arg0, arg1, arg2, arg3)
+var ServerGoingSearchForTest = func(s *server, arg0 searchorigin.Origin, arg1 string, arg2 apimodel.Actor, arg3 apimodel.Actor) func(apicontext.Context, string) (going.Found, error) {
+	return (&apigoing.Server{Server: s.Server}).GoingSearch(arg0, arg1, arg2, arg3)
 }
 
 func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
@@ -301,8 +313,8 @@ var ServerGraphReaderForTest = (*server).GraphReader
 
 func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.Hooks.HeartbeatChecks }
 
-var ServerHeldByTheHiddenTargetCheckForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute) bool {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).HeldByTheHiddenTargetCheck(arg0)
+var ServerHeldByTheHiddenTargetCheckForTest = func(s *server, arg0 apicore.ApiRoute) bool {
+	return (&apiaccess.Server{Server: s.Server}).HeldByTheHiddenTargetCheck(arg0)
 }
 
 var ServerHideAgentOriginsForTest = (*server).hideAgentOrigins
@@ -321,8 +333,8 @@ var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, ar
 
 var ServerJudgeStepForTest = (*server).judgeStep
 
-var ServerKeepGoingReviewForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveTime.Duration, arg2 string, arg3 apiMoveModel.Actor, arg4 apiMoveCore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
+	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerKeyedWritesForTest = func(s *server, mounted apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -333,8 +345,8 @@ func ServerLifetimeForTest(v *server) *context.Context { return &v.Lifetime }
 
 func ServerListAnswersForTest(v *server) **core.ListAnswerCache { return &v.ListAnswers }
 
-var ServerListenAgentAtItsDirectoryForTest = func(apiMoveServer *server, arg0 string) (*apigoing.AgentListener, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).ListenAgentAtItsDirectory(arg0)
+var ServerListenAgentAtItsDirectoryForTest = func(s *server, arg0 string) (*apigoing.AgentListener, error) {
+	return (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory(arg0)
 }
 
 func ServerLiveKindsForTest(v *server) map[string]core.LiveKind { return v.LiveKinds }
@@ -353,7 +365,7 @@ func ServerLiveWriterBeforePickForTest(v *server) *func(socket *core.LiveSocket,
 
 var ServerLoadArtifactForTest = (*server).LoadArtifact
 
-var ServerLoadCommentForTest = func(s *server, ctx context.Context, q core.Queryer, id string) (apiMoveModel.Comment, error) {
+var ServerLoadCommentForTest = func(s *server, ctx context.Context, q core.Queryer, id string) (apimodel.Comment, error) {
 	return conversationkit.Of(s.Server).LoadComment(ctx, q, id)
 }
 
@@ -377,7 +389,7 @@ func ServerQuestionBlocksCacheForTest(v *server) **refs.QuestionBlocksCache {
 
 func ServerQuestionMapHooksForTest(v *server) **refs.QuestionHooks { return &v.QuestionMapHooks }
 
-var ServerQueueIssueCommentForTest = func(s *server, ctx context.Context, tx pgx.Tx, queue core.WriteQueue, owner core.Owner, author apiMoveModel.Actor, body string) (*apiMoveModel.Event, string, error) {
+var ServerQueueIssueCommentForTest = func(s *server, ctx context.Context, tx pgx.Tx, queue core.WriteQueue, owner core.Owner, author apimodel.Actor, body string) (*apimodel.Event, string, error) {
 	return conversationkit.Of(s.Server).QueueIssueComment(ctx, tx, queue, owner, author, body)
 }
 
@@ -389,42 +401,42 @@ var ServerReadCommentListBasisForTest = func(s *server, ctx context.Context, own
 	return conversationkit.Of(s.Server).ReadCommentListBasis(ctx, owner)
 }
 
-var ServerReadDecisionNodeForTest = func(s *server, ctx context.Context, q core.Queryer, who apiMoveModel.Actor, document apiMoveModel.Artifact, blockID string) (displaymodel.Decision, bool, error) {
+var ServerReadDecisionNodeForTest = func(s *server, ctx context.Context, q core.Queryer, who apimodel.Actor, document apimodel.Artifact, blockID string) (displaymodel.Decision, bool, error) {
 	return issuekit.Of(s.Server).ReadDecisionNode(ctx, q, who, document, blockID)
 }
 
 var ServerReadDisplayTreesForTest = (*server).ReadDisplayTrees
 
-var ServerReadEventsAfterIDForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.Actor, arg2 int64, arg3 int64, arg4 int) ([]apiMoveModel.Event, error) {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).ReadEventsAfterID(arg0, arg1, arg2, arg3, arg4)
+var ServerReadEventsAfterIDForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 int64, arg3 int64, arg4 int) ([]apimodel.Event, error) {
+	return (&apiaccess.Server{Server: s.Server}).ReadEventsAfterID(arg0, arg1, arg2, arg3, arg4)
 }
 
-var ServerReadGoingStreamForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 int) ([]apiMoveCore.GoingEvent, apigoing.GoingRunState, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingStream(arg0, arg1, arg2)
+var ServerReadGoingStreamForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 int) ([]apicore.GoingEvent, apigoing.GoingRunState, error) {
+	return (&apigoing.Server{Server: s.Server}).ReadGoingStream(arg0, arg1, arg2)
 }
 
 var ServerReadIssueChecksForTest = func(s *server, ctx context.Context, issueKey string, at string, readOnly bool, gate *checkkit.CiGate, trees *texttrees.Reader) (checkkit.IssueCheckResults, *checkkit.ComparisonReader, error) {
 	return apidelivery.Of(s.Server).ReadIssueChecks(ctx, issueKey, at, readOnly, gate, trees)
 }
 
-var ServerReadIssueWorkflowForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string) (legionkit.IssueWorkflowSnapshot, error) {
-	return (&apidelivery.Server{Server: apiMoveServer.Server}).ReadIssueWorkflow(arg0, arg1)
+var ServerReadIssueWorkflowForTest = func(s *server, arg0 apicontext.Context, arg1 string) (legionkit.IssueWorkflowSnapshot, error) {
+	return (&apidelivery.Server{Server: s.Server}).ReadIssueWorkflow(arg0, arg1)
 }
 
-var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 []string, arg2 bool) (displaymodel.Priorities, int, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
+var ServerReadPrioritiesForTest = func(s *server, arg0 apicontext.Context, arg1 []string, arg2 bool) (displaymodel.Priorities, int, error) {
+	return (&apiissues.Server{Server: s.Server}).ReadPriorities(arg0, arg1, arg2)
 }
 
 func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
-var ServerRecordGoingRequestForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.Actor, arg2 string, arg3 string) (apigoing.GoingRequest, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).RecordGoingRequest(arg0, arg1, arg2, arg3)
+var ServerRecordGoingRequestForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string) (apigoing.GoingRequest, error) {
+	return (&apigoing.Server{Server: s.Server}).RecordGoingRequest(arg0, arg1, arg2, arg3)
 }
 
-var ServerRecordGoingSourcesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 []going.Hit, arg3 map[string]going.Body, arg4 []string) error {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).RecordGoingSources(arg0, arg1, arg2, arg3, arg4)
+var ServerRecordGoingSourcesForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 []going.Hit, arg3 map[string]going.Body, arg4 []string) error {
+	return (&apigoing.Server{Server: s.Server}).RecordGoingSources(arg0, arg1, arg2, arg3, arg4)
 }
 
 var ServerRecordedActorForTest = (*server).RecordedActor
@@ -441,8 +453,8 @@ var ServerReleaseRequestKeyForTest = func(s *server, ctx apicontext.Context, cla
 	apirequestkit.Of(s.Server).ReleaseRequestKey(ctx, claim)
 }
 
-var ServerRepairIssueAsksForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 *apiMoveTime.Time, arg2 []string) (issuekit.IssueAskRepair, apiMoveTime.Time, []string, error) {
-	return (&usecases.Server{Server: apiMoveServer.Server}).RepairIssueAsks(arg0, arg1, arg2)
+var ServerRepairIssueAsksForTest = func(s *server, arg0 apicontext.Context, arg1 *time.Time, arg2 []string) (issuekit.IssueAskRepair, time.Time, []string, error) {
+	return (&usecases.Server{Server: s.Server}).RepairIssueAsks(arg0, arg1, arg2)
 }
 
 func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.Hooks.RepeatFoundInFlight }
@@ -451,12 +463,16 @@ func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestK
 
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
 
+var ServerReplayThroughForTest = func(s *server, arg0 apicontext.Context, arg1 int64, arg2 int64, arg3 time.Time, arg4 bool, arg5 int) ([]int64, int64, bool, error) {
+	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, arg0, arg1, arg2, arg3, arg4, arg5)
+}
+
 var ServerRequestReaderForTest = (*server).RequestReader
 
 var ServerRequestViewerForTest = (*server).RequestViewer
 
-var ServerResolveDeliveryTargetForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.Route, arg2 string) conversations.DeliveryTarget {
-	return (&conversations.Server{Server: apiMoveServer.Server}).ResolveDeliveryTarget(arg0, arg1, arg2)
+var ServerResolveDeliveryTargetForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Route, arg2 string) conversations.DeliveryTarget {
+	return (&conversations.Server{Server: s.Server}).ResolveDeliveryTarget(arg0, arg1, arg2)
 }
 
 func ServerResultsPrefetchedForTest(v *server) *func() { return &v.Hooks.ResultsPrefetched }
@@ -473,11 +489,15 @@ func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteI
 
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }
 
+func ServerMountedRoutesForTest(v *server) int {
+	return len(v.RouteIndex) + len(v.RouteIndexV2) + len(requestkit.ServedInternally(v.routes()))
+}
+
 var ServerRouteRowsForTest = (*server).routeRows
 
 var ServerRoutesForTest = (*server).routes
 
-var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound apiMoveTime.Duration) (displaymodel.SearchResponse, error) {
+var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound time.Duration) (searchkit.SearchPageForTest, error) {
 	return searchkit.Of(s.Server).RunKeywordSearch(ctx, parameters, bound)
 }
 
@@ -489,25 +509,27 @@ func ServerSearchBoundForTest(v *server) *time.Duration { return &v.SearchBound 
 
 func ServerSearchFallbackBudgetForTest(v *server) *time.Duration { return &v.SearchFallbackBudget }
 
-var ServerSeenTargetOfForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute, arg1 apiMoveHttp.HandlerFunc) (apiaccess.HidingResolver, apiMoveHttp.HandlerFunc) {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).SeenTargetOf(arg0, arg1)
+var ServerSeenTargetOfForTest = func(s *server, arg0 apicore.ApiRoute, arg1 apihttp.HandlerFunc) (apiaccess.HidingResolver, apihttp.HandlerFunc) {
+	return (&apiaccess.Server{Server: s.Server}).SeenTargetOf(arg0, arg1)
 }
 
-var ServerSettleOwedDeliveriesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context) error {
-	return (&conversations.Server{Server: apiMoveServer.Server}).SettleOwedDeliveries(arg0)
+var ServerSettleOwedDeliveriesForTest = func(s *server, arg0 apicontext.Context) error {
+	return (&conversations.Server{Server: s.Server}).SettleOwedDeliveries(arg0)
 }
 
-var ServerSettleRelayIntentForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.DeliveryIntent, arg2 conversations.RelayedAttempt, arg3 conversations.RelaySettle, arg4 apiMoveModel.Fence) (apiMoveModel.IntentOutcome, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).SettleRelayIntent(arg0, arg1, arg2, arg3, arg4)
+var ServerSettleRelayIntentForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.DeliveryIntent, arg2 conversations.RelayedAttempt, arg3 conversations.RelaySettle, arg4 apimodel.Fence) (apimodel.IntentOutcome, error) {
+	return (&conversations.Server{Server: s.Server}).SettleRelayIntent(arg0, arg1, arg2, arg3, arg4)
 }
 
-var ServerSettleSupersededMentionsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context) error {
-	return (&conversations.Server{Server: apiMoveServer.Server}).SettleSupersededMentions(arg0)
+var ServerSettleSupersededMentionsForTest = func(s *server, arg0 apicontext.Context) error {
+	return (&conversations.Server{Server: s.Server}).SettleSupersededMentions(arg0)
 }
 
 var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *apihttp.Request, claim apicore.RequestKeyClaim, answer *apicore.KeyedAnswer, settlement apicore.KeySettlement) {
 	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
 }
+
+var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
@@ -525,7 +547,7 @@ func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, st
 	return &v.Hooks.StatusChangeAfterStep
 }
 
-var ServerSubscribersOfForTest = func(s *server, w apiMoveHttp.ResponseWriter, r *apiMoveHttp.Request, subjects ...conversationkit.EventSubject) ([]conversationkit.Subscriber, bool) {
+var ServerSubscribersOfForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, subjects ...conversationkit.EventSubject) ([]conversationkit.Subscriber, bool) {
 	return conversationkit.Of(s.Server).SubscribersOf(w, r, subjects...)
 }
 
@@ -539,7 +561,7 @@ var ServerUndecidableWritesForTest = func(s *server, routes []apicore.ApiRoute) 
 	return apiusecases.Of(s.Server).UndecidableWrites(routes)
 }
 
-var ServerVerificationDocumentForTest = func(s *server, ctx context.Context, q core.Queryer, issueKey string, slug string) (apiMoveModel.Artifact, bool, error) {
+var ServerVerificationDocumentForTest = func(s *server, ctx context.Context, q core.Queryer, issueKey string, slug string) (apimodel.Artifact, bool, error) {
 	return checkkit.Of(s.Server).VerificationDocument(ctx, q, issueKey, slug)
 }
 
@@ -549,8 +571,8 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-var ServerWriteBroadcastForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apiMoveCore.BroadcastExclusion) (conversations.BroadcastRead, []apiMoveModel.Event, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion) (conversations.BroadcastRead, []apimodel.Event, error) {
+	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
@@ -561,12 +583,12 @@ var ServerWriteNeedsASignedInPersonForTest = func(s *server, route apicore.ApiRo
 
 const TaggedAnswerCacheControlForTest = documentkit.TaggedAnswerCacheControl
 
-var V1RouteForTest = func(apiMoveServer *server, arg0 apiMoveCore.RouteDecl) apiMoveCore.ApiRoute {
-	return requestkit.V1Route(func() *apiMoveCore.Server {
-		if apiMoveServer == nil {
+var V1RouteForTest = func(s *server, arg0 apicore.RouteDecl) apicore.ApiRoute {
+	return requestkit.V1Route(func() *apicore.Server {
+		if s == nil {
 			return nil
 		}
-		return apiMoveServer.Server
+		return s.Server
 	}(), arg0)
 }
 

@@ -926,7 +926,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await fileContaining(record.transcript_path as string, role.body)
         expect(
           setup.routes.requests.filter((request) =>
-            request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+            request.path.startsWith(`/api/v2/comments/${role.id}/deliveries/`),
           ),
           "an accept of the role's Send as the user's own turn",
         ).toEqual([])
@@ -1013,7 +1013,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await until("Codex's real final command refusal", () =>
           setup.routes.requests.find(
             (request) =>
-              request.path.endsWith(`/messages/${command.id}/reply`) &&
+              request.path.endsWith(`/comments/${command.id}/direct-replies`) &&
               request.body["command_outcome"] === "refused",
           ),
         )
@@ -1021,7 +1021,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await until("Codex's actual BTW answer posted", () =>
           setup.routes.requests.find(
             (request) =>
-              request.path.endsWith(`/messages/${btw.id}/reply`) &&
+              request.path.endsWith(`/comments/${btw.id}/direct-replies`) &&
               typeof request.body["body"] === "string",
           ),
         )
@@ -1385,7 +1385,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await relay.hold(serverMessage).release()
         await until("the MCP server's accept, after it recorded the attempt", () =>
           setup.routes.requests.find((request) =>
-            request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/accept`),
+            request.path.endsWith(`/comments/${serverMessage.id}/deliveries/1/state`),
           ),
         )
         const kept = async (kind: string, id: string): Promise<number> =>
@@ -1426,7 +1426,7 @@ function codexTests(group: "exec" | "terminal"): void {
         await until("the MCP writer's actual final command refusal", () =>
           setup.routes.requests.find(
             (request) =>
-              request.path.endsWith(`/messages/${serverMessage.id}/reply`) &&
+              request.path.endsWith(`/comments/${serverMessage.id}/direct-replies`) &&
               request.body["command_outcome"] === "refused",
           ),
         )

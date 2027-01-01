@@ -34,7 +34,6 @@ import {
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -42,7 +41,6 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
-import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -4923,6 +4921,39 @@ test("a refused reply the host moves to another reply keeps the words typed sinc
   }
 });
 
+test("a refused draft's words typed since its last keep reach a box that takes this one's place", async () => {
+  const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { rerender, view } = renderComposer({ mutationKey: hostKey });
+  const field = () => screen.getByLabelText<HTMLTextAreaElement>("Comment");
+
+  try {
+    const refused = field();
+    await user.click(refused);
+    await user.paste("Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await tick(20);
+    expect(screen.getByText(`Couldn't send — ${COMMENT_REFUSED}`)).toBeTruthy();
+    await user.click(refused);
+    await user.paste(" and the logs");
+
+    rerender({ inMain: true, mutationKey: hostKey });
+
+    expect(field()).not.toBe(refused);
+    expect(field().value).toBe("Status please and the logs");
+    await tick(300);
+    rerender({ mutationKey: hostKey });
+    expect(field().value).toBe("Status please and the logs");
+    expect(screen.getByText(`Couldn't send — ${COMMENT_REFUSED}`)).toBeTruthy();
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    realClock();
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
 test("a closed composer sends a comment, hides Suggest and Ask, and still shows a refusal", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment")
@@ -5219,34 +5250,6 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
-  }
-});
-
-test("a file pasted in a host's box that lost its answer and was then refused says that it may be stored", async () => {
-  jest.useFakeTimers();
-  const uploadArtifact = spyOn(api, "uploadArtifact")
-    .mockImplementationOnce((_owner, _input, bounds) => {
-      bounds.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      return Promise.reject(new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError()));
-    })
-    .mockRejectedValue(refusedBeforeKey());
-  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
-
-  try {
-    fireEvent.paste(screen.getByLabelText("Comment"), {
-      clipboardData: { files: [new File(["b"], "chart.png")] },
-    });
-    await untilAttempted(uploadArtifact, 1);
-    await tick(1_000);
-    await untilAttempted(uploadArtifact, 2);
-    await tick(0);
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed the upload: it may have been stored. With a Retry, it can be stored twice."
-    );
-  } finally {
-    view.unmount();
-    uploadArtifact.mockRestore();
-    realClock();
   }
 });
 

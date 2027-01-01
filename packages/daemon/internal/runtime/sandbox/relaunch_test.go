@@ -62,6 +62,8 @@ func steps(t *testing.T, writes []action, sandboxName string) []string {
 			out = append(out, "suspend")
 		case w.resource == "sandboxes" && w.verb == "patch" && addressRecordPatch(w.patch):
 			out = append(out, "record addresses")
+		case w.resource == "pods" && w.subresource == "eviction":
+			out = append(out, "evict pod")
 		case w.resource == "sandboxes":
 			out = append(out, w.verb+" sandbox")
 		case w.resource == "secrets":

@@ -35,7 +35,7 @@ type Store interface {
 	ReceiveQuestion(ctx context.Context, q store.AnswerQuestion) (store.AnswerQuestion, bool, error)
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
-	NoteForwardRefusal(ctx context.Context, id string) error
+	NoteForwardRefusal(ctx context.Context, id string, at time.Time) error
 	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, epoch uint64, leftOut func(*supervise.SupersededError), from ...store.QuestionState) error
 	AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error)
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
@@ -45,7 +45,6 @@ type Store interface {
 
 type Dispatch interface {
 	Reader
-	ReplyToMessage(ctx context.Context, messageID string, attempt int, session, body string) error
 	ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyOnAsk(ctx context.Context, issue, askID, session, body string) error

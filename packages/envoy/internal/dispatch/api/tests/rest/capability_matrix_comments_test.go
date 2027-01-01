@@ -52,6 +52,7 @@ const (
 	matrixUnreadPost           = "c0aa0000-0000-4000-8000-00000000000f"
 	matrixReadersPost          = "c0aa0000-0000-4000-8000-000000000010"
 	matrixAskThreadComment     = "c0aa0000-0000-4000-8000-000000000011"
+	matrixPrivateAgentsPost    = "c0aa0000-0000-4000-8000-000000000012"
 	matrixIssueTwin            = matrixTwinPrefix + "-0000-4000-8000-000000000001"
 	matrixDocumentTwin         = matrixTwinPrefix + "-0000-4000-8000-000000000002"
 	matrixTwinPrefix           = "c0aa0001"
@@ -517,6 +518,17 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 			return err
 		}
 	}
+	const privateAgent = "ses_matrix_private"
+	if err := fill.Exec("the private project's agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, privateAgent, apitest.PrivateTestProject); err != nil {
+		return err
+	}
+	if err := fill.Exec("the post of the private project's agent in the person's conversation", `
+		insert into comments (id, direct_session_id, author, body, reply_to, answers)
+		select $1::uuid, direct_session_id, jsonb_build_object('kind', 'session', 'id', $2::text), 'A post in the person''s conversation.', id, id
+		from comments where id = $3::uuid`,
+		matrixPrivateAgentsPost, privateAgent, matrixReadersPost); err != nil {
+		return err
+	}
 	for _, each := range capabilityMatrixCommentsCases {
 		for name, statement := range each.lookup {
 			var id string
@@ -541,6 +553,30 @@ var (
 	matrixBrokerSessionWriters = []string{"person-broker", "project-scoped", "box-sign-in"}
 	matrixActingSessionWriters = []string{"writing-personal", "shared-agent", "service-token"}
 )
+
+var matrixPersonRouteGate = map[string]apitest.MatrixWant{
+	"read-only-broker":   apitest.WantDenied("READ_ONLY_TOKEN"),
+	"cut":                apitest.WantDenied("READ_ONLY_TOKEN"),
+	"read-only-personal": apitest.WantDenied("READ_ONLY_TOKEN"),
+	"results-only":       apitest.WantDenied("RESULTS_ONLY_TOKEN"),
+	"approve-only":       apitest.WantDenied("APPROVE_ONLY_TOKEN"),
+	"service-broker":     apitest.WantDenied("OAUTH_SCOPE_REQUIRED"),
+	"project-scoped":     apitest.WantDenied("OAUTH_SCOPE_REQUIRED"),
+	"shared-agent":       apitest.WantDenied("OAUTH_SCOPE_REQUIRED"),
+	"service-token":      apitest.WantDenied("OAUTH_SCOPE_REQUIRED"),
+}
+
+func matrixDirectPostWant(writer apitest.MatrixWant, byClass map[string]apitest.MatrixWant) func(apitest.CredentialClass) apitest.MatrixWant {
+	return func(class apitest.CredentialClass) apitest.MatrixWant {
+		if gate, gated := matrixPersonRouteGate[class.Name]; gated {
+			return gate
+		}
+		if want, named := byClass[class.Name]; named {
+			return want
+		}
+		return writer
+	}
+}
 
 var matrixWithheldBody = map[string]any{"body": "The prose the client never sends to a check."}
 
@@ -671,6 +707,31 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "in-the-delegated-project-quoting-no-document",
 		targets: map[string]string{"issue": apitest.CapabilityTitled}, policy: map[string]any{"quote": "A sentence no document of the issue holds."},
 		withheld: matrixWithheldBody, want: matrixIssuesWant(apitest.WantRuleAtCall("INVALID_ANCHOR"), nil), delegated: new(apitest.WantRuleAtCall("DELEGATION_ONLY_TOKEN"))},
+
+	{tool: "dispatch_comment", state: "direct-post", traced: true,
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixWithheldBody,
+		want: matrixDirectPostWant(apitest.WantAllowed(), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-in-a-private-conversation",
+		targets: map[string]string{"session": matrixUnreadSession}, policy: map[string]any{"delivery": "btw", "reply_to": matrixUnreadPost}, withheld: matrixWithheldBody,
+		want: matrixDirectPostWant(apitest.WantDenied("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-outside-its-conversation",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "reply_to": matrixPersonsComment}, withheld: matrixWithheldBody,
+		want: matrixDirectPostWant(apitest.WantDenied("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-to-a-private-projects-agent-in-a-readable-conversation",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "reply_to": matrixPrivateAgentsPost}, withheld: matrixWithheldBody,
+		want: matrixDirectPostWant(apitest.WantDenied("INVALID_COMMENT"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()})},
+	{tool: "dispatch_comment", state: "direct-reply-to-an-id-as-a-urn",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "reply_to": "urn:uuid:" + matrixReadersPost}, withheld: matrixWithheldBody,
+		want: matrixDirectPostWant(apitest.WantDenied("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-in-a-readable-conversation",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "reply_to": matrixReadersPost}, withheld: matrixWithheldBody,
+		want: matrixDirectPostWant(apitest.WantAllowed(), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-to-a-missing-post",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "reply_to": capabilityMissingID}, withheld: matrixWithheldBody,
+		want: matrixDirectPostWant(apitest.WantDenied("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-post-holding-an-ask-block",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "body": apitest.TheDecisionBlock},
+		want: matrixDirectPostWant(apitest.WantDenied("DECISION_BLOCK_IN_BODY"), nil)},
 
 	{tool: "dispatch_suggest", state: "a-quote-of-the-issues-document",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, lookup: map[string]string{"artifact": matrixIssueDocumentID},

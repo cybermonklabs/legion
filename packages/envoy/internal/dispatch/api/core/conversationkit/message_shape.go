@@ -19,16 +19,6 @@ func asMessageRoute(ctx context.Context, route core.MessageRoute) context.Contex
 	return context.WithValue(ctx, core.MessageRouteKey{}, route)
 }
 
-// JudgeOnMessageRoute is what judge, a check of a comment write, says for a message route that makes
-// the write: judged with the rules of such a route, and with the codes the route answers.
-func JudgeOnMessageRoute(ctx context.Context, judge func(ctx context.Context) (*core.RuleAtCall, error)) (*core.RuleAtCall, error) {
-	atCall, err := judge(asMessageRoute(ctx, core.MessageRoute{Shaped: true}))
-	if atCall != nil {
-		atCall = core.RuleAtCallOf(core.MessageCodeOf(atCall.Code), atCall.Detail)
-	}
-	return atCall, core.MessageRouteRefusal(err)
-}
-
 func OnMessageRoute(ctx context.Context) bool {
 	_, ok := ctx.Value(core.MessageRouteKey{}).(core.MessageRoute)
 	return ok

@@ -1904,55 +1904,49 @@ describe("a person's message", () => {
     return requests;
   };
 
-  test.each(["message", "comment"] as const)(
-    "a command in a %s that ran before its conversation was put back is a card, and does not run again",
-    async (resource) => {
-      const world = new World();
-      const requests = dispatchTakes(world);
-      const command = (id: string) =>
-        personsMessage(id, "!deploy", { mail: { first_at: T0 + MINUTE } }, { resource });
-      await world.start();
-      const point = world.store.raw.length;
-      await world.pass(MINUTE);
-      await (await world.start()).handle(command("m-1"));
-      expect(world.commands).toEqual(["!deploy"]);
-      world.store.raw.length = point;
+  test("a command that ran before its conversation was put back is a card, and does not run again", async () => {
+    const world = new World();
+    const requests = dispatchTakes(world);
+    const command = (id: string) =>
+      personsMessage(id, "!deploy", { mail: { first_at: T0 + MINUTE } });
+    await world.start();
+    const point = world.store.raw.length;
+    await world.pass(MINUTE);
+    await (await world.start()).handle(command("m-1"));
+    expect(world.commands).toEqual(["!deploy"]);
+    world.store.raw.length = point;
 
-      const process = await world.start();
-      process.mail.host.tellSession({ kind: "last-handled", messageId: "m-old" });
-      const word = await process.handle(command("m-2"));
-      expect(world.commands).toEqual(["!deploy"]);
-      expect(word).toBe("handled");
-      expect(new Set(requests).size).toBe(2);
-      expect([...world.read].sort()).toEqual(["!deploy", LOST_OR_PUT_BACK].sort());
-      expect(world.posts).toHaveLength(1);
-    }
-  );
+    const process = await world.start();
+    process.mail.host.tellSession({ kind: "last-handled", messageId: "m-old" });
+    const word = await process.handle(command("m-2"));
+    expect(world.commands).toEqual(["!deploy"]);
+    expect(word).toBe("handled");
+    expect(new Set(requests).size).toBe(2);
+    expect([...world.read].sort()).toEqual(["!deploy", LOST_OR_PUT_BACK].sort());
+    expect(world.posts).toHaveLength(1);
+  });
 
-  test.each(["message", "comment"] as const)(
-    "a command in a %s whose take lost its answer runs once, under the request that was saved",
-    async (resource) => {
-      const world = new World();
-      const requests = dispatchTakes(world);
-      const take = world.accept;
-      world.accept = async (...asked) => {
-        await take(...asked);
-        return noWord();
-      };
-      const command = personsMessage("m-1", "!deploy", {}, { resource });
-      expect(await (await world.start()).handle(command)).toBeUndefined();
-      expect(world.commands).toEqual([]);
-      world.accept = take;
-      const word = await (await world.start()).handle(command);
-      expect(world.commands).toEqual(["!deploy"]);
-      expect(word).toBe("handled");
-      expect(requests).toHaveLength(2);
-      expect(new Set(requests).size).toBe(1);
-      expect(world.posts).toEqual([
-        { id: POST, result: { body: "ran !deploy", command_outcome: "ran" } },
-      ]);
-    }
-  );
+  test("a command whose take lost its answer runs once, under the request that was saved", async () => {
+    const world = new World();
+    const requests = dispatchTakes(world);
+    const take = world.accept;
+    world.accept = async (...asked) => {
+      await take(...asked);
+      return noWord();
+    };
+    const command = personsMessage("m-1", "!deploy");
+    expect(await (await world.start()).handle(command)).toBeUndefined();
+    expect(world.commands).toEqual([]);
+    world.accept = take;
+    const word = await (await world.start()).handle(command);
+    expect(world.commands).toEqual(["!deploy"]);
+    expect(word).toBe("handled");
+    expect(requests).toHaveLength(2);
+    expect(new Set(requests).size).toBe(1);
+    expect(world.posts).toEqual([
+      { id: POST, result: { body: "ran !deploy", command_outcome: "ran" } },
+    ]);
+  });
 
   test("a command does not run where its session had ended for a minute after the take", async () => {
     const world = new World();
@@ -2165,8 +2159,9 @@ describe("a person's message", () => {
   test("a delivery that cannot be read is refused at once, also while Dispatch is away", async () => {
     const world = new World();
     const { envelope } = personsMessage("m-1", "look");
-    const event = { type: "message.created", issue_key: null, payload: { id: POST } };
-    const payload = JSON.stringify({ event, delivery: { attempt: 1, mode: "steer" } });
+    const event = { type: "comment.created", issue_key: null, payload: { id: POST } };
+    const delivery = { attempt: 1, mode: "steer", comment_id: POST, target: `session:${SESSION}` };
+    const payload = JSON.stringify({ event, delivery });
     const body = JSON.stringify({ ...envelope, payload });
     const item = personsMessage("m-1", "look", { mail: { body } });
     world.refusePost = () => AWAY;
@@ -2232,7 +2227,7 @@ describe("a person's message", () => {
       world.replyRoute = route;
       await route.during(() => answered(world, target, from));
       const request = {
-        path: `/api/v1/messages/${POST}/reply?follow_up=true`,
+        path: `/api/v1/comments/${POST}/direct-replies?follow_up=true`,
         key: [...world.keys][0] ?? "no key",
         body: { actor: { kind: "session", id: SESSION }, attempt: 1, body: COMMAND_NOT_RUN },
       };
@@ -2249,7 +2244,7 @@ describe("a person's message", () => {
     await route.during(() => answered(world, "old-b", "old-b", ["why?", "btw"]));
     expect(route.requests.map(({ path, body }) => ({ path, body }))).toEqual([
       {
-        path: `/api/v1/messages/${POST}/reply?follow_up=true`,
+        path: `/api/v1/comments/${POST}/direct-replies?follow_up=true`,
         body: { actor: { kind: "session", id: SESSION }, attempt: 1, body: "answer to why?" },
       },
     ]);
@@ -2300,8 +2295,8 @@ describe("a person's message", () => {
         const process = await world.start({ endedHere: ["old-b"] });
         await process.handle(personsMessage("m-1", "look", { from: "old-b" }, { to: "old-b" }));
         const answer = executeDispatchTool({
-          tool: "dispatch_message",
-          args: { in_reply_to: POST, body: "Looked." },
+          tool: "dispatch_comment",
+          args: { reply_to: POST, body: "Looked." },
           cwd: "/workspace",
           host: "omp",
           sessionId: SESSION,

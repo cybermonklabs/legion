@@ -48,6 +48,7 @@ function commentAnswer(under: unknown): Record<string, unknown> {
     return { ...base, ask_id: ASK, ask_waiting_on: "human" };
   }
   if (under === `dispatch://DSP-1/comment/${COMMENT}`) return { ...base, reply_to: COMMENT };
+  if (under === `dispatch://DSP-1/message/${MESSAGE}`) return { ...base, reply_to: MESSAGE };
   return typeof under === "string" ? { ...base, under } : base;
 }
 
@@ -59,21 +60,6 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   requests.push({ method: request.method, path: pathname, body });
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
     return keyed(Response.json(commentAnswer(placedUnder(body)), { status: 201 }), request);
-  }
-  if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
-    return keyed(
-      Response.json(
-        {
-          id: "message-2",
-          issue_key: "DSP-1",
-          body: body?.body,
-          in_reply_to: body?.in_reply_to,
-          advice: ADVICE,
-        },
-        { status: 201 }
-      ),
-      request
-    );
   }
   if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/asks") {
     return keyed(
@@ -191,28 +177,26 @@ describe("dispatch comment --under", () => {
     ]);
   });
 
-  test("under a message, the reply goes through the issue's messages with in_reply_to", async () => {
+  test("under a message, the comment goes to the issue's comments and is printed as a comment", async () => {
+    const under = `dispatch://DSP-1/message/${MESSAGE}`;
     const { code, stdout } = await run([
       "comment",
       "--issue",
       "DSP-1",
       "--under",
-      `dispatch://DSP-1/message/${MESSAGE}`,
+      under,
       "--body",
       "Seen.",
     ]);
     expect(code, stdout).toBe(0);
-    expect(stdout).toStartWith(
-      `Replied to message ${MESSAGE} with message message-2 (dispatch://DSP-1/message/message-2)`
-    );
+    expect(stdout).toStartWith("Posted comment comment-1");
     expect(posted()).toEqual([
       {
         method: "POST",
-        path: "/api/v2/issues/DSP-1/messages",
-        body: expect.objectContaining({ body: "Seen.", in_reply_to: MESSAGE }),
+        path: "/api/v1/issues/DSP-1/comments",
+        body: expect.objectContaining({ body: "Seen.", under }),
       },
     ]);
-    expect(posted()[0]?.body).not.toHaveProperty("under");
   });
 
   test("under names the issue when no selector does", async () => {
@@ -225,26 +209,6 @@ describe("dispatch comment --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(posted().map((request) => request.path)).toEqual(["/api/v1/issues/DSP-1/comments"]);
-  });
-
-  test("under a message takes no mentions, also in a dry run, and sends nothing", async () => {
-    for (const dryRun of [[], ["--dry-run"]]) {
-      const { code, stdout } = await run([
-        "comment",
-        ...dryRun,
-        "--issue",
-        "DSP-1",
-        "--under",
-        `dispatch://DSP-1/message/${MESSAGE}`,
-        "--mention",
-        "role:legion-acme-architect",
-        "--body",
-        "Seen.",
-      ]);
-      expect(code, stdout).toBe(2);
-      expect(stdout).toContain("a reply to a message takes no mentions");
-    }
-    expect(posted()).toEqual([]);
   });
 
   test("under an ask takes turn, as a reply to the ask does", async () => {
@@ -367,7 +331,7 @@ describe("dispatch comment --under", () => {
     ]);
   });
 
-  test("after without under, or under a message, is refused before anything is sent", async () => {
+  test("after without under is refused before anything is sent", async () => {
     const alone = await run([
       "comment",
       "--issue",
@@ -379,22 +343,6 @@ describe("dispatch comment --under", () => {
     ]);
     expect(alone.code, alone.stdout).toBe(2);
     expect(alone.stdout).toContain("after goes with under");
-    for (const dryRun of [[], ["--dry-run"]]) {
-      const reply = await run([
-        "comment",
-        ...dryRun,
-        "--issue",
-        "DSP-1",
-        "--under",
-        `dispatch://DSP-1/message/${MESSAGE}`,
-        "--after",
-        `dispatch://DSP-1/message/${MESSAGE}`,
-        "--body",
-        "Seen.",
-      ]);
-      expect(reply.code, reply.stdout).toBe(2);
-      expect(reply.stdout).toContain("a reply in that message's thread, which takes no after");
-    }
     expect(posted()).toEqual([]);
   });
 
@@ -429,7 +377,7 @@ describe("dispatch comment --under", () => {
     expect(posted()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", responds_to: respondsTo });
   });
 
-  test("responds_to beside reply_to, or under a message, is refused before anything is sent", async () => {
+  test("responds_to beside reply_to is refused before anything is sent", async () => {
     const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
     const beside = await run([
       "comment",
@@ -446,17 +394,6 @@ describe("dispatch comment --under", () => {
     expect(beside.stdout).toContain(
       "responds_to places the comment beside an earlier ask or comment"
     );
-    const reply = await run([
-      "comment",
-      "--under",
-      `dispatch://DSP-1/message/${MESSAGE}`,
-      "--responds-to",
-      respondsTo,
-      "--body",
-      "Seen.",
-    ]);
-    expect(reply.code, reply.stdout).toBe(2);
-    expect(reply.stdout).toContain("which takes no after or responds_to");
     expect(posted()).toEqual([]);
   });
 

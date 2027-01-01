@@ -13,9 +13,8 @@ import {
   CommentEventPayloadSchema,
   DELIVERY_CAPABILITIES,
   DispatchEventSchema,
+  DispatchTargetedCommentDeliverySchema,
   DispatchTargetedCommentPayloadSchema,
-  DispatchTargetedDeliverySchema,
-  DispatchTargetedMessagePayloadSchema,
   IssueEventPayloadSchema,
   MessageDeliveryEventPayloadSchema,
   MessageEventPayloadSchema,
@@ -229,18 +228,6 @@ const OldMessageEventPayloadSchema = z.object({
 
 const OldDispatchTargetedResourceIDSchema = z.uuid();
 
-const OldDispatchTargetedMessagePayloadSchema = OldMessageEventPayloadSchema.extend({
-  id: OldDispatchTargetedResourceIDSchema,
-  issue_key: z.string().nullable(),
-  author: z.object({ kind: z.string(), id: z.string() }),
-  body: z.string(),
-  target: z.string(),
-  in_reply_to: z.string().nullable(),
-  broadcast_id: z.string().nullish(),
-  deliveries: z.array(z.unknown()),
-  created_at: z.string(),
-});
-
 const OldDispatchTargetedCommentPayloadSchema = OldCommentEventPayloadSchema.extend({
   id: OldDispatchTargetedResourceIDSchema,
   issue_key: z.string().nullable(),
@@ -255,20 +242,12 @@ const OldDispatchTargetedCommentPayloadSchema = OldCommentEventPayloadSchema.ext
   artifact_name: z.string(),
 });
 
-const OldDispatchTargetedMessageDeliverySchema = z.object({
+const OldDispatchTargetedCommentDeliverySchema = z.object({
   attempt: z.number().int().positive(),
   mode: z.enum(DELIVERY_CAPABILITIES),
-});
-
-const OldDispatchTargetedCommentDeliverySchema = OldDispatchTargetedMessageDeliverySchema.extend({
   comment_id: OldDispatchTargetedResourceIDSchema,
   target: z.string(),
 });
-
-const OldDispatchTargetedDeliverySchema = z.union([
-  OldDispatchTargetedCommentDeliverySchema,
-  OldDispatchTargetedMessageDeliverySchema,
-]);
 
 const OldMessageDeliveryEventPayloadSchema = z.object({
   message_id: z.string().optional(),
@@ -319,8 +298,7 @@ const OLD = {
   replyBlock: OldReplyBlockSchema,
   subscriptionRemoved: OldSubscriptionRemovedEventPayloadSchema,
   targetedComment: OldDispatchTargetedCommentPayloadSchema,
-  targetedDelivery: OldDispatchTargetedDeliverySchema,
-  targetedMessage: OldDispatchTargetedMessagePayloadSchema,
+  targetedDelivery: OldDispatchTargetedCommentDeliverySchema,
 } as const;
 
 const NEW: Readonly<Record<keyof typeof OLD, z.ZodType>> = {
@@ -340,8 +318,7 @@ const NEW: Readonly<Record<keyof typeof OLD, z.ZodType>> = {
   replyBlock: ReplyBlockSchema,
   subscriptionRemoved: SubscriptionRemovedEventPayloadSchema,
   targetedComment: DispatchTargetedCommentPayloadSchema,
-  targetedDelivery: DispatchTargetedDeliverySchema,
-  targetedMessage: DispatchTargetedMessagePayloadSchema,
+  targetedDelivery: DispatchTargetedCommentDeliverySchema,
 };
 
 type ParserName = keyof typeof OLD;
@@ -364,7 +341,7 @@ const SESSION = { kind: "session", id: "session-1" };
 const RECORDED: readonly Sample[] = [
   { parser: "event", name: "the targeted-delivery fixture", frame: targetedDeliveryFixture.event },
   {
-    parser: "targetedMessage",
+    parser: "targetedComment",
     name: "the targeted-delivery fixture's payload",
     frame: targetedDeliveryFixture.event.payload,
   },
@@ -865,35 +842,6 @@ const RECORDED: readonly Sample[] = [
   ),
   { parser: "messageDelivery", name: "a mode that is no capability", frame: { delivery: "shout" } },
   {
-    parser: "targetedMessage",
-    name: "a complete targeted message",
-    frame: {
-      id: "11111111-1111-4111-8111-111111111111",
-      issue_key: null,
-      author: USER,
-      body: "Can this ship?",
-      target: "session:ses_target",
-      in_reply_to: null,
-      deliveries: [],
-      created_at: "2026-09-12T00:00:00Z",
-    },
-  },
-  {
-    parser: "targetedMessage",
-    name: "a targeted message carrying a field from a later release",
-    frame: {
-      id: "11111111-1111-4111-8111-111111111111",
-      issue_key: null,
-      author: USER,
-      body: "Can this ship?",
-      target: "session:ses_target",
-      in_reply_to: null,
-      deliveries: [],
-      created_at: "2026-09-12T00:00:00Z",
-      future_field: true,
-    },
-  },
-  {
     parser: "targetedComment",
     name: "a complete targeted comment",
     frame: {
@@ -1114,17 +1062,11 @@ const WHOLE: Readonly<Record<ParserName, Frame>> = {
     created_at: "2026-09-12T00:00:00Z",
     artifact_name: "spec.md",
   },
-  targetedDelivery: { attempt: 1, mode: "btw" },
-  targetedMessage: {
-    id: "11111111-1111-4111-8111-111111111111",
-    issue_key: "CORE-1",
-    author: USER,
-    body: "Can this ship?",
+  targetedDelivery: {
+    attempt: 1,
+    mode: "btw",
+    comment_id: "22222222-2222-4222-8222-222222222222",
     target: "session:ses_target",
-    in_reply_to: null,
-    broadcast_id: null,
-    deliveries: [],
-    created_at: "2026-09-12T00:00:00Z",
   },
 };
 

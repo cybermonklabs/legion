@@ -5,6 +5,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func validSignalQualityEnvelope() Envelope {
@@ -189,6 +193,39 @@ func TestValidateWireRejectsEmptyOptionalEnvelopeStrings(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"sender":{}}`} {
 		if err := ValidateWire([]byte(raw)); err != nil {
 			t.Errorf("ValidateWire(%s) error = %v, want nil for absent optional fields", raw, err)
+		}
+	}
+}
+
+func TestASanitizedSegmentIsATokenASubjectHolds(t *testing.T) {
+	t.Parallel()
+	check := func(character string) {
+		value, want := "a"+character+"b", "a_b"
+		if native.ValidSubjectToken(character) {
+			want = value
+		}
+		if got := SanitizeSubjectSegment(value); got != want || !native.ValidSubjectToken(got) {
+			t.Errorf("SanitizeSubjectSegment(%+q) = %+q, want %+q, a token that ValidSubjectToken takes", value, got, want)
+		}
+	}
+	for character := rune(0); character <= unicode.MaxRune; character++ {
+		if utf8.ValidRune(character) {
+			check(string(character))
+		}
+	}
+	for _, broken := range []string{"\xff", "\xc3", "\xe2\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80"} {
+		check(broken)
+	}
+	for _, tc := range []struct{ value, want string }{
+		{"", ""},
+		{"feat/foo", "feat/foo"},
+		{"\ufffd𝔸é", "\ufffd𝔸é"},
+		{"\x00\x1f\x7f", "___"},
+		{"\u0085\u00a0\u2028\u3000", "____"},
+		{"nightly\u00a0build\xff.yml", "nightly_build__yml"},
+	} {
+		if got := SanitizeSubjectSegment(tc.value); got != tc.want {
+			t.Errorf("SanitizeSubjectSegment(%+q) = %+q, want %+q", tc.value, got, tc.want)
 		}
 	}
 }

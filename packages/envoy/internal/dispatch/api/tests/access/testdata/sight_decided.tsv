@@ -33,6 +33,8 @@ agent	GET /api/v1/events/log	[].payload.mentions[].session_id
 agent	GET /api/v1/events/log	[].payload.mentions[].target
 agent	GET /api/v1/events/log	[].payload.resolution.actor.id
 agent	GET /api/v1/events/log	[].payload.resolved_by.id
+agent	GET /api/v1/events/log	[].payload.session_id
+agent	GET /api/v1/events/log	[].payload.target
 agent	GET /api/v1/events/log	[].payload.version.authors[].id
 agent	GET /api/v1/inbox	[].last_reply.author.id
 agent	GET /api/v1/inbox	[].thread.claimant
@@ -88,6 +90,8 @@ agent	GET /api/v1/issues/{key}/events	[].payload.mentions[].session_id
 agent	GET /api/v1/issues/{key}/events	[].payload.mentions[].target
 agent	GET /api/v1/issues/{key}/events	[].payload.resolution.actor.id
 agent	GET /api/v1/issues/{key}/events	[].payload.resolved_by.id
+agent	GET /api/v1/issues/{key}/events	[].payload.session_id
+agent	GET /api/v1/issues/{key}/events	[].payload.target
 agent	GET /api/v1/issues/{key}/events	[].payload.version.authors[].id
 agent	GET /api/v1/issues/{key}/handoffs	[].author.id
 agent	GET /api/v1/issues/{key}/handoffs/{phase}/latest	author.id
@@ -175,6 +179,8 @@ agent	GET /api/v2/events	items[].payload.mentions[].session_id
 agent	GET /api/v2/events	items[].payload.mentions[].target
 agent	GET /api/v2/events	items[].payload.resolution.actor.id
 agent	GET /api/v2/events	items[].payload.resolved_by.id
+agent	GET /api/v2/events	items[].payload.session_id
+agent	GET /api/v2/events	items[].payload.target
 agent	GET /api/v2/events	items[].payload.version.authors[].id
 agent	GET /api/v2/events/pages	pages[].events[].actor.act.session
 agent	GET /api/v2/events/pages	pages[].events[].actor.id
@@ -233,6 +239,8 @@ agent	GET /api/v2/issues/{key}/events	items[].payload.mentions[].session_id
 agent	GET /api/v2/issues/{key}/events	items[].payload.mentions[].target
 agent	GET /api/v2/issues/{key}/events	items[].payload.resolution.actor.id
 agent	GET /api/v2/issues/{key}/events	items[].payload.resolved_by.id
+agent	GET /api/v2/issues/{key}/events	items[].payload.session_id
+agent	GET /api/v2/issues/{key}/events	items[].payload.target
 agent	GET /api/v2/issues/{key}/events	items[].payload.version.authors[].id
 agent	GET /api/v2/issues/{key}/handoffs	items[].author.id
 agent	GET /api/v2/issues/{key}/message-threads	items[].author.id

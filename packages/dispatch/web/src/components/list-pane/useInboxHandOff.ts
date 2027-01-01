@@ -11,7 +11,7 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../../features/ask-body/AskCompletio
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import type { InboxListRow } from "../../features/inbox/list-row";
-import { landAmongRows } from "../../features/inbox/own-send-landing";
+import { landAmongRows } from "../../features/inbox/send-form-landing";
 import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
 import { closestMatching } from "../../features/shell/roving";
 import { CONTROL, controlIn } from "../control-names";

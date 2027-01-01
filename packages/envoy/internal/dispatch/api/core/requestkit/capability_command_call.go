@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -41,7 +43,6 @@ type CommandCall struct {
 	StandIns  []core.StandIn             `json:"-" dispatch:"private"`
 	Linked    refs.Scope                 `json:"-" dispatch:"private"`
 	Closing   *core.CapabilityStepAnswer `json:"-" dispatch:"private"`
-	Elsewhere string                     `json:"-" dispatch:"private"`
 	File      bool                       `json:"-" dispatch:"private"`
 }
 
@@ -95,7 +96,7 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 	call.addLines(command)
 	call.takeOwner(command)
 	call.nameTargets(command)
-	for _, kind := range []string{"ask", "comment", "message"} {
+	for _, kind := range []string{"ask", "comment"} {
 		if link, held := dispatchLink(call.text(kind)); held && link.Kind == kind {
 			call.send(kind, link.ID)
 			call.Linked = refs.Scope{IssueKey: link.IssueKey}
@@ -114,9 +115,22 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 			}
 		}
 		call.sendLinks()
-		if reason, given := call.Arguments["reason"]; given && call.text("folded_into") != "" {
-			call.Arguments["fold_reason"] = reason
-			delete(call.Arguments, "reason")
+		switch {
+		case call.Arguments.Picks("ended", goingtools.GuardTrue{}):
+			if call.text("status") == "done" {
+				delete(call.Arguments, "status")
+			}
+			for _, option := range []string{"include_children", "unlink_children"} {
+				if !call.Arguments.Picks(option, goingtools.GuardTrue{}) {
+					delete(call.Arguments, option)
+				}
+			}
+			call.send("request_id", uuid.NewString())
+		case call.text("folded_into") != "":
+			if reason, given := call.Arguments["reason"]; given {
+				call.Arguments["fold_reason"] = reason
+				delete(call.Arguments, "reason")
+			}
 		}
 	case "dispatch_comment":
 		if targets, named := goingtools.ArgumentList[json.RawMessage](call.Arguments["mentions"]); named {
@@ -132,21 +146,10 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 		if id, whole := core.CommandUUID(call.text("reply_to_ask")); whole {
 			call.send("reply_to_ask", id)
 		}
-		if message, named := messageAddress(call.text("under")); named {
-			call.Elsewhere = "the command sends a comment under a message as a reply to that message, on POST /api/v2/issues/{key}/messages: ask about dispatch_message with in_reply_to " + message
-		}
 		call.holdShortID("reply_to",
 			"the command looks for a short id among the comments of the issue or document: give the comment's whole id")
 		call.holdShortID("reply_to_ask",
 			"the command looks for a short id among the open asks of the issue or document: give the ask's whole id")
-	case "dispatch_message":
-		call.splitReply("in_reply_to", "message", "in_reply_to_block")
-		if link, held := dispatchLink(call.text("in_reply_to")); held && link.Kind == "message" {
-			call.send("in_reply_to", link.ID)
-		}
-		if id, whole := core.CommandUUID(call.text("in_reply_to")); whole {
-			call.send("in_reply_to", id)
-		}
 	case "dispatch_result":
 		if _, named := call.Arguments["role"]; named {
 			call.Ignored = append(call.Ignored, "role")
@@ -208,15 +211,14 @@ func (call *CommandCall) document(argument, name, role string, acts bool) string
 
 // takeOwner stands in for the owner of a call that names neither its issue nor its project, and
 // for the document of an edit that names it in ref: the command reads both from ref, and takes an
-// owner that ref does not name from the session it runs in. A reply to a bare message id has no
-// owner, and one to a link has.
+// owner that ref does not name from the session it runs in.
 func (call *CommandCall) takeOwner(command string) {
 	ref := call.text("ref")
 	owned := call.text("issue") != "" || call.text("project") != ""
 	if owned && (command != "dispatch_doc_edit" || ref == "") {
 		return
 	}
-	if command == "dispatch_artifact" || command == "dispatch_message" && strings.HasPrefix(call.text("in_reply_to"), "dispatch://") {
+	if command == "dispatch_artifact" {
 		call.send("issue", call.standIn(core.StandIn{Pending: ownerNotNamedStep()}))
 		return
 	}
@@ -260,7 +262,7 @@ func ownerNotNamedStep() core.CapabilityStepAnswer {
 
 // addedTo names the text that a command adds lines to: one for each picture, and one for an ask's
 // reference.
-var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body", "dispatch_ask": "question"}
+var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_ask": "question"}
 
 // addLines gives a text the lines that the command adds to it, which a rule on its length counts
 // and a rule on a blank text does not meet. A picture's line names the upload the command makes.
@@ -356,25 +358,25 @@ func dispatchLink(value string) (text.Ref, bool) {
 	return link, held && strings.Contains(path, "/"+link.ID)
 }
 
-func messageAddress(under string) (string, bool) {
-	link, held := dispatchLink(under)
-	id, whole := core.CommandUUID(link.ID)
-	return id, held && whole && under == "dispatch://"+link.IssueKey+"/message/"+id
-}
-
-var commentOfDocument = regexp.MustCompile(`^dispatch://[A-Z][A-Z0-9]{1,9}/artifact/([^/]+)/comment/`)
+var documentCommentLink = regexp.MustCompile(`^dispatch://(` + keyshape.ProjectKeyShape + `)/artifact/([^/@]+)/comment/([^/@]+?)(#b-.*)?$`)
 
 func commentLink(value string) (text.Ref, bool) {
-	link, held := dispatchLink(value)
-	if at := commentOfDocument.FindStringSubmatchIndex(value); at != nil {
-		name := value[at[2]:at[3]]
-		if _, fragment, _ := strings.Cut(name, "#"); strings.Contains(name, "@") || strings.HasPrefix(fragment, "b-") {
-			return text.Ref{}, false
-		}
-		link, held = dispatchLink(value[:at[2]] + "named" + value[at[3]:])
-		link.Document = name
+	part := documentCommentLink.FindStringSubmatch(value)
+	if part == nil {
+		link, held := dispatchLink(value)
+		return link, held && link.IssueKey != "" && link.Pin == 0 && (link.Kind == "comment" || link.Kind == "block" && link.Item == "comment")
 	}
-	return link, held && link.Pin == 0 && (link.Kind == "comment" || link.Kind == "block" && link.Item == "comment")
+	link := text.Ref{Kind: "comment", Project: part[1], Document: part[2], ID: part[3]}
+	if strings.Contains(link.Document, "#b-") {
+		return text.Ref{}, false
+	}
+	fragment, ofBlock := strings.CutPrefix(part[4], "#b-")
+	if !ofBlock {
+		return link, true
+	}
+	block, held := text.DecodeBlockID(fragment)
+	link.Block = block
+	return link, held
 }
 
 var ErrCallNotMade = errors.New("the comment that the call answers is held by a row of another kind than the call's route takes")

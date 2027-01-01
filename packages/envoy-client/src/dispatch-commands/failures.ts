@@ -162,7 +162,7 @@ export async function throughPostCorrections<T>(
   tool: string,
   url: string,
   call: Promise<T>,
-  post?: { readonly kind: "comment" | "message"; readonly id: string }
+  id?: string
 ): Promise<T> {
   try {
     return await call;
@@ -174,7 +174,7 @@ export async function throughPostCorrections<T>(
           error.code === "INVALID_JSON" &&
           error.message === OLDER_COMMENT_EDIT_ACTOR));
     if (!(error instanceof DispatchNoRouteError) && !commentEditIsAge) {
-      throw post === undefined ? error : refuseMissingPost(error, post);
+      throw id === undefined ? error : refuseMissingComment(error, id);
     }
     throw new Error(
       `This Dispatch (${url}) predates post corrections: it has no route by which an agent edits ` +
@@ -184,12 +184,9 @@ export async function throughPostCorrections<T>(
   }
 }
 
-export function refuseMissingPost(
-  error: unknown,
-  post: { readonly kind: "comment" | "message"; readonly id: string }
-): unknown {
-  return dispatchNotFound(error, post.kind)
-    ? refusalWithCode(error, `this Dispatch holds no ${post.kind} ${post.id}`)
+export function refuseMissingComment(error: unknown, id: string): unknown {
+  return dispatchNotFound(error, "comment")
+    ? refusalWithCode(error, `this Dispatch holds no comment ${id}`)
     : error;
 }
 
@@ -258,7 +255,6 @@ export function withAccount(error: unknown, account: string): Error {
 const MISSING_CODES = {
   ask: "ASK_NOT_FOUND",
   comment: "COMMENT_NOT_FOUND",
-  message: "MESSAGE_NOT_FOUND",
   issue: "ISSUE_NOT_FOUND",
 } as const;
 
@@ -277,7 +273,7 @@ export class DocumentNotFoundError extends Error {}
 
 export async function refuseMissingOfRef(
   error: unknown,
-  kind: "ask" | "comment" | "message",
+  kind: "ask" | "comment",
   id: string,
   owner: Owner,
   ownerName: string,

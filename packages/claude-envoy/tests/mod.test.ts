@@ -62,7 +62,12 @@ import { commandPrintedNothing, commandStillRunning } from "../src/recorded-user
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import {
+  ISSUE_MESSAGE_TOPIC,
+  issueMessageFrame,
+  personPost,
+  personPostFrame,
+} from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { NO_TRANSCRIPT } from "./no-transcript"
 
@@ -1477,8 +1482,8 @@ async function commandDelivery(
     sessionId: () => SESSION_ID,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => ({
-          message_id: MESSAGE,
+        acceptCommentDelivery: async () => ({
+          comment_id: MESSAGE,
           body: "/cost",
           delivery: "steer",
         }),
@@ -1503,24 +1508,14 @@ async function commandDelivery(
       dedupe_key: `agent.${SESSION_ID}.${MESSAGE}:steer`,
       issued_at: Date.now(),
       payload_summary: "/cost",
-      payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" },
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            author: { id: "alice", kind: "user" },
-            body: "/cost",
-            created_at: "2026-12-05T00:00:00Z",
-            deliveries: [],
-            id: MESSAGE,
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${SESSION_ID}`,
-          },
-        },
-        delivery: { attempt: 1, mode: "steer" },
-      }),
+      payload: JSON.stringify(
+        personPost({
+          session: SESSION_ID,
+          postId: MESSAGE,
+          body: "/cost",
+          mode: "steer",
+        }),
+      ),
       trace_id: "command-trace",
     }),
     SESSION_ID,
@@ -1989,7 +1984,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   expect((await server.request("session.state", undefined)).idle).toBe(true)
   const sent = submits.length
   const idleRow = `prompt-row-${promptRows + 1}`
-  const idleFrame = personSendFrame({ ...idle, session: SESSION_ID })
+  const idleFrame = personPostFrame({ ...idle, postId: idle.messageId, session: SESSION_ID })
   expect(await delivery.enqueue({ subject: topic, raw: idleFrame }, open)).toMatchObject({
     waits: true,
   })
@@ -2005,7 +2000,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     turnId: e.turnId,
   }))
   await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
-  const turnFrame = personSendFrame({ ...running, session: SESSION_ID })
+  const turnFrame = personPostFrame({ ...running, postId: running.messageId, session: SESSION_ID })
   const waitingTurn = await delivery.enqueue({ subject: topic, raw: turnFrame }, open)
   expect(waitingTurn).toMatchObject({ waits: true })
   const issueFrame = issueMessageFrame({

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -26,7 +25,7 @@ import (
 )
 
 type CommentRelay struct {
-	S                             *apiMoveCore.Server  `json:"-" dispatch:"private"`
+	S                             *core.Server         `json:"-" dispatch:"private"`
 	Intent                        model.DeliveryIntent `json:"-" dispatch:"private"`
 	Comment                       model.Comment        `json:"-" dispatch:"private"`
 	read                          model.CommentDelivery
@@ -237,6 +236,11 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 
 	if err := conversationkit.HydrateCommentReplyBlocks(ctx, c.S.Deps.Store.Pool, core.EveryReader, &comment); err != nil {
 		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
+	}
+	if comment.EditedAt != nil && (comment.IssueKey != nil || comment.ArtifactID != nil) {
+		if created.Actor, err = editor(ctx, c.S.Deps.Store.Pool, created.Actor, comment); err != nil {
+			return resolvedDelivery{}, nil, err
+		}
 	}
 	event, err := mentionFrameEvent(created, comment)
 	if err != nil {

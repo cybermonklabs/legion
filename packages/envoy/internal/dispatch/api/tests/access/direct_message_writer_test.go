@@ -53,21 +53,31 @@ const (
 	askingAgent      = "session-of-an-outsider"
 )
 
-// TestADirectMessageIsHiddenWithTheAgentThatWroteIt: an agent of HIDDEN works for a person who is on the project's list, so
+// TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
 // again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone. An agent
 // that answered in a conversation that the hidden agent began reads that conversation by its own answer only while the project is
 // public. The comment reads of /api/v2 answer it its own words alone, and so do the history and the blocks of a comment at
 // /api/v1, so no row asks for them there.
-func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
+func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1(t *testing.T) {
 	t.Parallel()
+	readDirectMessagesOfAHiddenAgent(t, "v1", "/api/v1/messages/", "/api/v1/events/log", "/blocks", "/history")
+}
+
+func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV2(t *testing.T) {
+	t.Parallel()
+	readDirectMessagesOfAHiddenAgent(t, "v2", "/api/v2/comments/", "/api/v2/events", "?include=blocks", "/corrections")
+}
+
+func readDirectMessagesOfAHiddenAgent(t *testing.T, version, item, events string, below ...string) {
+	t.Helper()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
 		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
 	for session, login := range map[string]string{visibleAgent: visiblePerson, limitedAgent: apitest.SightRestricted, anotherAgent: apitest.SightControl, askingAgent: apitest.SightOutsider} {
-		if err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login); err != nil {
+		if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login, access.ProofHeld); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,15 +263,13 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		deliver()
 		for _, reader := range []messageCaller{member, visible, outsider, listed, withoutSession} {
 			holds := everybody || reader.who == member.who || reader.who == visible.who
-			for _, version := range []string{"v1", "v2"} {
-				body, _ := answersOf(reader, version, "")
-				if !strings.Contains(body, "What stands there?") {
-					t.Errorf("%s, %s misses the member's question in the visible agent's answers by %s: %s", when, reader.who, version, body)
-				}
-				for _, word := range words {
-					if strings.Contains(body, word) != holds {
-						t.Errorf("%s, %s reads %s in the visible agent's answers by %s: %t, want %t", when, reader.who, word, version, !holds, holds)
-					}
+			body, _ := answersOf(reader, version, "")
+			if !strings.Contains(body, "What stands there?") {
+				t.Errorf("%s, %s misses the member's question in the visible agent's answers by %s: %s", when, reader.who, version, body)
+			}
+			for _, word := range words {
+				if strings.Contains(body, word) != holds {
+					t.Errorf("%s, %s reads %s in the visible agent's answers by %s: %t, want %t", when, reader.who, word, version, !holds, holds)
 				}
 			}
 		}
@@ -270,28 +278,34 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), listed, asking, limited}
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
+		nobodys, answers := uuid.NewString(), map[string]*httptest.ResponseRecorder{}
+		get := func(reader messageCaller, path string) *httptest.ResponseRecorder {
+			asked := reader.who + " " + path
+			if answers[asked] == nil {
+				answers[asked] = serve(reader.request(t, http.MethodGet, path, nil))
+			}
+			return answers[asked]
+		}
 		for _, conversation := range conversations {
 			for _, reader := range readers {
 				expected := want(conversation, reader)
 				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
-					for _, path := range []string{"/api/v1/messages/", "/api/v2/comments/"} {
-						want, nobodys := expected[at], uuid.NewString()
-						if want == whole && path == "/api/v2/comments/" && at == 2 && !conversation.lastHoldsWord && conversation.hidden != len(conversation.ids)-1 {
-							want = cut
-						}
-						response, missing := serve(reader.request(t, http.MethodGet, path+id, nil)), serve(reader.request(t, http.MethodGet, path+nobodys, nil))
-						got := whole
-						switch held := strings.Contains(response.Body.String(), conversation.word); {
-						case response.Code == http.StatusOK && !held:
-							got = cut
-						case response.Code == missing.Code && response.Body.String() == strings.ReplaceAll(missing.Body.String(), nobodys, id):
-							got = none
-						case response.Code != http.StatusOK:
-							got = response.Body.String()
-						}
-						if got != want {
-							t.Errorf("%s, %s: %s gets message %d at %s %q, want %q", when, conversation.name, reader.who, at, path, got, want)
-						}
+					want := expected[at]
+					if want == whole && version == "v2" && at == 2 && !conversation.lastHoldsWord && conversation.hidden != len(conversation.ids)-1 {
+						want = cut
+					}
+					response, missing := get(reader, item+id), get(reader, item+nobodys)
+					got := whole
+					switch held := strings.Contains(response.Body.String(), conversation.word); {
+					case response.Code == http.StatusOK && !held:
+						got = cut
+					case response.Code == missing.Code && response.Body.String() == strings.ReplaceAll(missing.Body.String(), nobodys, id):
+						got = none
+					case response.Code != http.StatusOK:
+						got = response.Body.String()
+					}
+					if got != want {
+						t.Errorf("%s, %s: %s gets message %d by %s %q, want %q", when, conversation.name, reader.who, at, version, got, want)
 					}
 				}
 			}
@@ -320,25 +334,23 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	}
 	readEvents := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
-		for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
-			logged := eventsOf(member, path)
-			for _, reader := range readers {
-				if reader.who == limited.who {
-					continue
-				}
-				shown := eventsOf(reader, path)
-				for _, conversation := range conversations {
-					expected := want(conversation, reader)
-					for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
-						if id == own {
-							continue
-						}
-						if !logged[id] {
-							t.Errorf("%s, %s: %s gives the member no event of message %d", when, conversation.name, path, at)
-						}
-						if reads := expected[at] != none; shown[id] != reads {
-							t.Errorf("%s, %s: %s gives %s the event of message %d: %t, want %t", when, conversation.name, path, reader.who, at, shown[id], reads)
-						}
+		logged := eventsOf(member, events)
+		for _, reader := range readers {
+			if reader.who == limited.who {
+				continue
+			}
+			shown := eventsOf(reader, events)
+			for _, conversation := range conversations {
+				expected := want(conversation, reader)
+				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
+					if id == own {
+						continue
+					}
+					if !logged[id] {
+						t.Errorf("%s, %s: %s gives the member no event of message %d", when, conversation.name, events, at)
+					}
+					if reads := expected[at] != none; shown[id] != reads {
+						t.Errorf("%s, %s: %s gives %s the event of message %d: %t, want %t", when, conversation.name, events, reader.who, at, shown[id], reads)
 					}
 				}
 			}
@@ -356,17 +368,14 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	read("while HIDDEN is private", expected)
 	readEvents("while HIDDEN is private", expected)
 	readBroadcasts("while HIDDEN is private", false)
-	below := map[string][]string{"/api/v1/messages/": {"/blocks", "/history"}, "/api/v2/comments/": {"?include=blocks", "/corrections"}}
-	for item, routes := range below {
-		for _, route := range routes {
-			for _, conversation := range conversations {
-				path := item + conversation.ids[conversation.hidden] + route
-				if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && conversation.name != begunBefore.name && !strings.Contains(response.Body.String(), conversation.word) {
-					t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
-				}
-				if response := serve(outsider.request(t, http.MethodGet, path, nil)); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), conversation.word) {
-					t.Errorf("%s: the outsider's read of %s answers %d %.300s, want 404", conversation.name, path, response.Code, response.Body.String())
-				}
+	for _, route := range below {
+		for _, conversation := range conversations {
+			path := item + conversation.ids[conversation.hidden] + route
+			if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && conversation.name != begunBefore.name && !strings.Contains(response.Body.String(), conversation.word) {
+				t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
+			}
+			if response := serve(outsider.request(t, http.MethodGet, path, nil)); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), conversation.word) {
+				t.Errorf("%s: the outsider's read of %s answers %d %.300s, want 404", conversation.name, path, response.Code, response.Body.String())
 			}
 		}
 	}
@@ -454,9 +463,11 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	if response := readOwn("v1/messages/{id}", ownAnswer); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), begunByHidden.word) {
 		t.Errorf("control: once HIDDEN is public, an agent that answered in the hidden agent's conversation reads %d %s there", response.Code, response.Body.String())
 	}
-	followers := []string{"v1/comments/{id}/followers", "v2/comments/{id}/followers"}
-	ofTheConversation := append([]string{"v1/messages/{id}", "v1/messages/{id}/blocks", "v1/messages/{id}/history"}, followers...)
-	ofTheAnswer := []string{"v2/comments/{id}", "v2/comments/{id}?include=blocks", "v2/comments/{id}/corrections"}
+	ofTheConversation, ofTheAnswer := []string{"v1/messages/{id}", "v1/messages/{id}/blocks", "v1/messages/{id}/history", "v1/comments/{id}/followers"}, []string(nil)
+	if version == "v2" {
+		ofTheConversation = []string{"v2/comments/{id}/followers"}
+		ofTheAnswer = []string{"v2/comments/{id}", "v2/comments/{id}?include=blocks", "v2/comments/{id}/corrections"}
+	}
 	for _, route := range slices.Concat(ofTheConversation, ofTheAnswer) {
 		if response := readOwn(route, ownAnswer); response.Code != http.StatusOK {
 			t.Errorf("control: once HIDDEN is public, by its own answer there an agent gets %d %s at %s, want 200", response.Code, response.Body.String(), route)
@@ -467,7 +478,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		nobodys := uuid.NewString()
 		response, missing := readOwn(route, ownAnswer), readOwn(route, nobodys)
 		same := response.Body.String() == strings.ReplaceAll(missing.Body.String(), nobodys, ownAnswer)
-		if slices.Contains(followers, route) {
+		if strings.HasSuffix(route, "/followers") {
 			same = apitest.GateRefusalOf(response).Code == apitest.GateRefusalOf(missing).Code
 		}
 		if response.Code != http.StatusNotFound || response.Code != missing.Code || !same {

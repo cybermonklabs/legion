@@ -256,6 +256,12 @@ func (w *reasonWorld) addressed(t *testing.T, session string) string {
 
 type reasonsOf func(told bool) []string
 
+// answered is an agent's answer to a message. It mentions nobody, so that only the attempt that it answers names its recipient.
+func (w *reasonWorld) answered(t *testing.T) string {
+	t.Helper()
+	return w.posted(t, w.own, "/api/v2/messages/"+w.addressed(t, w.own.session)+"/replies", map[string]any{"attempt": 1, "body": "It can."}, "")
+}
+
 func (w *reasonWorld) failedRoleMessage(t *testing.T) string {
 	t.Helper()
 	id := w.addressed(t, apitest.SightHiddenSession)
@@ -275,20 +281,33 @@ func reasonShown(told bool) string {
 	return reasonHidden
 }
 
-func reasonsOnComment(told bool) []string {
-	return []string{
+func reasonsOnFailedMentions(told bool) []string {
+	failed := []string{
 		reasonLine("session:"+apitest.SightHiddenSession, apitest.SightHiddenSession, "failed", reasonShown(told), reasonShown(told)),
-		reasonLine(reasonRole, nil, "failed", nil, reasonShown(told)),
 		reasonLine("session:"+reasonOpenAgent, reasonOpenAgent, "failed", reasonOpenText, nil),
 		reasonLine("role:reviewer", nil, "failed", "", nil),
 	}
+	if told {
+		return append(failed, reasonLine(reasonRole, nil, "failed", nil, reasonText))
+	}
+	return failed
+}
+
+func reasonsOnComment(told bool) []string {
+	if told {
+		return reasonsOnFailedMentions(true)
+	}
+	return append(reasonsOnFailedMentions(false), reasonLine(reasonRole, nil, "queued", nil, nil))
 }
 
 func reasonsOnIssueComments(told bool) []string {
-	return append(reasonsOnComment(told),
-		reasonLine(reasonRole, apitest.SightHiddenSession, "failed", reasonShown(told), nil),
+	if !told {
+		return reasonsOnComment(false)
+	}
+	return append(reasonsOnComment(true),
+		reasonLine(reasonRole, apitest.SightHiddenSession, "failed", reasonText, nil),
 		reasonLine(reasonRole, reasonOpenAgent, "failed", reasonOpenText, nil),
-		reasonLine(reasonRole, nil, "failed", reasonShown(told), nil))
+		reasonLine(reasonRole, nil, "failed", reasonText, nil))
 }
 
 func reasonsOnDirectPost(told bool) []string {
@@ -303,7 +322,10 @@ func reasonsOnRetriedMessage(told bool) []string {
 }
 
 func reasonsOnRetriedRoleMessage(told bool) []string {
-	return []string{reasonLine(nil, "", "failed", reasonShown(told), nil)}
+	if told {
+		return []string{reasonLine(nil, "", "failed", reasonText, nil)}
+	}
+	return []string{reasonLine(nil, "", "queued", nil, nil)}
 }
 
 func reasonsOnMessage(told bool) []string {
@@ -311,7 +333,14 @@ func reasonsOnMessage(told bool) []string {
 }
 
 func reasonsOnRoleMessage(told bool) []string {
-	return append(reasonsOnMessage(told), reasonLine(nil, "", "failed", reasonShown(told), nil))
+	if told {
+		return append(reasonsOnMessage(true), reasonsOnRetriedRoleMessage(true)...)
+	}
+	return reasonsOnRetriedRoleMessage(false)
+}
+
+func reasonsOnMessagesOfAnAgent(told bool) []string {
+	return append(reasonsOnRoleMessage(told), reasonsOnMessage(told)...)
 }
 
 func reasonsOnRetriedComment(told bool) []string {
@@ -433,7 +462,7 @@ func (r *reasonRows) check(t *testing.T, version2 bool) {
 func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRows, []reasonReader, []reasonReader)) {
 	t.Helper()
 	at := "/api/" + version
-	var retriedComment, retriedMessage, retriedRole string
+	var retriedComment, retriedMessage, retriedRole, retriedAnswer, retriedRoleAnswer string
 	w := newReasonWorld(t, nil, func(w *reasonWorld) {
 		issue, document := "/api/v1/issues/"+w.Seen.Issue, "/api/v1/artifacts/"+w.Seen.Document
 		w.plantOnComment(t, w.Seen.Comment)
@@ -453,6 +482,8 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 			"body": "Where do you go next?", "delivery": "btw",
 		}))
 		retriedComment, retriedMessage, retriedRole = w.mentioned(t, apitest.SightHiddenSession), w.addressed(t, apitest.SightHiddenSession), w.failedRoleMessage(t)
+		retriedAnswer, retriedRoleAnswer = w.answered(t), w.answered(t)
+		apitest.SeedExec(t, w.Rig.Database, "let an answer come from the holder of a role", `update comments set answer_target = $2 where id = $1::uuid`, retriedRoleAnswer, reasonRole)
 		apitest.SeedExec(t, w.Rig.Database, "fail the mention to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedComment)
 		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedMessage)
 	})
@@ -466,7 +497,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 		return id
 	}
 
-	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnRoleMessage)
+	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessagesOfAnAgent)
 	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
 	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
 	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnIssueComments)
@@ -493,6 +524,8 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.retry("POST "+at+"/comments/{id}/deliveries", retriedComment, apitest.SightHiddenSession, reasonsOnRetriedComment, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedMessage, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRole, "", reasonsOnRetriedRoleMessage, everyone...)
+	r.retry("POST "+at+"/messages/{id}/deliveries", retriedAnswer, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
+	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRoleAnswer, "", reasonsOnRetriedRoleMessage, everyone...)
 
 	replies, own := map[string]string{"v1": "/reply", "v2": "/replies"}[version], []reasonReader{w.own}
 	itself := func(target any) reasonsOf {
@@ -630,7 +663,6 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/issues/{key}", everyone, issue, func(bool) []string { return nil })
 		r.read("/api/v2/issues/{key}/ask-threads", everyone, issue+"/ask-threads?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnIssueComments)
-		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
 		r.read("/api/v2/agents/{session_id}/comments", people, "/api/v2/agents/"+reasonOpenAgent+"/comments", func(told bool) []string {
 			return append(reasonsOnIssueComments(told), reasonsOnDirectPost(told)...)
 		})
@@ -638,7 +670,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 			map[string]any{"body": "And then?", "delivery": "btw"}, r.plantOnMessage, reasonsOnDirectPost)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
-		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)
@@ -721,10 +753,10 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 			}
 		}
 	})
-	for _, path := range paths {
-		more := added(path)
-		if !slices.Equal(more, []string{access.RosterSessionsSQL}) {
-			t.Errorf("GET %s while a project is private sends %q more, want the read of the agents alone", path, more)
+	for index, path := range paths {
+		more, want := added(path), [][]string{{access.RosterSessionsSQL}, {}}[index]
+		if !slices.Equal(more, want) {
+			t.Errorf("GET %s while a project is private sends %q more, want %q: the agents of a post to the project's role are not asked for", path, more, want)
 		}
 		if strings.Contains(reads[path], reasonTitle) {
 			t.Errorf("GET %s by an outsider: %s, want no title", path, reads[path])
@@ -845,9 +877,9 @@ func (f *lateFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pg
 
 func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 	t.Parallel()
-	for _, unread := range []struct{ name, statement string }{
-		{"the agents that the reader sees", access.RosterSessionsSQL},
-		{"the target of a message", "from unnest($1::text[]::uuid[]) as post(id)"},
+	for _, unread := range []struct{ name, statement, instead string }{
+		{"the agents that the reader sees", access.RosterSessionsSQL, reasonHidden},
+		{"the target of a message", "from unnest($1::text[]::uuid[]) as post(id)", `"state":"queued"`},
 	} {
 		t.Run(unread.name, func(t *testing.T) {
 			t.Parallel()
@@ -873,7 +905,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 					answer := row.answer(t, reader)
 					refusedClaim := strings.HasSuffix(row.route, "/claim")
 					if fault.Failed.Load() == failed || answer.Code >= http.StatusInternalServerError || strings.Contains(answer.Body.String(), reasonTitle) ||
-						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), reasonHidden) {
+						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), unread.instead) {
 						t.Errorf("%s by %s while %s cannot be read: %d %s, want its answer without the title", row.route, reader.name, unread.name, answer.Code, answer.Body)
 					}
 				}

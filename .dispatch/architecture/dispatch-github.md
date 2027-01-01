@@ -6,6 +6,7 @@ depends_on:
   contracts: build
   dispatch-api: build
   dispatch-auth: build
+  dispatch-duty: build
   dispatch-issues: build
   dispatch-lib: build
   dispatch-model: build
@@ -16,6 +17,7 @@ depends_on:
   envoy-ci-evidence: build
   envoy-listener: build
 paths:
+  - packages/envoy/internal/dispatch/github
   - packages/envoy/internal/dispatch/githubapi
   - packages/envoy/internal/dispatch/githubreads
   - packages/envoy/internal/dispatch/githubapp

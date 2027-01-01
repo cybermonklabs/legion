@@ -477,6 +477,7 @@ describe("a card that today's release showed", () => {
   });
 });
 
+const POSTED = "44444444-4444-4444-8444-444444444444";
 const personPost = (
   edited_at: string | null,
   event_id: string,
@@ -497,15 +498,28 @@ const personPost = (
           body: `the text of ${event_id}`,
           created_at: "2026-12-27T11:59:00Z",
           edited_at,
-          deliveries: [],
-          id: "44444444-4444-4444-8444-444444444444",
-          in_reply_to: null,
+          deleted_at: null,
+          deleted_by: null,
+          id: POSTED,
           issue_key: null,
-          target: `session:${SESSION}`,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: SESSION,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          mentions: [{ target: `session:${SESSION}`, delivery: "steer", session_id: SESSION }],
+          deliveries: [],
+          reply_block: null,
         },
-        type: "message.created",
+        type: "comment.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: {
+        attempt: 1,
+        mode: "steer",
+        comment_id: POSTED,
+        target: `session:${SESSION}`,
+      },
     }),
   });
 };

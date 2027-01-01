@@ -2117,7 +2117,7 @@ function refusedRequests(): readonly RefusedRequest[] {
     {
       what: "POST /api/v1/issues/DSP-1/messages with an Idempotency-Key",
       send: sent("POST", "/api/v1/issues/DSP-1/messages", keyed(), body),
-      names: "message",
+      names: "comment",
     },
     {
       what: "POST /api/v1/issues/DSP-1/comments/x with an Idempotency-Key",
@@ -2175,12 +2175,12 @@ function refusedRequests(): readonly RefusedRequest[] {
     {
       what: "PATCH /api/v1/messages/m-1",
       send: sent("PATCH", "/api/v1/messages/m-1", json, body),
-      names: "edit-message",
+      names: "edit-comment",
     },
     {
       what: "DELETE /api/v1/messages/m-1",
       send: sent("DELETE", "/api/v1/messages/m-1"),
-      names: "delete-message",
+      names: "delete-comment",
     },
     {
       what: "PUT /api/v1/projects/CORE/default-assignee",
@@ -2335,6 +2335,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
 const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
+  closeIssue: "issue-update",
   changeIssueStatus: "issue-update",
   dryRunStatusChange: "issue-update",
   claimIssue: "claim",
@@ -2358,12 +2359,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   rejectSuggestion: "reject-suggestion",
   editComment: "edit-comment",
   deleteComment: "delete-comment",
-  message: "message",
-  messageReply: "message",
-  agentArtifact: "message",
-  editMessage: "edit-message",
-  deleteMessage: "delete-message",
-  agentMessage: "send-to-agent",
+  agentArtifact: "comment",
   agentComment: "comment",
   directReply: "comment",
   artifact: "artifact",
@@ -2399,9 +2395,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
-  deliveryReply: "message",
+  deliveryReply: "api",
   sendRoute: "comment",
-  acceptMessageDelivery: "api",
   acceptCommentDelivery: "api",
   reportWorkflowRun: "api",
   reportUnsubscribeRequest: "api",

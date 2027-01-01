@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -153,7 +153,7 @@ func (s *Server) ReplyOutsideOwner(r *http.Request, owner Owner, actor model.Act
 		place = "document"
 	}
 	return Errorf(apicode.InvalidComment,
-		"%[1]s is a direct post to your session, not a comment on this %[2]s: answer it with dispatch message --in-reply-to %[1]s --body ...", id, place)
+		"%[1]s is a direct post to your session, not a comment on this %[2]s: answer it with dispatch comment --reply-to %[1]s --body ...", id, place)
 }
 
 func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bool, error) {
@@ -292,7 +292,7 @@ func QueueWithheldAttempts(ctx context.Context, b *pgx.Batch, posts []model.Comm
 		return func() {}
 	}
 	var hidden map[string]bool
-	b.Queue(hiddenOfAttemptsQuery, ids, access.VisibilityArgument(viewer)).Query(func(rows pgx.Rows) (err error) {
+	b.Queue(hiddenOfAttemptsQuery, ids, json.RawMessage(access.VisibilityArgument(viewer))).Query(func(rows pgx.Rows) (err error) {
 		hidden, err = scanHiddenDirectPosts(rows)
 		return err
 	})

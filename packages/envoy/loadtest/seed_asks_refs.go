@@ -18,7 +18,7 @@ func seedReferenceMarkdown(refs []string) string {
 
 func (s askSeedWriter) writeBlocks(ctx context.Context, projects []string, name string, refs []string) error {
 	return parallelSeedWrites(ctx, blockRequests(len(refs)), func(ctx context.Context, i int) error {
-		path := "/api/v1/projects/" + projects[i%len(projects)] + "/artifacts"
+		path := "/api/v2/projects/" + projects[i%len(projects)] + "/artifacts"
 		_, err := s.upload(ctx, path, fmt.Sprintf("%s-%05d", name, i), seedReferenceMarkdown(refs[i*seedLinkBlocks:min(len(refs), (i+1)*seedLinkBlocks)]))
 		return err
 	})
@@ -29,11 +29,11 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 	if err := parallelSeedWrites(ctx, len(ordinary), func(ctx context.Context, i int) error {
 		project := sf.Projects[i%len(sf.Projects)]
 		name := fmt.Sprintf("ask-seed-ref-ordinary-%04d", i)
-		doc, err := s.upload(ctx, "/api/v1/projects/"+project+"/artifacts", name, "# A seeded references target\n")
+		doc, err := s.upload(ctx, "/api/v2/projects/"+project+"/artifacts", name, "# A seeded references target\n")
 		if err != nil {
 			return err
 		}
-		ordinary[i] = seedReferenceCheck("dispatch://"+project+"/artifact/"+doc.Slug, false, []seedCount{p.ordinaryRefs[i].check("references", "edges")})
+		ordinary[i] = seedReferenceCheck("dispatch://"+project+"/artifact/"+doc.Slug, false, []seedCount{p.ordinaryRefs[i].check("references", "items")})
 		return nil
 	}); err != nil {
 		return err
@@ -48,11 +48,11 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 		}
 		targets[i] = target
 		counts := make([]seedCount, 1, len(node.Edges)+1)
-		counts[0] = seedCount{Population: "references", Field: "edges", Want: node.total()}
+		counts[0] = seedCount{Population: "references", Field: "items", Want: node.total()}
 		var itemBlocks int
 		for _, edge := range node.Edges {
 			switch edge.Kind {
-			case "ask_block", "comment_block", "message_block":
+			case "ask_block", "comment_block":
 				itemBlocks += edge.Count
 			}
 		}
@@ -60,7 +60,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 			if edge.Kind == "block" {
 				edge.Count += itemBlocks
 			}
-			counts = append(counts, seedCount{Population: "references_" + edge.Kind, Field: "edges:" + edge.Kind, Want: edge.Count})
+			counts = append(counts, seedCount{Population: "references_" + edge.Kind, Field: "items:" + edge.Kind, Want: edge.Count})
 		}
 		largest[i] = seedReferenceCheck(target.ref, true, counts)
 		return nil
@@ -77,7 +77,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 	for i, check := range ordinary {
 		ids.RefTargets = append(ids.RefTargets, check.Member)
 		if count := p.ordinaryRefs[i].count; count > 0 {
-			docs := "/api/v1/projects/" + sf.Projects[i%len(sf.Projects)] + "/artifacts"
+			docs := "/api/v2/projects/" + sf.Projects[i%len(sf.Projects)] + "/artifacts"
 			prefix := fmt.Sprintf("ask-seed-ref-ordinary-%04d-sources", i)
 			batches = append(batches, repeatedReferenceBlocks(check.Member, count, func(ctx context.Context, j int, body string) error {
 				_, err := s.upload(ctx, docs, fmt.Sprintf("%s-%05d", prefix, j), body)
@@ -99,9 +99,7 @@ func largestRefTargetKind(node referenceCensusNode) (string, error) {
 			needs = "issue"
 		case "ask", "comment":
 			needs = "artifact"
-		case "message":
-			needs = "message"
-		case "block", "ask_block", "comment_block", "message_block":
+		case "block", "ask_block", "comment_block":
 			continue
 		default:
 			return "", fmt.Errorf("cannot create inbound %s edges through the stack's write routes", edge.Kind)
@@ -125,7 +123,7 @@ func referenceRequests(node referenceCensusNode) (int, error) {
 	requests := 1
 	for _, edge := range node.Edges {
 		switch edge.Kind {
-		case "block", "comment_block", "message_block":
+		case "block", "comment_block":
 			requests += blockRequests(edge.Count)
 		case "ask_block":
 			requests += 1 + 2*edge.Count
@@ -149,8 +147,8 @@ func referenceRequests(node referenceCensusNode) (int, error) {
 }
 
 type largestReferenceTarget struct {
-	name, project, docs, comments, messages string
-	ref, owner, id, askBlockOwner           string
+	name, project, docs, comments string
+	ref, owner, id, askBlockOwner string
 }
 
 func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedFile, i int, node referenceCensusNode) (largestReferenceTarget, error) {
@@ -158,8 +156,7 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 	baseIssue := sf.Issues[i%len(sf.Issues)].Key
 	t := largestReferenceTarget{
 		name: fmt.Sprintf("ask-seed-ref-largest-%02d", i+1), project: project,
-		docs: "/api/v1/projects/" + project + "/artifacts", comments: "/api/v1/issues/" + baseIssue + "/comments",
-		messages: "/api/v1/issues/" + baseIssue + "/messages",
+		docs: "/api/v2/projects/" + project + "/artifacts", comments: "/api/v2/issues/" + baseIssue + "/comments",
 	}
 	kind, err := largestRefTargetKind(node)
 	if err != nil {
@@ -168,17 +165,11 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 	switch kind {
 	case "issue":
 		t.id, err = s.referenceSeedIssue(ctx, project, t.name, "")
-		t.ref, t.owner = "dispatch://"+t.id, "/api/v1/issues/"+t.id
+		t.ref, t.owner = "dispatch://"+t.id, "/api/v2/issues/"+t.id
 	case "artifact":
 		var doc seedUpload
 		doc, err = s.upload(ctx, t.docs, t.name, "# Largest reference target\n")
-		t.id, t.ref, t.owner = doc.ID, "dispatch://"+project+"/artifact/"+doc.Slug, "/api/v1/artifacts/"+doc.ID
-	case "message":
-		var root struct {
-			ID string `json:"id"`
-		}
-		err = s.request(ctx, "POST", t.messages, who{}, map[string]any{"body": "Largest reference target"}, &root)
-		t.id, t.ref = root.ID, "dispatch://"+baseIssue+"/message/"+root.ID
+		t.id, t.ref, t.owner = doc.ID, "dispatch://"+project+"/artifact/"+doc.Slug, "/api/v2/artifacts/"+doc.ID
 	}
 	if err != nil {
 		return t, err
@@ -192,7 +183,7 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 			if err != nil {
 				return t, err
 			}
-			t.askBlockOwner = "/api/v1/artifacts/" + doc.ID
+			t.askBlockOwner = "/api/v2/artifacts/" + doc.ID
 		}
 	}
 	return t, nil
@@ -245,21 +236,13 @@ func (s askSeedWriter) referenceBatch(t largestReferenceTarget, edge referenceKi
 			_, err := s.upload(ctx, t.docs, fmt.Sprintf("%s-%04d", prefix, i), body)
 			return err
 		})
-	case "comment_block", "message_block":
-		path := t.comments
-		if edge.Kind == "message_block" {
-			path = t.messages
-		}
+	case "comment_block":
 		return repeatedReferenceBlocks(t.ref, edge.Count, func(ctx context.Context, _ int, body string) error {
-			return s.request(ctx, "POST", path, who{}, map[string]any{"body": body}, nil)
+			return s.request(ctx, "POST", t.comments, who{}, map[string]any{"body": body}, nil)
 		})
 	case "comment":
 		return referenceWriteBatch{edge.Count, func(ctx context.Context, _ int) error {
 			return s.request(ctx, "POST", t.owner+"/comments", who{}, map[string]any{"body": "An inbound thread."}, nil)
-		}}
-	case "message":
-		return referenceWriteBatch{edge.Count, func(ctx context.Context, _ int) error {
-			return s.request(ctx, "POST", t.messages, who{}, map[string]any{"body": "An inbound reply.", "in_reply_to": t.id}, nil)
 		}}
 	case "issue":
 		return referenceWriteBatch{edge.Count, func(ctx context.Context, i int) error {
@@ -292,7 +275,7 @@ func (s askSeedWriter) writeReferenceAsk(ctx context.Context, owner, question st
 	if opened.ID == "" {
 		return fmt.Errorf("%s: no source ask id", owner)
 	}
-	return s.request(ctx, "POST", "/api/v1/asks/"+opened.ID+"/resolve", who{}, map[string]any{"kind": "resolved", "reason": "Seeded reference source."}, nil)
+	return s.request(ctx, "PUT", "/api/v2/asks/"+opened.ID+"/state", who{}, map[string]any{"state": "resolved", "reason": "Seeded reference source."}, nil)
 }
 
 func (s askSeedWriter) referenceSeedIssue(ctx context.Context, project, title, parent string) (string, error) {
@@ -303,7 +286,7 @@ func (s askSeedWriter) referenceSeedIssue(ctx context.Context, project, title, p
 	var created struct {
 		Key string `json:"key"`
 	}
-	err := s.request(ctx, "POST", "/api/v1/issues", who{}, body, &created)
+	err := s.request(ctx, "POST", "/api/v2/issues", who{}, body, &created)
 	if err == nil && created.Key == "" {
 		err = fmt.Errorf("create issue %s: no key", title)
 	}

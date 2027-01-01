@@ -2,11 +2,7 @@ import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legi
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import {
-  type DispatchClient,
-  DispatchServiceError,
-  refusedForGood,
-} from "@legion/envoy-client/dispatch-http";
+import { DispatchServiceError, refusedForGood } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows";
 import {
@@ -104,15 +100,6 @@ export interface ShownAttempt {
   readonly accepted: readonly number[];
 }
 
-async function readPosts(client: DispatchClient, sessionId: string, { resource, id }: Attempt) {
-  if (resource === "message") {
-    const { message, replies } = await client.getMessageThread(id, sessionId);
-    return [message, ...(replies ?? [])];
-  }
-  const { comment, replies } = await client.getComment(id, {}, undefined, sessionId);
-  return [comment, ...(replies ?? [])];
-}
-
 export async function readAttempt(
   dispatch: DispatchSource,
   sessionId: string,
@@ -121,7 +108,8 @@ export async function readAttempt(
   try {
     const client = await dispatch(READ_TIMEOUT_MS);
     if (client === undefined) return undefined;
-    const stored = (await readPosts(client, sessionId, post)).find(({ id }) => id === post.id);
+    const { comment, replies } = await client.getComment(post.id, {}, undefined, sessionId);
+    const stored = [comment, ...(replies ?? [])].find(({ id }) => id === post.id);
     const sent = stored?.deliveries ?? [];
     const own = sent.filter(({ session_id }) => session_id === sessionId);
     const delivery = own.find(({ attempt }) => attempt === post.attempt);
@@ -309,7 +297,6 @@ export function untoldWithdrawals(
     if (told === undefined) {
       if (delivery.state === "failed" || delivery.reply_id != null) return;
       const { resource, id, attempt, mode, target } = person;
-      const direct = resource === "comment";
       await host.tell(
         {
           resource,
@@ -318,7 +305,8 @@ export function untoldWithdrawals(
           mode,
           body,
           issueKey: null,
-          ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
+          direct: true,
+          replyFields: { target },
         },
         isRetried ? STOP_WITHDREW : host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
       );

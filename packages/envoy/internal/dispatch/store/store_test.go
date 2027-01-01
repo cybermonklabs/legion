@@ -22,8 +22,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -223,6 +223,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_indexed_versions",
 		"block_grammar_owed",
 		"refs_grammar_owed",
+		"document_scope_questions",
 		"refs_forms_owed",
 		"refs_store_forms_owed",
 		"refs_result_forms_owed",
@@ -368,6 +369,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_issue_session_writes",
 		"comments_direct_roots",
 		"events_workflow_report_receipt",
+		"user_threads_login_thread_project",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -1269,13 +1271,11 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
-	for _, migration := range slices.Backward(migrations) {
-		if migration.Baseline != nil {
-			return migration
-		}
+	newest, ok := pgmigrate.NewestBaseline(migrations)
+	if !ok {
+		t.Fatal("the set holds no baseline")
 	}
-	t.Fatal("the set holds no baseline")
-	return pgmigrate.Migration{}
+	return newest
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
@@ -1627,14 +1627,26 @@ func dropTemplates(admin url.URL, names []string, deadline time.Time) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// RunTestsForTest sets the package's default -parallel, takes its slots of the server's test connection
-// budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
-// built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
+// RunTestsForTest sets the package's default -parallel, compiles libpg_query's WebAssembly module,
+// takes its slots of the server's test connection budget (testdb.MainSlots), then runs its tests.
+// The module is compiled once for each process, at the first parse, which takes about ten seconds:
+// compiled here, it is no part of the time of whichever test parses first. A run that only lists
+// the tests (-test.list) parses nothing, so it compiles nothing. It drops every template the
+// package's ladder built by testdb.TeardownDeadline counted from the tests' start, failing the run
+// on a drop error.
 func RunTestsForTest(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	if os.Getenv(killedBuildChildEnv) == "" {
+		testwait.SkipChildTests("TestASearchIndexBuildInAProcessThatIsKilledChild")
+	}
 	pgmigratetest.PanicOnZeroDeadlineCuts(testwait.MainGiveUpAt())
+	if list := flag.Lookup("test.list"); list == nil || list.Value.String() == "" {
+		if _, err := pgparser.ParseToJSON("select 1"); err != nil {
+			panic("parse a statement with libpg_query before the tests: " + err.Error())
+		}
+	}
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
 		return 1
 	}
@@ -2663,9 +2675,8 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 			}
 			var rows int
 			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
-			var pgErr *pgconn.PgError
 			switch {
-			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable):
+			case row.blocked && !ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms lock timeout", rows, err)
 			case row.blocked:
 				return

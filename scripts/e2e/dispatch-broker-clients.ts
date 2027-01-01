@@ -24,7 +24,6 @@ const WRITES: Record<string, true> = {
   claimIssue: true,
   comment: true,
   docEdit: true,
-  message: true,
   recordResult: true,
   releaseIssueClaim: true,
   writeHandoff: true,

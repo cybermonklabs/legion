@@ -3,14 +3,14 @@
 Run from `packages/envoy`:
 
 ```sh
-go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
+go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit> [--shared-cache required|none]
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --workflow .github/workflows/verify.yml \
   --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
-go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
+go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339> [--shared-cache required|none]
 ```
 
 These commands only read. `required-set` requires `--repo owner/name` for a live read.

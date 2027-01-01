@@ -126,6 +126,9 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 
 // commentReply is the reply to the comment that message is stored as, on the attempt of its recipient.
 func (input MessageReplyInput) CommentReply(ctx context.Context, q core.Queryer, message string) (CommentReplyInput, error) {
+	if err := replacedErrorRefusal(apicode.InvalidMessage, input.Error); err != nil {
+		return CommentReplyInput{}, err
+	}
 	if err := conversationkit.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return CommentReplyInput{}, err
 	}

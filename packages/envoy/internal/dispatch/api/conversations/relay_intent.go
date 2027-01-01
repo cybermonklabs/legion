@@ -442,7 +442,12 @@ func (s *Server) SettleRelayIntent(
 func (s *Server) settleRelayIntentAttempt(
 	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if !in.updateAttempt {
+			return nil
+		}
+		return s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvents()...)
+	})
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -452,9 +457,6 @@ func (s *Server) settleRelayIntentAttempt(
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
-		if err := s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvents()...); err != nil {
-			return model.IntentOutcome{}, err
-		}
 		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent, in); err != nil {
 			return model.IntentOutcome{}, err
 		}
@@ -609,7 +611,7 @@ const settleIntentSQL = `
 		    last_error = $3,
 		    settled_at = now(),
 		    next_attempt_at = null,
-		    receipt_event_id = $4
+		    receipt_event_id = coalesce($4, receipt_event_id)
 		where id = $1 and state = 'pending'`
 
 type stampedTry struct {
@@ -634,6 +636,16 @@ const stampTrySQL = `
 
 const markCommentListSQL = `
 		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
+
+func queueIntentReceipt(b *store.WriteBatch, attempt model.CommentDelivery) {
+	b.Queue("name the receipt on the attempt's pending intents", `
+		update delivery_intents i set receipt_event_id = `+store.LatestEventID+`
+		from comment_deliveries answered
+		where answered.comment_id = $1 and answered.target = $2 and answered.attempt = $3
+		  and `+model.IntentAttemptSQL("i", "answered")+`
+		  and i.state = 'pending' and i.receipt_event_id is null`,
+		attempt.CommentID, attempt.Target, attempt.Attempt)
+}
 
 func attemptStateToIntentState(state string) string {
 	switch state {
@@ -842,7 +854,8 @@ func intentClaimHeldHere(intentParam string) string {
 func pendingIntentHoldsClaim(attemptTable, intentParam string) string {
 	return `exists (
 		select 1 from delivery_intents i
-		where i.id = ` + intentParam + ` and i.state = 'pending' and i.claimed_at = ` + attemptTable + `.claimed_at
+		where i.id = ` + intentParam + ` and i.state = 'pending' and i.receipt_event_id is null
+		  and i.claimed_at = ` + attemptTable + `.claimed_at
 	)`
 }
 

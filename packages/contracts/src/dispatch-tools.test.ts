@@ -18,6 +18,7 @@ import {
   uploadExtensionOf,
   uploadTypeFrom,
 } from "./dispatch-tools";
+import { VerifiedCloseRequestSchema } from "./dispatch-verified-close";
 import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
 
 const schemaApi = zodSchemaApi(z);
@@ -73,8 +74,8 @@ function argumentDescription(name: string, field: string): string {
   return argument?.description ?? argument?.unwrap?.().description ?? "";
 }
 
-function goListValues(goPackage: string, name: string): string[] {
-  const directory = join(import.meta.dir, "../../envoy/internal/dispatch", goPackage);
+function goListValues(packageDirectory: string, name: string): string[] {
+  const directory = join(import.meta.dir, "../../envoy/internal", packageDirectory);
   for (const file of readdirSync(directory)) {
     if (!file.endsWith(".go") || file.endsWith("_test.go")) continue;
     const source = readFileSync(join(directory, file), "utf8");
@@ -128,13 +129,6 @@ const validCalls = {
     body: "Corrected: the retry window is 72 hours.",
   },
   dispatch_delete_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
-  dispatch_message: { issue: "DSP-1", body: "Implementation started." },
-  dispatch_edit_message: {
-    message: "dispatch://DSP-1/message/message-1",
-    body: "Corrected: the export runs at 02:00 UTC.",
-  },
-  dispatch_delete_message: { message: "dispatch://DSP-1/message/message-1" },
-  dispatch_send_to_agent: specFor("dispatch_send_to_agent").example,
   dispatch_doc_edit: {
     issue: "DSP-1",
     artifact: "spec",
@@ -219,8 +213,10 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
   }
 }
 
+const REQUEST_UUID = "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93";
+
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event.";
+  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request.";
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 
@@ -229,7 +225,7 @@ const COMMENT_OWNER_RULE =
 const COMMENT_SESSION_RULE =
   "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
 const READ_COMMENT_RULE =
-  "Use comment without issue, project, artifact, ref or message to read a conversation.";
+  "Use comment without issue, project, artifact or ref to read a conversation.";
 
 const GO_KEEPS_PATH = /^(?:[\w.~$&+,/:;=@!'()*[\]-]|%[0-9a-f]{2})*$/i;
 
@@ -314,9 +310,11 @@ describe("dispatchToolSpecs", () => {
   test("each list that the generated Go tools take from Go holds this package's values, in its order", () => {
     expect(goValueLists.size).toBeGreaterThan(0);
     for (const [values, list] of goValueLists) {
-      expect(goListValues(list.package, list.name), `${list.package}.${list.name}`).toEqual([
-        ...values,
-      ]);
+      const { directory, name } = list.declaration ?? {
+        directory: `dispatch/${list.package}`,
+        name: list.name,
+      };
+      expect(goListValues(directory, name), `${list.package}.${list.name}`).toEqual([...values]);
     }
   });
 
@@ -567,18 +565,6 @@ describe("dispatchToolSpecs", () => {
     const createFields = specFor("dispatch_issue").arguments(schemaApi) as Record<string, unknown>;
     expect(Object.keys(createFields)).toContain("advances");
     expect(Object.keys(createFields)).not.toContain("advances_revision");
-  });
-
-  test("dispatch_message needs an issue unless in_reply_to answers a direct message", () => {
-    const schema = schemaFor("dispatch_message");
-
-    expect(
-      schema.safeParse({ in_reply_to: "message-1", body: "Answering your message." }).success
-    ).toBe(true);
-    expect(schema.safeParse({ body: "Implementation started." }).success).toBe(false);
-    expect(schema.safeParse({ issue: "DSP-1", body: "Implementation started." }).success).toBe(
-      true
-    );
   });
 
   test("dispatch_result records a result or retracts one, and never both at once", () => {
@@ -845,30 +831,16 @@ describe("dispatchToolSpecs", () => {
       ).toEqual([READ_COMMENT_RULE]);
     }
     expect(schema.safeParse({ comment, history: true }).success).toBe(false);
-    expect(schema.safeParse({ comment, message: comment }).success).toBe(false);
-  });
-
-  test("dispatch_read reads a direct-message conversation by message id alone", () => {
-    const schema = schemaFor("dispatch_read");
-    const message = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-
-    expect(schema.safeParse({ message }).success).toBe(true);
-    for (const owner of [{ issue: "DSP-1" }, { project: "CORE", artifact: "runbook" }]) {
-      expect(schema.safeParse({ message, ...owner }).success, JSON.stringify(owner)).toBe(false);
-    }
-    expect(schema.safeParse({}).success).toBe(false);
   });
 
   test("dispatch_read takes history with a ref alone", () => {
     const schema = schemaFor("dispatch_read");
-    const message = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
 
     expect(
       schema.safeParse({ ref: "dispatch://DSP-1/comment/comment-1", history: true }).success
     ).toBe(true);
     expect(schema.safeParse({ ref: "dispatch://DSP-1/comment/comment-1" }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", history: true }).success).toBe(false);
-    expect(schema.safeParse({ message, history: true }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
@@ -1150,9 +1122,6 @@ describe("dispatchToolSpecs", () => {
       expect(refusal("dispatch_artifact", args)).toBe(`${owner} ${other}`);
     }
 
-    expect(refusal("dispatch_read", { issue: "DSP-1", message: "m" })).toBe(
-      "Use message without issue, project, artifact, ref or comment to read a conversation."
-    );
     expect(refusal("dispatch_read", { issue: "DSP-1", comment: "c" })).toBe(READ_COMMENT_RULE);
     expect(refusal("dispatch_read", {})).toBe(
       "Use issue, project or ref. A project alone lists its documents. To select one, add artifact."
@@ -1269,6 +1238,56 @@ describe("dispatchToolSpecs", () => {
     expect(
       schema.safeParse({ issue: "DSP-1", status: "done", reason: "x".repeat(32001) }).success
     ).toBe(true);
+  });
+
+  test("dispatch_issue_update ends work only with a reason that shows a character, and only alone", () => {
+    const schema = schemaFor("dispatch_issue_update");
+    const ended = {
+      issue: "DSP-1",
+      status: "done",
+      ended: true,
+      reason: "The work was superseded.",
+      expected_sequence: 4,
+    };
+    expect(schema.safeParse(ended).success).toBe(true);
+    for (const reason of [
+      "\u200b",
+      "\u00ad\u2060",
+      "\u0007\u001b",
+      "\u200b \u00ad",
+      "\u3164",
+      "\u2800",
+    ]) {
+      const refused = schema.safeParse({ ...ended, reason });
+      expect(refused.success, JSON.stringify(reason)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(reason)
+      ).toEqual([expect.stringContaining("an ended close's reason needs a visible character")]);
+    }
+    expect(schema.safeParse({ ...ended, include_children: false }).success).toBe(true);
+    for (const reason of ["\u200b", "\u3164", "\u2800", "\u0007", " "]) {
+      expect(
+        VerifiedCloseRequestSchema.safeParse({
+          request_id: REQUEST_UUID,
+          expected_revision: 4,
+          reason,
+        }).success,
+        JSON.stringify(reason)
+      ).toBe(false);
+    }
+    expect(
+      VerifiedCloseRequestSchema.safeParse({
+        request_id: REQUEST_UUID,
+        expected_revision: 4,
+        reason: "The work was superseded.",
+      }).success
+    ).toBe(true);
+    const withOption = schema.safeParse({ ...ended, include_children: true });
+    expect(withOption.success).toBe(false);
+    expect(withOption.error?.issues.map((issue) => issue.message)).toEqual([
+      expect.stringContaining("ended goes with status done, reason and expected_sequence alone"),
+    ]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1472,7 +1491,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_comment takes turn with an under that names an ask, and no mentions or delivery under a message", () => {
+  test("dispatch_comment takes turn with an under that names an ask, and mentions or delivery under any post", () => {
     const comment = schemaFor("dispatch_comment");
     const id = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const body = { body: "Placed.", issue: "DSP-1" };
@@ -1489,15 +1508,12 @@ describe("dispatchToolSpecs", () => {
       );
     }
     for (const sent of [{ mentions: ["session:abc"] }, { delivery: "btw" }]) {
-      expect(
-        comment.safeParse({ ...body, under: `dispatch://DSP-1/message/${id}`, ...sent }).error
-          ?.message,
-        JSON.stringify(sent)
-      ).toContain("a reply to a message takes no mentions");
-      expect(
-        comment.safeParse({ ...body, under: `dispatch://DSP-1/comment/${id}`, ...sent }).success,
-        JSON.stringify(sent)
-      ).toBe(true);
+      for (const kind of ["comment", "message"]) {
+        expect(
+          comment.safeParse({ ...body, under: `dispatch://DSP-1/${kind}/${id}`, ...sent }).success,
+          `${kind} ${JSON.stringify(sent)}`
+        ).toBe(true);
+      }
     }
   });
 

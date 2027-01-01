@@ -8,8 +8,8 @@ const commentActKeysHead = `-- 20261231120021_comment_act_event_keys.up.sql: an 
 -- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
 `
 
-const commentActKeysDownHead = `-- Puts back events_row_security_stamp as 20261230165500 and 20261231060000 left it: a comment.accepted or comment.withdrawn
--- written after this is for readers of every project alone. Run it only once no process serves a build that writes one.
+const commentActKeysDownHead = `-- Puts back events_row_security_stamp as 20261231093547 made it: a comment.accepted or comment.withdrawn written after this
+-- is for readers of every project alone. Run it only once no process serves a build that writes one.
 `
 
 const commentActKeysDownVersion = "delete from public.schema_migrations where version = 20261231120021;\n"

@@ -22,7 +22,6 @@ import { readInboundCard } from "../inbound-card";
 
 const SERVER = "https://dispatch.example";
 const COMMENT_ID = "22222222-2222-4222-8222-222222222222";
-const MESSAGE_ID = "33333333-3333-4333-8333-333333333333";
 const PICTURE = "dispatch://DSP-1/artifact/shot-png@v1";
 const STORED_BODY = `The first paragraph.\n\n![shot.png](${PICTURE})`;
 const CARRIED_BODY = "The first paragraph.";
@@ -34,11 +33,7 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-function dispatch(
-  fail = false,
-  stored: object = { body: STORED_BODY },
-  storedMessage: object = { body: STORED_BODY }
-) {
+function dispatch(fail = false, stored: object = { body: STORED_BODY }) {
   const requests: string[] = [];
   const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
@@ -46,9 +41,6 @@ function dispatch(
     if (fail) return json({ code: "INTERNAL", error: "down" }, 500);
     if (url.pathname === `/api/v1/comments/${COMMENT_ID}`) {
       return json({ comment: { ...comment, ...stored }, replies: [] });
-    }
-    if (url.pathname === `/api/v1/issues/DSP-1/messages/${MESSAGE_ID}`) {
-      return json({ message: { ...message, ...storedMessage }, replies: [] });
     }
     return json({ code: "NOT_FOUND", error: "not found" }, 404);
   };
@@ -79,21 +71,6 @@ const comment = {
   answers: null,
   mentions: [],
   deliveries: [],
-  created_at: "2026-09-09T00:00:00Z",
-};
-
-const message = {
-  id: MESSAGE_ID,
-  issue_key: "DSP-1",
-  author: { kind: "user" as const, id: "alice" },
-  body: CARRIED_BODY,
-  in_reply_to: null,
-  broadcast_id: null,
-  reply_block: null,
-  deliveries: [],
-  edited_at: null,
-  deleted_at: null,
-  deleted_by: null,
   created_at: "2026-09-09T00:00:00Z",
 };
 
@@ -173,7 +150,7 @@ describe("pictures of a body an event carried only in part", () => {
 
 describe("renderInbound and a body an event did not carry whole", () => {
   const SESSION = "ses_reader";
-  const ITEM: CarriedItem = { resource: "comment", id: COMMENT_ID, issueKey: "DSP-1" };
+  const ITEM: CarriedItem = { id: COMMENT_ID, issueKey: "DSP-1" };
 
   test("names the cut item, and the body read whole lands on the card with no note", async () => {
     const { client, requests } = dispatch();
@@ -240,11 +217,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     };
     const client = new DispatchClient(SERVER, bearerCredential("token"), fetchImpl as typeof fetch);
 
-    const body = await wholeCarriedBody(
-      client,
-      { resource: "comment", id: COMMENT_ID, issueKey: null },
-      SESSION
-    );
+    const body = await wholeCarriedBody(client, { id: COMMENT_ID, issueKey: null }, SESSION);
 
     expect(body).toEqual({ body: STORED_BODY });
     expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}?session=${SESSION}`]);
@@ -256,7 +229,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
       deleted_by: { kind: "user", id: "alice" },
     };
     const mark = "Deleted by user alice at 2026-09-10T00:00:00Z";
-    const deleted = dispatch(false, { body: "", ...deletion }, { body: "", ...deletion }).client;
+    const deleted = dispatch(false, { body: "", ...deletion }).client;
     const cutWithPicture = {
       ...cutEvent,
       payload: { ...comment, body: STORED_BODY, body_truncated: true, artifact_name: "" },
@@ -272,13 +245,6 @@ describe("renderInbound and a body an event did not carry whole", () => {
     expect(whole.content).not.toContain(CARRIED_BODY);
     expect(whole.content).not.toContain("first part only");
     expect(whole.pictures).toBeUndefined();
-    expect(
-      await wholeCarriedBody(
-        deleted,
-        { resource: "message", id: MESSAGE_ID, issueKey: "DSP-1" },
-        SESSION
-      )
-    ).toEqual({ body: "", mark });
   });
 
   test("a card that re-reads an item edited since holds its words and the edited mark as its note", async () => {
@@ -288,7 +254,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
       editedAt: "2026-09-10T00:00:00Z",
       mark: "edited 2026-09-10T00:00:00Z",
     };
-    const { client, requests } = dispatch(false, edit, edit);
+    const { client, requests } = dispatch(false, edit);
 
     const body = await wholeCarriedBody(client, ITEM, SESSION);
     expect(body).toEqual(marked);
@@ -297,13 +263,6 @@ describe("renderInbound and a body an event did not carry whole", () => {
     expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
     expect(readInboundCard(whole.content)?.bodyNote).toBe("edited 2026-09-10T00:00:00Z");
     expect(whole.content).not.toContain("first part only");
-    expect(
-      await wholeCarriedBody(
-        client,
-        { resource: "message", id: MESSAGE_ID, issueKey: "DSP-1" },
-        SESSION
-      )
-    ).toEqual(marked);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -400,7 +359,7 @@ describe("renderWithWholeBody", () => {
   // If this test fails because it is brittle, delete it.
   test("reads the cut item through a client given the shared bound, and renders the card again", async () => {
     const edit = { body: STORED_BODY, edited_at: "2026-09-10T00:00:00Z" };
-    const { client, requests } = dispatch(false, edit, edit);
+    const { client, requests } = dispatch(false, edit);
     const bounds: number[] = [];
 
     const whole = await renderWithWholeBody(

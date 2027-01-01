@@ -97,8 +97,15 @@ func selectionServes(t *testing.T, tx pgx.Tx, doc selectionDocument, block, targ
 		values ($1,$2,$3,'block',$4,'serves',1,array['requirement'])`, doc.id, block, doc.ref+"#"+block, target)
 }
 
+func selectionReread(source *StoreSource) *StoreSource {
+	reread := *source
+	reread.placed = map[branchOwner]bool{}
+	return &reread
+}
+
 func selectionChildren(t *testing.T, source *StoreSource, parent Position, want ...string) {
 	t.Helper()
+	source = selectionReread(source)
 	var got []string
 	for page := 0; ; page++ {
 		if page > len(want) {
@@ -139,6 +146,7 @@ func selectionChildren(t *testing.T, source *StoreSource, parent Position, want 
 
 func selectionPage(t *testing.T, source *StoreSource) displaymodel.IssueTreeRead {
 	t.Helper()
+	source = selectionReread(source)
 	root := displaymodel.IssueTreeNode{Kind: "issue", ID: "TREE-1", Text: "Source selection"}
 	page, err := Page(t.Context(), unprepared{source}, Position{Kind: root.Kind, ID: root.ID}, &root,
 		displaymodel.IssueTreeRead{Issue: root.ID}, func(p Position) *string { return &p.After }, MaxChildren)
@@ -388,7 +396,6 @@ func TestStoreSourceRefusesPendingDocumentOrder(t *testing.T) {
 	database := storetest.Open(t)
 	for _, pending := range []struct{ name, sql string }{
 		{"position", `update document_blocks set position=null where artifact_id=$1`},
-		{"index-version", `update document_block_versions set version=null where artifact_id=$1`},
 		{"missing-index", `delete from document_block_versions where artifact_id=$1`},
 	} {
 		t.Run(pending.name, func(t *testing.T) {
@@ -413,21 +420,36 @@ func TestStoreSourceRefusesPendingDocumentOrder(t *testing.T) {
 func TestStoreSourceReadsBlockTextAtIndexedVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	tx, source := selectionFixture(t, database)
-	doc := selectionDoc(t, tx, "spec", "", true)
-	selectionIndex(t, tx, doc, selectionBlock{"need", "requirement", "The indexed text.\n"})
-	selectionExec(t, tx, `insert into document_block_texts (artifact_id,block_id,version,text)
-		values ($1,'need',2,'Text after the indexed version.')`, doc.id)
-	sets, err := source.Children(t.Context(), []Position{{Kind: "issue", ID: "TREE-1"}}, MaxChildren)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sets) != 1 || len(sets[0].Rows) != 1 || sets[0].Rows[0].Node.Text != "The indexed text.\n" {
-		t.Fatalf("source mixed text after the indexed revision into its block: %+v", sets)
-	}
-	page := selectionPage(t, source)
-	if len(page.Nodes) != 2 || page.Nodes[1].Text != "The indexed text.\n" {
-		t.Fatalf("Page mixed text after the indexed revision into its block: %+v", page.Nodes)
+	const first, second = "The indexed text.\n", "Text after the indexed version."
+	for _, index := range []struct {
+		name, sql, text string
+		version         int
+	}{
+		{"indexed", `select $1::uuid`, first, 1},
+		{"owed to a pass", `update document_block_versions set version=null where artifact_id=$1`, first, 1},
+		{"owed to a pass that wrote the block", `with written as (update document_blocks set changed_version=2 where artifact_id=$1)
+			update document_block_versions set version=null where artifact_id=$1`, second, 2},
+	} {
+		t.Run(index.name, func(t *testing.T) {
+			tx, source := selectionFixture(t, database)
+			doc := selectionDoc(t, tx, "spec", "", true)
+			selectionIndex(t, tx, doc, selectionBlock{"need", "requirement", first})
+			selectionExec(t, tx, `insert into document_block_texts (artifact_id,block_id,version,text)
+				values ($1,'need',2,$2)`, doc.id, second)
+			selectionExec(t, tx, index.sql, doc.id)
+			sets, err := source.Children(t.Context(), []Position{{Kind: "issue", ID: "TREE-1"}}, MaxChildren)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(sets) != 1 || len(sets[0].Rows) != 1 || sets[0].Rows[0].Node.Text != index.text ||
+				sets[0].Rows[0].Node.Document.TextVersion != index.version {
+				t.Fatalf("source reads %+v, want the block with the text %q of version %d", sets, index.text, index.version)
+			}
+			page := selectionPage(t, source)
+			if len(page.Nodes) != 2 || page.Nodes[1].Text != index.text {
+				t.Fatalf("Page reads %+v, want the block with the text %q", page.Nodes, index.text)
+			}
+		})
 	}
 }
 

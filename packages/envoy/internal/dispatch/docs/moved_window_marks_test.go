@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -19,14 +20,14 @@ import (
 )
 
 type movedWindowsProcess struct {
-	database *store.Store
-	service  *Service
-	embedder *countedEmbedder
+	database  *store.Store
+	service   *Service
+	embedding embedqueue.Deps
 }
 
 func newMovedWindowsProcess(t *testing.T, database *store.Store) movedWindowsProcess {
 	t.Helper()
-	return movedWindowsProcess{database, blockIndexProcess(t, database, ""), &countedEmbedder{texts: map[string]int{}}}
+	return movedWindowsProcess{database, blockIndexProcess(t, database, ""), embedqueue.DevDepsForTest(database)}
 }
 
 func (p movedWindowsProcess) settle(t *testing.T) {
@@ -34,7 +35,7 @@ func (p movedWindowsProcess) settle(t *testing.T) {
 	for range 30 {
 		embedded := 0
 		for {
-			batch := embedPendingBatch(t, p.database, p.embedder)
+			batch := embedPendingBatch(t, p.embedding)
 			if batch == 0 {
 				break
 			}
@@ -175,7 +176,7 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 	ctx := context.Background()
 	database := openMovedPostsBase(t)
 	process := newMovedWindowsProcess(t, database)
-	old := process.embedder.Limits().MaxBatchTexts + 8
+	old := process.embedding.Embedder.Limits().MaxBatchTexts + 8
 	for n := range old {
 		writeBaseMessage(t, database, movedID(n+1), fmt.Sprintf("Old post %d.", n))
 		indexBaseMessage(t, database, movedID(n+1), false)
@@ -186,7 +187,7 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 	if owed := reconcileMovedPosts(t, process.service); owed != 0 {
 		t.Errorf("a tick marked %d old posts while issue %s waits for its vector, want none", owed, movedIssue)
 	}
-	embedPendingBatch(t, database, process.embedder)
+	embedPendingBatch(t, process.embedding)
 	for range 3 {
 		reconcileMovedPosts(t, process.service)
 		reconcileBlockIndex(t, process.service, "")
@@ -202,7 +203,7 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('MOVED-2', 'MOVED', 2, 'A new issue', '{"kind":"user","id":"bob"}', 'U0002')`)
 	reconcileBlockIndex(t, process.service, "")
-	embedPendingBatch(t, database, process.embedder)
+	embedPendingBatch(t, process.embedding)
 	process.requireWindows(t, "one tick and one batch after the write", "comment", comment, "A new comment.", "b1")
 	var embedded bool
 	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = 'issue' and id = 'MOVED-2'`).Scan(&embedded); err != nil {
@@ -381,7 +382,7 @@ func TestTheMarkOfOldPostsWaitsForTheirOwners(t *testing.T) {
 	}
 	migrateMovedPosts(t, database)
 	process := newMovedWindowsProcess(t, database)
-	embedPendingBatch(t, database, process.embedder)
+	embedPendingBatch(t, process.embedding)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -432,7 +433,7 @@ func TestTheMovedWindowsTickLetsGoOfAnOwnerWhileAnotherIsHeld(t *testing.T) {
 		values ($1, 'MOVED-2', '{"kind":"user","id":"alice"}', $2)`, posts[1], twoSections)
 	migrateMovedPosts(t, database)
 	process := newMovedWindowsProcess(t, database)
-	embedPendingBatch(t, database, process.embedder)
+	embedPendingBatch(t, process.embedding)
 	var order []string
 	if err := database.Pool.QueryRow(ctx, `
 		select array_agg(key order by hashtext('issue:' || key)) from issues where project_key = 'MOVED'`).Scan(&order); err != nil {

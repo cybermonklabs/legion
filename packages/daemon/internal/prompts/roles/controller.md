@@ -23,7 +23,7 @@ Before you ask a person in Dispatch, read that repository's root `STRATEGY.md`, 
    - **Issue in this project closed:** If a slot is free, admit the highest-ranked eligible issue still waiting.
    - **Priority change that touches this project:** Rank each affected issue by the highest priority that Dispatch shows it advances.
 3. **Person requests.** For a Dispatch request, check the recorded author. A session acting for a person is still an agent. A person can address you through:
-   - A direct message to your session or role, or a comment that mentions either.
+   - A direct post to your session or role, or a comment that mentions either.
    - A reply in a thread you started, or a broadcast that names you as a recipient.
    - A request to explain text you wrote, sent through Dispatch's `Define` action.
    - A task from the operator.

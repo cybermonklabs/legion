@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -87,7 +86,8 @@ var keptAnswers = map[string]keptAnswer{
 }
 
 func KeptAnswerOf(route core.ApiRoute) keptAnswer {
-	names := keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
+	row := route.RowAddress()
+	names := keptAnswers[row.Method+" "+row.Pattern]
 	if names == KeptUnstated && apiaccess.SightHoldsNoRow(route.Sight) {
 		return keptNoProject
 	}
@@ -99,11 +99,12 @@ var (
 	ErrKeptForAnother = errors.New("this agent did not write it, and it names no project to judge it by")
 )
 
-// The sight gate in front has refused a caller who doesn't see the row of the path, except whoever removed the document
-// that it names (ownRemovalFirst), and except where it only marks that row as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
-// missing row. An answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row
-// that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of a route whose target
-// that gate judges, and of a result: it says only that the row of the path isn't there.
+// The sight gate in front has refused a caller who doesn't see the row of the path, with two exceptions. Whoever removed
+// the document that the path names passes it (ownRemovalFirst). And some routes' gate only marks the row as hidden and
+// leaves the refusal to the handler: on those the handler answers the repeat too, in its own words for a missing row. An
+// answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row that doesn't exist
+// does too, and any difference would tell the two apart. So does a kept 404 of a route whose target that gate judges, and
+// of a result: it says only that the row of the path isn't there.
 func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
 	names, refused := KeptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
 	if names == keptMarks && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {

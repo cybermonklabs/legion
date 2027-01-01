@@ -40,7 +40,8 @@ func (state *startupState) startDelivery() {
 	if runner.allows(jobDeliveryReconcile) {
 		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
 			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
-			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub)
+			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub).
+			ReplayPullRequestsWithoutReader(hasIntakes && runner.allows(jobDeliveryIntakes))
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
@@ -94,10 +95,9 @@ func (state *startupState) startDelivery() {
 				state.exitBoot()
 			}
 			name := jobs[jobDeliveryIntakes].name
-			if intakeGitHub != nil {
-				runner.recordJob(jobDeliveryIntakes)
-			} else {
-				name = "CI record watch"
+			runner.recordJob(jobDeliveryIntakes)
+			if intakeGitHub == nil {
+				name = "pull request intake and CI record watch"
 			}
 			started = append(started, stopStep{name, stop})
 		}

@@ -228,7 +228,6 @@ export interface PersonMail {
   readonly issuedAt?: number;
   readonly message?: string;
   readonly mode?: "aside" | "btw" | "steer";
-  readonly post?: boolean;
 }
 
 export function personMail(mail: PersonMail = {}): string {
@@ -239,17 +238,6 @@ export function personMail(mail: PersonMail = {}): string {
   const message = mail.message ?? RECORDED_MESSAGE;
   const person = { id: "alice", kind: "user" };
   const target = `session:${RECORDED_SESSION}`;
-  const post = mail.post === true;
-  const owner = post
-    ? {
-        artifact_id: null,
-        artifact_name: "",
-        ask_id: null,
-        direct_session_id: RECORDED_SESSION,
-        mentions: [{ target, delivery: mode, session_id: RECORDED_SESSION }],
-        reply_to: null,
-      }
-    : { in_reply_to: null, target };
   return JSON.stringify({
     event_id: mail.event ?? `dispatch-send-${attempt}`,
     source: "dispatch",
@@ -264,18 +252,23 @@ export function personMail(mail: PersonMail = {}): string {
         actor: person,
         issue_key: null,
         payload: {
+          artifact_id: null,
+          artifact_name: "",
+          ask_id: null,
           author: person,
           body,
           created_at: new Date(issuedAt).toISOString(),
           deliveries: [],
+          direct_session_id: RECORDED_SESSION,
           ...(mail.editedAt !== undefined && { edited_at: mail.editedAt }),
           id: message,
           issue_key: null,
-          ...owner,
+          mentions: [{ target, delivery: mode, session_id: RECORDED_SESSION }],
+          reply_to: null,
         },
-        type: post ? "comment.created" : "message.created",
+        type: "comment.created",
       },
-      delivery: { attempt, mode, ...(post && { comment_id: message, target }) },
+      delivery: { attempt, mode, comment_id: message, target },
     }),
   });
 }

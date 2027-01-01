@@ -89,8 +89,7 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
 -- stopped, before the earlier image is pinned, through
--- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
--- ways back of the rollback.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 -- The release before decodes an outbox row strictly
 -- and knows neither the kinds pull_request_link_read and pull_request_branch_read, nor the notice
 -- kinds pr-closed-others-open, pr-holds-close and pr-link-refused, nor the key repo on the

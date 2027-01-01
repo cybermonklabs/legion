@@ -115,6 +115,7 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v2/me/agent-tokens":                                           "the caller's own sign-ins, tokens and devices",
 	"DELETE /api/v1/me/agent-tokens/{id}":                                    "the caller's own sign-ins, tokens and devices",
 	"DELETE /api/v2/me/agent-tokens/{id}":                                    "the caller's own sign-ins, tokens and devices",
+	"DELETE /api/v2/tokens/{id}":                                             "the caller's own sign-ins, tokens and devices",
 	"PATCH /api/v1/me/agent-tokens/{id}":                                     "the caller's own sign-ins, tokens and devices",
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     "the caller's own sign-ins, tokens and devices",
 	"PUT /api/v1/me/agents/{session_id}/state":                               "the caller's own mark, which holds no text and no id but the one that the call names",
@@ -350,6 +351,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v2/me/agent-tokens":                                           12,
 	"DELETE /api/v1/me/agent-tokens/{id}":                                    12,
 	"DELETE /api/v2/me/agent-tokens/{id}":                                    12,
+	"DELETE /api/v2/tokens/{id}":                                             12,
 	"PATCH /api/v1/me/agent-tokens/{id}":                                     12,
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     12,
 	"PUT /api/v1/me/agents/{session_id}/state":                               2,
@@ -429,7 +431,6 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                                                                                  "an administrator that DISPATCH_ADMINS names alone; every other caller is refused, with one answer for every id",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/machine-lookup":                                                                   "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
@@ -442,6 +443,7 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v2/issues/{key}/notice-comments":                                                                         "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": "the project's proven daemon alone; every person and every other session is refused",
+	"POST /api/v2/issues/{key}/role-failures":                                                                           "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/role-holder-session-set":                                                                  "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/role-holder-set":                                                                          "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v1/issues/{key}/role-holders":                                                                             "the project's proven daemon alone; every person and every other session is refused",

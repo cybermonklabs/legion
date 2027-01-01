@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	apiMoveConversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -288,7 +288,7 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("the thread's replies = %#v, want the reply", thread.Replies)
 	}
 	apitest.RequireReplyBlock(t, "the thread's reply", thread.Replies[0].ReplyBlock, two)
-	byID := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+reply.ID, nil, "alice"))
+	byID := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+reply.ID, nil, "alice"))
 	apitest.RequireReplyBlock(t, "the reply read by its own id", replyBlockOf(byID.Message.ReplyBlock), two)
 
 	targeted := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -436,7 +436,7 @@ func TestAReplysQuoteOfADeletedPostCarriesThePostsMark(t *testing.T) {
 			t.Fatalf("the message thread's replies = %#v, want the reply", thread.Replies)
 		}
 		requireQuotedPostMark(t, "the message thread's reply", thread.Replies[0].ReplyBlock, deleted)
-		byID := apitest.DecodeBody[apiMoveConversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+answer.ID, nil, "alice"))
+		byID := apitest.DecodeBody[apiconversations.MessageReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+answer.ID, nil, "alice"))
 		requireQuotedPostMark(t, "the message reply read by its own id", replyBlockOf(byID.Message.ReplyBlock), deleted)
 	}
 	messageQuotes(false)

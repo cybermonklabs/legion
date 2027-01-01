@@ -48,10 +48,6 @@ func (write UnreadableRowWrite) Check() (tool, target string, policy map[string]
 		return "dispatch_delete_comment", "comment", map[string]any{}, true
 	case "PUT /api/v2/comments/{id}/state resolved":
 		return "dispatch_resolve_comment", "comment", map[string]any{}, true
-	case "PATCH /api/v2/messages/{id}":
-		return "dispatch_edit_message", "message", map[string]any{"body": write.Body["body"]}, true
-	case "DELETE /api/v2/messages/{id}":
-		return "dispatch_delete_message", "message", map[string]any{}, true
 	case "PATCH /api/v2/asks/{id} question":
 		return "dispatch_edit_ask", "ask", map[string]any{"question": write.Body["question"]}, true
 	case "PUT /api/v2/asks/{id}/state resolved", "PUT /api/v2/asks/{id}/state retracted":

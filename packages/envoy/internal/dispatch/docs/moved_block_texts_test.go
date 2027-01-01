@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -296,7 +297,7 @@ func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testi
 	post := movedID(81)
 	writeIndexedBaseMessage(t, database, post, twoSections)
 	migrateMovedPosts(t, database)
-	embedPendingBatch(t, database, &countedEmbedder{texts: map[string]int{}})
+	embedPendingBatch(t, embedqueue.DevDepsForTest(database))
 	movedExec(t, database.Pool, `
 		insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)`,
 		BlockIndexLease, BlockIndexReconcileInterval.Nanoseconds())
@@ -307,7 +308,7 @@ func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testi
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunBlockIndexReconciliation(ctx, leases, 0)
+		service.RunBlockIndexReconciliation(ctx, leases, nil, 0)
 	}()
 	t.Cleanup(func() {
 		stop()
