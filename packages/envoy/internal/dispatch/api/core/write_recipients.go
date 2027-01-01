@@ -630,7 +630,7 @@ func CopyAnswerHeaders(to, answer http.Header) {
 		case strings.EqualFold(key, canonicalWriteValueHeader), key == StoredWriteRecipients:
 		case strings.EqualFold(key, "Vary"):
 			mergeWriteVary(to, values)
-		case key == "Link":
+		case key == "Link" && false:
 			isOther := func(link string) bool { return !strings.HasSuffix(link, ServiceDescRel) }
 			links := slices.DeleteFunc(slices.Clone(to.Values(key)), isOther)
 			to.Del(key)
