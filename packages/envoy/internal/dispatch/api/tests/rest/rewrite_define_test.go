@@ -2092,7 +2092,8 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 // as a frame from Dispatch carrying the definition's id. The session's answer is kept with the
 // definition and writes no message row and no event; another session's answer is refused, on
 // /api/v2 as an answer to an id that names nothing. Each 202 carries the answer the definition
-// keeps: empty on an error report, and the first answer on every answer after it.
+// keeps: empty on an error report, and the first answer on every answer after it. The question's
+// frame names the ask's project once that project is private, and no project before.
 // If this test fails because it is brittle, delete it.
 func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	t.Parallel()
@@ -2120,6 +2121,9 @@ func testDefinitionKeepsTheAgentsAnswer(t *testing.T, version string) {
 	}
 	if !contracts.DispatchPayloadIsEvent([]byte(frames[0].Payload)) {
 		t.Fatalf("the listener and its clients take no event from the side question's frame %s", frames[0].Payload)
+	}
+	if strings.Contains(frames[0].Payload, "protected_projects") {
+		t.Errorf("the side question of a public project's ask names hidden projects: %s", frames[0].Payload)
 	}
 	notMine := map[string]any{"actor": map[string]any{"kind": "session", "id": "s-other"}, "attempt": 1, "body": "Not mine."}
 	other := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, defined.ID), notMine)
@@ -2175,6 +2179,24 @@ func testDefinitionKeepsTheAgentsAnswer(t *testing.T, version string) {
 		select count(*) from word_questions where source = 'define' and person = 'alice' and words = '{store}'
 			and project = 'RWD' and verdict = 'asks_word_meaning' and text_key = 'define:' || $1`, defined.ID); recorded != 1 {
 		t.Fatalf("%d word_questions rows of the Define use, want 1 with source define", recorded)
+	}
+
+	apitest.SeedExec(t, rig.Database, "make the ask's project private", `update projects set visibility = 'private', owner = 'alice' where key = 'RWD'`)
+	hidden := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
+	frames = rig.DefinitionFrames(hidden.ID)
+	if len(frames) != 1 {
+		t.Fatalf("the Define of a private project's ask sent %+v, want one side question", frames)
+	}
+	var sent struct {
+		Event struct {
+			Protected []string `json:"protected_projects"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(frames[0].Payload), &sent); err != nil {
+		t.Fatalf("decode the side question's frame %s: %v", frames[0].Payload, err)
+	}
+	if !slices.Equal(sent.Event.Protected, []string{"RWD"}) {
+		t.Errorf("the side question of a private project's ask names the hidden projects %q, want RWD: %s", sent.Event.Protected, frames[0].Payload)
 	}
 }
 
