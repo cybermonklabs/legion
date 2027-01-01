@@ -278,7 +278,8 @@ const SCOPED_BODY = [
       [under("task_wait", "attempt binding_id task_key team_run"), "references to other records"],
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
-      ["disposition", "state or routing tags (received or superseded)"]
+      ["disposition", "state or routing tags (received or superseded)"],
+      ["task_wait.end_reason", "state or routing tags (deadline, matched, interrupted or agent_ended)"]
     ),
   },
   {
