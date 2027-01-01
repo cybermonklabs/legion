@@ -209,9 +209,6 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 }
 
 func deviceLoginSource(getenv func(string) string, client *http.Client) (*DeviceLoginIdentity, error) {
-	if err := requireDevicePersonTrade(getenv); err != nil {
-		return nil, err
-	}
 	broker, err := required(getenv, BrokerURLVar, IdentityDeviceLogin)
 	if err != nil {
 		return nil, err
