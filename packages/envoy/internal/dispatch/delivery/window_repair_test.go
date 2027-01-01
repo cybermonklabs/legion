@@ -521,9 +521,10 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 // A push whose envelope carries no GitHub body moves the base by the force flag of its payload, as
 // a marker does: an ordinary push records no force push, a forced one a confirmed record, and one
 // that names no flag an uncertain record. A flag other than "true" or "false" names no flag. The
-// listener writes only those two, so such a value comes only from an envelope malformed on its way
-// to the receiver; a marker drops it (TestAPushMarkerTakesOnlyItsOwnPushsFields), while an envelope
-// with no body hands its payload on as it is (windowPayloadSource).
+// listener writes the flag only from a boolean in the GitHub body, as "true" or "false", and leaves
+// it out otherwise, so another value does not come from the listener; a marker drops it
+// (TestAPushMarkerTakesOnlyItsOwnPushsFields), while an envelope with no body hands its payload on
+// as it is (windowPayloadSource).
 //
 // Fails where the window takes any present value as a flag (windowPushMovesBase and
 // windowPushMoveUncertain reading the field as it is): "unknown" moves the stored base as an

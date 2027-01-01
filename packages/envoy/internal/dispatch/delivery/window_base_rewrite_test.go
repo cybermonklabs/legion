@@ -29,6 +29,8 @@ func TestABaseMoveIsUncertainOnlyWhereItsPushNamesNoForceFlag(t *testing.T) {
 		{name: "a branch created with no force flag", before: zero, after: "base-2", moved: true},
 		{name: "a branch deleted with no force flag", before: "base", after: zero, moved: true},
 		{name: "a branch created by a push that says it was not forced", before: zero, after: "base-2", forced: "false", moved: true},
+		{name: "a branch created by a push whose force flag is neither true nor false", before: zero, after: "base-2", forced: "unknown", moved: true},
+		{name: "a branch deleted by a push whose force flag is neither true nor false", before: "base", after: zero, forced: "unknown", moved: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

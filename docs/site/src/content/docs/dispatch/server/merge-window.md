@@ -100,7 +100,8 @@ Where the comparison finds that the tip does not contain the stored one, the rec
 A push whose body was too large for one message arrives as a marker.
 Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would: an ordinary push records no invalidation.
 Where its fields name no `forced` flag and the push deletes no branch, or name another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
-A `forced` flag other than `true` or `false`, which only a malformed envelope carries, counts as no flag, in a marker's fields and in the fields of an envelope with no GitHub body alike: a changed tip of such a push is an uncertain invalidation.
+A `forced` flag other than `true` or `false` counts as no flag, in a marker's fields and in the fields of an envelope with no GitHub body alike; the listener writes the flag only as `true` or `false`, so another value does not come from it.
+Where such a push changes the tip of a branch, the window records an uncertain invalidation; where it creates or deletes the branch, a confirmed one.
 Parked moves of one branch that a repair pass records together count as one confirmed rewrite if any of them is one.
 During a roll, a replica of an earlier release still records every parked move as uncertain.
 
