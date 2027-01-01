@@ -1412,9 +1412,6 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		if err != nil {
 			return err
 		}
-		if issue, ok := settled.(intake.DispatchIssue); ok && len(issue.ReopenedAncestors) != 0 {
-			return q.work.admission.ApplyReopenedAncestors(ctx, tx, issue)
-		}
 		return nil
 	})
 	// Apply the issue fact in the same transaction as its stop marker so
