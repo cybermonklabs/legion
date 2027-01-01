@@ -51,7 +51,7 @@ func TestAnOldTextWithoutATreeReadsTheSameFromARestore(t *testing.T) {
 		return []oldText{
 			{"a document version", "/api/v2/artifacts/" + versioned + "/versions/1", "markdown_tree", version, pmdoc.DisplayVersion},
 			{"a document's current text", "/api/v2/artifacts/" + current + "?include=text", "markdown_tree", text, pmdoc.DisplayLatest},
-			{"a broadcast", "/api/v1/broadcasts/" + broadcast, "body_tree", body, pmdoc.DisplayBody},
+			{"a broadcast", "/api/v2/broadcasts/" + broadcast, "body_tree", body, pmdoc.DisplayBody},
 		}
 	}
 	sourceFirst, restoreFirst := write("OLDSRC"), write("OLDRST")

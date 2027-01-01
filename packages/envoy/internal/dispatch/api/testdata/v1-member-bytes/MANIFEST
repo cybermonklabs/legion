@@ -22,8 +22,6 @@ read-ask	200	GET /api/v1/asks/{id}
 read-ask-trees	200	GET /api/v1/asks/{id}
 read-block-links	200	GET /api/v1/block-links
 read-block-links-trees	200	GET /api/v1/block-links
-read-broadcast	200	GET /api/v1/broadcasts/{id}
-read-broadcast-trees	200	GET /api/v1/broadcasts/{id}
 read-comment	200	GET /api/v1/comments/{id}
 read-comment-blocks	200	GET /api/v1/comments/{id}/blocks
 read-comment-blocks-trees	200	GET /api/v1/comments/{id}/blocks

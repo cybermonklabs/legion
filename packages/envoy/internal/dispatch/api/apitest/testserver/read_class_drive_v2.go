@@ -22,7 +22,7 @@ func init() {
 	for _, path := range []string{
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/spec-form", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
-		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
+		"/block-links", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/constraints", "/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
@@ -104,6 +104,8 @@ func init() {
 	asks.Volatile = []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}
 	ReadRowDrives["GET /api/v2/asks"] = asks
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
+	read("/broadcasts", "/broadcasts", `\bb\.id::text,\s*b\.author,\s*b\.body\b`)
+	read("/broadcasts/{id}", "/broadcasts/$broadcast", `\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)
 	read("/ci-reconcile-passes", "/ci-reconcile-passes", `\bci_reconcile_passes\b`)
 	read("/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha="+strings.Repeat("a", 40), `\brepo_chain\b`)
 	read("/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`)

@@ -380,7 +380,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)
 
 	sent := apitest.DecodeBody[conversations.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
-		"/api/v1/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
+		"/api/v2/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
 	if len(sent.Recipients) == 0 {
 		t.Fatalf("seed a reply to the broadcast's message: the broadcast reached no session")
 	}

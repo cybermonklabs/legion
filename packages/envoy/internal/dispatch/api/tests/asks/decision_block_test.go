@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -146,12 +147,14 @@ func (f *decisionFixture) Stored(t *testing.T) storedByTheWritePaths {
 		}
 		return len(apitest.DecodeBody[[]json.RawMessage](t, response))
 	}
+	broadcasts := apitest.WantStatus(t, "list the broadcasts",
+		apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/broadcasts", nil, "alice"), http.StatusOK)
 	stored := storedByTheWritePaths{
 		IssueComments:    count("/api/v1/issues/" + f.issue + "/comments"),
 		DocumentComments: count("/api/v1/artifacts/" + f.document + "/comments"),
 		IssueMessages:    count("/api/v1/issues/" + f.issue + "/messages"),
 		SessionMessages:  count("/api/v1/agents/" + decisionSession + "/messages"),
-		Broadcasts:       count("/api/v1/broadcasts"),
+		Broadcasts:       apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, broadcasts).Total,
 		SpecReviews:      count("/api/v1/artifacts/" + f.spec + "/reviews"),
 	}
 	if err := f.database.Pool.QueryRow(context.Background(), `

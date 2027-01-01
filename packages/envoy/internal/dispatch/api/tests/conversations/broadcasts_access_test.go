@@ -108,58 +108,46 @@ type broadcastListed struct {
 	Replies    int    `json:"replies"`
 }
 
-func (rig broadcastAccessRig) read(t *testing.T, version, login, path string) *httptest.ResponseRecorder {
+func (rig broadcastAccessRig) read(t *testing.T, login, path string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, rig.handler, http.MethodGet, version+"/broadcasts"+path, nil, login)
+	return apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/broadcasts"+path, nil, login)
 }
 
 func (rig broadcastAccessRig) requireListed(t *testing.T, stage, login string, want []broadcastListed, namesVault bool) {
 	t.Helper()
-	listed := rig.read(t, "/api/v1", login, "")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("%s, v1 as %s: status=%d body=%s", stage, login, listed.Code, listed.Body.String())
-	}
-	if got := apitest.DecodeBody[[]broadcastListed](t, listed); !slices.Equal(got, want) {
-		t.Errorf("%s, v1 as %s lists %+v, want %+v", stage, login, got, want)
-	}
-	if got := strings.Contains(listed.Body.String(), vaultWord); got != namesVault {
-		t.Errorf("%s, v1 as %s holds VAULT's word: %t, want %t: %s", stage, login, got, namesVault, listed.Body.String())
-	}
 	for query, items := range map[string][]broadcastListed{"": want, "?limit=1&offset=1": want[1:2]} {
-		paged := rig.read(t, "/api/v2", login, query)
+		paged := rig.read(t, login, query)
 		if paged.Code != http.StatusOK {
-			t.Fatalf("%s, v2%s as %s: status=%d body=%s", stage, query, login, paged.Code, paged.Body.String())
+			t.Fatalf("%s, %s as %s: status=%d body=%s", stage, query, login, paged.Code, paged.Body.String())
 		}
 		page := apitest.DecodeBody[core.PageForTest[broadcastListed]](t, paged)
 		if !slices.Equal(page.Items, items) || page.Total != len(want) {
-			t.Errorf("%s, v2%s as %s lists %+v of %d, want %+v of %d", stage, query, login, page.Items, page.Total, items, len(want))
+			t.Errorf("%s, %s as %s lists %+v of %d, want %+v of %d", stage, query, login, page.Items, page.Total, items, len(want))
 		}
-		if !namesVault && strings.Contains(paged.Body.String(), vaultWord) {
-			t.Errorf("%s, v2%s as %s holds VAULT's word: %s", stage, query, login, paged.Body.String())
+		if got := strings.Contains(paged.Body.String(), vaultWord); got != namesVault && (got || query == "") {
+			t.Errorf("%s, %s as %s holds VAULT's word: %t, want %t: %s", stage, query, login, got, namesVault, paged.Body.String())
 		}
 	}
 }
 
 func (rig broadcastAccessRig) requireRecipients(t *testing.T, stage, login, id string, want ...string) {
 	t.Helper()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		read := rig.read(t, version, login, "/"+id)
-		if read.Code != http.StatusOK {
-			t.Errorf("%s, %s as %s: status=%d body=%s", stage, version, login, read.Code, read.Body.String())
-			continue
+	read := rig.read(t, login, "/"+id)
+	if read.Code != http.StatusOK {
+		t.Errorf("%s, as %s: status=%d body=%s", stage, login, read.Code, read.Body.String())
+		return
+	}
+	broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, read)
+	if got := sendTargets(broadcast); !apitest.EqualStrings(got, want) {
+		t.Errorf("%s, as %s names the recipients %v, want %v", stage, login, got, want)
+	}
+	for _, recipient := range broadcast.Recipients {
+		if len(recipient.Replies) != 1 {
+			t.Errorf("%s, as %s: %s has %d replies, want its one", stage, login, recipient.SessionID, len(recipient.Replies))
 		}
-		broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, read)
-		if got := sendTargets(broadcast); !apitest.EqualStrings(got, want) {
-			t.Errorf("%s, %s as %s names the recipients %v, want %v", stage, version, login, got, want)
-		}
-		for _, recipient := range broadcast.Recipients {
-			if len(recipient.Replies) != 1 {
-				t.Errorf("%s, %s as %s: %s has %d replies, want its one", stage, version, login, recipient.SessionID, len(recipient.Replies))
-			}
-		}
-		if got, seen := strings.Contains(read.Body.String(), vaultWord), slices.Contains(want, "vaulted"); got != seen {
-			t.Errorf("%s, %s as %s holds VAULT's word: %t, want %t: %s", stage, version, login, got, seen, read.Body.String())
-		}
+	}
+	if got, seen := strings.Contains(read.Body.String(), vaultWord), slices.Contains(want, "vaulted"); got != seen {
+		t.Errorf("%s, as %s holds VAULT's word: %t, want %t: %s", stage, login, got, seen, read.Body.String())
 	}
 }
 
@@ -187,15 +175,13 @@ func TestABroadcastShowsOnlyTheCopiesItsReaderSees(t *testing.T) {
 	rig.requireListed(t, after, apitest.UnlistedPerson, []broadcastListed{{public, 1, 1}, {mixed, 1, 1}}, false)
 	rig.requireRecipients(t, after, apitest.UnlistedPerson, mixed, "planner")
 	rig.requireRecipients(t, after, apitest.UnlistedPerson, public, "planner")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		unseen := rig.read(t, version, apitest.UnlistedPerson, "/"+hidden)
-		missing := rig.read(t, version, apitest.UnlistedPerson, "/"+apitest.MissingDocument)
-		if unseen.Code != http.StatusNotFound {
-			t.Errorf("%s: the broadcast to VAULT's session alone answers %d %s, want 404", version, unseen.Code, unseen.Body.String())
-		}
-		for _, difference := range apitest.AnswerDifferences(unseen, missing, strings.NewReplacer(apitest.MissingDocument, hidden)) {
-			t.Errorf("%s: the broadcast to VAULT's session alone %s", version, difference)
-		}
+	unseen := rig.read(t, apitest.UnlistedPerson, "/"+hidden)
+	missing := rig.read(t, apitest.UnlistedPerson, "/"+apitest.MissingDocument)
+	if unseen.Code != http.StatusNotFound {
+		t.Errorf("the broadcast to VAULT's session alone answers %d %s, want 404", unseen.Code, unseen.Body.String())
+	}
+	for _, difference := range apitest.AnswerDifferences(unseen, missing, strings.NewReplacer(apitest.MissingDocument, hidden)) {
+		t.Errorf("the broadcast to VAULT's session alone %s", difference)
 	}
 }
 

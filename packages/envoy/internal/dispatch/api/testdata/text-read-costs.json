@@ -177,16 +177,6 @@
       "round_trips": 9
     }
   },
-  "GET /api/v1/broadcasts/{id} trees": {
-    "cold": {
-      "statements": 7,
-      "round_trips": 13
-    },
-    "warm": {
-      "statements": 7,
-      "round_trips": 7
-    }
-  },
   "GET /api/v1/comments/{id} [a reply to a block of the reserved comment] trees": {
     "cold": {
       "statements": 10,
