@@ -258,6 +258,41 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 	}
 }
 
+func TestACommentIsListedFromItsOwnTimeThoughItsEventIsEarlier(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	ctx := t.Context()
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "An agent's question", nil, nil)
+	posted := f.now.Add(-2 * time.Hour)
+	ask := f.ask(issueOwner("AN-1"), reader, "Which pool?", posted.Add(-time.Hour))
+	reply := func(body string, at time.Time) *writtenComment {
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: body, ask: ask, at: at})
+		f.event(comment.owner, "comment.created", alice, f.commentPayload(comment), at.Add(-8*time.Millisecond), agentTopic(answersReader))
+		return comment
+	}
+	before, first := reply("The small one.", posted.Add(-time.Microsecond)), reply("No, the large one.", posted)
+	f.send()
+	want := itemSet(answerItem{"comment", first.ID})
+
+	requireListedItems(t, "the list at the present", listItems(t, ctx, f, answersReader, posted), want)
+	requireListedItems(t, "the list at a past time", listItems(t, asof.WithCut(ctx, asof.CutAt(posted.Add(time.Hour))), f, answersReader, posted), want)
+	position, items, err := ListAsOf(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.newest(t), posted, posted, false)
+	if err != nil {
+		t.Fatalf("list as of the newest event: %v", err)
+	}
+	requireListedItems(t, "the list as of a position", listedItems(items), want)
+
+	f.editComment(before, "The small one, by the door.", f.now)
+	f.editComment(first, "No, the large one, by the window.", f.now)
+	f.send()
+	change, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, position, f.newest(t), posted, false)
+	if err != nil {
+		t.Fatalf("read the changes after %+v: %v", position, err)
+	}
+	requireListedItems(t, "the changes after a position", listedItems(change.Changed), want)
+}
+
 // A message stays in the list through a Retry in another mode: its own intent lists it while its
 // attempt has no receipt, and still once that receipt is a superseded one, until a later attempt
 // has a receipt that is not. A command's outcome follows the mode of its newest attempt. Each case
