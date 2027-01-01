@@ -60,6 +60,20 @@ var retiredIndexes = []retiredIndex{{
 	build:      "(key) where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')",
 	droppedBy:  "20261207080201_drop_issues_in_flight",
 }, {
+	schema:     "public",
+	table:      "events",
+	name:       "events_person_words_destinations",
+	definition: "CREATE INDEX %I ON public.events USING gin (published_destinations, created_at) WITH (fastupdate=off) WHERE (((actor ->> 'kind'::text) = 'user'::text) AND (type = ANY (ARRAY['ask.answered'::text, 'comment.created'::text, 'message.created'::text, 'message.answered'::text, 'ask.resolved'::text])))",
+	build:      "using gin (published_destinations, created_at) with (fastupdate = off) where actor->>'kind' = 'user' and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')",
+	droppedBy:  "20270101190000_events_delivery_columns_gone",
+}, {
+	schema:     "public",
+	table:      "events",
+	name:       "events_person_words_published",
+	definition: "CREATE INDEX %I ON public.events USING btree (published_at, id) WHERE (((actor ->> 'kind'::text) = 'user'::text) AND (type = ANY (ARRAY['ask.answered'::text, 'comment.created'::text, 'message.created'::text, 'message.answered'::text, 'ask.resolved'::text])) AND (published_at IS NOT NULL))",
+	build:      "(published_at, id) where actor->>'kind' = 'user' and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved') and published_at is not null",
+	droppedBy:  "20270101190000_events_delivery_columns_gone",
+}, {
 	schema:                "public",
 	table:                 "user_threads",
 	name:                  "user_threads_unread",

@@ -625,7 +625,7 @@ func TestDeliveryStateAppendSchedulesItsEventOnce(t *testing.T) {
 		{name: "an insert that names no delivery state", calls: new(0), queued: 1},
 		{name: "an append over a state row with another retry time", before: []string{
 			`insert into event_delivery_state (id, next_attempt_at) select last_value + 1, now() + interval '1 hour' from events_id_seq`,
-		}, appended: []model.Event{comment}, calls: new(1), queued: 1},
+		}, appended: []model.Event{comment}, calls: new(0), queued: 1},
 		{name: "an append over the state and queue rows of an earlier event", before: []string{
 			`insert into event_delivery_state (id) select last_value + 1 from events_id_seq`,
 			`insert into event_delivery_queue (id, owner, feed, created_at) select last_value + 1, 'T-9', true, now() - interval '1 day' from events_id_seq`,

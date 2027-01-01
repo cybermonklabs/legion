@@ -98,6 +98,14 @@ _GENERATED_SQL = [
 ]
 
 # keep
+_DELIVERY_COLUMNS = [
+    "TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule",
+    "TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue",
+    "TestTheColumnDropRefusesAHeldReaderWithoutPartialChange",
+    "TestTheEventLogHoldsNoDeliveryColumn",
+]
+
+# keep
 _CALIBRATION = ["TestTheNewestBaselineHasACalibrationOfItsOwn"]
 
 go_library(
@@ -316,6 +324,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_delivery_columns_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_DELIVERY_COLUMNS),
     ],
     deadline = 60,
     services = ["postgres"],
