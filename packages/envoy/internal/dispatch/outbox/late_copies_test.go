@@ -57,6 +57,7 @@ func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int
 	testwait.Receive(t, "the first event's copy, which waits for nothing", first.Held())
 	s.awaitTopicsRead(t, float64(2*count))
 	first.Release()
+	dumpLateStream(t, s.conn)
 	testwait.Receive(t, "the answer that covers the session's copies held at the proxy", covering.Held())
 	pings := s.proxy.Withhold("", "")
 	t.Cleanup(pings.Drop)
