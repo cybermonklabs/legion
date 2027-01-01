@@ -407,6 +407,40 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	}
 }
 
+// Spec v190, "Readiness facts": Dispatch's git worker decides the conflict, and the bot does not use
+// GitHub's own conflict result, so an answer that is unknown is not clean. Where GitHub answers
+// UNKNOWN for #7 after a MERGEABLE at the same head and base, the window does not admit #7 on the
+// earlier MERGEABLE: #7's conflict result is unread.
+func TestAnUnknownConflictAnswerIsNotCleanOnAnEarlierMergeable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "base")
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+	fake.pulls = []map[string]any{pull}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	if p, got := readinessSnapshotOfSeven(t, ctx, r); !got.Ready || p.GitHubReadiness.Conflict != mergewindow.MergeableYes {
+		t.Fatalf("control: GitHub's MERGEABLE at head-7 and base did not admit #7: %+v on %+v", got, p.GitHubReadiness)
+	}
+	fake.mu.Lock()
+	maps.Copy(pull, readinessTestPull("UNKNOWN", "base"))
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+	pull["potentialMergeCommit"] = nil
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored := readGitHubReadinessTest(t, r)
+	if stored["conflict"] != "UNKNOWN" || stored["head"] != "head-7" || stored["base"] != "base" {
+		t.Fatalf("setup: the stored observation is %v, want GitHub's UNKNOWN at head-7 and base", stored)
+	}
+	if p, got := readinessSnapshotOfSeven(t, ctx, r); got.Ready || got.Fact != mergewindow.UnreadMergeability || p.GitHubReadiness.Conflict != "UNKNOWN" {
+		t.Fatalf("GitHub answered UNKNOWN at the same head and base, and the window judged #7 on conflict %q: %+v; "+
+			"want #7 not admitted, its conflict result unread (stored observation %v)", p.GitHubReadiness.Conflict, got, stored)
+	}
+}
+
 // The two kinds of wait share no count: a pull request whose conflict result GitHub left open for
 // many reads, and whose next read stays uncovered, is read again as after a first uncovered read.
 func TestReadinessRepairCountsUncoveredReadsApartFromConflictQuestions(t *testing.T) {
