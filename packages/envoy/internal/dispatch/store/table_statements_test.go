@@ -97,6 +97,7 @@ func TestATableStatementIsRefused(t *testing.T) {
 
 		{"a view without its source", []string{old, "posts view | the posts"}, "posts is a view and names no table that it is made from"},
 		{"a source without a view", []string{old, posts + " | from old"}, "posts is no view"},
+		{"a view made from itself", []string{old, "posts view | the posts | from posts"}, "posts names itself"},
 		{"a source that is not there", []string{old, "posts view | the posts | from gone"}, "posts names gone"},
 
 		{"a temporary table without an end", []string{"old text | the posts of before | until , then ABC-1 deletes it", posts}, "old is temporary"},
@@ -121,6 +122,7 @@ func TestATableStatementIsRefused(t *testing.T) {
 		{"a new table that replaces one that is gone", "added text | the added posts | replaces gone", "added names gone"},
 		{"a new table that replaces a partition", "added text | the added posts | replaces part", "added names part"},
 		{"a new table that holds the same thing as another one than it replaces", "added text | the posts | replaces old", "added and posts hold the same thing"},
+		{"a new table with itself as the nearest one", "added text | the added posts | nearest added: it is new", "added names itself"},
 		{"a new table that replaces itself", "added text | the added posts | replaces added", "added names itself"},
 	} {
 		checkStatementProblems(t, row.name, strings.Join([]string{row.line, old, posts}, "\n"), standing, relations, row.want)
