@@ -95,12 +95,19 @@ export function ViewPlanSlot({
         id !== undefined && query.data === undefined && (query.isFetching || !standsFailed(query))
     ) ||
     (stepsRead.data === undefined && (stepsRead.isFetching || !standsFailed(stepsRead)));
+  const runsAgain =
+    documentsAnswered &&
+    stepsRead.data === undefined &&
+    stepsRead.isFetched &&
+    !standsFailed(stepsRead);
   const reads: PlanReads =
     failed.length > 0
       ? { failed, held: documentsAnswered, out, state: "failed" }
       : answered
         ? { state: "answered" }
-        : { state: "waiting" };
+        : runsAgain
+          ? { state: "runs-again" }
+          : { state: "waiting" };
   const savedSteps = state?.fromSteps === true;
   const fromSteps = savedSteps && address.task === undefined;
   const [latest, setLatest] = useState<{ arrival: string; run: StepRecord | undefined }>();
