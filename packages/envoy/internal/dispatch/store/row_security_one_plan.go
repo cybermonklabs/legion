@@ -196,19 +196,29 @@ func markOnePlan(classes RowSecurityList, marked bool) {
 	}
 }
 
-func markPrimaryKeyRead(classes RowSecurityList, marked bool) {
-	for _, name := range stampTables(firstOnePlanFunctions) {
+const olderThanPrimaryKeyRead = "check_result_supersessions"
+
+func markPrimaryKeyRead(classes RowSecurityList) {
+	for _, name := range stampTables(onePlanFunctions) {
 		table := classes[name]
-		table.primaryKeyRead = marked
+		table.primaryKeyRead = name != olderThanPrimaryKeyRead
 		classes[name] = table
 	}
 }
 
+func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
+	classes := maps.Clone(source)
+	for name, table := range classes {
+		table.primaryKeyRead = false
+		classes[name] = table
+	}
+	return classes
+}
+
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
-	classes := maps.Clone(source)
+	classes := beforePrimaryKeyRead(source)
 	markOnePlan(classes, false)
-	markPrimaryKeyRead(classes, false)
 	return classes
 }
 
@@ -277,14 +287,15 @@ func primaryKeyReadStatements(down bool) (string, error) {
 		table.OneArtifactSearch = installed.OneArtifactSearch
 		classes[name] = table
 	}
+	predecessor := beforePrimaryKeyRead(classes)
 	const end = "\n$$;\n"
 	var sql strings.Builder
 	for _, name := range tables {
-		before, err := classes.renderStampSQL(name, false)
+		before, err := predecessor.stampSQL(name)
 		if err != nil {
 			return "", err
 		}
-		after, err := classes.renderStampSQL(name, true)
+		after, err := classes.stampSQL(name)
 		if err != nil {
 			return "", err
 		}
