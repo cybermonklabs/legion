@@ -33,6 +33,12 @@ const SearchIndexCompactionPausedLineForTest = searchIndexCompactionPausedLine
 
 const SearchIndexCompactionReadLineForTest = searchIndexCompactionReadLine
 
+const SearchIndexStepEndedLineForTest = searchIndexStepEndedLine
+
+const SearchIndexStepGaveWayLineForTest = searchIndexStepGaveWayLine
+
+const SearchIndexStepLookLineForTest = searchIndexStepLookLine
+
 const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine

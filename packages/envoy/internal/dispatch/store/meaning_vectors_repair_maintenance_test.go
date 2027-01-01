@@ -271,7 +271,7 @@ func TestMeaningVectorRepairWaitsForWritersButNotMaintenanceIdentities(t *testin
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	execFixture(t, ctx, db, "make the named writer's table", `create table repair_named_writes (id integer)`)
-	for _, application := range []string{MaintenanceIndexBuildApplication, IndexBuildApplication, MeaningVectorPassApplicationName, MaintenanceApplicationPrefix + "other", "dispatch-writer"} {
+	for _, application := range []string{MaintenanceIndexBuildApplication, IndexBuildApplication, SearchIndexStepApplicationName, MeaningVectorPassApplicationName, MaintenanceApplicationPrefix + "other", "dispatch-writer"} {
 		t.Run(application, func(t *testing.T) {
 			t.Run("writing", func(t *testing.T) {
 				open, err := db.Pool.Begin(ctx)
@@ -371,6 +371,7 @@ func TestMaintenanceCountsNowhereInTheReadOfOpenWriters(t *testing.T) {
 	}{
 		{name: "an index build's session", application: MaintenanceIndexBuildApplication},
 		{name: "an owed index build's session", application: IndexBuildApplication},
+		{name: "a step of the search index compaction", application: SearchIndexStepApplicationName},
 		{name: "a VACUUM", command: "VACUUM"},
 		{name: "a CREATE INDEX CONCURRENTLY", command: "CREATE INDEX CONCURRENTLY"},
 		{name: "a REINDEX CONCURRENTLY", command: "REINDEX CONCURRENTLY"},
