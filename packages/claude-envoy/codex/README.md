@@ -42,7 +42,7 @@ The tool runs only the explicitly allowed Dispatch subcommands and requires Code
 Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
 Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
-Relative credential-file and sign-in-directory settings resolve against the installed plugin's directory, not the checkout's.
+Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
 Where the machine's identity is a device login, an allowed command's routine refresh of that existing sign-in rewrites its one shared file, `AGENT_SECRETS_DEVICE_LOGIN_FILE` or `~/.config/legion/device-login.json`, keeping the same sign-in.
 Ordinary commands can still start these fixed helpers, with no argv, working directory or environment chosen by a tool argument:
 
@@ -80,6 +80,7 @@ The plugin's `PreToolUse` hook is new too, and needs the same approval.
 While the `dispatch` tool has a Dispatch server, it turns down Codex's own question tools (`request_user_input`, `request_user_input_async` and `send_message_to_user_async`) before they run, and tells the model to ask with `dispatch ask`.
 So a question reaches the person in Dispatch and not in the Codex terminal.
 Where the `dispatch` tool says that Dispatch is off, Codex keeps the three tools.
+It also keeps them where a credential file or sign-in directory is set as a relative path, which only the server can resolve.
 Until a person approves the hook, and while Codex runs with its hooks off, the tools still work beside Dispatch.
 
 ```bash

@@ -21,6 +21,13 @@ const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   XDG_STATE_HOME: false,
 }
 
+export function namesRelativePath(env: Readonly<Record<string, string | undefined>>): boolean {
+  return Object.keys(DISPATCH_TOOL_PATHS).some((name) => {
+    const path = env[name]?.trim() ?? ""
+    return path !== "" && !isAbsolute(path)
+  })
+}
+
 const DISPATCH_TOOL_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 function absolutePathEntries(path: string | undefined): string {
@@ -33,7 +40,6 @@ export function dispatchCommandEnv(
   options: {
     readonly home: string
     readonly sessionId: string
-    readonly pluginDirectory: string
     readonly configFilePath: string | null
   },
 ): Record<string, string> {
@@ -45,7 +51,7 @@ export function dispatchCommandEnv(
       continue
     }
     const path = DISPATCH_TOOL_PATHS[name] ? value.trim() : value
-    env[name] = path === "" ? value : resolve(options.pluginDirectory, path)
+    env[name] = path === "" ? value : resolve(path)
   }
   for (const variable of SESSION_VARIABLES) delete env[variable]
   env["PATH"] = absolutePathEntries(baseEnv["PATH"])
@@ -64,10 +70,11 @@ export async function ownDispatchCommand(
     readonly pluginDirectory: string
   },
 ): Promise<{ readonly env: Record<string, string>; readonly isPinned: boolean }> {
-  const env = dispatchCommandEnv(process.env, { ...options, configFilePath: configFile.path })
+  const { home, sessionId, pluginDirectory } = options
+  const env = dispatchCommandEnv(process.env, { configFilePath: configFile.path, home, sessionId })
   if ((env["DISPATCH_URL"] ?? "") !== "") return { env, isPinned: true }
   delete env["DISPATCH_URL"]
-  const url = await sessionDispatchUrl(configFile, env, { cwd: options.pluginDirectory })
+  const url = await sessionDispatchUrl(configFile, env, { cwd: pluginDirectory })
   if (url !== undefined) env["DISPATCH_URL"] = url
   return { env, isPinned: url !== undefined }
 }

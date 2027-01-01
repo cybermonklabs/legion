@@ -54,7 +54,7 @@ import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "..
 import { claudeSources } from "../src/claude-transcript-sources"
 import { codexHome, commandLine } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { ownDispatchCommand } from "../src/codex/dispatch-command-env"
+import { namesRelativePath, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
   procStarted,
@@ -359,6 +359,7 @@ async function nativeAskDispatch({
   cwd = process.cwd(),
 }: z.infer<typeof NoNativeAskInput>) {
   if (HOST === "codex") {
+    if (namesRelativePath(process.env)) return undefined
     const pluginDirectory = configuredValue(process.env["PLUGIN_ROOT"])
     if (pluginDirectory === undefined) {
       throw new Error("PLUGIN_ROOT is unset; Codex sets it for every plugin hook")
@@ -383,12 +384,12 @@ async function nativeAskDispatch({
 async function noNativeAsk(raw: unknown): Promise<void> {
   const input = NoNativeAskInput.parse(raw)
   if (!NATIVE_ASK_TOOLS[HOST].includes(input.tool_name)) return
-  const { dispatch } = await nativeAskDispatch(input)
-  if (!dispatch.enabled) return
+  const settings = await nativeAskDispatch(input)
+  if (settings?.dispatch.enabled !== true) return
   const instead =
     input.tool_name === "send_message_to_user_async"
-      ? "ask the person with `dispatch ask` instead, and give an update with `dispatch comment`. If Dispatch says it is off, write to the person in your reply."
-      : "ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply."
+      ? "ask the person with `dispatch ask` instead, and give an update with `dispatch comment`. If Dispatch is off or has no credential, write to the person in your reply."
+      : "ask the person with `dispatch ask` instead. If `dispatch ask` fails because Dispatch is off or has no credential, ask the person in your reply."
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
