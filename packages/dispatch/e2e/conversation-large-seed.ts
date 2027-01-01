@@ -236,10 +236,9 @@ async function awaitBodyTrees(key: string): Promise<number> {
                    select distinct schema_digest as digest from artifact_version_forms
                    where schema_digest <> '')
                  select count(*) from comments c where c.issue_key = ${sqlLiteral(key)}
-                   and not exists (select 1 from text_trees t where t.sum in (
-                     select sha256(convert_to(${sqlLiteral(DISPLAY_SUM_DOMAIN)} || s.digest, 'UTF8')
-                                   || sha256(convert_to(c.body, 'UTF8')))
-                     from schemas s))`)
+                   and not exists (select 1 from schemas s join text_trees t
+                                   on t.sum = sha256(convert_to(${sqlLiteral(DISPLAY_SUM_DOMAIN)} || s.digest, 'UTF8')
+                                                     || sha256(convert_to(c.body, 'UTF8'))))`)
     ).trim();
     if (!/^\d+$/u.test(read)) {
       throw new Error(`the comments with no stored tree read ${JSON.stringify(read)}, not a count`);
