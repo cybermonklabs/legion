@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { snippetSegments, snippetText } from "./dispatch-snippet";
+import { snippetPlainText, snippetSegments, snippetText } from "./dispatch-snippet";
 
 test("snippetSegments splits marks and decodes escaped entities", () => {
   expect(
@@ -35,4 +35,8 @@ test("snippetSegments preserves nested markers as literal text", () => {
 
 test("snippetText renders marks as bold", () => {
   expect(snippetText("the <mark>astrolabe</mark> here")).toBe("the **astrolabe** here");
+});
+
+test("snippetPlainText drops the marks and keeps their words", () => {
+  expect(snippetPlainText("the <mark>astrolabe</mark> &amp; here")).toBe("the astrolabe & here");
 });

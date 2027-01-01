@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 )
 
@@ -41,16 +42,7 @@ import (
 // A case says "the model did not" when the model did other things than it was asked. Such a run says
 // nothing about the launcher.
 func TestOwnTurnsOnCodex(t *testing.T) {
-	install := os.Getenv("LEGION_TEST_CODEX_ACP")
-	gateway := os.Getenv("LEGION_TEST_MODEL_URL")
-	tokenFile := os.Getenv("LEGION_TEST_MODEL_TOKEN_FILE")
-	if install == "" || gateway == "" || tokenFile == "" {
-		t.Skip("LEGION_TEST_CODEX_ACP, LEGION_TEST_MODEL_URL and LEGION_TEST_MODEL_TOKEN_FILE name no codex-acp and no model")
-	}
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	install, gateway, token := liveSettings(t, "LEGION_TEST_CODEX_ACP")
 	const task = "with exactly the message \"Run the shell command `%s`, wait until it ends, and answer with its output only.\" "
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
 		"Add nothing to the cmd: no `&`, no nohup, no disown and no redirection. The call returns while the command still " +
@@ -64,7 +56,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 		"gpt-5.6-luna": {{subagent, whileIdle}},
 	} {
 		t.Run(model, func(t *testing.T) {
-			r := liveCodex(t, install, gateway, strings.TrimSpace(string(token)), cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
+			r := liveCodex(t, install, gateway, token, cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
 			for _, tc := range cases {
 				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, r.rig, r.seen) })
 			}
@@ -282,6 +274,29 @@ func given(rows []codexRow, output string) []codexRow {
 	return got
 }
 
+func liveSettings(t *testing.T, adapter string) (install, gateway, token string) {
+	t.Helper()
+	install, gateway = os.Getenv(adapter), strings.TrimSuffix(os.Getenv("LEGION_TEST_MODEL_URL"), "/")
+	file := os.Getenv("LEGION_TEST_MODEL_TOKEN_FILE")
+	if install == "" || gateway == "" || file == "" {
+		t.Skipf("%s, LEGION_TEST_MODEL_URL and LEGION_TEST_MODEL_TOKEN_FILE name no adapter and no model", adapter)
+	}
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return install, gateway, strings.TrimSpace(string(text))
+}
+
+func liveAdapter(t *testing.T, install, name string) []string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{node, filepath.Join(install, "node_modules/@agentclientprotocol", name, "dist/index.js")}
+}
+
 func eventually(t *testing.T, wait time.Duration, not string, holds func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(wait); !holds(); time.Sleep(200 * time.Millisecond) {
@@ -293,51 +308,85 @@ func eventually(t *testing.T, wait time.Duration, not string, holds func() bool)
 
 type liveRun struct {
 	*rig
-	codex codex.Settings
-	seen  *recorder
-	host  *liveHost
+	prepare func() (agentrun.Program, error)
+	seen    *recorder
+	host    *liveHost
 }
 
 func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "own-turns-")
-	if err != nil {
-		t.Fatal(err)
-	}
 	program := cmp.Or(os.Getenv("LEGION_TEST_CODEX"), filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"))
 	version, err := exec.Command(program, "--version").Output()
 	if err != nil {
 		t.Fatalf("ask %s for its version: %v", program, err)
 	}
-	t.Logf("the run's directory: %s, and the program: %s", dir, strings.TrimSpace(string(version)))
-	for _, name := range []string{"work", "home", "codex"} {
-		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	t.Logf("the program: %s", strings.TrimSpace(string(version)))
 	config := strings.Join([]string{
 		`model_provider = "gateway"`,
 		`model_reasoning_effort = "low"`,
 		`check_for_update_on_startup = false`,
 		`[model_providers.gateway]`,
 		`name = "gateway"`,
-		`base_url = "` + strings.TrimSuffix(gateway, "/") + `/v1"`,
+		`base_url = "` + gateway + `/v1"`,
 		`wire_api = "responses"`,
 		`env_key = "LEGION_TEST_MODEL_KEY"`,
 	}, "\n")
-	files := map[string]string{"role.md": "You are the implementer.", "codex/config.toml": config}
+	r := liveRig(t, map[string]string{"codex/config.toml": config}, "LEGION_TEST_MODEL_KEY="+token)
+	settings := codex.Settings{
+		Adapter:     liveAdapter(t, install, "codex-acp"),
+		Codex:       program,
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+		Home:        filepath.Join(r.dir, "codex"),
+		Socket:      r.settings.Socket,
+		RoleText:    filepath.Join(r.dir, "role.md"),
+		Model:       model,
+	}
+	return r.live(t, func() (agentrun.Program, error) { return codex.Prepare(settings) })
+}
+
+func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
+	t.Helper()
+	environment := []string{"ANTHROPIC_BASE_URL=" + gateway, "ANTHROPIC_API_KEY=" + token, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
+		"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
+	for _, name := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"} {
+		environment = append(environment, name+"="+model)
+	}
+	r := liveRig(t, map[string]string{"claude/settings.json": "{}", "tmp/empty": ""}, environment...)
+	settings := claudecode.Settings{
+		Adapter:     liveAdapter(t, install, "claude-agent-acp"),
+		Claude:      cmp.Or(os.Getenv("LEGION_TEST_CLAUDE"), filepath.Join(install, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude")),
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+		ConfigDir:   filepath.Join(r.dir, "claude"),
+		Temporary:   filepath.Join(r.dir, "tmp"),
+		Socket:      r.settings.Socket,
+		RoleText:    filepath.Join(r.dir, "role.md"),
+		Model:       model,
+	}
+	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) })
+}
+
+func liveRig(t *testing.T, files map[string]string, environment ...string) *rig {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "own-turns-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the run's directory: %s", dir)
+	files["role.md"], files["work/.keep"], files["home/.keep"] = "You are the implementer.", "", ""
 	for name, text := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+		path := filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(text), 0o600)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	environment := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + filepath.Join(dir, "home"),
-		"LEGION_TEST_MODEL_KEY=" + token}
-	r := &liveRun{rig: &rig{t: t, dir: dir, daemon: &daemon{}, settings: agentrun.Settings{
+	return &rig{t: t, dir: dir, daemon: &daemon{}, settings: agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "leg-7-implementer"},
 		Run:            "live",
 		Directory:      filepath.Join(dir, "work"),
-		Environment:    environment,
+		Environment:    append(environment, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME="+filepath.Join(dir, "home")),
 		SkillInstaller: "/bin/true",
 		RoleType:       "implementer",
 		NewTries:       1,
@@ -346,30 +395,25 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 		Journal:        filepath.Join(dir, "journal"),
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelInfo})),
-	}}}
-	r.codex = codex.Settings{
-		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
-		Codex:       program,
-		Environment: environment,
-		Directory:   r.settings.Directory,
-		Home:        filepath.Join(dir, "codex"),
-		Socket:      r.settings.Socket,
-		RoleText:    filepath.Join(dir, "role.md"),
-		Model:       model,
-	}
-	r.open(t)
+	}}
+}
+
+func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error)) *liveRun {
+	t.Helper()
+	run := &liveRun{rig: r, prepare: prepare}
+	run.open(t)
 	t.Cleanup(func() {
-		r.close(t)
-		if err := clearRun(dir); err != nil {
-			t.Errorf("the run's directory %s is not cleared: %v", dir, err)
+		run.close(t)
+		if err := clearRun(r.dir); err != nil {
+			t.Errorf("the run's directory %s is not cleared: %v", r.dir, err)
 		}
 	})
-	return r
+	return run
 }
 
 func (r *liveRun) open(t *testing.T) {
 	t.Helper()
-	program, err := codex.Prepare(r.codex)
+	program, err := r.prepare()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +432,15 @@ func (r *liveRun) open(t *testing.T) {
 	go func() {
 		ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, r.daemon, listener, clients, time.Now)
 	}()
-	eventually(t, 2*time.Minute, "the conversation did not open", func() bool { return len(r.daemon.all()) > known && r.daemon.last().Conversation != "" })
+	eventually(t, 2*time.Minute, "the conversation did not open", func() bool {
+		select {
+		case err := <-ended:
+			ended <- err
+			t.Fatalf("the runner ended before the conversation opened: %v", err)
+		default:
+		}
+		return len(r.daemon.all()) > known && r.daemon.last().Conversation != ""
+	})
 	r.opened = r.daemon.last().Conversation
 }
 
@@ -420,9 +472,9 @@ func (r *liveRun) dies(t *testing.T) {
 }
 
 func clearRun(dir string) error {
-	stays := []string{"codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
+	stays := []string{"claude", "claude/projects", "codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
 	var failed []error
-	for _, pattern := range []string{"*", "codex/*"} {
+	for _, pattern := range []string{"*", "claude/*", "codex/*"} {
 		found, _ := filepath.Glob(filepath.Join(dir, pattern))
 		for _, path := range found {
 			if name, err := filepath.Rel(dir, path); err != nil || !slices.Contains(stays, name) {

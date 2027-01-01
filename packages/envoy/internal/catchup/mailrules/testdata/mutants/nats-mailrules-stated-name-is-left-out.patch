@@ -3,9 +3,9 @@
 # must fail: TestARepeatedRequestCountsNobodyTwice
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -59,7 +59,6 @@
+@@ -62,7 +62,6 @@
  		newest = min(newest, name.Since)
- 		name.Since = newest
+ 		name.Since, name.Led = newest, false
  		add(name)
 -		stated[name.Session] = true
  	}
