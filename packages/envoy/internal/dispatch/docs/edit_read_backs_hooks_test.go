@@ -198,25 +198,35 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 	var read []int
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
 	for _, step := range []struct {
-		name    string
-		browser bool
-		op      model.EditOp
-		whole   bool
+		name  string
+		write func(t *testing.T)
+		op    model.EditOp
+		whole bool
 	}{
 		{name: "the first edit reads the whole document", op: model.EditOp{Op: "replace", Find: "Middle.", With: "Middle, changed."}, whole: true},
 		{name: "the next one reads its own blocks", op: model.EditOp{Op: "replace", Find: "Middle, changed.", With: "Middle, changed again."}},
 		{name: "so does one of the first block", op: model.EditOp{Op: "replace", Find: "First.", With: "First, changed."}},
 		{name: "one that adds a block reads the whole document in the check of its operation", op: model.EditOp{Op: "insert", After: "Last.", Markdown: "Added."}, whole: true},
 		{name: "and the next one its own blocks", op: model.EditOp{Op: "replace", Find: "Added.", With: "Added, changed."}},
-		{name: "one after a browser's edit reads the whole document", browser: true, op: model.EditOp{Op: "replace", Find: "Middle, changed again.", With: "Middle."}, whole: true},
-		{name: "and the next one its own blocks again", op: model.EditOp{Op: "replace", Find: "Middle.", With: "The end."}},
-	} {
-		if step.browser {
+		{name: "one after a browser's edit reads the whole document", write: func(t *testing.T) {
 			peer.sync()
 			peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				tree.Children[3].Children[0].Text = "A browser wrote this."
 				return tree
 			})
+		}, op: model.EditOp{Op: "replace", Find: "Middle, changed again.", With: "Middle."}, whole: true},
+		{name: "and the next one its own blocks again", op: model.EditOp{Op: "replace", Find: "Middle.", With: "The end."}},
+		{name: "one after a comment's mark its own blocks", write: func(t *testing.T) {
+			insertAnchoredCommentWithID(t, service, artifactID, uploadCommentID(0), "The end.")
+		}, op: model.EditOp{Op: "replace", Find: "First, changed.", With: "First."}},
+		{name: "and one after an upload its own blocks", write: func(t *testing.T) {
+			if _, err := joinedReplaceText(service, artifactID, roomMarkdown(t, service, artifactID)+"\nUploaded.\n", editingSession); err != nil {
+				t.Fatal(err)
+			}
+		}, op: model.EditOp{Op: "replace", Find: "Uploaded.", With: "Uploaded, changed."}},
+	} {
+		if step.write != nil {
+			step.write(t)
 		}
 		read = nil
 		if outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{step.op}, editingSession, nil); err != nil || !outcome.Changed {
