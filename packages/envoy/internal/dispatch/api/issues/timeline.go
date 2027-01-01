@@ -42,7 +42,7 @@ type issueTimeline struct {
 	SignsIncomplete    bool                   `json:"signs_incomplete,omitempty" description:"At least one estimate or early sign calculation failed or ran out of the shared read budget."`
 	Outputs            []timelineOutput       `json:"outputs" nullable:"false"`
 	FoldedAgentSpans   []timelineAgentSpan    `json:"folded_agent_spans" nullable:"true" required:"true" description:"The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read."`
-	OmittedAgentSpans  int                    `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, and one for each run of those children past its child's newest 200."`
+	OmittedAgentSpans  int                    `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, one for each run of those children past its child's newest 200, and one for each of their runs that has a result and no end, whose time is not known."`
 	childPlans         map[string]workflowstore.IssuePlans
 }
 
