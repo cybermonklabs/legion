@@ -176,7 +176,7 @@ var classedRows = `,
 		union all
 		select n.kind, n.id, '` + classOrphaned + `', false, false, false
 		from graph_nodes n
-		where n.kind in (` + orphanKindList + `) and n.state <> '` + graphstore.StateGone + `'
+		where n.kind in (` + orphanKindList + `)
 		  and not exists (select 1 from scoped where scoped.kind = n.kind and scoped.id = n.id)
 	)`
 
