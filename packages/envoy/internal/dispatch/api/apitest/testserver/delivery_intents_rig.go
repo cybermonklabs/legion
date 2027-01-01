@@ -44,6 +44,11 @@ func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher ou
 // notice hub of its own.
 func RunRelayBesideUntil(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
 	t.Helper()
+	if profileStrictDelegationScene(t) {
+		t.Log("strict delegation relay uses its in-process commit wake")
+		runRelayOnWake(served, publisher, nil, atEnd)
+		return
+	}
 	notices := apitest.NewNoticeHub(api.ServerDepsForTest(served).Store)
 	wake := notices.Hub.Wake(events.EventsChannel)
 	notices.RunUntil(t, atEnd)
