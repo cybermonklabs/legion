@@ -2,6 +2,8 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentStateRow, Message, MessageDelivery } from "../../api/types";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { deliveryAttempts } from "../agents/attempts";
 import {
   closedBeforeSeenText,
@@ -32,15 +34,20 @@ export interface SendStatusContext {
   readonly watched: boolean;
 }
 
-export function heldLine(count: number, reason: string | undefined): string {
+export interface HeldLine {
+  readonly text: string;
+  readonly tone: string;
+}
+
+export function heldLine(count: number, reason: string | undefined): HeldLine {
   const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
   switch (reason) {
     case "record_unsaved":
-      return `${messages}: the session's record cannot be saved`;
+      return { text: `${messages}: the session's record cannot be saved`, tone: dangerText };
     case "turn_running":
-      return `${messages}: the agent is busy in a turn`;
+      return { text: `${messages}: the agent is busy in a turn`, tone: textMutedOnCanvas };
     default:
-      return messages;
+      return { text: messages, tone: dangerText };
   }
 }
 
@@ -104,7 +111,8 @@ export function sendStatusMarks(
   const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
-  const why = held !== undefined && held.count > 0 ? `. ${heldLine(held.count, held.reason)}` : "";
+  const why =
+    held !== undefined && held.count > 0 ? `. ${heldLine(held.count, held.reason).text}` : "";
   if (attempt.state === "failed") {
     const own = taken || (source.author.kind === "user" && latest.reply_id == null);
     return own ? { sendStatus: words } : {};

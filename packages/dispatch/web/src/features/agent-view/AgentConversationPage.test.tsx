@@ -88,6 +88,8 @@ import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
 import { TIMING_MARK } from "../../lib/timing-contract";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { MODE_LABELS } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
@@ -5332,15 +5334,20 @@ test("the live view says how many messages the session holds and why, until it h
   expect(line()).toBeUndefined();
 
   const reads = [
-    [1, "record_unsaved", "1 message held: the session's record cannot be saved"],
-    [3, "record_unsaved", "3 messages held: the session's record cannot be saved"],
-    [1, "turn_running", "1 message held: the agent is busy in a turn"],
-    [3, "turn_running", "3 messages held: the agent is busy in a turn"],
-    [3, "a_later_reason" as never, "3 messages held"],
+    [1, "record_unsaved", "1 message held: the session's record cannot be saved", dangerText],
+    [3, "record_unsaved", "3 messages held: the session's record cannot be saved", dangerText],
+    [1, "turn_running", "1 message held: the agent is busy in a turn", textMutedOnCanvas],
+    [3, "turn_running", "3 messages held: the agent is busy in a turn", textMutedOnCanvas],
+    [3, "a_later_reason" as never, "3 messages held", dangerText],
   ] as const;
-  for (const [count, reason, words] of reads) {
+  for (const [count, reason, words, tone] of reads) {
     await nextRegistryRead(view, [{ ...agent, held_messages: { count, reason } }]);
     await waitFor(() => expect(line()).toBe(words));
+    const shown = screen.getByTestId("agent-holds-messages").classList;
+    expect([shown.contains(dangerText), shown.contains(textMutedOnCanvas)]).toEqual([
+      tone === dangerText,
+      tone === textMutedOnCanvas,
+    ]);
   }
   expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 

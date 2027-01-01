@@ -451,6 +451,10 @@ export function AgentConversationPage({
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
   const presence = shown === undefined ? undefined : STATUS[shown];
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const sessionHeld =
+    current && agent?.held_messages?.count
+      ? heldLine(agent.held_messages.count, agent.held_messages.reason)
+      : undefined;
   const footerRef = useRef<HTMLDivElement>(null);
   const footerRow = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -552,11 +556,11 @@ export function AgentConversationPage({
           {noDelivery}
         </p>
       ) : null}
-      {current && agent?.held_messages?.count ? (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
-          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
+      {sessionHeld === undefined ? null : (
+        <p className={`mt-2 text-sm ${sessionHeld.tone}`} data-testid="agent-holds-messages">
+          {sessionHeld.text}
         </p>
-      ) : null}
+      )}
       {switchRefusal === null ? null : (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
           {}
