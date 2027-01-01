@@ -66,7 +66,7 @@ func (o *orderReads) read(ctx context.Context) error {
 func (o *orderReads) passLimit(onTime context.Context) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.closed || onTime != o.onTime || onTime.Err() != nil {
+	if !o.closed || onTime != o.onTime || onTime.Err() != nil {
 		return
 	}
 	o.late()
