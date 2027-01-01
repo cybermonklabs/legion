@@ -721,18 +721,20 @@ _PARTS = {
     )
     for part in range(1, 13)
 } | {
-    "hidden_targets_%s_test" % walk: _part(
-        ["hidden_targets_" + walk],
+    "%s_test" % group: _part(
+        [group],
         check = _SKIPS_CHECK,
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for walk in [
-        "document_writes",
-        "issue_reads",
-        "issue_writes",
-        "other_reads",
-        "other_writes",
+    for group in [
+        "access_read_timers",
+        "direct_message_writer",
+        "hidden_targets_document_writes",
+        "hidden_targets_issue_reads",
+        "hidden_targets_issue_writes",
+        "hidden_targets_other_reads",
+        "hidden_targets_other_writes",
     ]
 }
 
