@@ -91,39 +91,28 @@ func TestACPRolesRefusesASelectedVirtualWorkspace(t *testing.T) {
 }
 
 func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
-	for name, tc := range map[string]struct{ file, want string }{
+	const keptVolume = "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n"
+	for name, tc := range map[string]struct{ file, roles, want string }{
 		"a role on Codex": {
-			kubernetesFile + "worker_backends: {implementer: codex}\nacp_roles: [implementer]\n",
+			brokeredCodexKubernetes + keptVolume + scopedCodexPod + "worker_backends: {implementer: codex}\n", "implementer",
 			"worker_backends.implementer",
 		},
-		"a role on Oh My Pi under tmux": {
-			minimalFile + "acp_roles: [implementer]\n",
-			"runtime.kubernetes",
-		},
+		"a role on Oh My Pi under tmux": {minimalFile, "implementer", "runtime.kubernetes"},
 		"issues that run Codex": {
-			kubernetesFile + "acp_roles: [implementer]\ncodex_issues: [LEGSMOKE-123]\n",
+			brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "implementer",
 			"codex_issues",
 		},
-		"a role beside the implementer": {
-			kubernetesFile + claudeImplementer + "acp_roles: [reviewer]\n",
-			"implementer",
-		},
-		"a name that is no issue role": {
-			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",
-			"cook",
-		},
-		"a role named twice": {
-			kubernetesFile + claudeImplementer + "acp_roles: [implementer, implementer]\n",
-			"twice",
-		},
+		"a role beside the implementer": {kubernetesFile + claudeImplementer, "reviewer", "only the implementer"},
+		"a name that is no issue role":  {kubernetesFile + claudeImplementer, "cook", "cook"},
+		"a role named twice":            {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv)
-			if err == nil {
-				t.Fatalf("LoadForValidation took the file, want a refusal naming %q", tc.want)
+			if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err != nil {
+				t.Fatalf("control: without acp_roles, LoadForValidation = %v, want the file loaded", err)
 			}
-			if !strings.Contains(strings.ToLower(err.Error()), tc.want) {
-				t.Errorf("the refusal is %q, want it to name %q", err, tc.want)
+			_, err := LoadForValidation(writeConfigFile(t, tc.file+"acp_roles: ["+tc.roles+"]\n"), noEnv)
+			if err == nil || !strings.Contains(err.Error(), acpRolesKey) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("LoadForValidation = %v, want a refusal that names %s and %q", err, acpRolesKey, tc.want)
 			}
 		})
 	}
