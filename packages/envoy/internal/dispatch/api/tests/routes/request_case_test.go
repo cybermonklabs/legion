@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -129,6 +130,59 @@ func TestAWalkNamesAnIDForTheCaseThatAParameterChooses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A test that gives the handlers of a route another server gives them to each case too, whose route has
+// no handler of its own. The case then answers there, on the request as that test changes it.
+func TestAnotherServerAnswersEachCaseOfAnAddress(t *testing.T) {
+	t.Parallel()
+	on := func(server string) core.ApiRouteForTest {
+		entry := func(name string) core.Case {
+			return core.Case{Entry: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/_test/made-up-orders/" + name, Versions: core.OnlyV2ForAPI,
+				Handler: func(w http.ResponseWriter, r *http.Request) {
+					_, _ = fmt.Fprintf(w, "%s %s as %s", server, name, r.Header.Get("Made-Up-Reader"))
+				}}}
+		}
+		route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/_test/made-up-orders", Versions: core.OnlyV2ForAPI,
+			By: core.CaseChoice{Value: "order"}, Cases: core.Cases{"rank": entry("rank"), "time": entry("time")}})[0]
+		for at := range route.Entries {
+			name := route.Entries[at].Name
+			route.Entries[at].Route.AuthorizeRequestKey = func(_ http.ResponseWriter, r *http.Request) bool {
+				return server == "the other" && r.Header.Get("Made-Up-Reader") == "alice"
+			}
+			route.Entries[at].Route.AuthorizeStoredSuccess = func(_ http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+				return fmt.Appendf(stored, " to %s by %s %s", r.Header.Get("Made-Up-Reader"), server, name), true
+			}
+		}
+		return route
+	}
+	served := on("its own")
+	answered := testserver.AnsweredBy(served, on("the other"), func(r *http.Request) *http.Request {
+		r = r.Clone(r.Context())
+		r.Header.Set("Made-Up-Reader", "alice")
+		return r
+	})
+	if len(answered.Entries) != 2 {
+		t.Fatalf("the address has the cases %v, want both", answered.Entries)
+	}
+	for at, entry := range answered.Entries {
+		request, answer := httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRecorder()
+		entry.Route.Handler(answer, request)
+		if want := "the other " + entry.Name + " as alice"; answer.Body.String() != want {
+			t.Errorf("the case %s answers %q, want %q", entry.Name, answer.Body, want)
+		}
+		if !entry.Route.AuthorizeRequestKey(answer, request) {
+			t.Errorf("the key of a request for the case %s is judged by its own server, or without the change of the request", entry.Name)
+		}
+		if kept, _ := entry.Route.AuthorizeStoredSuccess(answer, request, []byte("kept")); string(kept) != "kept to alice by the other "+entry.Name {
+			t.Errorf("the kept answer of the case %s is %q, want it judged by the other server for alice", entry.Name, kept)
+		}
+		own := httptest.NewRecorder()
+		served.Entries[at].Route.Handler(own, request)
+		if want := "its own " + entry.Name + " as "; own.Body.String() != want {
+			t.Errorf("the case %s of the table that was given answers %q, want %q as before", entry.Name, own.Body, want)
+		}
 	}
 }
 
