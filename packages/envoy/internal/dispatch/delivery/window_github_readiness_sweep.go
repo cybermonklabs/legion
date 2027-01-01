@@ -41,8 +41,6 @@ const windowReadinessIdentity = `number ` + windowReadinessPullIDs + ` state hea
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
-const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
-
 func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
 	wait := windowReadinessStartRetry
 	for {
@@ -459,8 +457,9 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 	var declared, fields strings.Builder
 	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		selection := windowReadinessIdentity + windowReadinessSelection +
-			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
+		// GitHub's review decision alone is the review fact: the read asks for no review
+		// (spec v190: "The reader reads no review, CODEOWNERS file or team").
+		selection := windowReadinessIdentity + windowReadinessSelection
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 	}
 	var data windowDirectRead
@@ -509,10 +508,6 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	if len(subjects) == 0 {
 		return nil, nil
 	}
-	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
-	if err != nil {
-		return nil, err
-	}
 	incomplete := map[int]error{}
 	for _, subject := range subjects {
 		p := subject.pull
@@ -525,8 +520,6 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			}
 		}
 		var observation *mergewindow.GitHubReadiness
-		var verified map[windowReadinessReviewProof]bool
-		var reviewsFailed bool
 		if previous := repo.mergedReviews[p.Number]; previous != nil {
 			repositoryID, pullID := p.readinessPullIDs()
 			if p.State != "MERGED" || p.Head != previous.Head || p.BaseRef != previous.BaseRef ||
@@ -545,36 +538,14 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			observation = &next
 		} else if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
-			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				if err := r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost); errors.As(err, new(windowReadFailure)) {
-					reviewsFailed = true
-					cost.leftUnreadError(repo.full, p.Number, "could not read a page of the readiness reviews", err, "github_readiness_reviews")
-				}
-				if !p.ReviewsUnread {
-					classicOff := false
-					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
-						return v.State == "APPROVED" && v.Commit != nil && v.Commit.OID != p.Head
-					}) {
-						classicOff = r.readinessClassicOff(ctx, repo.windowRepo, rules.Ref, cost)
-					}
-					observation.HeadApprovals, observation.AllApprovalsCurrent = readinessApprovals(p, observation.Rules, classicOff)
-					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
-				}
-			}
 		}
-		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified)
+		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation)
 		if err != nil {
 			return nil, err
 		}
 		if !covered {
 			if observation == nil {
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
-			} else if p.ReviewsUnread {
-				cause := p.Causes[mergewindow.UnreadReviews]
-				if reviewsFailed {
-					cause = "the read of a page of its reviews failed"
-				}
-				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, cause)
 			} else {
 				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, rules %t, head checks %t)",
 					p.Number, observation.Review, observation.Rules != nil, observation.HeadChecks != nil)
@@ -582,26 +553,6 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 	}
 	return incomplete, nil
-}
-
-func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {
-	anyCommit := rules != nil && !rules.Reviews.LastPushApproval && classicOff
-	approvals := make(map[string]bool)
-	allCurrent = true
-	for _, review := range p.Reviews.Nodes {
-		if review.State != "APPROVED" {
-			continue
-		}
-		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
-			return 0, false
-		}
-		if review.Commit.OID != p.Head && !anyCommit {
-			allCurrent = false
-			continue
-		}
-		approvals[strings.ToLower(review.Author.Login)] = true
-	}
-	return len(approvals), allCurrent && len(approvals) > 0
 }
 
 // covered is whether o holds every GitHub fact the window's readiness reads of p, so the read owes
@@ -641,7 +592,7 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 }
 
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,
-	o *mergewindow.GitHubReadiness, verified map[windowReadinessReviewProof]bool) (bool, error) {
+	o *mergewindow.GitHubReadiness) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -708,7 +659,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// facts stay owed to the readiness repair. A ruleset wake also fences the repository (settled):
 	// a read must start after the wake and the settle margin past it, since GitHub's rules endpoint
 	// can answer the old rules for a while after it sends the delivery, and a pull request whose
-	// facts row did not exist at the wake has no invalidation of its own.
+	// facts row did not exist at the wake has no invalidation of its own. A review event, a
+	// dismissal, an approval or a change request, invalidates the review fact the same way: a read
+	// that started after the event's receipt proves it, and the read asks for no review.
 	read := started
 	if previous == nil && o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
@@ -747,7 +700,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 		if fence != nil {
 			if !newerHeld && p.State == "OPEN" {
-				fence.apply(o, p, verified)
+				fence.atHead(o.Head)
 			}
 			fence.applyChecks(o, recent, readinessProducer(r.dispatchApp))
 		}

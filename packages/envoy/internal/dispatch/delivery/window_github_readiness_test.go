@@ -528,7 +528,7 @@ func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 	upstream := fmt.Errorf("readiness request %s: %w", canary, &githubapp.StatusError{
 		Status: http.StatusForbidden, Body: `{"message":"` + canary + `"}`,
 	})
-	for _, fact := range []string{"github_readiness_rules", "github_readiness_head_checks", "github_readiness_review"} {
+	for _, fact := range []string{"github_readiness_rules", "github_readiness_head_checks"} {
 		t.Run(fact, func(t *testing.T) {
 			body := readinessTestPull("MERGEABLE", "base")
 			body["readinessHead"] = nil
@@ -551,26 +551,13 @@ func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 			cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, ruleErr, windowTestStart)
 			var logs logtest.Buffer
 			r := &WindowReconcile{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
-			if fact == "github_readiness_review" {
-				r.github, err = githubapp.NewRepositoryReader("", func(context.Context, string, string) (string, int64, time.Time, error) {
-					return "", 0, time.Time{}, upstream
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				proofs := []windowReadinessReviewProof{{windowReadinessReviewRef: windowReadinessReviewRef{Node: "review-701", Commit: pull.Head}, state: "DISMISSED"}}
-				if verified := r.readVerifiedReadinessReviews(t.Context(), repo, pull, "APPROVED", proofs, cost); len(verified) != 0 {
-					t.Fatalf("a failed review read verified %v", verified)
-				}
-			} else {
-				got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
-				if got == nil || got.Head != "head-7" || got.Review != "APPROVED" || got.Conflict != "MERGEABLE" || got.NonCandidate {
-					t.Fatalf("a failed readiness read changed the independent evidence: %+v", got)
-				}
-				if (got.Rules == nil) != (fact == "github_readiness_rules") ||
-					(got.HeadChecks == nil) != (fact == "github_readiness_rules" || fact == "github_readiness_head_checks") {
-					t.Fatalf("a failed %s read changed the other readiness evidence: %+v", fact, got)
-				}
+			got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+			if got == nil || got.Head != "head-7" || got.Review != "APPROVED" || got.Conflict != "MERGEABLE" || got.NonCandidate {
+				t.Fatalf("a failed readiness read changed the independent evidence: %+v", got)
+			}
+			if (got.Rules == nil) != (fact == "github_readiness_rules") ||
+				(got.HeadChecks == nil) != (fact == "github_readiness_rules" || fact == "github_readiness_head_checks") {
+				t.Fatalf("a failed %s read changed the other readiness evidence: %+v", fact, got)
 			}
 			r.logUnread(cost)
 			if strings.Contains(logs.String(), canary) {
@@ -594,7 +581,7 @@ func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 				diagnostic.Cause == "" || len(diagnostic.ErrorTypes) == 0 || diagnostic.Site == "" {
 				t.Fatalf("the unread diagnostic lost its safe cause: %s", logs.String())
 			}
-			if (fact == "github_readiness_rules" || fact == "github_readiness_review") &&
+			if fact == "github_readiness_rules" &&
 				(diagnostic.UpstreamStatus != http.StatusForbidden || !strings.Contains(strings.Join(diagnostic.ErrorTypes, ","), "*githubapp.StatusError")) {
 				t.Fatalf("the unread diagnostic lost the upstream status or error type: %s", logs.String())
 			}
@@ -724,10 +711,9 @@ func readGitHubReadinessTest(t *testing.T, r *WindowReconcile) map[string]any {
 // that base; a test merge supplies no evidence, the checks count at the head. A committed
 // delivery wakes the repair of the fact it changed while the census is blocked.
 // A label-only delivery is journaled and keeps GitHub's review decision. A read
-// that began before a delivery, or a sweep that reads the old decision after it,
-// does not restore the review. A partial rollup does not advance the repository's
-// clock, a moved head reuses no observation, and a complete sweep replaces facts
-// when no event arrived.
+// that began before a delivery does not restore the review. A partial rollup does
+// not advance the repository's clock, a moved head reuses no observation, and a
+// complete sweep replaces facts when no event arrived.
 func TestGitHubReadinessRepair(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -764,7 +750,6 @@ func TestGitHubReadinessRepair(t *testing.T) {
 		t.Run(kind, func(t *testing.T) { testRepairOfAnEventWhileCensusWaits(t, kind) })
 	}
 	t.Run("label_only", testLabelOnlyDeliveryKeepsTheObservation)
-	t.Run("post_event_old_positive", testStalePositiveAfterDeliveryStaysUnread)
 	t.Run("delayed_old_answer", testInFlightAnswerIsRejectedAndRepaired)
 	for _, kind := range []string{"incomplete_page", "stale_head", "lost_event"} {
 		t.Run(kind, func(t *testing.T) { testReadinessCoverageCase(t, kind) })
@@ -817,23 +802,6 @@ func testLabelOnlyDeliveryKeepsTheObservation(t *testing.T) {
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "APPROVED" {
 		t.Fatalf("label-only delivery lost the readiness observation: %v", got)
-	}
-}
-
-func testStalePositiveAfterDeliveryStaysUnread(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, _, in := newPrimedReadinessIntake(t)
-	e := windowBodyEnvelope(t, "review", "pr.7.review", "pull_request_review",
-		windowReviewBody(7, 701, "bob", "changes_requested", "head-7", "head-7", "2026-09-03T12:03:00Z"))
-	if _, err := in.route(ctx, nil, e); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.sweepGitHubReadiness(ctx); err == nil {
-		t.Fatal("the stale review response made the sweep complete")
-	}
-	if got := readGitHubReadinessTest(t, r)["review"]; got != nil && got != "" {
-		t.Fatalf("delivery of changes requested left the review readable: %v", got)
 	}
 }
 
@@ -946,7 +914,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
 			{Name: "ci-ok", App: 15368, Run: 200, State: "COMPLETED", Conclusion: "SUCCESS"}}}}
 	covered, err := writer.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: parsed, trunk: "main"},
-		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o, nil)
+		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1078,7 +1046,7 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
 			{Name: "ci-ok", App: 15368, Run: 200, State: "COMPLETED", Conclusion: "SUCCESS"}}}}
 	covered, err := sweep.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: parsed, trunk: "main"},
-		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o, nil)
+		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1229,7 +1197,7 @@ func storeUnderANewerObservation(t *testing.T, ctx context.Context, pool *store.
 	}
 	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Base: "b1", Review: "APPROVED", Conflict: "UNKNOWN", ReadAt: started}
 	covered, err = sweep.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: parsed, trunk: "main"},
-		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o, nil)
+		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1627,8 +1595,13 @@ func TestGitHubReadinessTargetPushForgetsGitHubsConflictResult(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial keeps a review fence
-// until the observation accounts for the earlier change request.
+// TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial delivers Bob's change
+// request and then Alice's approval. Each leaves the review fact unread, and the
+// read after both stores GitHub's decision then, CHANGES_REQUESTED, as Bob's request
+// stands: Dispatch reads no review, so Alice's approval does not stand for it.
+//
+// Fails where the approval event makes the review APPROVED, or where the read
+// after the events does not store GitHub's decision.
 func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1645,12 +1618,18 @@ func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 		if _, err := in.route(ctx, nil, e); err != nil {
 			t.Fatal(err)
 		}
+		if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+			t.Fatalf("a review event left the review fact %v, want it unread until the next read", got)
+		}
 	}
-	if err := r.sweepGitHubReadiness(ctx); err == nil {
-		t.Error("the sweep accepted a stale approval after the changes request")
+	fake.mu.Lock()
+	fake.pulls[0]["reviewDecision"] = "CHANGES_REQUESTED"
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the read after the review events: %v", err)
 	}
-	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
-		t.Fatalf("a different reviewer's approval cleared the denial fence: %v", got)
+	if got := readGitHubReadinessTest(t, r)["review"]; got != "CHANGES_REQUESTED" {
+		t.Fatalf("the read after the review events stored the review %v, want GitHub's CHANGES_REQUESTED", got)
 	}
 }
 
@@ -1845,7 +1824,7 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
-	covered, err := writer.storeReadinessSubject(ctx, scope, windowGitHubPull{Number: 7, State: "OPEN", Head: "head-7", BaseRef: "main", Mergeable: "MERGEABLE"}, started, observation, nil)
+	covered, err := writer.storeReadinessSubject(ctx, scope, windowGitHubPull{Number: 7, State: "OPEN", Head: "head-7", BaseRef: "main", Mergeable: "MERGEABLE"}, started, observation)
 	select {
 	case controlErr := <-changed:
 		if controlErr != nil {

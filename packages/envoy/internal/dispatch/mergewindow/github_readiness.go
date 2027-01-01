@@ -8,7 +8,8 @@ import (
 
 // GitHubReadiness is GitHub's observation for one pull request, not an admission decision.
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
-// native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
+// native stack. Review is GitHub's review decision, the whole review fact: Dispatch reads no
+// review. An empty Review is unread; NONE means GitHub explicitly returned null.
 // Nil rules or check sets were not read whole. Required checks count at the head alone: the
 // observation keeps no checks of GitHub's test merge. Conflict is GitHub's own conflict result,
 // kept for the decision journal and the task workflow; it decides no admission, since the git
@@ -16,20 +17,18 @@ import (
 // fingerprint nor a landing's evidence (SameGitHubEvidence). UNKNOWN is not affirmative conflict
 // evidence.
 type GitHubReadiness struct {
-	Head                string                 `json:"head"`
-	BaseRef             string                 `json:"base_ref"`
-	Base                string                 `json:"base"`
-	Review              string                 `json:"review"`
-	Conflict            string                 `json:"conflict"`
-	RepositoryID        int64                  `json:"repository_id,omitempty"`
-	PullID              int64                  `json:"pull_id,omitempty"`
-	NonCandidate        bool                   `json:"non_candidate,omitempty"`
-	Rules               *GitHubReadinessRules  `json:"rules"`
-	HeadApprovals       int                    `json:"head_approvals,omitempty"`
-	AllApprovalsCurrent bool                   `json:"all_approvals_current,omitempty"`
-	OpenReviewRequests  *int                   `json:"open_review_requests,omitempty"`
-	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
-	ReadAt              time.Time              `json:"read_at"`
+	Head               string                 `json:"head"`
+	BaseRef            string                 `json:"base_ref"`
+	Base               string                 `json:"base"`
+	Review             string                 `json:"review"`
+	Conflict           string                 `json:"conflict"`
+	RepositoryID       int64                  `json:"repository_id,omitempty"`
+	PullID             int64                  `json:"pull_id,omitempty"`
+	NonCandidate       bool                   `json:"non_candidate,omitempty"`
+	Rules              *GitHubReadinessRules  `json:"rules"`
+	OpenReviewRequests *int                   `json:"open_review_requests,omitempty"`
+	HeadChecks         *GitHubReadinessChecks `json:"head_checks"`
+	ReadAt             time.Time              `json:"read_at"`
 }
 
 // evidence is o as admission evidence: without the times of its reads and without GitHub's own

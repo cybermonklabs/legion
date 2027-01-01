@@ -465,7 +465,8 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 // A group where GitHub's answers and the git worker's answers differ takes each head by the git
 // worker's answer against the current main: #1, which GitHub answers CONFLICTING and which merges
 // clean with main, joins it, and #2, which GitHub answers MERGEABLE and which conflicts with main,
-// does not.
+// does not, and the bot's readiness of #2 names the conflict. The window frees no pull request that
+// conflicts with main, so the group's list of left-out pull requests does not name #2.
 func TestMergeBotGroupTakesEachHeadByTheGitWorkersAnswer(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -479,17 +480,18 @@ func TestMergeBotGroupTakesEachHeadByTheGitWorkersAnswer(t *testing.T) {
 		w.h.Settle(2, head)
 	})
 	g, _, s := w.judge(t, mergewindow.MergeableConflicting)
-	for _, pr := range s.PullRequests {
-		if o := pr.GitHubReadiness; pr.Number == 2 && (o == nil || o.Conflict != mergewindow.MergeableYes) {
-			t.Fatalf("setup: GitHub's facts of #2 are %+v; want MERGEABLE", o)
-		}
+	i := slices.IndexFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == 2 })
+	if i < 0 {
+		t.Fatalf("setup: the pass's snapshot holds no #2: %+v", s.PullRequests)
+	}
+	if o := s.PullRequests[i].GitHubReadiness; o == nil || o.Conflict != mergewindow.MergeableYes {
+		t.Fatalf("setup: GitHub's facts of #2 are %+v; want MERGEABLE", o)
 	}
 	if !slices.Equal(botMembers(g), []int{1}) {
 		t.Fatalf("the group on main %.12s holds %v and leaves out\n%s\nwant #1 alone", w.main, botMembers(g), leftOutText(g.LeftOut))
 	}
-	if !slices.ContainsFunc(g.LeftOut, func(r mergebot.LeftOut) bool { return r.Number == 2 && r.Reason == mergebot.LeftOutNotMergeable }) {
-		t.Fatalf("the group leaves out\n%s\nwant #2 left out as %s: git answers that it conflicts with main in q.txt",
-			leftOutText(g.LeftOut), mergebot.LeftOutNotMergeable)
+	if r := readyAtPass(s.PullRequests[i], s); r.Reason != mergebot.LeftOutNotMergeable {
+		t.Fatalf("the bot's readiness of #2 is %+v; want %s: git answers that it conflicts with main in q.txt", r, mergebot.LeftOutNotMergeable)
 	}
 }
 
