@@ -379,13 +379,21 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 
 func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 	t.Parallel()
-	for name, says := range map[string]func(*workflowRuntime, supervise.Claim) error{
-		"the architect is ready now": func(w *workflowRuntime, c supervise.Claim) error { w.claimReady(c); return nil },
-		"the daemon ended after it stored the ready": func(w *workflowRuntime, c supervise.Claim) error {
-			return w.replayTerminal(context.Background(), []supervise.Claim{c}, bootTimeout)
-		},
+	now := func(w *workflowRuntime, c supervise.Claim) error { w.claimReady(c); return nil }
+	boot := func(w *workflowRuntime, c supervise.Claim) error {
+		return w.replayTerminal(context.Background(), []supervise.Claim{c}, bootTimeout)
+	}
+	for _, row := range []struct {
+		name  string
+		says  func(*workflowRuntime, supervise.Claim) error
+		state supervise.ClaimState
+	}{
+		{"the architect is ready now", now, supervise.StateReady},
+		{"the daemon ended after it stored the ready", boot, supervise.StateReady},
+		{"and a turn began before it ended", boot, supervise.StateWorking},
+		{"and that turn was over", boot, supervise.StateIdle},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
@@ -404,8 +412,8 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 				return due
 			}
 
-			if err := says(w, supervise.Claim{Token: architectTopicToken(t, "LEGION-1"), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady}); err != nil {
+			if err := row.says(w, supervise.Claim{Token: architectTopicToken(t, "LEGION-1"), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleArchitect, Generation: 1, State: row.state}); err != nil {
 				t.Fatal(err)
 			}
 			if due() {
