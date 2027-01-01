@@ -14,6 +14,7 @@ The cluster has three workers, each in a zone of its own, since the hub puts one
 The servers run NATS's own image.
 `HUB_FILE_RESTART_NATS_IMAGE` names another one, by digest.
 `HUB_FILE_RESTART_NATS_LAYOUT` names the directory of an OCI image layout that Bazel built, which the script imports into each node instead; this also needs `jq`.
+A run that sets both variables is refused.
 It gives the image a name in the import itself: with containerd 2.3, a node does not start an unnamed image that `kind load image-archive` loaded.
 
 The workflow `.github/workflows/hub-file-restart-kind.yaml` runs it with the image `//bazel/images/nats-hub` of the same commit, the one that a release publishes for a hub.
