@@ -84,13 +84,15 @@ func RefuseDeletedAskDocument(ctx context.Context, q Queryer, documentID string)
 var sideQuestionIntentDay = "interval '" + IntervalOf(model.IntentMaxRetryAge) + "'"
 
 var sideQuestionWaitEnd = `case when side_question_sent_at is not null then side_question_sent_at + $2::interval
-		when side_question_unavailable_at is not null and (question_owed or side_question_claimed_at is not null)
+		when (question_owed or side_question_claimed_at is not null) and (side_question_unavailable_at is not null or
+			(side_question_writer is not null and created_at + $2::interval <= now()))
 			then created_at + ` + sideQuestionIntentDay + `
 		else created_at + $2::interval end`
 
 // DefinitionColumns are the columns ScanDefinition reads, given SideQuestionWait as $2. The side question's wait
-// ends SideQuestionWait after its creation, or after its send where a send failed for want of the routine route
-// first; while such a question is still owed, it ends when its intent day does.
+// ends SideQuestionWait after its creation, or after its send where that send came after the wait or after a send
+// failed for want of the routine route; while a question that no send has settled is still owed past its wait,
+// it ends when its intent day does.
 var DefinitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
 	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
 	agent_answered_at, created_at, ` + sideQuestionWaitEnd + `, (` + sideQuestionWaitEnd + `) > now(),
@@ -190,21 +192,21 @@ const SideQuestionClaimable = `(question_owed or
 	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))`
 
 // SideQuestionSendable holds while a side question may still be sent: until wait, SideQuestionWait as an SQL
-// interval, after the definition's creation, or, once a send failed for want of the routine route, until the
-// intent day (model.IntentMaxRetryAge) after it ends.
+// interval, after the definition's creation, or, while the definition keeps the copy of its writer and question
+// that no send has settled, until the intent day (model.IntentMaxRetryAge) after it ends.
 func SideQuestionSendable(wait string) string {
-	return `created_at + case when side_question_unavailable_at is null then ` + wait + ` else ` + sideQuestionIntentDay + ` end > now()`
+	return `created_at + case when side_question_writer is null then ` + wait + ` else ` + sideQuestionIntentDay + ` end > now()`
 }
 
-// SideQuestionUnavailableEnded holds for a side question that no send failed for want of the routine route, or
-// whose intent day has ended.
-var SideQuestionUnavailableEnded = `(side_question_unavailable_at is null or created_at + ` + sideQuestionIntentDay + ` <= now())`
+// SideQuestionUnavailableEnded holds for a side question whose definition keeps no copy of its writer and
+// question, because a send settled it or an older release wrote it, or whose intent day has ended.
+var SideQuestionUnavailableEnded = `(side_question_writer is null or created_at + ` + sideQuestionIntentDay + ` <= now())`
 
-const sideQuestionSettledByAnOlderRelease = `(side_question_unavailable_at is not null and side_question_sent_at is null
+const sideQuestionSettledByAnOlderRelease = `(side_question_writer is not null and side_question_sent_at is null
 	and not question_owed and side_question_claimed_at is null and writer is null and agent_question is null)`
 
 // OweSideQuestionsAgainSQL owes again each side question that an older release's sweep settled unsent within its
-// intent day after a send had failed for want of the routine route, with the writer and question that release
+// intent day before any send of it returned a result that settles it, with the writer and question that release
 // cleared, and returns their ids.
 var OweSideQuestionsAgainSQL = `update definitions set question_owed = true,
 		writer = side_question_writer, agent_question = side_question_text
@@ -240,8 +242,10 @@ const SettleUnsentSideQuestionSet = `question_owed = false, side_question_claime
 			agent_question = case when agent_answer is null then null else agent_question end,
 			side_question_unavailable_at = null, side_question_writer = null, side_question_text = null`
 
-const settleSentSideQuestionSQL = `update definitions set side_question_claimed_at = null,
-		side_question_sent_at = case when side_question_unavailable_at is not null then now() end
+var settleSentSideQuestionSQL = `update definitions set side_question_claimed_at = null,
+		side_question_sent_at = case when side_question_unavailable_at is not null or
+			(side_question_writer is not null and created_at + interval '` + IntervalOf(SideQuestionWait) + `' <= now()) then now() end,
+		side_question_writer = null, side_question_text = null
 	where id = $1::uuid and side_question_claimed_at = $2`
 
 func (s *Server) SettleSideQuestion(claim SideQuestionClaim, sent bool) error {

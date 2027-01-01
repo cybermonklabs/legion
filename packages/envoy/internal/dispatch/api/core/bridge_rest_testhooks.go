@@ -243,7 +243,7 @@ const DefinitionClaimWaitForTest = definitionClaimWait
 
 var ErrSweepCutoffForTest = ErrSweepCutoff
 
-const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
+var SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
 
 const SettleUnsentSideQuestionSetForTest = SettleUnsentSideQuestionSet
 

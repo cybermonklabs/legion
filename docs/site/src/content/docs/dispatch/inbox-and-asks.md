@@ -596,7 +596,7 @@ Select words of the question, or of a document, and choose **Define** on the bar
 Dispatch shows what the words mean there, beside them, read from what it holds on the issue, with links to where it read it.
 For words in a question, it also asks the agent that asked, where that agent is running and its host takes side questions.
 The agent's answer appears beside the definition when it comes within a minute of the question reaching the agent.
-If the agent's host could not take the question at first, Dispatch tries again for up to a day.
+If the question did not reach the agent at first, because the agent's host could not take it or Dispatch stopped before it sent it, Dispatch tries again for up to a day.
 
 A definition changes nothing on the issue, and nobody else sees it.
 Dispatch records it as your question about those words.
