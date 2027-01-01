@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -655,11 +655,11 @@
+ }
+ 
+ func probedRefusal(ctx context.Context, owner *Client, write *nats.Msg, err error) error {
+-	body, inert := inertProbeBody(write.Subject)
++	_, inert := inertProbeBody(write.Subject)
+ 	if !inert || owner == nil || !errors.Is(err, ErrPublishUncertain) {
+ 		return nil
+ 	}
+-	_, probed := owner.definiteRequest(ctx, &nats.Msg{Subject: write.Subject, Data: body}, nil)
++	_, probed := owner.definiteRequest(ctx, &nats.Msg{Subject: write.Subject, Data: write.Data}, nil)
+ 	if !errors.Is(probed, ErrPublishDenied) {
+ 		return nil
+ 	}

@@ -73,14 +73,21 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		}
 		config, err := servedStreamConfig(answer.Data)
 		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
-		return config, err
+		if err != nil {
+			return jetstream.StreamConfig{}, err
+		}
+		return config, RefuseOtherStream(stream, config.Name)
 	}, nil, subject)
 	return answeredDefinitely(ctx, owner, config, err, func(ctx context.Context, nc *nats.Conn) (jetstream.StreamConfig, error) {
 		answer, err := askDefinitely(ctx, nc, &nats.Msg{Subject: subject}, nil)
 		if err != nil {
 			return jetstream.StreamConfig{}, err
 		}
-		return servedStreamConfig(answer.Data)
+		config, err := servedStreamConfig(answer.Data)
+		if err != nil {
+			return jetstream.StreamConfig{}, err
+		}
+		return config, RefuseOtherStream(stream, config.Name)
 	})
 }
 

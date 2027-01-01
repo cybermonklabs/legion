@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateRefusalRig is a client whose connection has an earlier refusal of subject that the client has
-// not handled yet: the server refused a publish to subject, and the rig holds the report of that
-// refusal back from the client until release.
 type lateRefusalRig struct {
 	grant   *testnats.NkeyGrant
 	hold    *testnats.ReplyHold
@@ -51,7 +48,6 @@ func newLateRefusalRig(t *testing.T, subject string) *lateRefusalRig {
 	return &lateRefusalRig{grant: grant, hold: hold, client: client, subject: subject, release: release, handled: handled}
 }
 
-// permit lets the connection's user publish to the rig's subject from now on, on the same connection.
 func (r *lateRefusalRig) permit(t *testing.T) {
 	t.Helper()
 	conn := r.client.Connection()
@@ -61,7 +57,6 @@ func (r *lateRefusalRig) permit(t *testing.T) {
 	}
 }
 
-// deliver gives the earlier refusal's report to the client and waits until the client has handled it.
 func (r *lateRefusalRig) deliver(t *testing.T) {
 	t.Helper()
 	r.release()

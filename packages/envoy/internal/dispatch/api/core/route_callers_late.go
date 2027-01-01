@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -134,6 +135,9 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			return
 		}
 		addressed, err := RequestSessionID(r)
+		if rule.NativeSessionID {
+			addressed, err = requestNativeSessionID(r)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -159,6 +163,16 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		next(w, r)
 	}
+}
+
+func requestNativeSessionID(r *http.Request) (string, error) {
+	session := r.PathValue("session_id")
+	if !native.ValidNativeSessionID(session) {
+		return "", Errorf(apicode.InvalidSessionID,
+			"session_id %q is not a session id Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
+			session, native.NativeSessionIDMaxBytes)
+	}
+	return session, nil
 }
 
 func ActsForAnySession(caller model.Actor, human bool) bool {
@@ -193,14 +207,14 @@ func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) ht
 }
 
 func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human bool) (IssueWriter, error) {
-	if human || CredentialProvesSession(caller) {
+	if !ClosesAsItsPerson(human, caller) {
 		return s.RequestWriter(r, nil)
 	}
-	person, err := s.actingPersonFrom(r, caller)
+	person, err := s.ActingPersonFrom(r, caller)
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	return s.issueWriterAs(r, caller, person.Recorded())
+	return s.IssueWriterAs(r, caller, person.Recorded())
 }
 
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -221,10 +235,8 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 			return
 		}
 		key := r.PathValue(keyPath)
-		project := LegionProjectOf(key)
 		input := V2Body[IssueCloseInput](r)
-		if !person && !writer.ProvesProjectDaemon(project) &&
-			(input.Reason == nil || !provesManagingCloseSession(writer, project)) {
+		if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -256,7 +268,7 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 				return
 			}
 			if input, ok := decoded.Body.(LegionOutageInput); ok && input.Action == "join" {
-				if err := refuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
+				if err := RefuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}

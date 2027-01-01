@@ -9,7 +9,7 @@ import (
 
 func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 	t.Parallel()
-	const name = "browser GET /api/v1/asks/{ask_id}"
+	const name = "browser GET /api/v2/asks/{ask_id}"
 	const legacy = `{
 		"requests": {
 			"target_per_s": 2,

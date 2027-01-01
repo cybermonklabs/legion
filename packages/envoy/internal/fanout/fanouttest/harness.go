@@ -26,9 +26,11 @@ import (
 )
 
 // ReplicaConfig is what RunReplica runs: one replica that owns every slice of the rig at URLs and
-// reads its log from LogFirst through LogLast as fast as it can.
+// reads its log from LogFirst through LogLast as fast as it can. MailboxURLs are the servers of the mailboxes
+// and of fan-out's bucket where the log at URLs has servers of its own.
 type ReplicaConfig struct {
 	URLs              []string
+	MailboxURLs       []string `json:",omitempty"`
 	Process           string
 	LogFirst, LogLast uint64
 	Marks             []uint64
@@ -189,46 +191,53 @@ func replicaOptions(process, role string) []nats.Option {
 // read no further marks the sessions that hold its place. It checks the log's settings (logread.CheckSettings)
 // before it reads. A slice's reader sends a request that the log's connection leaves unanswered again on a
 // connection of its own (logread.WithDial). The fixture leaves the optional source check off, as on the
-// replayed day.
+// replayed day. A leader can move just before a run, so each request of its start is sent again for as
+// long as no server answers.
 func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	var run ReplicaRun
-	urls := strings.Join(cfg.URLs, ",")
-	connect := func(role string) (*nats.Conn, error) {
-		return natsconn.Connect(urls, replicaOptions(cfg.Process, role)...)
+	mailboxes := cfg.MailboxURLs
+	if len(mailboxes) == 0 {
+		mailboxes = cfg.URLs
 	}
-	logDial := bus.DialWith(urls, replicaOptions(cfg.Process, "log")...)
-	logConn, err := connect("log")
+	connect := func(urls []string, role string) (*nats.Conn, error) {
+		return natsconn.Connect(strings.Join(urls, ","), replicaOptions(cfg.Process, role)...)
+	}
+	logDial := bus.DialWith(strings.Join(cfg.URLs, ","), replicaOptions(cfg.Process, "log")...)
+	logConn, err := connect(cfg.URLs, "log")
 	if err != nil {
 		return run, err
 	}
 	defer logConn.Close()
-	mailConn, err := connect("mailbox")
+	mailConn, err := connect(mailboxes, "mailbox")
 	if err != nil {
 		return run, err
 	}
 	defer mailConn.Close()
-	stateConn, err := connect("state")
+	stateConn, err := connect(mailboxes, "state")
 	if err != nil {
 		return run, err
 	}
 	defer stateConn.Close()
 
+	timed, cancel := context.WithTimeout(ctx, cfg.GiveUp)
+	defer cancel()
 	logJS, err := jetstream.New(logConn)
 	if err != nil {
 		return run, err
 	}
-	logStream, err := openStream(ctx, logJS, bus.Stream)
+	logStream, err := openStream(timed, logJS, bus.Stream)
 	if err != nil {
 		return run, err
 	}
 	if err := logread.CheckSettings(logStream.CachedInfo().Config); err != nil {
 		return run, err
 	}
+	run.LogID = logStream.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
 	mailJS, err := jetstream.New(mailConn)
 	if err != nil {
 		return run, err
 	}
-	mailbox, err := openStream(ctx, mailJS, native.MailboxStream)
+	mailbox, err := openStream(timed, mailJS, native.MailboxStream)
 	if err != nil {
 		return run, err
 	}
@@ -237,7 +246,7 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	if err != nil {
 		return run, err
 	}
-	kv, err := bus.OpenKeyValue(ctx, stateConn, stateJS, native.FanoutBucket)
+	kv, err := openBucket(timed, stateConn, stateJS)
 	if err != nil {
 		return run, err
 	}
@@ -266,30 +275,19 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 		cfg.keptBytes = KeptBytes
 	}
 
-	timed, cancel := context.WithTimeout(ctx, cfg.GiveUp)
-	defer cancel()
 	runCtx, stopAll := context.WithCancelCause(timed)
 	defer stopAll(nil)
 	marks := slices.Sorted(slices.Values(cfg.Marks))
 	for n := range runs {
-		owner, answer, err := states.TakeOwner(ctx, n, cfg.Process, 0)
-		if err != nil || answer.Outcome != state.Stored {
-			return run, fmt.Errorf("take slice %d: %+v: %w", n, answer, err)
-		}
-		reader, err := logread.Open(ctx, logJS, bus.Stream, cfg.LogFirst, logread.WithDial(logDial), logread.WithNotes(func(note unanswered.Note) { runs[n].note("", note) }))
+		owner, reader, err := beginSlice(timed, states, logJS, cfg, n, logread.WithDial(logDial), logread.WithNotes(func(note unanswered.Note) { runs[n].note("", note) }))
 		if err != nil {
-			return run, fmt.Errorf("open slice %d's log: %w", n, err)
+			return run, err
 		}
 		defer reader.Close()
-		info, err := reader.Info(ctx)
-		if err != nil {
-			return run, fmt.Errorf("read slice %d's log: %w", n, err)
-		}
-		run.LogID = info.LogID
 		st := route.New(FixtureLists{}, FixtureVisibility{}, route.InstructionsFrom(cfg.InstructionsFrom))
 		st.Owns(func(session string) bool { return topology.FanoutSliceOf(session) == n })
 		runs[n] = &sliceRun{
-			n: n, cfg: cfg, states: states, writer: writer, owner: owner, reader: reader, logID: info.LogID, mailboxID: run.MailboxID, route: st,
+			n: n, cfg: cfg, states: states, writer: writer, owner: owner, reader: reader, logID: run.LogID, mailboxID: run.MailboxID, route: st,
 			result: SliceRun{Slice: n, Dropped: map[string]int64{}},
 		}
 	}
@@ -326,23 +324,22 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	run.Seconds = time.Since(started).Seconds()
 	closing, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
-	if err := writer.Close(closing); err != nil {
-		return run, fmt.Errorf("close the copy writer: %w", err)
+	closeErr := writer.Close(closing)
+	for _, s := range runs {
+		run.Slices = append(run.Slices, s.report())
+	}
+	if closeErr != nil {
+		return run, fmt.Errorf("close the copy writer: %w", closeErr)
 	}
 	run.TimesFrom, run.LogTimes = cfg.TimesFrom, times.stored
 	run.Writes = mail.writes
 	for _, s := range runs {
-		run.Slices = append(run.Slices, s.report())
 		run.RowWrites = append(run.RowWrites, s.rows.written()...)
 	}
 	if cause := context.Cause(runCtx); errors.Is(cause, errKept) {
 		run.Stopped = cause.Error()
 	}
 	return run, nil
-}
-
-func openStream(ctx context.Context, js jetstream.JetStream, name string) (jetstream.Stream, error) {
-	return unanswered.Ask(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, name) })
 }
 
 type sliceRun struct {

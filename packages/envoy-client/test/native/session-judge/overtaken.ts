@@ -77,13 +77,19 @@ export function pauseFaults(
   return faults;
 }
 
+/** @internal The first one goes at once, but where something else has held it for as long as a pause, it may count as one that has
+ * waited. */
+const waited = ({ since, tries }: Row, now: number): number =>
+  tries === 1 && since !== undefined && now >= since + pauseOf(2) ? 2 : tries;
+
 /** @internal No pause of these lists runs any more once one has gone out. One that carries no change may leave the pause of the change. */
 export const sentRow = (
   { changed, lost, ...rest }: Overtaken,
-  request: ListRequest
+  request: ListRequest,
+  now: number
 ): Overtaken => ({
   ...rest,
-  changed: { ...changed, since: undefined, isOnce: false },
+  changed: { ...changed, tries: waited(changed, now), since: undefined, isOnce: false },
   lost: isChange(request)
     ? { ...lost, since: undefined, isOnce: false }
     : { ...lost, isOnce: lost.isOnce || lost.since !== undefined },
@@ -98,10 +104,11 @@ export const connectedRows = ({ changed, lost, ...rest }: Overtaken): Overtaken 
   lost: connectedRow(lost),
 });
 
-/** @internal A sign-in for new rights may wait for such a pause too, since the new connection need not end it. */
-export const mayWait = (facts: Facts, now: number): boolean =>
-  [facts.overtaken.changed, facts.overtaken.lost].some((row) =>
-    waits(row, now, pauseOf(row.tries) * MOST_LATE)
+/** @internal A sign-in for new rights may wait for such a pause too, since the new connection need not end it. The first answer of
+ * each kind lets its list go at once, and after that the pause may grow with both kinds, which one row of lists can join. */
+export const mayWait = ({ overtaken: { changed, lost } }: Facts, now: number): boolean =>
+  [changed, lost].some((row) =>
+    waits(row, now, row.tries < 2 ? 0 : pauseOf(changed.tries + lost.tries) * MOST_LATE)
   );
 
 function isOver(facts: Facts, now: number): boolean {

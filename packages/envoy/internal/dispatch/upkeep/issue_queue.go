@@ -17,7 +17,6 @@ type IssueTextMark struct {
 	XID           pgtype.Uint64
 	WrittenAt     time.Time
 	Hash          *string
-	Text          *string
 	MarkdownBytes int64
 }
 

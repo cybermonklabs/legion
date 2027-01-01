@@ -219,11 +219,11 @@ describe("createTmuxPlaceCache", () => {
         const body = JSON.parse(init?.body?.toString() ?? "{}") as Record<string, unknown>;
         bodies.push(body);
         return Response.json({
-          session_id: body.session_id,
+          session_id: body["session_id"],
           machine_id: "host-a",
-          dir: body.dir,
-          topics: body.topics,
-          delivery: consumerDelivery(body.session_id as string),
+          dir: body["dir"],
+          topics: body["topics"],
+          delivery: consumerDelivery(body["session_id"] as string),
         });
       },
     });
@@ -245,18 +245,18 @@ describe("createTmuxPlaceCache", () => {
     const first = register();
     expect(reader.answers).toHaveLength(1);
     expect(wire).toEqual(["POST /v1/interests/subscribe"]);
-    expect(bodies[0]?.tmux_place).toBeUndefined();
+    expect(bodies[0]?.["tmux_place"]).toBeUndefined();
     await first;
 
     reader.answers[0]?.resolve({ kind: "place", place: PLACE });
     await settle();
     await register();
-    expect(bodies.at(-1)?.tmux_place).toEqual(PLACE);
+    expect(bodies.at(-1)?.["tmux_place"]).toEqual(PLACE);
 
     clock += LIFETIME_MS;
     const last = register();
     expect(reader.answers).toHaveLength(2);
-    expect(bodies.at(-1)?.tmux_place).toEqual(PLACE);
+    expect(bodies.at(-1)?.["tmux_place"]).toEqual(PLACE);
 
     cache.shutDown();
     await client.unregisterSession({ sessionID: "ses_slow" });

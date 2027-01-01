@@ -96,6 +96,60 @@ func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow,
 	return tag.RowsAffected() > 0, nil
 }
 
+// checkDeferral matches the last error of a linger_close row that a release before SAMI-1 put off to
+// a production check's bound: its lingerExpired answered "tree <root> lingers past its deadline;
+// member <issue>'s production check is open", and the outbox kept that text as the row's last error.
+const checkDeferral = `%tree % lingers past its deadline; member %'s production check is open%`
+
+// expediteCheckDeferrals makes due at $2, but never before the time that the last answer to its send
+// named, each waiting linger_close row ($3) that a release before SAMI-1 put off to a production
+// check's bound ($4, checkDeferral), whose tree's linger at the row's generation ended at or before
+// $2, and that waits past $2. A row that waits for any other reason, as a retry after an error, keeps
+// its time. The statement ends with the condition that names the issues it covers.
+const expediteCheckDeferrals = `update outbox set next_at = greatest($2::timestamptz, (outbox.send_fault->>'not_before')::timestamptz) from issues
+	where issues.key = outbox.issue and issues.linger_until <= $2
+	and outbox.kind = $3 and outbox.last_error like $4
+	and (outbox.payload->>'generation')::bigint = issues.generation
+	and not coalesce(outbox.lease_token <> '' and outbox.lease_until > $2, false)
+	and outbox.next_at > greatest($2::timestamptz, (outbox.send_fault->>'not_before')::timestamptz)
+	and `
+
+// ExpediteLingerClosesPastLinger makes due each linger_close row of the project that a release
+// before SAMI-1 put off to a production check's bound (expediteCheckDeferrals). It answers the trees
+// it moved.
+func (s *Postgres) ExpediteLingerClosesPastLinger(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, expediteCheckDeferrals+`issues.project = $1 returning outbox.issue`,
+		project, now, string(OutboxKindLingerClose), checkDeferral)
+	if err != nil {
+		return nil, fmt.Errorf("make due the linger closes of %s past their linger: %w", project, err)
+	}
+	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("make due the linger closes of %s past their linger: %w", project, err)
+	}
+	return moved, nil
+}
+
+// ExpediteLingerCloseOf makes due each linger_close row of root that a release before SAMI-1 put off
+// to a production check's bound (expediteCheckDeferrals), and answers whether it moved one. It
+// answers also whether root has a saved close of its tree at its generation, moved or not: a close
+// queued beside it would share its event.
+func (s *Postgres) ExpediteLingerCloseOf(ctx context.Context, tx pgx.Tx, root string, now time.Time) (moved, saved bool, err error) {
+	tag, err := tx.Exec(ctx, expediteCheckDeferrals+`outbox.issue = $1`, root, now, string(OutboxKindLingerClose), checkDeferral)
+	if err != nil {
+		return false, false, fmt.Errorf("make due the linger close of %s past its linger: %w", root, err)
+	}
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox join issues on issues.key = outbox.issue
+		where outbox.issue = $1 and outbox.kind = $2 and outbox.payload->'retrosEnded' is null
+		and (outbox.payload->>'generation')::bigint = issues.generation)`, root, string(OutboxKindLingerClose)).Scan(&saved); err != nil {
+		return false, false, fmt.Errorf("read whether the linger close of %s is saved: %w", root, err)
+	}
+	return tag.RowsAffected() > 0, saved, nil
+}
+
 const queuedAgainMark = "+queued-again"
 
 const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%` + queuedAgainMark + `'
@@ -114,7 +168,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		return true, nil
 	}
 	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
-		first_publish = null
+		first_publish = null, first_reading = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -167,6 +221,24 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 		}
 	}
 	return first, nil
+}
+
+func (s *Postgres) KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error) {
+	var kept *int64
+	err := tx.QueryRow(ctx, `select first_reading from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("keep the first reading of outbox row %d: %w", id, ErrOutboxLeaseLost)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("keep the first reading of outbox row %d: %w", id, err)
+	}
+	if kept != nil && *kept <= reading {
+		return *kept, nil
+	}
+	if _, err := tx.Exec(ctx, `update outbox set first_reading = $2 where id = $1`, id, reading); err != nil {
+		return 0, fmt.Errorf("keep the first reading of outbox row %d: %w", id, err)
+	}
+	return reading, nil
 }
 
 func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding Withholding) error {
@@ -241,7 +313,7 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 // not say what became of an earlier one.
 func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, undecidedBefore bool) error {
 	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null,
-		send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || '{"undecided_before": true}' else send_fault end
+		send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || `+markUndecidedBeforeSQL+` else send_fault end
 		where id = $1 and `+heldUnder("$2"), id, leaseToken, undecidedBefore); err != nil {
 		return fmt.Errorf("count the refused or taken attempt of outbox row %d: %w", id, err)
 	}
@@ -260,7 +332,7 @@ func (s *Postgres) DeliveryRecorded(ctx context.Context, tx pgx.Tx, id int64) (b
 // UndecidedBefore reports whether NoteOutboxRefusal kept on a row that an earlier attempt got no decision.
 func (s *Postgres) UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
 	var undecided bool
-	if err := tx.QueryRow(ctx, `select coalesce((select send_fault ? 'undecided_before' from outbox where id = $1), false)`, id).Scan(&undecided); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce((select `+hasUndecidedBeforeSQL+` from outbox where id = $1), false)`, id).Scan(&undecided); err != nil {
 		return false, fmt.Errorf("read whether an attempt of outbox row %d got no decision: %w", id, err)
 	}
 	return undecided, nil

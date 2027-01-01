@@ -146,9 +146,15 @@ type clientTestHooks struct {
 	beforeSubjectsKept     func()
 	replyWaitBegins        atomic.Pointer[func()]
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
+	beforeArm              atomic.Pointer[func(subject string)]
 	beforeCoreSubscription atomic.Pointer[func()]
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
 	beforeDefiniteDial     atomic.Pointer[func()]
+	definiteDialIn         atomic.Pointer[func(context.Context)]
+	definiteClose          atomic.Pointer[func(*nats.Conn)]
+	definiteFlush          atomic.Pointer[func(*nats.Conn)]
+	definiteEnd            atomic.Pointer[func(context.Context)]
+	forwardWaitBound       atomic.Pointer[func(bounded context.Context)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -284,15 +290,43 @@ func (h *clientTestHooks) beforeCoreSendFlushForTest() { calledForTest(h.beforeC
 
 func (h *clientTestHooks) afterCoreSendFlushForTest() { calledForTest(h.afterCoreSendFlush) }
 
-func (h *clientTestHooks) beforeDefiniteDialForTest() {
+func (h *clientTestHooks) beforeDefiniteDialForTest(ctx context.Context) {
 	if hook := h.beforeDefiniteDial.Load(); hook != nil {
 		(*hook)()
 	}
+	if hook := h.definiteDialIn.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+}
+
+func (h *clientTestHooks) definiteEndForTest(ctx context.Context) {
+	if hook := h.definiteEnd.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteFlushForTest(nc *nats.Conn) {
+	if hook := h.definiteFlush.Load(); hook != nil {
+		(*hook)(nc)
+	}
+}
+
+func (h *clientTestHooks) closeDefiniteForTest(nc *nats.Conn) {
+	if hook := h.definiteClose.Load(); hook != nil {
+		(*hook)(nc)
+	}
+	nc.Close()
 }
 
 func (h *clientTestHooks) closedHookForTest() { calledForTest(h.closedHook) }
 
 func (h *clientTestHooks) beforeSubjectsKeptForTest() { calledForTest(h.beforeSubjectsKept) }
+
+func (h *clientTestHooks) forwardWaitBoundForTest(bounded context.Context) {
+	if bound := h.forwardWaitBound.Load(); bound != nil {
+		(*bound)(bounded)
+	}
+}
 
 func (c *Client) afterPublishTransportForTest(topic string, jetStream bool) {
 	if c != nil && c.afterPublishTransport != nil {
@@ -315,6 +349,15 @@ func (c *Client) beforeConfirmedPublishForTest(requestCtx context.Context) {
 	}
 	if begins := c.beforeConfirmedPublish.Load(); begins != nil {
 		(*begins)(requestCtx)
+	}
+}
+
+func (c *Client) beforeArmForTest(subject string) {
+	if c == nil {
+		return
+	}
+	if before := c.beforeArm.Load(); before != nil {
+		(*before)(subject)
 	}
 }
 
@@ -394,6 +437,7 @@ type windowTestHooks struct {
 	sizeCheckAnswered     atomic.Pointer[func()]
 	beforeRefusal         atomic.Pointer[func()]
 	beforeRefusalEnqueue  atomic.Pointer[func()]
+	acknowledgementWait   atomic.Pointer[func(future nats.PubAckFuture) nats.PubAckFuture]
 }
 
 func loadedForTest(hook *atomic.Pointer[func()]) {
@@ -427,6 +471,13 @@ func (h *windowTestHooks) afterSizeCheckForTest() { loadedForTest(&h.sizeCheckAn
 func (h *windowTestHooks) beforeRefusalForTest() { loadedForTest(&h.beforeRefusal) }
 
 func (h *windowTestHooks) beforeRefusalEnqueueForTest() { loadedForTest(&h.beforeRefusalEnqueue) }
+
+func (h *windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) nats.PubAckFuture {
+	if wait := h.acknowledgementWait.Load(); wait != nil {
+		return (*wait)(future)
+	}
+	return future
+}
 
 type lifeTestHooks struct {
 	checkRead   atomic.Pointer[func()]
@@ -593,9 +644,17 @@ func (s *SessionConsumers) HoldEarlierRefusalForTest(ctx context.Context, subjec
 
 // BeforePublishForTest runs before as each send of the consumers' client begins, before its publish
 // goes out: as a confirmed publish on the client's connection begins, once its send is open, and
-// before the dial of a connection for a definite answer.
+// before the dial of a connection for a definite answer. After before, a confirmed publish waits up to
+// a second for its send's context to end, so a send that the client ends for what before did ends
+// before its publish goes out.
 func (s *SessionConsumers) BeforePublishForTest(before func()) (restore func()) {
-	hook := func(context.Context) { before() }
+	hook := func(requestCtx context.Context) {
+		before()
+		select {
+		case <-requestCtx.Done():
+		case <-time.After(time.Second):
+		}
+	}
 	s.client.beforeConfirmedPublish.Store(&hook)
 	s.client.beforeDefiniteDial.Store(&before)
 	return func() {
@@ -694,6 +753,10 @@ func (s *SessionConsumers) afterStreamReadForTest(state sessionStreamState) sess
 type requeueHooks struct {
 	fault func() bool
 	hold  func(ctx context.Context) error
+}
+
+func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
+	setForTest(s, &s.recordFault, fault)
 }
 
 func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }

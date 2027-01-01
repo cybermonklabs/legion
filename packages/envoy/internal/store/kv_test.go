@@ -2541,52 +2541,43 @@ func (kv *interleavingWriteKeyValue) Update(key string, value []byte, last uint6
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// If this test fails because it is brittle, delete it.
-func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
+func TestDeleteThenStaleWatcherPutDoesNotRestoreInterest(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
+	// The cold registry has no running watcher. Only the delete's own
+	// read-back can apply the delete marker before we replay the put.
 	reg, kv := coldRegistry(t, conn)
 	const (
 		sessionID = "ses_delete"
 		machineID = "example-host"
 		topic     = "notifications.delete"
 	)
-	if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: machineID}, []string{topic}); err != nil {
-		t.Fatalf("Upsert: %v", err)
-	}
+	putInterest(t, kv, Interest{SessionID: sessionID, MachineID: machineID, Topics: []string{topic}}, reg.now)
 	entry, err := kv.Get(sessionID)
 	if err != nil {
 		t.Fatalf("Get seeded interest: %v", err)
 	}
-
-	useKV(t, reg, &historyFailKeyValue{
-		KeyValue: kv,
-		err:      errors.New("injected history failure"),
-	})
-	if deleted, err := reg.deleteInterestAt(context.Background(), sessionID, entry.Revision(), kvchunk.Layout{}, nil); err != nil || !deleted {
-		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", entry.Revision(), deleted, err)
+	stale := kvwatch.LegacyEntry(entry)
+	cache := interestCache{reg}
+	cache.Apply(stale, kvwatch.Read{})
+	if got := reg.Match(machineID, topic); len(got) != 1 || got[0].SessionID != sessionID {
+		t.Fatalf("initial watcher put matched %v, want %s", got, sessionID)
 	}
 
-	interestCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
+	ctx := testwait.Context(t)
+	if deleted, err := reg.deleteInterestAt(ctx, sessionID, stale.Revision, kvchunk.Layout{}, nil); err != nil || !deleted {
+		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", stale.Revision, deleted, err)
+	}
+	cache.Apply(stale, kvwatch.Read{})
 
 	if got := reg.Match(machineID, topic); len(got) != 0 {
-		t.Fatalf("stale watcher update restored deleted route: %v", got)
+		t.Fatalf("stale watcher put restored deleted route: %v", got)
 	}
-	if _, err := reg.Get(context.Background(), sessionID); err == nil {
-		t.Fatal("Get returned a session restored by a stale watcher update")
+	if _, err := reg.Get(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after stale watcher put = %v, want nats.ErrKeyNotFound", err)
 	}
-}
-
-type historyFailKeyValue struct {
-	natsgo.KeyValue
-
-	err error
-}
-
-func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
-	return nil, kv.err
 }
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
@@ -2759,17 +2750,21 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	}
 }
 
+// The interest watch's consumer create is the library's, with no action, which the bus does not send
+// twice, so its refusal is another send's as much as its own and Rewatch answers it uncertain.
 func TestARowReadWhileTheInterestWatchIsRefusedStaysOutOfTheCache(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.CREATE.KV_"+bus.InterestBucket+".>")
+	creates := "$JS.API.CONSUMER.CREATE.KV_" + bus.InterestBucket + "."
+	uri := testnats.StartNkeyDenied(t, public, creates+">")
 	first := bustest.HeldClient(t, uri)
 	reg := openRegistry(t, bustest.Fixture(first.Connection()))
 	bustest.Close(t, first)
 
 	refused := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()
-	if err := reg.InterestCache().Rewatch(testwait.Context(t), refused); !errors.Is(err, bus.ErrPublishDenied) {
-		t.Fatalf("Rewatch onto a connection whose grant refuses the interest watch = %v, want bus.ErrPublishDenied", err)
+	err := reg.InterestCache().Rewatch(testwait.Context(t), refused)
+	if !errors.Is(err, bus.ErrPublishUncertain) || !strings.Contains(fmt.Sprint(err), `Permissions Violation for Publish to "`+creates) {
+		t.Fatalf("Rewatch onto a connection whose grant refuses the interest watch = %v, want bus.ErrPublishUncertain naming the refusal of %s", err, creates)
 	}
 	kv := rawInterests(t, refused)
 	putInterest(t, kv, Interest{SessionID: "ses_refused", MachineID: "m1", Topics: []string{"notifications.refused"}}, reg.now)

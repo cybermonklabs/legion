@@ -1353,6 +1353,118 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 	}
 }
 
+func TestNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	const repositoryID, pullID = 101, 701
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := windowReadinessRepo{windowRepo: repo, trunk: "main", taskSubjects: map[int]windowReadinessTaskSubject{
+		7: {head: "head-7", base: "main", repositoryID: repositoryID, pullID: pullID},
+	}}
+	p := readinessTestPull("UNKNOWN", "base")
+	p["reviewDecision"], p["fullDatabaseId"] = "REVIEW_REQUIRED", pullID
+	p["repository"] = map[string]any{"fullDatabaseId": repositoryID}
+	fake.direct[7] = p
+	read := func() {
+		t.Helper()
+		uncovered, err := r.readReadinessBatch(ctx, scope, []int{7}, nil, &windowPassCost{})
+		if err != nil || len(uncovered) != 0 {
+			t.Fatalf("read the native pull's checks: uncovered %v, error %v", uncovered, err)
+		}
+	}
+	requirePolicy := func() {
+		t.Helper()
+		var got *mergewindow.GitHubReadiness
+		err := r.pool.QueryRow(ctx, `select github_readiness from pull_request_window_facts
+			where repo = $1 and number = 7`, repo.full).Scan(&got)
+		if err != nil || got == nil || got.Rules == nil || !got.Rules.Checks.Read ||
+			got.RepositoryID != repositoryID || got.PullID != pullID || !got.NonCandidate {
+			t.Fatalf("the native pull's check policy was not retained: %+v, %v", got, err)
+		}
+	}
+	read()
+	requirePolicy()
+	p["state"] = "MERGED"
+	read()
+	requirePolicy()
+}
+
+func TestReadinessSweepReadsTheMergedHeadOfAWaitingReview(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	const repo, issue, head = "acme/widgets", "LINK-1", "head-7"
+	seedLinkIssues(t, ctx, r.pool, 1)
+	seedWindowRepository(t, ctx, r.pool)
+	seedReadHead(t, ctx, r.pool, repo, 7, "merged", issue)
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{repo}); err != nil {
+		t.Fatal(err)
+	}
+	const repositoryID, pullID = 101, 701
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`update pull_request_heads set pull_repository_id = $2, pull_request_id = $3,
+		merge_commit_sha = 'merge-7', merged_at = clock_timestamp() where repo = $1 and number = 7`, repo, repositoryID, pullID)
+	const attempt = "01a00000-0000-7000-8000-000000000001"
+	exec(`insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
+		values ($1, 'default/review', 'review', $2)`, issue, attempt)
+	exec(`insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+		values ($1, $2, 'default/review', 'review', $2, 'LINK', 'default', 0, '{"role":"reviewer"}')`, issue, attempt)
+	exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+		values ($1, $2, 1, 'default/review', 'step', 0, 1, 'reviewer', gen_random_uuid(),
+			jsonb_build_object('repository', $3::text, 'revision', $4::text, 'pull_request', 7))`, issue, attempt, repo, head)
+	exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
+		values ($1, $2, 1, 'review passed', 'pass', $3, '{}', 'waiting')`, issue, attempt, head)
+	exec(`insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_invalidated_at)
+		values ($1, 7, $2, jsonb_build_object('head', $2::text, 'base_ref', 'main', 'base', 'base', 'read_at',
+			clock_timestamp() - interval '1 minute', 'repository_id', $3::bigint, 'pull_id', $4::bigint,
+			'rules', '{"ref":"main","required":["ci-ok"],"checks":{"read":true}}'::jsonb, 'head_checks', null), clock_timestamp())
+		on conflict (repo, number) do update set github_readiness = excluded.github_readiness,
+			github_readiness_invalidated_at = excluded.github_readiness_invalidated_at`, repo, head, repositoryID, pullID)
+
+	fake.pulls = []map[string]any{}
+	p := readinessTestPull("UNKNOWN", "base")
+	p["state"], p["fullDatabaseId"] = "MERGED", pullID
+	p["repository"] = map[string]any{"fullDatabaseId": repositoryID}
+	fake.direct[7] = p
+	sweep := func(state, conclusion string) {
+		t.Helper()
+		p["statusCheckRollup"] = readinessCheckRollup(head, "ci-ok", state, conclusion, 9511)
+		if err := r.sweepGitHubReadiness(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertState := func(state string) {
+		t.Helper()
+		var got *mergewindow.GitHubReadiness
+		err := r.pool.QueryRow(ctx, `select github_readiness from pull_request_window_facts
+			where repo = $1 and number = 7`, repo).Scan(&got)
+		if err != nil || got == nil || got.HeadChecks == nil || got.HeadChecks.Commit != head ||
+			len(got.HeadChecks.Contexts) != 1 || got.HeadChecks.Contexts[0].State != state {
+			t.Fatalf("the merged head's rollup did not record ci-ok as %s: %+v, %v", state, got, err)
+		}
+	}
+	sweep("QUEUED", "")
+	assertState("QUEUED")
+	exec(`update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = $1 and number = 7`, repo)
+	sweep("COMPLETED", "SUCCESS")
+	assertState("COMPLETED")
+	exec(`update workflow_run_reports set task_decision = 'pass' where issue_key = $1 and run_id = $2`, issue, attempt)
+	exec(`update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = $1 and number = 7`, repo)
+	sweep("QUEUED", "")
+	assertState("COMPLETED")
+}
+
 // TestGitHubReadinessBasePushPreservesHeadEvidence masks the test merge on a base
 // push without masking the head rollup, rules or review.
 func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {

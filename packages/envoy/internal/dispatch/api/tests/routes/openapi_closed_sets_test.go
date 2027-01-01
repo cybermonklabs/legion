@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -49,7 +50,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"LegionRoleClaim.state":           "a role claim's state",
 	"MergeBotRunV2.status":            "a workflow run's status",
 	"MergeBotShadowRunV2.status":      "a workflow run's status",
-	"MergeBotTreeCheckV2.state":       "a tree check's state",
 	"MessageDelivery.state":           "a delivery attempt's state",
 	"MyReviewRow.state":               "a review's verdict",
 	"PassRecord.state":                "a reconcile pass's state",
@@ -94,7 +94,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 			return new(asks.NodeAnswer).Read(graphstore.TupleAnswerState, value) == nil
 		}}}},
 		"urgency": {values: pmdoc.AskUrgencyChoices, checks: []check{
-			{name: "a message's urgency", takes: core.ValidMessageUrgencyForTest},
+			{name: "a message's urgency", takes: conversationkit.ValidMessageUrgencyForTest},
 			{name: "an ask's urgency, where a blank one is none given", also: []string{""}, takes: func(value string) bool {
 				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false)
 				return err == nil

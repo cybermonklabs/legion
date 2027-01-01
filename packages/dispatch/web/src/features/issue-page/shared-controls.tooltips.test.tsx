@@ -148,7 +148,7 @@ function githubAnswer(body: unknown): Response {
 interface Stubs {
   readonly defineWords: Mock<typeof api.defineWords>;
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifact>;
+  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
@@ -180,7 +180,7 @@ beforeEach(() => {
   stubs = {
     defineWords: spyOn(api, "defineWords"),
     getArchitecture: spyOn(api, "getArchitecture"),
-    getArtifact: spyOn(api, "getArtifact"),
+    getArtifact: spyOn(api, "getArtifactWithVersions"),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
     getArtifactText: spyOn(api, "getArtifactText"),
     getDocumentRead: spyOn(api, "getDocumentRead"),
@@ -2063,9 +2063,16 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
   });
 
   await readDrawn(stale, "outside", (view) => {
-    expect(chips(view).map((chip) => [chip.textContent, chip.getAttribute("title")])).toEqual([
-      ["Approved v3 · changed since", "Approved at version 3; the latest version is 5"],
-      ["Approved v3 · changed since", "Approved at version 3; the latest version is 5"],
+    const versions = "Approved at version 3; the latest version is 5";
+    expect(
+      chips(view).map((chip) => [
+        chip.textContent,
+        chip.querySelector("[title]")?.getAttribute("title"),
+        chip.getAttribute("aria-description"),
+      ])
+    ).toEqual([
+      ["Approved v3 · changed since", versions, versions],
+      ["Approved v3 · changed since", versions, versions],
     ]);
     expect(within(view.container).queryAllByText(/latest v5/)).toHaveLength(0);
   });

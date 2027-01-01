@@ -3,9 +3,12 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -66,10 +69,8 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	replyWait := func() { waited = true }
 	client.replyWaitBegins.Store(&replyWait)
 	_, err = client.UpdateExistingConsumer(ctx, stream, config)
-	// The bus does not send an update twice, since a second copy could overwrite a newer
-	// configuration, so the refusal on the shared connection stays uncertain.
-	if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("an update the grant refuses = %v, want ErrPublishUncertain and not ErrPublishDenied", err)
+	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("an update the grant refuses = %v, want ErrPublishDenied from the probe of its subject on a connection of its own", err)
 	}
 	if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", stream, durable, filter) + `"`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refused update = %v, want it to name %q", err, want)
@@ -77,6 +78,127 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	if waited {
 		t.Fatalf("the refused update = %v only after it began its wait for a reply: the refusal answers the request as it arrives, not at the end of its own %s wait",
 			err, RequestTimeout)
+	}
+}
+
+func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *testing.T) {
+	t.Parallel()
+	const created, refused = "created-once", "create-refused"
+	refusedSubject := jsAPI("CONSUMER.CREATE", Stream, refused)
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, refusedSubject)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	var sends sync.Mutex
+	var bodies [][]byte
+	relay := testnats.StartPublishRewriteRelayOn(t, uri, refusedSubject, func(body []byte) ([]byte, error) {
+		sends.Lock()
+		defer sends.Unlock()
+		bodies = append(bodies, bytes.Clone(body))
+		return body, nil
+	})
+	client := serverClient(t, relay.URL(), WithEnvironment(testnats.SeedOnly(seed)))
+	requireConsumerActions(t, client)
+	configOf := func(durable string) nats.ConsumerConfig {
+		return nats.ConsumerConfig{Durable: durable, DeliverSubject: "deliver." + durable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: ">"}
+	}
+	type ownConnection struct {
+		bodies [][]byte
+		stats  nats.Statistics
+	}
+	var opened int
+	var own []ownConnection
+	dialed := func(context.Context) {
+		sends.Lock()
+		defer sends.Unlock()
+		opened = len(bodies)
+	}
+	closing := func(nc *nats.Conn) {
+		sends.Lock()
+		defer sends.Unlock()
+		own = append(own, ownConnection{bodies: slices.Clone(bodies[opened:]), stats: nc.Stats()})
+	}
+	client.definiteDialIn.Store(&dialed)
+	client.definiteClose.Store(&closing)
+
+	refusedConfig := configOf(refused)
+	create, err := consumerActionBody(Stream, &refusedConfig, "create")
+	if err != nil {
+		t.Fatalf("encode the create of %s: %v", refused, err)
+	}
+	reads, ok := client.servedJS().(refusalReads)
+	if !ok {
+		t.Fatalf("the client's JetStream is a %T, want refusalReads: the retention durable's create would not go through refusalReads.createConsumer", client.servedJS())
+	}
+	for _, path := range []struct {
+		name   string
+		create func(context.Context) error
+	}{
+		{name: "Client.CreateConsumer", create: func(ctx context.Context) error {
+			_, err := client.CreateConsumer(ctx, Stream, refusedConfig)
+			return err
+		}},
+		{name: "refusalReads.createConsumer, as ensureRetentionDurable sends it", create: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+			defer cancel()
+			_, err := reads.createConsumer(ctx, Stream, refusedConfig)
+			return err
+		}},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			sends.Lock()
+			bodies, own = nil, nil
+			sends.Unlock()
+			err := path.create(t.Context())
+			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+				t.Fatalf("a create the grant refuses = %v, want ErrPublishDenied from its second send on a connection of its own", err)
+			}
+			if want := `Permissions Violation for Publish to "` + refusedSubject + `"`; !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refused create = %v, want it to name %q", err, want)
+			}
+			if _, err := owner.JS().ConsumerInfo(Stream, refused); !errors.Is(err, nats.ErrConsumerNotFound) {
+				t.Fatalf("the read of consumer %s after the refused create = %v, want nats.ErrConsumerNotFound", refused, err)
+			}
+			sends.Lock()
+			sent, opens := slices.Clone(bodies), slices.Clone(own)
+			sends.Unlock()
+			if len(opens) != 1 {
+				t.Fatalf("the refused create opened %d connections of its own, want 1: it goes again once, alone on a connection of its own", len(opens))
+			}
+			if got := opens[0]; got.stats.OutMsgs != 1 || len(got.bodies) != 1 {
+				t.Fatalf("the refused create's own connection sent %d messages, %d of them to %s, want 1 to %s: the create sent again alone", got.stats.OutMsgs, len(got.bodies), refusedSubject, refusedSubject)
+			}
+			if got := opens[0]; !bytes.Equal(got.bodies[0], create) || got.stats.OutBytes != uint64(len(create)) {
+				t.Fatalf("the send on the refused create's own connection carried %q (%d bytes), want the whole create body %q", got.bodies[0], got.stats.OutBytes, create)
+			}
+			if len(sent) != 2 || !bytes.Equal(sent[0], create) || !bytes.Equal(sent[1], create) {
+				t.Fatalf("the sends of %s carried %q, want the create %q on the client's connection and then on a connection of its own, and no empty probe", refusedSubject, sent, create)
+			}
+		})
+	}
+	client.definiteDialIn.Store(nil)
+	client.definiteClose.Store(nil)
+
+	config := configOf(created)
+	first, err := client.CreateConsumer(t.Context(), Stream, config)
+	if err != nil {
+		t.Fatalf("create consumer %s: %v", created, err)
+	}
+	if again, err := client.CreateConsumer(t.Context(), Stream, config); err != nil || !again.Created.Equal(first.Created) {
+		t.Fatalf("a second create of %s with its config = %+v, %v; want the consumer the first made", created, again, err)
+	}
+	changed := config
+	changed.MaxAckPending = first.Config.MaxAckPending / 2
+	_, err = client.CreateConsumer(t.Context(), Stream, changed)
+	var exists *nats.APIError
+	if !errors.As(err, &exists) || exists.ErrorCode != nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
+		t.Fatalf("a create of %s with another config = %v, want the server's refusal %d (consumer already exists)", created, err, jetstream.JSErrCodeConsumerExists)
+	}
+	if info, err := owner.JS().ConsumerInfo(Stream, created); err != nil || info.Config.MaxAckPending != first.Config.MaxAckPending {
+		t.Fatalf("consumer %s after the refused create = %+v, %v; want MaxAckPending %d as the first create made it", created, info, err, first.Config.MaxAckPending)
 	}
 }
 

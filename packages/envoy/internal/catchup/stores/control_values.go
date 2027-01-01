@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ReplacedName retains move history beside a replaced session's name.
+// ReplacedName retains move history beside a replaced session's name. Led is as in mailrules.Name.
 type ReplacedName struct {
 	Session string `json:"session"`
 	Since   int64  `json:"since"`
 	BackBy  uint64 `json:"back_by,omitempty"`
+	Led     bool   `json:"led,omitempty"`
 
 	fields Fields
 }

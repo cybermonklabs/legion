@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,14 +36,15 @@ func validDeployFingerprint(fingerprint string) bool {
 }
 
 type DeployInput struct {
-	Repo              string     `json:"repo" required:"true"`
-	Program           string     `json:"program" required:"true"`
-	Commit            string     `json:"commit" required:"true"`
-	DeployedAt        *time.Time `json:"deployed_at"`
-	URL               string     `json:"url"`
-	Generation        *int64     `json:"generation"`
-	ImageDigest       *string    `json:"image_digest"`
-	ConfigFingerprint *string    `json:"config_fingerprint"`
+	Repo              string             `json:"repo" required:"true"`
+	Program           string             `json:"program" required:"true"`
+	Commit            string             `json:"commit" required:"true"`
+	DeployedAt        *time.Time         `json:"deployed_at"`
+	URL               string             `json:"url"`
+	Generation        *int64             `json:"generation"`
+	ImageDigest       *string            `json:"image_digest"`
+	ConfigFingerprint *string            `json:"config_fingerprint"`
+	ApplyReceipt      *applyReceiptInput `json:"apply_receipt"`
 }
 
 type deployResponse struct {
@@ -55,12 +57,29 @@ type deploysResponse struct {
 }
 
 type deploysQuery struct {
-	Repo string `query:"repo" required:"true"`
+	Repo               string `query:"repo" required:"true"`
+	Program            string `query:"program"`
+	OriginRepositoryID string `query:"origin_repository_id"`
+	RunID              string `query:"run_id"`
+	RunAttempt         string `query:"run_attempt"`
+	RecordKey          string `query:"record_key"`
 }
 
 type deploysV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Repo           string `query:"repo"`
+	core.PageQuery     `dispatch:"private"`
+	Repo               string `query:"repo"`
+	Program            string `query:"program"`
+	OriginRepositoryID string `query:"origin_repository_id"`
+	RunID              string `query:"run_id"`
+	RunAttempt         string `query:"run_attempt"`
+	RecordKey          string `query:"record_key"`
+}
+
+func (q deploysV2Query) key() deployKeyQuery {
+	return deployKeyQuery{
+		Program: q.Program, OriginRepositoryID: q.OriginRepositoryID,
+		RunID: q.RunID, RunAttempt: q.RunAttempt, RecordKey: q.RecordKey,
+	}
 }
 
 func deployWriterOf(actor model.Actor) model.Actor {
@@ -131,6 +150,9 @@ func ParseDeployRecorderRows(value string) (core.DeployRecorderRows, error) {
 		repo, err := DeployRepository(fields[2])
 		if err != nil || !deployProgram.MatchString(fields[3]) {
 			return nil, fmt.Errorf("entry %d must name a valid repository and program", i+1)
+		}
+		if fields[3] == delivery.TimelineProgram {
+			return nil, fmt.Errorf("entry %d names the program %s, which the delivery timeline writes itself", i+1, fields[3])
 		}
 		row := core.DeployRecorderRow{Repo: repo, Program: fields[3]}
 		if _, exists := rows[row]; exists {
@@ -214,6 +236,9 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
 		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
 	}
+	if input.ApplyReceipt != nil {
+		return s.recordReceiptDeploy(ctx, actor, input, record)
+	}
 	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
 	if err != nil {
 		return model.Deploy{}, false, err
@@ -235,13 +260,13 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 		return model.Deploy{}, false, core.Errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
 	if created {
-		core.PartialWriteRecipients(ctx)
+		conversationkit.PartialWriteRecipients(ctx)
 	}
 	return deploy, created, err
 }
 
 func (s *Server) listDeploys(w http.ResponseWriter, r *http.Request) {
-	repo, deploys, err := s.currentDeploysIn(r.Context(), r.URL.Query().Get("repo"))
+	repo, deploys, err := s.deploysIn(r.Context(), r.URL.Query().Get("repo"), deployKeyOf(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -251,7 +276,7 @@ func (s *Server) listDeploys(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[deploysV2Query](r)
-	_, deploys, err := s.currentDeploysIn(r.Context(), query.Repo)
+	_, deploys, err := s.deploysIn(r.Context(), query.Repo, query.key())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -259,11 +284,19 @@ func (s *Server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, core.PageOf(deploys, query.PageQuery))
 }
 
-func (s *Server) currentDeploysIn(ctx context.Context, value string) (string, []model.Deploy, error) {
+func (s *Server) deploysIn(ctx context.Context, value string, key deployKeyQuery) (string, []model.Deploy, error) {
 	repo, err := DeployRepository(value)
 	if err != nil {
 		return "", nil, err
 	}
+	if !key.empty() {
+		deploys, err := s.keyedDeploy(ctx, repo, key)
+		return repo, deploys, err
+	}
+	return s.currentDeploysIn(ctx, repo)
+}
+
+func (s *Server) currentDeploysIn(ctx context.Context, repo string) (string, []model.Deploy, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return "", nil, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}

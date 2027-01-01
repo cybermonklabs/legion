@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +50,7 @@ func TestInboxCarriesDocumentForDocumentAsks(t *testing.T) {
 		t.Fatalf("create document ask: status=%d body=%s", documentAsk.Code, documentAsk.Body.String())
 	}
 
-	var issueRow, documentRow *core.InboxAskForTest
+	var issueRow, documentRow *apiinbox.InboxAskForTest
 	inbox := readInboxAsks(t, handler, "alice", "?waiting_on=anyone")
 	if len(inbox) != 2 {
 		t.Fatalf("inbox asks = %#v, want issue and document asks", inbox)
@@ -138,7 +139,7 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	ask := apitest.DecodeBody[model.Ask](t, created)
 
 	inbox := readInboxAsks(t, handler, "alice", "?waiting_on=anyone")
-	index := slices.IndexFunc(inbox, func(row core.InboxAskForTest) bool { return row.ID == ask.ID })
+	index := slices.IndexFunc(inbox, func(row apiinbox.InboxAskForTest) bool { return row.ID == ask.ID })
 	if index < 0 {
 		t.Fatalf("inbox asks = %#v, want the anchored ask %s", inbox, ask.ID)
 	}
@@ -191,10 +192,10 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 		t.Fatalf("create document ask: status=%d body=%s", documentAsk.Code, documentAsk.Body.String())
 	}
 
-	questions := func(login, query string) map[string]*core.InboxAskForTest {
+	questions := func(login, query string) map[string]*apiinbox.InboxAskForTest {
 		t.Helper()
 		asks := readInboxAsks(t, handler, login, query)
-		byQuestion := map[string]*core.InboxAskForTest{}
+		byQuestion := map[string]*apiinbox.InboxAskForTest{}
 		for index := range asks {
 			byQuestion[asks[index].Question] = &asks[index]
 		}

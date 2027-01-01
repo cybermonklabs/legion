@@ -54,6 +54,7 @@ import { createElement } from "react";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { webRequestHeaders } from "../../api/request-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
@@ -1054,7 +1055,7 @@ test.each([
   [3, "3"],
   [undefined, null],
 ] as const)(
-  "the socket's URL carries the count of deletes %p as delete_count %p, and the page's capability",
+  "the socket's URL carries the count of deletes %p as delete_count %p, the page's capability, its browser and its tab",
   async (count, sent) => {
     await withProvider(
       artifactId(),
@@ -1064,6 +1065,9 @@ test.each([
         expect(query.get("delete_count")).toBe(sent);
         expect(query.get("web_capabilities")).toBe("document-delete");
         expect(query.get("schema_version")).toBe("1");
+        const request = webRequestHeaders("background");
+        expect(query.get("web_browser")).toBe(request["Dispatch-Web-Browser"] ?? "");
+        expect(query.get("web_tab")).toBe(request["Dispatch-Web-Tab"] ?? "");
       },
       0,
       OpenSocket,
@@ -1646,6 +1650,69 @@ test("focus recovery leaves a silent socket alone while an edit still leaves it"
   } finally {
     server.destroy();
   }
+});
+
+function hidePage(): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+function showPage(): void {
+  Reflect.deleteProperty(document, "visibilityState");
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+async function withHiddenPage(
+  body: (artifact: string, socket: HandshakeSocket, closes: () => number) => Promise<void>
+): Promise<void> {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async () => {
+      const socket = await admit(0, artifact);
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      const closed = spyOn(socket, "close");
+      hidePage();
+      await body(artifact, socket, () => closed.mock.calls.length);
+    });
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    server.destroy();
+  }
+}
+
+test("a hidden page gives up its connection after three silent minutes, not after 30 seconds", async () => {
+  await withHiddenPage(async (_artifact, _socket, closes) => {
+    await tick(177_000);
+    expect(closes()).toBe(0);
+    await tick(9_000);
+    expect(closes()).toBeGreaterThan(0);
+  });
+});
+
+test("a hidden page that comes to the front asks its silent connection at once, and keeps it when it answers", async () => {
+  await withHiddenPage(async (artifact, socket, closes) => {
+    await tick(101_500);
+    expect(socket.sent).not.toContainEqual(frame(artifact, [3]));
+    showPage();
+    expect(socket.sent).toContainEqual(frame(artifact, [3]));
+    await tick(1_500);
+    socket.receive(awarenessFrame(artifact));
+    await tick(25_000);
+    expect(closes(), "no timer that was due while the page was hidden closes it").toBe(0);
+    expect(OpenSocket.opened).toHaveLength(1);
+  });
+});
+
+test("a hidden page that comes to the front replaces a connection that leaves its question unanswered", async () => {
+  await withHiddenPage(async () => {
+    await tick(101_500);
+    showPage();
+    await tick(1_500);
+    expect(OpenSocket.opened).toHaveLength(1);
+    await tick(500);
+    expect(OpenSocket.opened).toHaveLength(2);
+  });
 });
 
 test("a replaced handshake that opens, answers and closes late moves nothing of the handshake after it", async () => {

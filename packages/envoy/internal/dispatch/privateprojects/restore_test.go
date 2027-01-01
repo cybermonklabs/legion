@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -493,6 +494,9 @@ func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 	require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "ONE"))
 }
 
+// The grant refuses the key of PUB, a key-value write that the bus does not send twice, so its
+// refusal is another send's as much as its own: the pass ends failed, naming the refusal, and not
+// refused, which is a refusal known as the bucket's own.
 func TestARepairWaitsForNoWriteThatNATSDoesNotTake(t *testing.T) {
 	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
@@ -504,7 +508,9 @@ func TestARepairWaitsForNoWriteThatNATSDoesNotTake(t *testing.T) {
 	began := time.Now()
 	writer.pass(t.Context())
 	require.Less(t, time.Since(began), 5*time.Second, "the repair of ONE waited for the refused key of PUB")
-	require.Equal(t, refused, writer.state, "control: the grant lets the pass read the list and refuses the key of PUB")
+	require.Equal(t, failed, writer.state, "control: the grant lets the pass read the list and refuses the key of PUB")
+	require.Contains(t, r.logs.String(), bus.ErrPublishUncertain.Error())
+	require.Contains(t, r.logs.String(), `Permissions Violation for Publish to \"$KV.`+topology.PrivateProjectsBucket+`.PUB\"`)
 	require.Equal(t, "private", r.visibility(t, "ONE"))
 }
 

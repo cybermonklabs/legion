@@ -133,7 +133,7 @@ func TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther(t *testing.T) {
 	for _, user := range []string{"stepdown", "capture-read", "hold-census"} {
 		refused(both, catchupAccount, user, labelServiceNotListed, "service not listed: "+catchupAccount+" as user "+user)
 	}
-	for _, user := range []string{"catchup", "catchup-census", "fanout", "Catchup-store", "catchup-answer "} {
+	for _, user := range []string{"catchup", "catchup-census", "fanout-other", "Catchup-store", "catchup-answer "} {
 		refused(both, catchupAccount, user, labelNoCredential, "no credential this hub admits")
 	}
 	refused(storeAlone, catchupAccount, "catchup-answer", labelServiceNotListed, "service not listed: "+catchupAccount+" as user catchup-answer")
@@ -299,7 +299,7 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 	t.Parallel()
 	refusedPublishes := []string{
 		catchupReply, catchupImportReply, "_INBOX_envoy.session.ses_a.context-a.roles.reply", "_INBOX.other.reply", catchupHeartbeat,
-		"$KV.envoy_role_claims.INFRA.controller", "$KV.envoy_session_positions.ses_a.a1", "$O.envoy_intake_bodies.C.x",
+		"$KV.envoy_role_claims.INFRA.controller", "$O.envoy_intake_bodies.C.x",
 		"$JS.API.DIRECT.GET." + presenceStream, "$JS.API.DIRECT.GET." + presenceStream + "." + presenceKey,
 		"$JS.API.INFO", "$JS.API.STREAM.MSG.DELETE." + presenceStream, "$JS.API.STREAM.PURGE." + presenceStream,
 		"$JS.API.STREAM.DELETE." + presenceStream, "$JS.API.CONSUMER.CREATE." + presenceStream + ".reader",

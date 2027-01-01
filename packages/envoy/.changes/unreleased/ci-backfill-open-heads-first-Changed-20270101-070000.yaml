@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  A full `envoy-dispatch ci-backfill` reads the heads of the open pull requests first, and permits
+  `ci-lane serve` as soon as it has read them and their answers are applied. It then goes on with
+  the merged pull requests, those of open issues first, and with the older heads. A commit for which
+  GitHub answers 404, or 422 with `No commit found for SHA`, one that is still not whole, or one
+  with more than 10 pages of statuses no longer prevents that: the run names it. The run reads the
+  installations of the GitHub App side by side, each at no more than one request a second, so one
+  that waits for its limit does not stop the other. It waits by GitHub's own count alone: for the
+  heads of open pull requests while 50 % of the installation's limit is used in the running hour,
+  and for all other heads while 40 % is used. What operators do differently: leave out
+  `--steady-hour`. The option is gone, and a run that still passes it exits 2 and reads nothing. You
+  need not wait 60 minutes between two runs, or for the end of a run before you serve: wait for its
+  line `ci-backfill: complete`.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: ci-backfill-open-heads-first

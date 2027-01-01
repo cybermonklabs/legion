@@ -13,11 +13,10 @@
 // caller has. With WithDial, a request that goes unanswered goes out once more, within that
 // limit again, and the two sends stay within the caller's deadline where it has one. Next ends
 // with its caller, with Close, and with the few errors that no further request mends: the
-// stream is gone, a right is missing, the connection is closed, or the log's own content ends
-// the reading, by a Hole or a stored header that nobody can read. After every other error it
-// reads on at the next unreturned message, after a pause that grows from 10 to 250 ms, and an
-// error that it does not know gives a note. The reader does not check the log's identity again
-// after Open.
+// stream is gone, a right is missing, the connection is closed, or the log has a Hole. After
+// every other error it reads on at the next unreturned message, after a pause that grows from
+// 10 to 250 ms, and an error that it does not know gives a note. The reader does not check the
+// log's identity again after Open.
 //
 // A lane header is read at the leader before its message is returned, since a delivered header
 // map omits bytes after an empty line. A lane message that the leader no longer has by then is

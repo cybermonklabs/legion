@@ -141,7 +141,7 @@ func newPriorityPlanServer(t *testing.T, of *api.ServerForTest, settings ...stri
 func (s priorityPlanServer) Read(t *testing.T, projects []string, summary bool) priorityPlanRun {
 	t.Helper()
 	s.plans.Take(t)
-	body, _, err := api.ServerReadPrioritiesForTest(s.served, context.Background(), projects, summary)
+	body, _, err := api.ServerReadPrioritiesForTest(s.served, context.Background(), nil, projects, summary)
 	if err != nil {
 		t.Fatalf("read the priorities of %v (summary %t): %v", projects, summary, err)
 	}

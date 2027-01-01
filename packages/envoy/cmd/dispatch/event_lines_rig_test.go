@@ -636,7 +636,6 @@ var clickHouseConsumer = infoName{testnatsstream.NotificationsStream, testnatsst
 
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
-	heldCreateCaller     = "refusalReads.AddConsumer"
 	ciReadCaller         = "Client.CIConsumerInfoOn"
 	ciStreamReadCaller   = "Client.CIStreamInfo"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
@@ -671,7 +670,7 @@ func watched(name infoName) bool {
 	return ciLaneDurable(name) || ciLaneStream(name) || name == clickHouseConsumer || heldDurable(name)
 }
 
-func readerOf(name infoName, index int) string {
+func readerOf(name infoName) string {
 	switch {
 	case ciLaneDurable(name):
 		return ciReadCaller
@@ -679,8 +678,6 @@ func readerOf(name infoName, index int) string {
 		return ciStreamReadCaller
 	case name == clickHouseConsumer:
 		return clickHouseReadCaller
-	case index == heldLookups:
-		return heldCreateCaller
 	default:
 		return heldLookupCaller
 	}
@@ -786,14 +783,14 @@ func (w *infoAnswers) answered(bound time.Time) []infoRequest {
 		replies := requests[name]
 		first := replies
 		if heldDurable(name) {
-			first = replies[:min(heldLookups+1, len(replies))]
+			first = replies[:min(heldLookups, len(replies))]
 		}
 		for i, reply := range first {
 			answer, ok := w.answers[reply.Reply]
 			if !ok || !slices.Contains(notFoundCodes, answer.code) {
 				continue
 			}
-			request := infoRequest{name: name, index: i, caller: readerOf(name, i), code: answer.code, after: reply.At, required: true}
+			request := infoRequest{name: name, index: i, caller: readerOf(name), code: answer.code, after: reply.At, required: true}
 			if slices.Contains(asynchronousReaders, request.caller) {
 				request.required = answer.at.Before(bound)
 			}

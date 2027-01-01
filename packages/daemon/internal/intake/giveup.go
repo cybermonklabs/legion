@@ -63,11 +63,8 @@ func retryDelay(delivered uint64, spec ConsumerSpec, err error) (delay time.Dura
 	return delay, false
 }
 
-// issueReturnDelayCap bounds the wait of an event returned because its issue could not be
-// reconciled: some of those waits end only when the event comes back.
 const issueReturnDelayCap = 30 * time.Second
 
-// issueReturnWarnEvery paces the warning that a returned event repeats for its issue.
 const issueReturnWarnEvery = time.Minute
 
 func issueReturnDelay(delivered uint64, spec ConsumerSpec) time.Duration {
@@ -83,8 +80,6 @@ type issueWarnings struct {
 	last map[string]time.Time
 }
 
-// level is Warn for an issue's first returned event and at most once each issueReturnWarnEvery
-// after it, and Debug between.
 func (w *issueWarnings) level(issue string, now time.Time) slog.Level {
 	if w == nil {
 		return slog.LevelWarn
@@ -205,15 +200,15 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 }
 
 func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) bool {
-	mayHaveFailed := r.mayHaveFailed(metadata)
+	position := r.position(metadata, r.mayHaveFailed(metadata))
 	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), r.spec.AckWait)
 	defer cancel()
-	if err := r.position(metadata, mayHaveFailed).clearFailure(work, r.pool); err != nil {
+	if err := position.clearFailure(work, r.pool); err != nil {
 		outcome := nakOutcome("delete the open failure of a message acknowledged unapplied", "nak a message to acknowledge unapplied", err)
 		outcome.settled = true
 		return r.failed(ctx, message, metadata, decoded, outcome)
 	}
-	return acknowledged(message, metadata, r, mayHaveFailed)
+	return acknowledged(message, metadata, r, position)
 }
 
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
@@ -320,17 +315,14 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
-	note := func(ctx context.Context, tx pgx.Tx) (record.IntakeFailure, bool, error) {
-		if outcome.settled {
-			return record.NewStore().NoteOpenFailure(ctx, tx, failing, int(delivered), lastError, now)
-		}
-		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
-		return failure, err == nil, err
+	note := record.NewStore().NoteFailure
+	if outcome.settled {
+		note = record.NewStore().NoteOpenFailure
 	}
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, noted, err := note(ctx, tx)
-		if err != nil || !noted {
+		failure, err := note(ctx, tx, failing, int(delivered), lastError, now)
+		if err != nil || !failure.OnRecord() {
 			return err
 		}
 		var reason record.IntakeGiveUpReason
@@ -355,7 +347,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		return givingUp, nil
 	case givingUp && !stopping:
 		return false, errors.Join(err, store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := note(ctx, tx)
+			_, err := note(ctx, tx, failing, int(delivered), lastError, now)
 			return err
 		}))
 	}

@@ -56,11 +56,11 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Prepare the task branch before you edit.** Use the branch and preparation command in the brief.
   If preparation fails, follow step 2 under “Before your turn's first commit” in “In an issue's pod”.
   Preserve local work with that procedure. Tester or reviewer cleanup can advance the assigned branch.
-  For dependent implementation, branch from the named `main` checkout after the input merges.
-  Verify that this checkout contains the prerequisite merge.
+  For a dependent change, stack on its input and land with it.
+  Verify that this checkout contains the input's head.
   Only a task that explicitly joins work combines the named unmerged input revisions.
 - **Publish your implementation when authorized.** Deliver on the branch and checkout in the recorded assignment. To preserve work off that branch, follow “Recovery push”.
-  When the assignment calls for a pull request, open or reuse one. Use the default base unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
+  When the assignment calls for a pull request, open or reuse one. Use the default base, or your input's branch for a stacked change, unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
   When you open or reuse the pull request, use its GitHub response to give a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
   When authorized to push without a pull request, report the full pushed commit and omit `pull_request`.
 - **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.
@@ -68,7 +68,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
   Record the base branch and starting commit in the `Chain` line of the pull request body.
   Retarget to the default branch after the prerequisite issue merges.
 - **Archiving unmerged work.** For an assigned archive operation, publish a tag that reaches the retained revision and record the repository, tag and exact revision for Dispatch to verify. Keep the tag.
-- **Production check.** If the brief starts with `Production check of`, do the assigned look. Otherwise record no after-merge result for behavior you wrote.
+- **After-merge results.** Record no after-merge result for behavior you wrote.
 
 - **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Cover a requirement's cases with one table test. Add no case for input that no caller or attacker can send. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.

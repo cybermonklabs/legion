@@ -59,7 +59,7 @@ func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
 		defer cancel()
 	}
-	return definiteOn(ctx, dial, call)
+	return definiteOn(ctx, nil, dial, call)
 }
 
 // DialWith is a DefiniteDial that opens a connection to urls with options, as natsconn.Connect does,
@@ -213,8 +213,9 @@ func SendsSafelyTwice(msg *nats.Msg) bool { return sendsSafelyTwice(msg) }
 // answer at once, also where the PING's answer has not come, and where nc is lost before AskDefinitely
 // reads it. A refusal of its reply subscription that the server sent before nc or ctx ended is its
 // answer, also where the PING's answer or a reply never came, unless the PING's answer confirmed a
-// refusal of its publish, which wins also where nc is lost before nats.go reports it. On a connection
-// that DefiniteOn did not open it answers nothing (ErrNoDefiniteAnswer).
+// refusal of its publish, which wins also where nc is lost before nats.go reports it. Every other
+// outcome, such as an error that nats.go gives before it sends msg, matches ErrNoDefiniteAnswer, and so
+// does an ask on a connection that DefiniteOn did not open.
 func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	if nc.Opts.UseOldRequestStyle {
 		return askDefinitely(ctx, nc, msg, nil)

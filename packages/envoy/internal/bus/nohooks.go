@@ -74,17 +74,27 @@ func (*clientTestHooks) beforeCoreSendFlushForTest() {}
 
 func (*clientTestHooks) afterCoreSendFlushForTest() {}
 
-func (*clientTestHooks) beforeDefiniteDialForTest() {}
+func (*clientTestHooks) beforeDefiniteDialForTest(context.Context) {}
+
+func (*clientTestHooks) definiteEndForTest(context.Context) {}
+
+func (*clientTestHooks) beforeDefiniteFlushForTest(*nats.Conn) {}
+
+func (*clientTestHooks) closeDefiniteForTest(nc *nats.Conn) { nc.Close() }
 
 func (*clientTestHooks) closedHookForTest() {}
 
 func (*clientTestHooks) beforeSubjectsKeptForTest() {}
+
+func (*clientTestHooks) forwardWaitBoundForTest(context.Context) {}
 
 func (*Client) afterPublishTransportForTest(string, bool) {}
 
 func (*Client) replyWaitBeginsForTest() {}
 
 func (*Client) beforeConfirmedPublishForTest(context.Context) {}
+
+func (*Client) beforeArmForTest(string) {}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}
 
@@ -115,6 +125,10 @@ func (*windowTestHooks) afterSizeCheckForTest() {}
 func (*windowTestHooks) beforeRefusalForTest() {}
 
 func (*windowTestHooks) beforeRefusalEnqueueForTest() {}
+
+func (*windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) nats.PubAckFuture {
+	return future
+}
 
 type lifeTestHooks struct{}
 

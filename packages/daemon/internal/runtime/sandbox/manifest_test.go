@@ -551,11 +551,11 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 
 func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
 	t.Helper()
-	files := strings.Split(raw, ":")
-	if last := files[len(files)-1]; filepath.Dir(last) != generationDir(generation) {
-		t.Fatalf("worker PI_CONFIG_FILES = %q, want the last overlay in the private generation directory", raw)
+	settings, configured, _ := strings.Cut(raw, ":")
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile; settings != want {
+		t.Fatalf("PI_CONFIG_FILES = %q, want %s first: a file after it wins over it", raw, want)
 	}
-	return strings.Join(files[:len(files)-1], ":")
+	return configured
 }
 
 func envOf(container corev1.Container) map[string]string {
@@ -1015,6 +1015,53 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 	}
 }
 
+// buildLockOf is the pod's CodeGraph build lock as @bopstack/pi-codegraph and the image's codegraph read it from env.
+func buildLockOf(env map[string]string) string {
+	if lock := env["CODEGRAPH_BUILD_LOCK"]; lock != "" {
+		return lock
+	}
+	if state := env["XDG_STATE_HOME"]; state != "" {
+		return state + "/codegraph/build.lock"
+	}
+	return env["HOME"] + "/.local/state/codegraph/build.lock"
+}
+
+// Each role has an XDG_STATE_HOME of its own, so the pod names one CodeGraph build lock for all of them; the warm-up
+// that a role's shim starts inherits the role's environment and passes the lock on (workspace.codegraphEnvironment).
+func TestEachRolesAgentTakesThePodsOneCodegraphBuildLock(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := launcher.CodegraphBuildLock
+	if state := TreeRoot + "/scratch/state"; !strings.HasPrefix(lock, state+"/") || !slices.Contains(launcher.ProtectedPaths, state) {
+		t.Errorf("the pod's build lock %q lies outside %s, or the volume trimmer may remove %s", lock, state, state)
+	}
+	for _, root := range launcher.ReclaimableRoots {
+		if overlaps(lock, root.Path) {
+			t.Errorf("the pod's build lock %q lies in %s, which the volume trimmer empties", lock, root.Path)
+		}
+	}
+	roles := r.launcherRoles()
+	if len(roles) < 2 {
+		t.Fatalf("the pod runs the roles %v, want at least two to share the lock", roles)
+	}
+	for _, role := range roles {
+		worker := workerOf(t, r, roleSpec(t, role))
+		env := envOf(worker)
+		if got := buildLockOf(env); got != lock {
+			t.Errorf("%s's agent takes the CodeGraph build lock %q, want the pod's one lock %q", role, got, lock)
+		}
+		if overlaps(lock, env["XDG_STATE_HOME"]) {
+			t.Errorf("%s: the pod's build lock %q lies in the role's own XDG_STATE_HOME %q", role, lock, env["XDG_STATE_HOME"])
+		}
+		if mount := mountHolding(worker, lock); mount == nil || mount.Name != issueVolume || mount.SubPath != "" {
+			t.Errorf("%s: the pod's build lock %q is on mount %+v, want the issue volume's own mount at %s", role, lock, mount, TreeRoot)
+		}
+	}
+}
+
 func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	if role == claim.RoleController {
@@ -1151,7 +1198,7 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 			t.Errorf("the shim makes %s, which the runtime sets to %q; want an absolute path under %s", name, dir, TreeRoot)
 		}
 	}
-	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
+	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK", "CODEGRAPH_BUILD_LOCK"}
 	for name, value := range env {
 		if !strings.HasPrefix(value, TreeRoot+"/") || slices.Contains(made, name) || slices.Contains(theirOwn, name) {
 			continue
@@ -1426,6 +1473,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
 		runtime.SystemPromptArmsVariable,
+		"LEGION_TASK_WORKTREE_NAME", "LEGION_TASK_WORKTREE_REVISION",
 	}
 	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
@@ -1886,7 +1934,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 				}
 			}
 			got := envOf(agent)["PI_CONFIG_FILES"]
-			if tc.name == "root" || tc.name == "worker" {
+			if tc.name != "probe" {
 				got = configuredWorkerOverlays(t, got, 1)
 			}
 			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {

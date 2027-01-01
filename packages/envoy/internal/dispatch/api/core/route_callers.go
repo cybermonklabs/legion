@@ -120,7 +120,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateDaemonWriter}
 	case CallerFenceRaiserForAPI:
 		return CallerKindFacts{Name: "callerFenceRaiser", Auth: "any", code: apicode.FenceWriter, Path: "key",
-			refuse: (*Server).refuseFenceRaiser, FenceRefuses: refusesFenceRaiser}
+			refuse: (*Server).refuseFenceRaiser, FenceRefuses: refusesFenceRaiser,
+			LateGate: func(s *Server, _ ApiRoute, next http.HandlerFunc) http.HandlerFunc { return s.refuseFenceInput(next) }}
 	case CallerRoleHolderDaemonForAPI:
 		return CallerKindFacts{Name: "callerRoleHolderDaemon", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateDaemonWriter}
@@ -255,7 +256,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message: ReportDaemonRefusal, LateGate: (*Server).gateRunReport}
 	case CallerNamedSessionForAPI:
 		return CallerKindFacts{Name: "callerNamedSession", Auth: "bearer", code: apicode.SessionScope, BrowserLate: true, Path: "session_id",
-			Message: "only the session itself reads its unsubscribe requests and reports them", LateGate: (*Server).gateNamedSession}
+			Message: "only the session itself reads its unsubscribe requests and its check-ins and reports its unsubscribe requests", LateGate: (*Server).gateNamedSession}
 	case CallerIssuePlanForAPI:
 		return CallerKindFacts{Name: "callerIssuePlan", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateIssuePlan}
@@ -366,6 +367,10 @@ type Caller struct {
 	// a writer that is no daemon of the issue names it: "a step record", "a plan"
 	// (refuseNotTheDaemon).
 	Record string
+	// NativeSessionID makes a callerNamedSession route read the session id of its path in the form
+	// Envoy routes (native.ValidNativeSessionID), which holds / and no :, since a check-in names its
+	// session in that form; every other such route reads RequestSessionID's form.
+	NativeSessionID bool
 }
 
 func CallerRuleRefusalCode(rule Caller) apicode.Code {
@@ -425,7 +430,7 @@ func (s *Server) AdmittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 	case !ok:
 		return nil, false
 	case caller.Credential == nil:
-		return scopelessCredential, true
+		return ScopelessCredential, true
 	}
 	return caller.Credential, true
 }
@@ -471,6 +476,8 @@ func BearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
 		return "a handoff is written by an agent session under a bearer token, naming itself in actor", true
 	case apicode.ReplyForbidden:
 		return "reply requires an agent bearer token", true
+	case apicode.CheckInOtherSession:
+		return "a reminder is recorded by the agent session the check-in names, under a bearer token", true
 	}
 	return "", false
 }

@@ -171,7 +171,10 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 			if err != nil {
 				return Decision{}, false, err
 			}
-			decision.Grant, err = deps.NativeGrant(measuredSession)
+			if decision.Account == natslayout.ClientsAccount {
+				return Decision{}, false, nil
+			}
+			decision.Grant, err = deps.NativeGrant(measuredSession, measuredContext)
 			return decision, true, err
 		}})
 	}
@@ -185,7 +188,8 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		if entry.Kind != config.NATSOperator {
 			if grant, admitted := longestGrant(deps, entry); admitted {
 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, service, func(layout natslayout.Layout) (Decision, bool, error) {
-					return serviceDecision(entry, entry.User(), grant, layout), true, nil
+					decision := serviceDecision(entry, entry.User(), grant, layout)
+					return decision, !watchUnplaced(entry.Kind, decision), nil
 				}})
 			}
 			continue
