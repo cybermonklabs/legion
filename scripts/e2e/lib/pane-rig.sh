@@ -307,6 +307,7 @@ pane_rig_daemon_environment() {
     pane_rig_environment+=(PGPASSWORD="$daemon_pgpassword")
   fi
   pane_rig_environment+=(
+    ENVOY_NATIVE_NATS_URL="nats://operators-own.example.com:4222"
     LEGION_POSTGRES_DSN="$daemon_dsn"
     LEGION_OMP_PATH="$stub"
     LEGION_TMUX_PATH="$tmux_bin"
