@@ -1508,6 +1508,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
   Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
 
+- The run of an approved row of a command plan resolves claim holders outside its transactions, as the plan and its approval do, and checks that the holders still match when it reads the plan again.
+  The route that writes an approved claim uses the same answer and does not ask again whether the holder still works (`issuekit.WithHeldJudgement`).
+  The transaction that orders a run's approved rows (`serializeGoingWrites` in `internal/dispatch/api/going/going_plan_caller.go`) holds the run's own advisory lock and a connection and writes nothing; it stays open while the route of a row runs, also while a close reads GitHub and while the questions to Envoy name a stored write's recipients, and an undo of the same run waits for it.
+
 - The merge window reads a legacy CI settlement's completion times only for an open pull request at its recorded head, before the write transaction.
   The transaction checks eligibility and the CI serving mode again.
   If it needs completion times that the earlier check left unread, the delivery returns to NATS without committing its window writes.
