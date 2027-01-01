@@ -512,7 +512,7 @@ func (t *There) searched(ctx context.Context) error {
 		if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
 			return err
 		}
-		return Indexed(ctx, t.Log, db, t.Indexed, searchedEvery)
+		return Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Repair: t.Indexed, Every: searchedEvery})
 	})
 }
 

@@ -986,7 +986,10 @@ The pages of a write are those that `pg_stat_statements` counted for every state
 What the server sends without a request does not count, and the median of the calls leaves a burst out.
 
 Before anybody measures or reads, each build gives each old question, comment and message the index of its blocks.
-The program waits for that, at most `-index-within`.
+The program waits for that, and stops once the rows that wait have not fallen for ten minutes.
+A build can also write the windows of the meanings again, once for its release.
+`one-source-lists` waits for the end of that too, at most `-index-within`, since it would work beside each measurement.
+`values-kept` does not wait: it compares no window, and says so.
 
 An hour breaks off where the load ends early, where too many requests miss their turn, or where the database forgot a counted statement because its `pg_stat_statements.max` is too low.
 The log then says why, and the hour runs again; a broken hour of the later build also fails part 2.

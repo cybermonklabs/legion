@@ -189,7 +189,7 @@ func TestNothingIsMeasuredBeforeEachTextFileHasItsRowOfTheSearch(t *testing.T) {
 func TestNothingIsReadBeforeTheIndexOfTheBlocksIsIdle(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
-	mustExec(t, conn, `drop table if exists public.embedding_window_membership_repair cascade; alter table public.ask_block_state rename to gone_1;
+	mustExec(t, conn, `drop table if exists public.embedding_window_membership_repair, public.embedding_window_membership_owed cascade; alter table public.ask_block_state rename to gone_1;
 		alter table public.comment_block_state rename to gone_2; alter table public.message_block_state rename to gone_3;
 		create table public.ask_block_state (owed_at timestamptz); create table public.comment_block_state (owed_at timestamptz); create table public.message_block_state (owed_at timestamptz);
 		insert into public.ask_block_state values (null)`)
@@ -198,37 +198,79 @@ func TestNothingIsReadBeforeTheIndexOfTheBlocksIsIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writer.Close(context.Background()) })
-	waited := func(within time.Duration) (string, error) {
+	waited := func(wait onesource.IndexWait) (string, error) {
 		var log bytes.Buffer
-		err := onesource.Indexed(context.Background(), onesource.NewLog(&log, time.Now), conn, within, 20*time.Millisecond)
+		wait.Every = 20 * time.Millisecond
+		err := onesource.Indexed(context.Background(), onesource.NewLog(&log, time.Now), conn, wait)
 		return log.String(), err
 	}
-	if said, err := waited(0); err != nil || !strings.Contains(said, `"idle":true`) {
-		t.Errorf("a build without the work of one release: %v, %q", err, said)
-	}
-	for _, c := range []struct{ owes, done, says string }{
-		{`create table public.embedding_window_membership_repair (completed_at timestamptz); insert into public.embedding_window_membership_repair values (null)`,
-			`update public.embedding_window_membership_repair set completed_at = now()`, `"repaired":false,"owed":0`},
-		{`insert into public.ask_block_state values (now())`, `update public.ask_block_state set owed_at = null`, `"repaired":true,"owed":1`},
-		{`insert into public.comment_block_state values (now())`, `update public.comment_block_state set owed_at = null`, `"repaired":true,"owed":1`},
-		{`insert into public.message_block_state values (now())`, `update public.message_block_state set owed_at = null`, `"repaired":true,"owed":1`},
-	} {
-		mustExec(t, conn, c.owes)
-		if said, err := waited(50 * time.Millisecond); err == nil || err.Error() != "the index of the blocks was not idle in time" || strings.Count(said, "\n") != 1 || !strings.Contains(said, c.says) {
-			t.Errorf("after %s: %v, %q", c.owes, err, said)
-		}
+	const soon = 50 * time.Millisecond
+	later := func(wait onesource.IndexWait, change string) (string, error) {
 		written := make(chan error, 1)
 		go func() {
 			time.Sleep(100 * time.Millisecond)
-			_, err := writer.Exec(context.Background(), c.done)
+			_, err := writer.Exec(context.Background(), change)
 			written <- err
 		}()
-		if said, err := waited(time.Minute); err != nil || strings.Count(said, `"idle":true`) != 1 {
-			t.Errorf("once %s: %v, %q", c.done, err, said)
-		}
+		said, err := waited(wait)
 		if err := <-written; err != nil {
 			t.Fatal(err)
 		}
+		return said, err
+	}
+	if said, err := waited(onesource.IndexWait{Repair: soon}); err != nil || !strings.Contains(said, `"idle":true`) {
+		t.Errorf("a build without the work of one release: %v, %q", err, said)
+	}
+	for _, table := range []string{"ask_block_state", "comment_block_state", "message_block_state"} {
+		mustExec(t, conn, `insert into public.`+table+` select now() from generate_series(1, 2)`)
+		if said, err := waited(onesource.IndexWait{Still: soon}); err == nil || err.Error() != "the rows that wait for the index of their blocks no longer fall: "+table || strings.Count(said, "\n") != 1 || !strings.Contains(said, `"repaired":true,"windows":0,"owed":2`) {
+			t.Errorf("two rows of %s that stay: %v, %q", table, err, said)
+		}
+		if said, err := later(onesource.IndexWait{Still: time.Minute}, `update public.`+table+` set owed_at = null`); err != nil || strings.Count(said, `"idle":true`) != 1 {
+			t.Errorf("once no row of %s waits: %v, %q", table, err, said)
+		}
+	}
+	mustExec(t, conn, `create table public.embedding_window_membership_repair (completed_at timestamptz); insert into public.embedding_window_membership_repair values (null);
+		create table public.embedding_window_membership_owed (reason text); insert into public.embedding_window_membership_owed values (null), (null), ('it never can be')`)
+	if said, err := waited(onesource.IndexWait{Repair: soon}); err == nil || err.Error() != "the build still wrote the windows of the meanings again when the time was over" || !strings.Contains(said, `"idle":false,"repaired":false,"windows":2,"owed":0`) {
+		t.Errorf("windows that the build still writes again, before a measurement: %v, %q", err, said)
+	}
+	if said, err := waited(onesource.IndexWait{}); err != nil || !strings.Contains(said, `"idle":true,"repaired":false,"windows":2,"owed":0`) || !strings.Contains(said, "are in no comparison: the build still writes them again") {
+		t.Errorf("windows that the build still writes again, before a comparison: %v, %q", err, said)
+	}
+	if said, err := later(onesource.IndexWait{Repair: time.Minute}, `update public.embedding_window_membership_repair set completed_at = now()`); err != nil || strings.Count(said, `"idle":true`) != 1 || strings.Contains(said, "in no comparison") {
+		t.Errorf("once the build has written each window again: %v, %q", err, said)
+	}
+}
+
+func TestTheWaitForTheIndexOfTheBlocksGoesOnWhileFewerRowsWait(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `drop table if exists public.embedding_window_membership_repair cascade; alter table public.comment_block_state rename to gone; create table public.comment_block_state (owed_at timestamptz);
+		update public.ask_block_state set owed_at = null; update public.message_block_state set owed_at = null;
+		insert into public.comment_block_state select now() from generate_series(1, 6)`)
+	writer, err := pgx.ConnectConfig(context.Background(), conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close(context.Background()) })
+	written := make(chan error, 1)
+	go func() {
+		for range 6 {
+			time.Sleep(200 * time.Millisecond)
+			if _, err := writer.Exec(context.Background(), `delete from public.comment_block_state where ctid = (select min(ctid) from public.comment_block_state)`); err != nil {
+				written <- err
+				return
+			}
+		}
+		written <- nil
+	}()
+	var log bytes.Buffer
+	if err := onesource.Indexed(context.Background(), onesource.NewLog(&log, time.Now), conn, onesource.IndexWait{Still: 700 * time.Millisecond, Every: 10 * time.Millisecond}); err != nil {
+		t.Errorf("rows that go one after the other: %v, %q", err, log.String())
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
 	}
 }
 

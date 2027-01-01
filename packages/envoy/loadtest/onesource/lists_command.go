@@ -44,7 +44,6 @@ type serversInputs struct {
 	servers, unknown        places
 	environment, token, dir string
 	deferred, settle        time.Duration
-	indexed                 time.Duration
 }
 
 func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
@@ -54,7 +53,6 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 	fs.StringVar(&in.token, "agent-token-file", "", "a file with the token by which agents sign in; without it the token is the one of -environment-file")
 	fs.StringVar(&in.dir, "dir", "", "a directory for the logs of the servers and the records of each five minutes; both stay there (required)")
 	fs.DurationVar(&in.deferred, "deferred-within", 20*time.Second, "how long after its first answer a server may take to say that it leaves the old versions of documents alone")
-	fs.DurationVar(&in.indexed, "index-within", 2*time.Hour, "how long a build may take to give each old question and comment the index of its blocks, before anybody reads or measures")
 	fs.DurationVar(&in.settle, "settle-within", 4*time.Hour, "how long the last release before pull request 3 may take to copy the old messages")
 }
 
@@ -65,6 +63,7 @@ type listsInputs struct {
 	attend, cluster             string
 	runs, half                  int
 	idle, warm, hour, five      time.Duration
+	indexed                     time.Duration
 	list, write, writing, ready time.Duration
 	processors                  float64
 	head                        string
@@ -99,6 +98,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&in.skip, "skip-deletion", false, "leave part 3 out, where the build that deletes is not there")
 	fs.BoolVar(&in.pages, "judge-control-by-pages", false, "on a database so small that every time keeps its limit, judge the control by its pages")
 	fs.BoolVar(&in.smaller, "smaller-places", false, "on a copy that holds each issue once, where the lists take the largest: let the writes meet a clearly smaller issue or document, and name both sizes")
+	fs.DurationVar(&in.indexed, "index-within", 2*time.Hour, "how long a build may take to write each window of the meanings again, before anybody measures")
 	fs.DurationVar(&in.warm, "warm", 10*time.Minute, "the warm-up before each hour of the load")
 	fs.DurationVar(&in.hour, "hour", time.Hour, "the length of an hour of the load, shorter in a trial")
 	fs.DurationVar(&in.five, "record-every", 5*time.Minute, "the length of one record in an hour")

@@ -50,6 +50,7 @@ const (
 	sizeAtLeast   = 0.9
 	searchedStill = 2 * time.Minute
 	searchedEvery = 10 * time.Second
+	indexedStill  = 10 * time.Minute
 )
 
 // Ready refuses a clone that is no fair place for a measurement, or whose log would hold a row.
@@ -194,47 +195,71 @@ func Searched(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Dur
 	}
 }
 
+// IndexWait says how long Indexed waits. The rows that wait for an index may not stay as many for
+// Still. A build of one release also writes each window of the meanings again: only a measurement
+// waits for that, for at most Repair, and with no Repair it is only said.
+type IndexWait struct{ Still, Repair, Every time.Duration }
+
+var ownBlocks = []Word{"ask_block_state", "comment_block_state", "message_block_state"}
+
 // Indexed waits until the worker has given each old question, comment and message the index of its
-// blocks, by which the server shows some facts of them. A build can hold work of this kind for one release.
-func Indexed(ctx context.Context, log *Log, db *pgx.Conn, within, every time.Duration) error {
+// blocks, by which the server shows some facts of them.
+func Indexed(ctx context.Context, log *Log, db *pgx.Conn, wait IndexWait) error {
 	const (
 		step     = "the index of the blocks"
-		repairs  = "embedding_window_membership_repair"
 		saidOnce = 5 * time.Minute
 	)
 	began, said := time.Now(), time.Time{}
+	least, fell := int64(math.MaxInt64), began
 	for {
-		found, err := column(ctx, db, `select 'yes' where to_regclass('public.`+repairs+`') is not null`)
+		repaired, windows, err := rewritten(ctx, db)
 		if err != nil {
 			return Fail(step, err)
 		}
-		repaired := true
-		if len(found) > 0 {
-			if err := db.QueryRow(ctx, `select coalesce(bool_and(completed_at is not null), false) from public.`+repairs).Scan(&repaired); err != nil {
+		var owed int64
+		var behind Word
+		for _, table := range ownBlocks {
+			var rows int64
+			if err := db.QueryRow(ctx, `select count(*) from public.`+string(table)+` where owed_at is not null`).Scan(&rows); err != nil {
 				return Fail(step, err)
 			}
+			if owed += rows; rows > 0 {
+				behind += " " + table
+			}
 		}
-		var owed int64
-		if err := db.QueryRow(ctx, `select (select count(*) from public.ask_block_state where owed_at is not null)
-			+ (select count(*) from public.comment_block_state where owed_at is not null)
-			+ (select count(*) from public.message_block_state where owed_at is not null)`).Scan(&owed); err != nil {
-			return Fail(step, err)
+		if owed < least {
+			least, fell = owed, time.Now()
 		}
-		idle, waited := repaired && owed == 0, time.Since(began)
+		idle, waited := owed == 0 && (repaired || wait.Repair == 0), time.Since(began)
 		if idle || time.Since(said) >= saidOnce {
 			said = time.Now()
-			log.Say(step, Yes("idle", idle), Yes("repaired", repaired), Count("owed", owed), Millis("waited", waited))
+			log.Say(step, Yes("idle", idle), Yes("repaired", repaired), Count("windows", windows), Count("owed", owed), Millis("waited", waited))
 		}
 		switch {
+		case idle && !repaired:
+			log.Say("the windows of the meanings and their block ids are in no comparison: the build still writes them again", Count("windows", windows))
+			return nil
 		case idle:
 			return nil
-		case waited >= within:
-			return Refuse("the index of the blocks was not idle in time")
+		case owed > 0 && time.Since(fell) >= wait.Still:
+			return Refuse("the rows that wait for the index of their blocks no longer fall:" + behind)
+		case owed == 0 && waited >= wait.Repair:
+			return Refuse("the build still wrote the windows of the meanings again when the time was over")
 		}
-		if err := pause(ctx, every); err != nil {
+		if err := pause(ctx, wait.Every); err != nil {
 			return err
 		}
 	}
+}
+
+func rewritten(ctx context.Context, db *pgx.Conn) (done bool, left int64, err error) {
+	found, err := column(ctx, db, `select 'yes' where to_regclass('public.embedding_window_membership_repair') is not null`)
+	if err != nil || len(found) == 0 {
+		return err == nil, 0, err
+	}
+	err = db.QueryRow(ctx, `select coalesce(bool_and(completed_at is not null), false), (select count(*) from public.embedding_window_membership_owed where reason is null)
+		from public.embedding_window_membership_repair`).Scan(&done, &left)
+	return done, left, err
 }
 
 // Untaken prints the rows of a queue that only a later build empties. On a server without it they grow

@@ -22,7 +22,6 @@ type Keep struct {
 	RepairsAct   bool
 	Alone, After time.Duration
 	Settled      time.Duration
-	Indexed      time.Duration
 	Longest      time.Duration
 }
 
@@ -244,7 +243,9 @@ func (k *Keep) kinds() []Word {
 }
 
 func (k *Keep) save(ctx context.Context, build Build, serving *Serving, acts *Acts, first map[Word]*Saving) (map[Word]*Saving, error) {
-	if err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error { return Indexed(ctx, k.Log, db, k.Indexed, searchedEvery) }); err != nil {
+	if err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
+		return Indexed(ctx, k.Log, db, IndexWait{Still: indexedStill, Every: searchedEvery})
+	}); err != nil {
 		return nil, err
 	}
 	saver := k.Saver

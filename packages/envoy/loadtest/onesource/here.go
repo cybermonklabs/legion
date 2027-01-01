@@ -87,7 +87,7 @@ func (h *Here) start(ctx context.Context, build Build) (err error) {
 		if err := Searched(ctx, h.Log, db, searchedStill, searchedEvery); err != nil {
 			return err
 		}
-		return Indexed(ctx, h.Log, db, h.Indexed, searchedEvery)
+		return Indexed(ctx, h.Log, db, IndexWait{Still: indexedStill, Repair: h.Indexed, Every: searchedEvery})
 	})
 }
 
