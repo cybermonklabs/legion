@@ -304,16 +304,17 @@ def go_list(directory, deadline, *args):
 
 
 def replay_closure(tree, deadline):
-    """Return (directories, files) of tree: the directories of the packages in the template replay's
-    closure, and the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum), as
-    repository paths. Raise ClosureError when go cannot list all of them."""
+    """Return (directories, files, tested) of tree: the directories of the packages in the template
+    replay's closure, the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum), and the
+    directories of the packages whose tests it builds, as repository paths. Raise ClosureError when go
+    cannot list all of them."""
     try:
         directory, packages = replay_roots(tree)
     except (OSError, UnicodeError) as error:
         raise ClosureError(f"the checker's source cannot be read: {error}") from None
     module = os.path.join(tree, directory)
     root = os.path.realpath(tree) + os.sep
-    directories, files = set(), set()
+    directories, files, tested = set(), set(), set()
 
     def inside(path):
         path = os.path.realpath(path)
@@ -338,6 +339,8 @@ def replay_closure(tree, deadline):
             place = inside(package["Dir"])
             if place is not None:
                 directories.add(place)
+                if flags and package.get("Match"):
+                    tested.add(place)
                 for name in (package.get("EmbedFiles") or []) + (package.get("TestEmbedFiles") or []) + (package.get("XTestEmbedFiles") or []):
                     files.add(posixpath.join(place, name))
             for module_of in (package.get("Module") or {}, (package.get("Module") or {}).get("Replace") or {}):
@@ -357,7 +360,20 @@ def replay_closure(tree, deadline):
         if not go_mod or (go_mod := inside(go_mod)) is None:
             raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
         files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
-    return frozenset(directories), frozenset(files)
+    return frozenset(directories), frozenset(files), frozenset(tested)
+
+
+def holds(path, packages, modules, directories, files, tested):
+    """Whether a closure holds path: a file it embeds or builds with, or a file go reads in the
+    directory of one of its packages (package_directory). go reads no Bazel file, and no test file of a
+    package whose tests the replay does not build."""
+    if path in files:
+        return True
+    name = posixpath.basename(path)
+    if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
+        return False
+    directory = package_directory(path, packages, modules, directories)
+    return directory in directories and (not name.endswith("_test.go") or directory in tested)
 
 
 def read_text(path):
@@ -368,9 +384,9 @@ def read_text(path):
 def replayed_changes(base, merge, paths):
     """Return (whether the merge needs the template replay for its Go closure, reasons).
 
-    A changed path needs it when the base's or the merge's closure holds it: a file that closure embeds or
-    builds with, or a file of one of its packages (package_directory). When no changed path is in a
-    package, or is a go.mod, go.sum, go.work or go.work.sum, no closure can hold one, and none is computed."""
+    A changed path needs it when the base's or the merge's closure holds it (holds). When no changed
+    path is in a package, or is a go.mod, go.sum, go.work or go.work.sum, no closure can hold one, and
+    none is computed."""
     listings = {commit: go_directories(commit) for commit in (base, merge)}
     if not any(posixpath.basename(path) in GO_MODULE_FILES or package_directory(path, *listings[commit]) is not None
                for path in paths for commit in listings):
@@ -382,12 +398,12 @@ def replayed_changes(base, merge, paths):
             tree = os.path.join(scratch, commit)
             try:
                 extract(commit, tree, beside, deadline)
-                directories, files = replay_closure(tree, deadline)
+                directories, files, tested = replay_closure(tree, deadline)
             except (ClosureError, OSError, subprocess.SubprocessError) as error:
                 return True, [f"the template replay's Go closure at {commit} is unknown, so it runs: {error}"]
             beside = commit
-            selected += [path for path in paths if path not in selected and (
-                path in files or package_directory(path, *listings[commit], directories) in directories)]
+            selected += [path for path in paths
+                         if path not in selected and holds(path, *listings[commit], directories, files, tested)]
             shutil.rmtree(tree, ignore_errors=True)
     if not selected:
         return False, []

@@ -1339,6 +1339,8 @@ GO_TREE = {
     PG + "open.go": "package pg\n\nfunc Open(dsn string) {}\n",
     PG + "migrate.go": "package pg\n\nfunc Migrate() {}\n",
     PG + "tx.go": "package pg\n\nfunc begin() {}\n",
+    PG + "pg_test.go": 'package pg\n\nimport "testing"\n\nfunc TestOpen(t *testing.T) { Open("") }\n',
+    PG + "BUILD.bazel": 'go_library(name = "pg", srcs = ["migrate.go", "open.go", "tx.go"])\n',
     STORE + "migrations/migrations.go": 'package migrations\n\nimport "embed"\n\n//go:embed *.sql\nvar files embed.FS\n\nfunc All() embed.FS { return files }\n',
     MIGRATION: "alter table claims add column boot_relaunch_owed boolean not null default false;\n",
     STORE + "store.go": f'package store\n\nimport (\n\t"{DAEMON_MODULE}/internal/platform/pg"\n\t"{DAEMON_MODULE}/internal/store/migrations"\n)\n\n'
@@ -1346,10 +1348,12 @@ GO_TREE = {
     STORE + "claim_indexes.go": "package store\n\nfunc (s *Store) BuildClaimIndexes() {}\n",
     STORE + "main_test.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/testpg/testdb"\n\nvar migratedStoreTemplate testdb.Template\n',
     STORE + "store_test.go": 'package store\n\nimport "testing"\n\nfunc TestMigrateAppliesNothingASecondTime(t *testing.T) {}\n',
+    STORE + "BUILD.bazel": 'go_library(name = "store", srcs = ["claim_indexes.go", "store.go"])\n',
     STORE + "testdata/golden.txt": "golden\n",
     "packages/daemon/internal/record/record.go": "package record\n",
     "packages/daemon/internal/record/record_test.go": f'package record\n\nimport "{DAEMON_MODULE}/internal/testpg/testdb"\n\nvar template testdb.Template\n',
     "packages/daemon/internal/testpg/testdb/template.go": "package testdb\n\ntype Template struct{}\n",
+    "packages/daemon/internal/testpg/testdb/template_test.go": 'package testdb\n\nimport "testing"\n\nfunc TestTemplate(t *testing.T) {}\n',
     UNRELATED: "package unrelated\n\nfunc Unrelated() {}\n",
     "packages/daemon/internal/unrelated/testdata/golden.txt": "golden\n",
 }
@@ -1498,7 +1502,7 @@ class ReplayClosureTest(unittest.TestCase):
             tree = os.path.join(scratch, "tree")
             deadline = time.monotonic() + rollback.CLOSURE_SECONDS
             rollback.extract(merge, tree, self.repo.git("hash-object", "-t", "tree", "/dev/null"), deadline)
-            directories, files = rollback.replay_closure(tree, deadline)
+            directories, files, _ = rollback.replay_closure(tree, deadline)
         listing = rollback.go_directories(merge)
         for path in (extra, helper):
             self.assertNotIn(rollback.package_directory(path, *listing, directories), directories)
@@ -1574,6 +1578,22 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertSelects(self.base, {path: text})
 
+    def test_a_file_the_replay_s_go_does_not_read_selects_nothing(self):
+        # The replay builds the tests of replayPackages only, and go reads no Bazel file.
+        built = self.replay_build(self.base)
+        self.assertIn(STORE + "store_test.go", built)
+        for path in (PG + "pg_test.go", "packages/daemon/internal/testpg/testdb/template_test.go"):
+            with self.subTest(path=path):
+                self.assertNotIn(path, built)
+                self.assertSelectsNothing(self.base, {path: GO_TREE[path] + "\n// edited\n"})
+        for path in (STORE + "BUILD.bazel", PG + "BUILD.bazel"):
+            with self.subTest(path=path):
+                self.assertSelectsNothing(self.base, {path: GO_TREE[path] + "# edited\n"})
+        # Control: a test file of a replayed package, and a file its tests read, select.
+        for path in (STORE + "store_test.go", STORE + "testdata/golden.txt"):
+            with self.subTest(path=path):
+                self.assertSelects(self.base, {path: GO_TREE[path] + "\n// edited\n"})
+
     def test_a_replace_in_another_workspace_module_selects_the_template_replay(self):
         # go builds a workspace with the replace lines of every module it uses: tools' go.mod chooses the
         # copy of example.com/dep that the replayed store compiles, though no replayed test imports tools.
@@ -1641,6 +1661,7 @@ class ReplayClosureTest(unittest.TestCase):
             base = self.tree_edit(files)
             built = self.replay_build(base)
             directories = {posixpath.dirname(path) for path in built if path.endswith(".go")}
+            tested = {posixpath.dirname(path) for path in built if path.endswith("_test.go")}
             tracked = self.repo.git("ls-files").splitlines()
             self.assertIn(STORE + "store.go", built, "the dry run names no file the replay compiles")
             self.assertIn(MIGRATION, built, "the dry run names no file the replay embeds")
@@ -1648,7 +1669,8 @@ class ReplayClosureTest(unittest.TestCase):
                 # The checker is CHECK, and a migration file selects the migration jobs: both select every job.
                 if not (path.endswith(".go") or path in built) or path.startswith((CLOSURE_CHECKER, rollback.MIGRATIONS)):
                     continue
-                want = path in built or posixpath.dirname(path) in directories
+                # A test file is compiled only where the dry run compiles the package's tests.
+                want = path in built or posixpath.dirname(path) in (tested if path.endswith("_test.go") else directories)
                 with self.subTest(edit=edit, path=path, want=want):
                     text = Path(self.repo.root, path).read_text()
                     templates, reasons = self.templates(base, {path: text + ("\n// edited\n" if path.endswith(".go") else "-- edited\n")})
