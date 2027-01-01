@@ -2,7 +2,7 @@ package issues
 
 import (
 	"context"
-
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -73,31 +73,8 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 		return !sameRun || old == nil || next == nil || !sameTasks([]workflowstore.PlanTask{*old}, []workflowstore.PlanTask{*next}) ||
 			!sameTasks(attesting(previous, old.ID), attesting(selected, next.ID))
 	}
-	selectedContributors := func(source *workflowstore.TaskAttempt) map[string]*workflowstore.TaskAttempt {
-		contributors := make(map[string]*workflowstore.TaskAttempt)
-		var collect func(*workflowstore.TaskAttempt)
-		collect = func(attempt *workflowstore.TaskAttempt) {
-			if _, seen := contributors[attempt.TaskKey]; seen {
-				return
-			}
-			contributors[attempt.TaskKey] = attempt
-			for _, edge := range attempt.Inputs {
-				input := carried.Attempt(edge.Attempt)
-				if input == nil || input.Delivered {
-					continue
-				}
-				task := workflowstore.PlanTask(input.Definition)
-				if next := selected.TaskByKey(input.TaskKey); next != nil {
-					task = *next
-				}
-				if task.ProducesWork() && !selected.SeparatelyMerges(task) {
-					collect(input)
-				}
-			}
-		}
-		collect(source)
-		return contributors
-	}
+	selectedWorkflow := *carried
+	selectedWorkflow.Plan = selected
 	type carriedReceipt struct {
 		Receipt string
 		Run     string
@@ -123,9 +100,9 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 		var contributors map[string]*workflowstore.TaskAttempt
 		if source := carried.Attempt(row.Run); source != nil {
 			contributors = carried.MergeContributors(source)
-			for key, input := range selectedContributors(source) {
-				contributors[key] = input
-			}
+			next := selectedWorkflow.MergeContributors(source)
+			affected = affected || !maps.Equal(contributors, next)
+			maps.Copy(contributors, next)
 			for key, input := range contributors {
 				affected = affected || input != source && contributionChanged(key)
 			}
