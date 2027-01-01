@@ -199,7 +199,7 @@ interface TopicWish {
   readonly leftAt?: number;
   readonly followedAt?: number;
   readonly asks?: readonly number[];
-  readonly takenOverAt?: number | undefined;
+  readonly takenOver?: { readonly at: number; readonly turn: number } | undefined;
 }
 
 interface AskedFollow {
@@ -318,14 +318,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
           removed,
           followedAt: Math.max(Math.min(followedAt, latest), at),
           asks: [...asks.filter((ask) => ask <= latest), at].slice(-ASKS_KEPT),
-          takenOverAt: asked > followed ? undefined : wish.takenOverAt,
+          takenOver: asked > (wish.takenOver?.turn ?? 0) ? undefined : wish.takenOver,
         });
       }
     },
     takeOver(topic, at) {
       const wish = wishFor(topic);
-      const takenOverAt = Math.max(wish.takenOverAt ?? at, at);
-      open.wishes.set(interestOf(topic), { ...wish, takenOverAt });
+      if (at <= (wish.takenOver?.at ?? Number.NEGATIVE_INFINITY)) return;
+      open.wishes.set(interestOf(topic), { ...wish, takenOver: { at, turn } });
     },
     wait(named, at) {
       turn += 1;
@@ -405,14 +405,15 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     newest: () => turn,
     forgetFollowTimes() {
       const { wishes } = open;
-      for (const [interest, { followedAt: _, asks: __, takenOverAt: ___, ...wish }] of wishes)
+      for (const [interest, { followedAt: _, asks: __, takenOver: ___, ...wish }] of wishes)
         wishes.set(interest, wish);
     },
     isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
     isLeftSince: (topic, turn) => (wishFor(topic).leftAt ?? 0) > turn,
     isFollowedAfter(topic, askedAt) {
       const never = Number.NEGATIVE_INFINITY;
-      const { followedAt = never, takenOverAt = never } = wishFor(topic);
+      const { followedAt = never, takenOver } = wishFor(topic);
+      const takenOverAt = takenOver?.at ?? never;
       return takenOverAt > followedAt
         ? askedAt <= takenOverAt + FOLLOW_CLOCK_ALLOWANCE_MS
         : askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;

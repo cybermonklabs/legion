@@ -1903,6 +1903,15 @@ describe("the time of a follow", () => {
       expect(followedAfter(turns, OWN_AT)).toEqual([false]);
     });
 
+    test("the other one counts also where it is read while an older ask of this process still waits", () => {
+      const turns = createTopicTurns();
+      const waiting = turns.wait([ISSUE], OWN_AT);
+      turns.takeOver(OTHER_ISSUE, TAKEN_AT);
+      turns.follow([ISSUE], OWN_AT, waiting.turn);
+      waiting.end();
+      expect(followedAfter(turns, OWN_AT + 2_000)).toEqual([true]);
+    });
+
     test.each([
       ["a removal", (turns: TopicTurns) => void turns.remove([ISSUE])],
       ["a move to another session", (turns: TopicTurns) => turns.forgetFollowTimes()],
