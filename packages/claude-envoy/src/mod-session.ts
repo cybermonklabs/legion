@@ -21,6 +21,7 @@ import {
 } from "../hooks/mod-protocol"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
+import { hostRecordsProof } from "./host-records-proof"
 import type { ModHolder } from "./mod-holder"
 import { type ModLink, ModRequestGoneError, ModRequestLateError } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
@@ -348,6 +349,8 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   interface RowAttribution {
+    readonly messageId?: string
+    readonly cardOf?: string
     readonly ended: (error: unknown) => void
     readonly mayWrite: (() => Promise<void>) | undefined
     readonly saveAttempt: (() => Promise<void>) | undefined
@@ -365,6 +368,8 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   const saveRow = async (row: RowAttribution, uuid: string): Promise<ModRowAttributionAnswer> => {
     if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
+    if (row.messageId !== undefined)
+      await hostRecordsProof("mod-before-next", { uuid, dispatchMessageId: row.messageId })
     row.uuid = uuid
     row.saving ??= row.save(uuid)
     try {
@@ -461,6 +466,10 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     }
     if (event.kind === "append" && event.dispatchMessageId !== undefined) {
+      void hostRecordsProof("mod-after-next", {
+        uuid: event.uuid,
+        dispatchMessageId: event.dispatchMessageId,
+      }).catch(() => undefined)
       for (const message of open) {
         if (message.messageId !== event.dispatchMessageId || message.row !== undefined) continue
         waitForRow(message, event.uuid)
@@ -569,6 +578,7 @@ export function modSession(options: ModSessionOptions): ModSession {
           ended: (error) => {
             if (card !== undefined) fail(card, error)
           },
+          ...(dispatchMessageId === undefined ? {} : { cardOf: dispatchMessageId }),
           mayWrite,
           saveAttempt: async () => undefined,
           save: async () => undefined,
@@ -606,7 +616,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
-      if (row === undefined) return { saved: false }
+      if (row === undefined) {
+        await hostRecordsProof("unknown-line", arrived.phase === "after-write" ? { uuid: arrived.uuid } : {})
+        return { saved: false }
+      }
+      if (arrived.phase === "before-write")
+        await hostRecordsProof("before-write", { dispatchMessageId: row.messageId ?? row.cardOf })
       if (arrived.phase === "after-write") return await saveRow(row, arrived.uuid)
       try {
         await row.mayWrite?.()
@@ -641,6 +656,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const token =
         attribute &&
         attributed({
+          messageId,
           ended: (error) => fail(message, error),
           mayWrite: input.mayWrite,
           saveAttempt: input.saveAttempt,
@@ -793,3 +809,4 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
   }
 }
+
