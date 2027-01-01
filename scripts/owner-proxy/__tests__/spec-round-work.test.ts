@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { nextSpecRoundWork } from "../../../skills/owner-proxy/scripts/lib/spec-round-work.ts";
@@ -9,6 +12,90 @@ const before = "2026-01-01T03:00:00.000Z";
 const approvedAt = "2026-01-02T02:00:00.000Z";
 const scheduledAt = "2026-01-02T03:00:00.000Z";
 const config = { review_at: "03:00Z" } as ProxyConfig;
+const temporary = temporaryDirectories("spec-round-wake");
+
+test("the launcher schedules an approved Spec edit at the next review wake", async () => {
+  const directory = temporary();
+  const artifact = "0c87d32a-4adb-4ec5-ae9c-9de6295de170";
+  const owner = "owner@example.test";
+  const actor = { kind: "user", id: owner };
+  const slug = "spec-guidance-md";
+  const ref = `dispatch://DEMO/artifact/${slug}`;
+  const approvals = [
+    { version: 4, at: approvedAt },
+    { version: 3, at: before },
+  ].map(({ version, at }) => ({
+    seq: version,
+    type: "artifact.approved",
+    created_at: at,
+    payload: { artifact_id: artifact, version, actor, kind: "person" },
+  }));
+  const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const routes = [
+    [
+      `/api/v1/projects/DEMO/artifacts/${slug}`,
+      { id: artifact, project: "DEMO", issue_key: null, slug, kind: "doc" },
+      [before, scheduledAt],
+    ],
+    [`/api/v1/artifacts/${artifact}/events?order=desc&limit=100`, approvals.slice(1), [before]],
+    [`/api/v1/artifacts/${artifact}/events?order=desc&limit=100`, approvals, [scheduledAt]],
+    ...approvals.map(
+      ({ seq, created_at }) =>
+        [
+          `/api/v1/artifacts/${artifact}/versions/${seq}?blocks=true`,
+          { number: seq, created_at, markdown: "Approved guidance" },
+          [seq === 3 ? before : scheduledAt],
+        ] as const
+    ),
+  ] as const;
+  const cases = routes.flatMap(([path, body, times]) =>
+    times.map((at) => {
+      const query = path.includes("?") ? "&" : "?";
+      return `${quoted(`${path}${query}as_of=${encodeURIComponent(at)}`)}) printf '%s\\n' ${quoted(JSON.stringify(body))} ;;`;
+    })
+  );
+  await writeFile(
+    join(directory, "dispatch"),
+    `#!/bin/sh\ncase "$3" in\n${cases.join("\n")}\n*) exit 2 ;;\nesac\n`,
+    { mode: 0o700 }
+  );
+  const launcher = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url);
+  const hooks = new URL("../../../skills/owner-proxy/scripts/lib/wake-hooks.ts", import.meta.url);
+  const program = `
+    await import(${JSON.stringify(launcher.href)});
+    process.exitCode = 0;
+    const { wakeHooks } = await import(${JSON.stringify(hooks.href)});
+    const config = ${JSON.stringify({ ...config, owner: { email: owner }, specs: { DEMO: [ref] } })};
+    const records = ${JSON.stringify(receipts(previous, before))};
+    const ledger = { readDays: async () => records };
+    async function schedule(at) {
+      const now = new Date(at);
+      for (const hook of wakeHooks) {
+        await hook.onPeriodicWake?.({ config, ledger, now, session: "fixture" });
+      }
+      return wakeHooks.flatMap(hook => hook.scheduledWork?.({ config, records, now }) ?? []);
+    }
+    console.log(JSON.stringify([
+      await schedule("2026-01-02T02:59:59Z"),
+      await schedule(${JSON.stringify(scheduledAt)}),
+    ]));
+  `;
+  const child = Bun.spawn([process.execPath, "-e", program], {
+    env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [status, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(status, stderr).toBe(0);
+  expect(JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? ""), stderr).toMatchObject([
+    [],
+    [{ kind: "spec_round", free_at: scheduledAt, revision: { previous, current, scheduledAt } }],
+  ]);
+});
 
 function receipts(versions: typeof previous, at: string): ProxyEntry[] {
   return ["approvals", "questions"].map((kind) => ({

@@ -394,6 +394,7 @@ export async function runProductionRound(
         kind: item.kind,
         sampled: sampledCases?.has(input.caseId) || label.sampled,
         baselineAgreed,
+        ownerAnswer: { ref: label.answerRef ?? item.item, at: label.answeredAt },
         attempts,
       });
     }

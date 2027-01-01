@@ -14,6 +14,7 @@ export interface PolicyCase {
   caseId: string;
   kind: RoundKind;
   baselineAgreed: boolean | null;
+  ownerAnswer?: { ref: string; at: string };
   sampled?: boolean;
   attempts: PolicyAttempt[];
 }

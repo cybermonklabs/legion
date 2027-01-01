@@ -5,7 +5,9 @@ import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { DispatchRevisionMoved, readJudgeFacts } from "./judge-files.ts";
 import { principlesApprovalReason } from "./judge-instructions.ts";
+import { judgeKindPolicy } from "./judge-kind-policy.ts";
 import { describeDispatchItem, dispatchAskTarget } from "./judge-packet.ts";
+import { preloadJudgePolicies } from "./judge-policy-preload.ts";
 import {
   type JudgeLaunchResult,
   type JudgePrelaunch,
@@ -140,6 +142,9 @@ export async function judgeCommand<WorkItem>(
   const config = loadConfig(configPath);
   if (values["work-json"] === "-") {
     const raw: unknown = JSON.parse(await Bun.stdin.text());
+    await preloadJudgePolicies();
+    const registeredJudge = judgeKindPolicy(stringField(raw, "kind")).judgeCommand;
+    if (registeredJudge) return registeredJudge(raw, config);
     const work = readWork(raw);
     const prepare = () =>
       deps.preparePackets?.(raw as WorkItem, config) ?? Promise.resolve(undefined);
@@ -152,14 +157,8 @@ export async function judgeCommand<WorkItem>(
         (latest.type === "judging" || latest.type === "verdict_before") &&
         typeof latest.judge_session === "string"
       ) {
-        const dispatch = work.kind === "questions" || work.kind === "approvals";
         return launchResult(
-          await resumeJudge(
-            latest.judge_session,
-            config,
-            dispatch ? prepare : undefined,
-            holdPrinciplesApproval
-          )
+          await resumeJudge(latest.judge_session, config, prepare, holdPrinciplesApproval)
         );
       }
     }

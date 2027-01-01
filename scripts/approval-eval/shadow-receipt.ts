@@ -16,7 +16,7 @@ interface ShadowReportEvidence {
 }
 
 type ShadowMeasurement = Pick<ShadowReportEvidence, "kind" | "project" | "report"> &
-  SamplingReadInput & { measuredAt: string; dispatchMeasuredAt: string };
+  SamplingReadInput & { measuredAt: string; dispatchMeasuredAt: string; configAt?: string };
 
 const dispatchAsk =
   /^dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?(?:\/artifact\/[a-zA-Z0-9._-]+)?\/ask\/[a-f0-9-]{36}$/;
@@ -54,7 +54,8 @@ export async function makeShadowRoundReceipt(
     !SHADOW_KINDS.includes(shadow.kind) ||
     !/^(dispatch:\/\/|https:\/\/)/.test(shadow.report) ||
     !(compareReplayTimes(shadow.measuredAt, writer.at) <= 0) ||
-    replayNanoseconds(shadow.dispatchMeasuredAt) === null
+    replayNanoseconds(shadow.dispatchMeasuredAt) === null ||
+    (shadow.configAt !== undefined && replayNanoseconds(shadow.configAt) === null)
   ) {
     throw new Error("A shadow round needs the dated report that measured it");
   }
@@ -104,6 +105,7 @@ export async function makeShadowRoundReceipt(
     interval,
     measured_at: shadow.measuredAt,
     dispatch_measured_at: shadow.dispatchMeasuredAt,
+    config_at: shadow.configAt,
     report: shadow.report,
   });
 }
@@ -181,6 +183,8 @@ export function makeShadowReportReceipt(
     unanswered: shadow.sampled - shadow.answered,
     matched: shadow.matched,
     interval: round.interval,
+    upper_disagreement: round.upper_disagreement,
+    config_at: round.config_at,
     state: round.state,
   });
 }

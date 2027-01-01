@@ -9,6 +9,8 @@ import type {
   SampleCandidate,
   SampleJournalRecord,
 } from "../../../skills/owner-proxy/scripts/lib/sample-types.ts";
+import { scorePolicyRound } from "../policy-round";
+import { makeRoundReceipt } from "../round-report";
 import { makeShadowReportReceipt, makeShadowRoundReceipt } from "../shadow-receipt";
 import { fixSample, recordSampleWake, SHADOW_KINDS, type ShadowKind } from "../shadow-sample";
 
@@ -116,6 +118,76 @@ async function population(
     journal,
   };
 }
+
+test("the historical and shadow receipts identify their evidence and config transition", async () => {
+  const configAt = "2026-01-05T00:00:00Z";
+  const ownerAnswer = { ref: acknowledgement.ref, at: "2026-01-02T00:01:00Z" };
+  const historical = makeRoundReceipt(
+    {
+      revision: "rev",
+      cohort: "frozen",
+      model: "fixture/model",
+      repetitions: 3,
+      measuredAt,
+      source: report,
+      platformRun: "registered-history",
+      round: scorePolicyRound(
+        [
+          {
+            caseId: "eligible",
+            kind: "questions",
+            baselineAgreed: true,
+            ownerAnswer,
+            attempts: [1, 2, 3].map((index) => ({
+              sessionId: `judgement-${index}`,
+              verdict: "act",
+              decision: "Use the current cache",
+              agreed: true,
+            })),
+          },
+        ],
+        "questions",
+        1
+      ),
+    },
+    { ...writer, id: "01JQ0000000000000000000000", config_at: configAt }
+  );
+  const sample = { ...(await population("questions", 45)), configAt };
+  const round = await makeShadowRoundReceipt(sample, writer, 20);
+  const shadow = makeShadowReportReceipt(
+    {
+      ...sample,
+      sampled: 47,
+      answered: 45,
+      matched: 45,
+      interval: { lower: 0.9, upper: 1, confidence: 0.9 },
+    },
+    round,
+    acknowledgement,
+    writer,
+    owner,
+    20
+  );
+  expect([historical, shadow]).toMatchObject([
+    {
+      config_at: configAt,
+      owner_answer_refs: [ownerAnswer],
+      type: "round",
+      kind: "questions",
+      state: "unmet",
+      upper_disagreement: expect.any(Number),
+    },
+    {
+      config_at: configAt,
+      kind: "questions",
+      type: "shadow_report",
+      ask: acknowledgement.ref,
+      answered_at: acknowledgement.answer.at,
+      state: "met",
+      upper_disagreement: round.upper_disagreement,
+    },
+  ]);
+});
 
 for (const kind of SHADOW_KINDS) {
   test(`${kind} round counts in-scope direct answers and joins the report acknowledgement`, async () => {

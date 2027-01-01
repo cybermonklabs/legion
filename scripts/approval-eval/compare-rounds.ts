@@ -42,6 +42,7 @@ if (import.meta.main) {
         "receipt-file": { type: "string" },
         session: { type: "string" },
         actor: { type: "string" },
+        "config-at": { type: "string" },
       },
     });
     if (!values.previous || !values.current) {
@@ -55,7 +56,11 @@ if (import.meta.main) {
       if (!session || !actor) throw new Error("A receipt file needs --session and --actor");
       const receipts = (current as Publication).measured.map((measured) => {
         const writer = newEntry({ type: "round", kind: measured.round.kind, session, actor });
-        return makeRoundReceipt(measured, writer);
+        const configAt = values["config-at"];
+        return makeRoundReceipt(measured, {
+          ...writer,
+          ...(configAt !== undefined && { config_at: configAt }),
+        });
       });
       await writeFile(values["receipt-file"], JSON.stringify(receipts, null, 2), {
         mode: 0o600,

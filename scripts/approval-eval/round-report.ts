@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { HistoricalRoundReceipt } from "../../skills/owner-proxy/scripts/lib/spec-round-receipt.ts";
 import type { PolicyRound } from "./policy-round";
+import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import type { SpecComparisonEvidence } from "./spec-round";
 import type { SpecSnapshotEvidence } from "./spec-round-input";
 
@@ -38,6 +39,7 @@ interface ReceiptWriter {
   session: string;
   actor: string;
   project?: string;
+  config_at?: string;
 }
 
 function registeredSummary(measured: MeasuredRound) {
@@ -177,6 +179,23 @@ export function makeRoundReceipt(
   }
   const { kind, eligible, disagreements, total, confidence, disagreementLimit, upperDisagreement } =
     measured.round;
+  const ownerAnswerRefs = measured.round.cases.flatMap(({ attempts, ownerAnswer }) =>
+    attempts[0]?.verdict === "act" && ownerAnswer ? [ownerAnswer] : []
+  );
+  if (
+    ownerAnswerRefs.some(
+      ({ ref, at }) =>
+        !/^dispatch:\/\/\S+$/.test(ref) || !(compareReplayTimes(at, measured.measuredAt) <= 0)
+    )
+  ) {
+    throw new Error("The historical round needs dated Dispatch references for its owner answers");
+  }
+  if (
+    writer.config_at !== undefined &&
+    (replayNanoseconds(writer.config_at) === null || ownerAnswerRefs.length !== eligible)
+  ) {
+    throw new Error("A config transition needs its date and every eligible owner's answer");
+  }
   const snapshot = measured.specSnapshot;
   const specAt = spec?.currentAt ?? spec?.scheduledAt ?? snapshot?.at;
   if (specAt && !(Date.parse(specAt) <= Date.parse(measured.measuredAt)))
@@ -193,6 +212,7 @@ export function makeRoundReceipt(
     kind,
     state: evidence.state,
     owner_answers: eligible,
+    owner_answer_refs: ownerAnswerRefs,
     total,
     disagreements,
     confidence,
