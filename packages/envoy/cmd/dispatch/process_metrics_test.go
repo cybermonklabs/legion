@@ -115,7 +115,7 @@ func TestMetricsShowTheServersRuns(t *testing.T) {
 	if got := stored(); got != want || decisions.heldNow() != 4 {
 		t.Fatalf("the runs moved while the scrape was read: states %+v, held calls %d", got, decisions.heldNow())
 	}
-	t.Logf("GET /metrics while the runs work:\n%s", scrape.lines("envoy_dispatch_going_", "envoy_dispatch_api_", "envoy_dispatch_cache_bytes"))
+	t.Logf("GET /metrics while the runs work:\n%s", scrape.lines("envoy_dispatch_going_", "envoy_dispatch_api_", "envoy_dispatch_live_heap_bytes", "envoy_dispatch_cache_bytes"))
 
 	for series, value := range map[string]float64{
 		`envoy_dispatch_going_runs{state="working"}`: 4,
@@ -127,7 +127,7 @@ func TestMetricsShowTheServersRuns(t *testing.T) {
 		scrape.require(t, series, func(got float64) bool { return got == value }, fmt.Sprintf("%v", value))
 	}
 	scrape.require(t, "envoy_dispatch_api_goroutines", func(got float64) bool { return got > 0 }, "more than 0")
-	heap := scrape.require(t, "envoy_dispatch_api_heap_live_bytes", func(got float64) bool { return got > 0 }, "more than 0")
+	heap := scrape.require(t, "envoy_dispatch_live_heap_bytes", func(got float64) bool { return got > 0 }, "more than 0")
 	scrape.require(t, "envoy_dispatch_api_memory_total_bytes", func(got float64) bool { return got >= heap && got > 0 }, "at least the live heap")
 	scrape.require(t, "envoy_dispatch_api_start_time_seconds", func(got float64) bool {
 		return got >= float64(before.Unix()) && got <= float64(healthy.Unix())

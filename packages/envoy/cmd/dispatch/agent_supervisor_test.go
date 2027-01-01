@@ -775,7 +775,7 @@ func TestMetricsShowTheAgentsFiguresOnlyWhileAnAgentRuns(t *testing.T) {
 		}
 	}
 	runtime.GC()
-	for _, name := range []string{"envoy_dispatch_api_goroutines", "envoy_dispatch_api_heap_live_bytes", "envoy_dispatch_api_memory_total_bytes", "envoy_dispatch_api_memory_limit_bytes"} {
+	for _, name := range []string{"envoy_dispatch_api_goroutines", "envoy_dispatch_api_memory_total_bytes", "envoy_dispatch_api_memory_limit_bytes"} {
 		sample := regexp.MustCompile(`\n` + name + ` (\d+)\n`).FindStringSubmatch(string(met.Text(name)))
 		if sample == nil {
 			t.Errorf("%s has no sample", name)

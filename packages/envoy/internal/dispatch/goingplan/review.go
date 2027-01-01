@@ -32,7 +32,7 @@ func SameValue(a, b json.RawMessage) bool {
 
 func SameBefore(a, b Observation) bool {
 	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted &&
-		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(a.Before, b.Before)
+		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(inIssueFields(a.Before), inIssueFields(b.Before))
 }
 
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
@@ -46,8 +46,8 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 		return true
 	}
 	var before, live map[string]json.RawMessage
-	_ = json.Unmarshal(shown.Before, &before)
-	_ = json.Unmarshal(now.Before, &live)
+	_ = json.Unmarshal(inIssueFields(shown.Before), &before)
+	_ = json.Unmarshal(inIssueFields(now.Before), &live)
 	for _, landing := range landings {
 		effect := landing.Effect
 		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil {
@@ -58,8 +58,8 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 			continue
 		}
 		for _, field := range effect.Fields {
-			if _, holds := before[field]; holds {
-				before[field] = effect.After[field]
+			if _, holds := before[IssueField(field)]; holds {
+				before[IssueField(field)] = effect.After[field]
 			}
 			switch {
 			case field == "claim":

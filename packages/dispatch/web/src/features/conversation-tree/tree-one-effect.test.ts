@@ -7,7 +7,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
 import { keptLinesEntry } from "./kept-lines";
-import { KEY, treeNode } from "./tree-fixtures";
+import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -24,6 +24,7 @@ const STORED = {
   requirement: "requirement",
 } as const satisfies Record<LineKind, StoredNode["kind"]>;
 const KINDS = Object.keys(STORED) as LineKind[];
+const FIRST_ROW = nodeId(0);
 
 type Outcome = "answer" | "committed" | "cut" | "lose";
 
@@ -98,8 +99,8 @@ function wordsOf({ body, ops = [], question }: SentBody): string {
 
 function dispatchOf(kind: LineKind) {
   const isNode = kind === "check" || kind === "requirement";
-  const parent = treeNode({ id: "r", kind: "requirement", text: "The log keeps its order." });
-  const rows = new Map([["n0", { revision: 1, text: "Stored" }]]);
+  const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
+  const rows = new Map([[FIRST_ROW, { revision: 1, text: "Stored" }]]);
   const kept = new Map<string, { readonly answer: unknown; readonly body: string }>();
   const effects: Effect[] = [];
   const sent: Sent[] = [];
@@ -132,7 +133,7 @@ function dispatchOf(kind: LineKind) {
       return held.answer;
     }
     const target = targetOf(request);
-    const id = target === "new" ? `n${rows.size}` : target;
+    const id = target === "new" ? nodeId(rows.size) : target;
     const row = rows.get(id);
     const ops = (request.body as SentBody).ops ?? [];
     if (target !== "new" && ops.some((op) => op.revision !== String(row?.revision))) {
@@ -199,12 +200,12 @@ function dispatchOf(kind: LineKind) {
     queryKey: treeKey,
   }).subscribe(() => undefined);
 
-  const savedRow = storedRowId({ id: "n0", kind: STORED[kind] });
+  const savedRow = storedRowId({ id: FIRST_ROW, kind: STORED[kind] });
   const begun: Line = {
     after: null,
     key: "line:begun",
     kind,
-    parent: "requirement/r",
+    parent: `requirement/${IDS.r1}`,
     text: "",
     ...(kind === "check" ? { negative: "N0" } : {}),
   };

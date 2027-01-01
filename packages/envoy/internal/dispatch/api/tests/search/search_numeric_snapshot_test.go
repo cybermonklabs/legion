@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -103,7 +103,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		options.SearchHedgeAfter = 50 * time.Millisecond
 	}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-	kinds, _ := apiMoveSearch.ParseSearchKindsForTest([]string{"issue"})
+	kinds, _ := apisearch.ParseSearchKindsForTest([]string{"issue"})
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "1", Kinds: kinds})
 	world := &numericSnapshotWorld{ProjectAccessFixture: testserver.ProjectAccessFixture{
 		Handler: handler, Database: database, Served: served,
@@ -145,11 +145,12 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		}
 		if arm.historical {
 			splitSearchStatementsAtACut(t, served, time.Hour, apitest.PastTheRun)
+			served.MeaningStatementBound = bound
 		} else {
 			testserver.EndSearchStatementsAt(t, served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
+			trace.BoundStart(world.meaning, bound)
 		}
-		trace.BoundStart(world.meaning, bound)
 	}
 	return world
 }
@@ -297,7 +298,7 @@ func numericSnapshotAnswer(t *testing.T, target string, response *httptest.Respo
 	var answer apitest.ProjectAccessAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, page.Total, page.Reachable, page.Degraded
 	} else {
 		page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)

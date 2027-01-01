@@ -60,7 +60,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
 		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Change", Words: map[string]string{"default_assignee": "default assignee", "default_repository": "default repository", "proven_sessions": "proven sessions"}, Example: "rename the WEB project to Operations"},

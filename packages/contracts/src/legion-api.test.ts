@@ -76,7 +76,6 @@ import {
   LegionReadyForUpdateRequest,
   LegionReadyRequest,
   LegionRegisterResponse,
-
   LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
@@ -331,7 +330,6 @@ const schemas: Record<string, z.ZodType> = {
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
-  "gate-register.json": LegionEmptyResponse,
   "phase-backward.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
@@ -897,8 +895,12 @@ test("the build's table serves no answer on a route an entry removed", () => {
 
 test("the pod release routes and records are retired without losing their contract history", () => {
   const build = daemonApiRecords(fixtureDir);
-  const added = build.entries.find((entry) => entry.name.endsWith("_workspace-release-confirmation"));
-  const retired = build.entries.find((entry) => entry.name.endsWith("_round-and-close-read-nothing"));
+  const added = build.entries.find((entry) =>
+    entry.name.endsWith("_workspace-release-confirmation")
+  );
+  const retired = build.entries.find((entry) =>
+    entry.name.endsWith("_round-and-close-read-nothing")
+  );
   if (added === undefined || retired === undefined) {
     throw new Error("the daemon contract history must contain the consent and removal entries");
   }

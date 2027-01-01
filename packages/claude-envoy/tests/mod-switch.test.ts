@@ -1345,59 +1345,56 @@ const IN_ORDER: ReadonlySet<string> = new Set(["session-end", "session-id", "tur
 test.each([
   ["the mod of a headless session posts to a server that has given it up", false],
   ["the mod of a terminal posts to a server that has another mod by then", true],
-] as const)(
-  "the events that %s arrive once and in their order",
-  async (_, isTaken) => {
-    useRowGuard(30_000)
-    const mod = await startWatched()
-    const { acts, directory, engine, events, handoffFile, passes, run, server } = mod
-    await run("session.start", { cwd: directory, isInteractive: isTaken })
-    await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
-    const { fetch } = engine.http
-    const awake = Promise.withResolvers<void>()
-    let isAsleep = false
-    engine.http.fetch = async (url, init) => {
-      const isLast = init?.body?.includes("turn-complete") === true
-      if (isLast) isAsleep = true
-      if (isAsleep && url.endsWith(MOD_ROUTE_REQUESTS)) await awake.promise
-      const response = await fetch(url, init)
-      if (isLast) await awake.promise
-      return response
-    }
-    await run("turn.start", { text: "go", turnId: "last" })
-    await run("turn.complete", { ...ANSWERED, turnId: "last" })
-    await until("the last post before the sleep", () => isAsleep)
-    await run("turn.start", { text: "go", turnId: "after" })
-    if (isTaken) {
-      engine.session.id = async () => NEXT_SESSION
-      await run("session.end", { reason: "clear" })
-    }
-    await untilItComes(passes, () => server.sessionId() === undefined)
-    if (isTaken) expect(await postOfAnotherMod(engine, server)).toBe(200)
-    await roundTrips(engine, server.socketPath)
-    const first = events.length
-    awake.resolve()
-    if (isTaken) {
-      await until("the refusal of the poll and the events", () => acts.refusals > 1)
-      await server.close()
-      await writeSessionHandoff(handoffFile, NEXT_SESSION)
-      await mod.startServer(NEXT_SESSION)
-    }
-    const heard = () => events.slice(first).filter(({ kind }) => IN_ORDER.has(kind))
-    const awaited: ModEvent[] = [
-      { kind: "session-id", sessionId: STARTED_SESSION },
-      { kind: "turn-start", turnId: "after" },
-    ]
-    if (isTaken) {
-      awaited.push(
-        { kind: "session-end", reason: "clear" },
-        { kind: "session-id", sessionId: NEXT_SESSION },
-      )
-    }
-    await untilItComes(passes, () => heard().length >= awaited.length)
-    expect(heard()).toEqual(awaited)
-  },
-)
+] as const)("the events that %s arrive once and in their order", async (_, isTaken) => {
+  useRowGuard(30_000)
+  const mod = await startWatched()
+  const { acts, directory, engine, events, handoffFile, passes, run, server } = mod
+  await run("session.start", { cwd: directory, isInteractive: isTaken })
+  await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
+  const { fetch } = engine.http
+  const awake = Promise.withResolvers<void>()
+  let isAsleep = false
+  engine.http.fetch = async (url, init) => {
+    const isLast = init?.body?.includes("turn-complete") === true
+    if (isLast) isAsleep = true
+    if (isAsleep && url.endsWith(MOD_ROUTE_REQUESTS)) await awake.promise
+    const response = await fetch(url, init)
+    if (isLast) await awake.promise
+    return response
+  }
+  await run("turn.start", { text: "go", turnId: "last" })
+  await run("turn.complete", { ...ANSWERED, turnId: "last" })
+  await until("the last post before the sleep", () => isAsleep)
+  await run("turn.start", { text: "go", turnId: "after" })
+  if (isTaken) {
+    engine.session.id = async () => NEXT_SESSION
+    await run("session.end", { reason: "clear" })
+  }
+  await untilItComes(passes, () => server.sessionId() === undefined)
+  if (isTaken) expect(await postOfAnotherMod(engine, server)).toBe(200)
+  await roundTrips(engine, server.socketPath)
+  const first = events.length
+  awake.resolve()
+  if (isTaken) {
+    await until("the refusal of the poll and the events", () => acts.refusals > 1)
+    await server.close()
+    await writeSessionHandoff(handoffFile, NEXT_SESSION)
+    await mod.startServer(NEXT_SESSION)
+  }
+  const heard = () => events.slice(first).filter(({ kind }) => IN_ORDER.has(kind))
+  const awaited: ModEvent[] = [
+    { kind: "session-id", sessionId: STARTED_SESSION },
+    { kind: "turn-start", turnId: "after" },
+  ]
+  if (isTaken) {
+    awaited.push(
+      { kind: "session-end", reason: "clear" },
+      { kind: "session-id", sessionId: NEXT_SESSION },
+    )
+  }
+  await untilItComes(passes, () => heard().length >= awaited.length)
+  expect(heard()).toEqual(awaited)
+})
 
 const SHOWN = { first: ["to the first"], second: ["to the second"] }
 

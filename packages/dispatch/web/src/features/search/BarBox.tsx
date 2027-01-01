@@ -182,18 +182,17 @@ function FilterButton({
   readonly chips: readonly FilterChip[];
   readonly filter: FilterTriggerProps;
 }): ReactNode {
-  const count = filter.count ?? 0;
-  const fields = filter.children;
+  const { children: fields, count = 0, ...trigger } = filter;
   return (
     <div className={BOX_SIDE}>
       <PanelTrigger
-        {...filter}
+        {...trigger}
         appearance={{
           kind: "class",
           className: `${FILTER_LOOK} ${count > 0 ? `${borderTransparent} ${tableFilterActive}` : `${borderDefault} ${textMutedOnSurface} ${surfaceMutedHoverBg}`}`,
         }}
-        count={count > 0 ? count : undefined}
-        label={FILTER_WORD}
+        label={count > 0 ? `${FILTER_WORD} · ${count}` : FILTER_WORD}
+        panelLabel={FILTER_WORD}
         size="compact"
       >
         {(close) => (

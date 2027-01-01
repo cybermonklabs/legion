@@ -231,8 +231,6 @@ const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
 
 var GoingRowWordsForTest = goingRowWords
 
-var GoingRowlessRunsForTest = goingRowlessRuns
-
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 const GoingRunLeaseForTest = goingRunLease
@@ -355,5 +353,16 @@ const SourceOwnForTest = sourceOwn
 const SourcePersonForTest = sourcePerson
 
 const SourceProjectForTest = sourceProject
+
+type GoingRunResultsFieldsForTest struct {
+	Blocks      []any
+	Read, Drawn bool
+}
+
+// GoingStoredAnswerForTest is goingStoredAnswer for a run whose results are f and an answer that
+// names no item.
+func GoingStoredAnswerForTest(text string, f GoingRunResultsFieldsForTest) (string, error) {
+	return goingStoredAnswer(text, &goingRunResults{blocks: f.Blocks, read: f.Read, drawn: f.Drawn}, &goingAnswerItems{})
+}
 
 const SourceSessionForTest = sourceSession

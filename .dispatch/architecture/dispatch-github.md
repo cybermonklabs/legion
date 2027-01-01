@@ -17,6 +17,7 @@ depends_on:
   envoy-ci-evidence: build
   envoy-listener: build
 paths:
+  - packages/envoy/internal/dispatch/github
   - packages/envoy/internal/dispatch/githubapi
   - packages/envoy/internal/dispatch/githubreads
   - packages/envoy/internal/dispatch/githubapp

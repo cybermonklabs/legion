@@ -187,7 +187,6 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 	}, nil
 }
 
-// kept for one release: decisions-step
 func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, tx pgx.Tx, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
 	var tuples []graphstore.Tuple
 	if len(r.readable) > 0 {
@@ -257,7 +256,7 @@ func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifact
 	for _, block := range r.copied {
 		logTo(logger).Info("dispatch: settled an ask block as a copy of another document's ask",
 			"artifact", artifactID, "block", block.blockID, "source_ask", block.source.ask.ID,
-			"source_document", block.source.document, "source_state", block.source.ask.State)
+			"source_state", block.source.ask.State)
 	}
 }
 

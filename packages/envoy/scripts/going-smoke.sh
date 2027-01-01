@@ -392,7 +392,7 @@ readonly question="What is the pager handover at the end of the night watch?"
 api -X POST "${base}/api/v1/projects" \
   -d "$(jq -nc --arg key "$project" '{key: $key, name: "Going smoke"}')" >/dev/null ||
   refuse "the project ${project} could not be seeded"
-issue="$(api -X POST "${base}/api/v1/issues" \
+issue="$(api -X POST "${base}/api/v2/issues" \
   -d "$(jq -nc --arg project "$project" --arg title "$title" --arg spec "$spec" \
     '{project: $project, title: $title, spec: $spec}')")" ||
   refuse "the issue of ${project} could not be seeded"

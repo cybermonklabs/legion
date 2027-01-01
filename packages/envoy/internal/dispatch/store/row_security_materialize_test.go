@@ -73,7 +73,6 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
-	matchGoingRunStamps(t)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -161,43 +160,6 @@ func matchIssueListStamps(t *testing.T) {
 	matchContentMigration(t, path, triggersAtOnce(written))
 }
 
-func matchGoingRunStamps(t *testing.T) {
-	t.Helper()
-	up, err := RowSecurityGoingAutoReviewSQL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	down, err := RowSecurityGoingAutoReviewDownSQL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []struct{ path, stamps string }{
-		{"migrations/20270101045622_going_auto_review.up.sql", up},
-		{"migrations/20270101045622_going_auto_review.down.sql", down},
-	} {
-		written, _, found := strings.Cut(heldMigration(t, file.path), "create or replace function public."+goingRunRecords[0]+"_row_security_stamp()")
-		if !found {
-			t.Fatalf("%s has no stamp of %s", file.path, goingRunRecords[0])
-		}
-		matchContentMigration(t, file.path, written+file.stamps)
-	}
-	left := heldMigration(t, "migrations/20261231231143_primary_key_stamp_read.up.sql")
-	for _, name := range goingRunRecords {
-		if put, made := stampFunction(down, name), stampFunction(left, name); put == "" || put != made {
-			t.Errorf("the down file of 20270101045622 puts back another %s_row_security_stamp() than 20261231231143 leaves", name)
-		}
-	}
-}
-
-func stampFunction(sql, name string) string {
-	_, from, found := strings.Cut(sql, "create or replace function public."+name+"_row_security_stamp()")
-	body, _, closed := strings.Cut(from, "\n$$;\n")
-	if !found || !closed {
-		return ""
-	}
-	return body
-}
-
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
 // before the first stamp is.
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
@@ -271,7 +233,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 	migrations := shippedMigrations(t)
 	ladder := newDownFileLadder(t, migrations)
 	for index, migration := range migrations {
-		if (migration.Version < 20261229080223 || migration.Version > 20261229080225) && migration.Version != goingAutoReviewVersion || migration.DownName == "" {
+		if migration.Version < 20261229080223 || migration.Version > 20261229080225 || migration.DownName == "" {
 			continue
 		}
 		t.Run(fmt.Sprint(migration.Version), func(t *testing.T) {

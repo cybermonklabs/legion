@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,7 +84,7 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 
 	search := func(list string, asked ...string) []string {
 		t.Helper()
-		kinds, _ := apiMoveSearch.ParseSearchKindsForTest(asked)
+		kinds, _ := apisearch.ParseSearchKindsForTest(asked)
 		return idsListed(builtinReadAnswered(t, database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Limit: searchkit.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})), list, asked...)
 	}

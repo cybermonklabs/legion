@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "acks", Kind: core.KindItemForAPI, Key: "{store}",
 		NoRequestKey: true,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal,
 			{Condition: apicode.PrivacyAckHeldInvalid, Code: apicode.InvalidBody},
 		},
 		RefusalForm: core.RefusalProblem,

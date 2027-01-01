@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -592,7 +591,7 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow)
 				return nil, nil, fmt.Errorf("read a thread's priority rank: %w", err)
 			}
 			if id != nil {
-				ranks[index] = &meInboxPriorityRank{ID: *id, Name: apiMoveCore.DerefString(title), Rank: apiMoveCore.DerefString(rank)}
+				ranks[index] = &meInboxPriorityRank{ID: *id, Name: core.DerefString(title), Rank: core.DerefString(rank)}
 			}
 		}
 	}

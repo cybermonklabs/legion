@@ -31,6 +31,7 @@ import {
   changeWordsOf,
   changeWrite,
   decisionBlockId,
+  keptChangeNote,
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
@@ -44,11 +45,11 @@ import {
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -244,16 +245,16 @@ function DecisionControls({
           role={kept.alert ? "alert" : undefined}
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
-            {kept.refused !== undefined
-              ? refusedRetryNote(kept.refused)
-              : kept.refusal instanceof SendInterruptedError
-                ? ANSWER_LINES.change_interrupted
-                : ANSWER_LINES.change_not_confirmed}
+            {kept.refusal instanceof SendInterruptedError
+              ? ANSWER_LINES.change_interrupted
+              : kept.refusal instanceof SendStoppedError
+                ? ANSWER_LINES.change_not_confirmed
+                : keptChangeNote(kept)}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              {...heldPress(pending, kept.retry)}
+              {...heldPress(pending, () => kept.retry?.())}
               type="button"
               {...pageChrome}
             >

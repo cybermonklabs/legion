@@ -149,9 +149,7 @@ toggle. Dispatch remembers your choice.
 The **List** is a sortable table, initially ordered by **Queue**, with Done excluded.
 Queue numbers are the waiting order of Todo issues labelled `legion`, using the Board's rank order.
 Click a column heading to sort; hold Shift to add another sort column.
-Use **Group by** for status, priority, epic, assignee, created by, claimed by, or an age band.
-An epic is an open root issue labelled `epic`.
-It is an ordinary row of the table — searchable, filterable, selectable, editable — except while you group by epic, where it is its group's linked heading rather than a row inside it.
+Use **Group by** for status, priority, assignee, created by, claimed by, or an age band.
 
 The table scrolls vertically and horizontally inside its own box.
 Its header stays visible. On phones Select, Key and Title stay pinned within 85% of the box, so a title reads as words; Priority and the other columns scroll sideways.
@@ -168,7 +166,7 @@ Open issues load first; Done loads when the Status filter includes it or is clea
 The open rows and filters stay usable while Done loads, or if that read fails; **Retry** asks again.
 Until Done has loaded, its filter option says so instead of claiming there are no closed issues.
 **Clear filters** also clears Needs you and Unread.
-Tick rows to open a floating action bar: **Start next**, **Move to epic…**, **Take out of epic**, or **New epic from these**.
+Tick rows to open a floating action bar with **Start next** and **Clear selection**.
 Press `x` to select or deselect the row your keys are on; the search bar then acts on what you have selected, and leaving the table clears it.
 An issue the table stops listing drops out of the selection, so a row listed again comes back unselected.
 On phones the bar stays in one horizontally scrollable row above the project content, so it cannot cover the table or pager.
@@ -176,22 +174,8 @@ On phones the bar stays in one horizontally scrollable row above the project con
 Start next moves queued selections ahead of the rest of Legion's waiting line, keeping their queue order.
 Each rank change waits for the previous one. A refusal stops the later changes, and the notice identifies every issue that did not move up.
 Selecting every queued row says they already start next rather than doing nothing.
-An epic group's **Epic actions** can rename it, merge its open work into another epic and close it with a reason, or start all its queued issues next, including those hidden by filters.
-Merge moves open direct children and open descendants reached through only closed intermediates. It posts the reason and closes the source only after every move succeeds; otherwise the source stays open and the notice identifies the failed moves.
-Closed issues keep their original parent and history.
-Move, Take out and New epic skip selected closed issues and report how many were skipped; New epic requires at least one open selection.
-Move and Merge put no open issue under a closed epic.
-When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
-The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
-The table does not ask to reopen an open epic or an epic it has just created.
-**Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
-If the source epic is still open, the table asks Dispatch whether it can close before Merge or Finish moves any issues.
-If its checks prevent that close, the table shows Dispatch's reason and sends no changes.
-Naming and renaming an epic happen in a dialog in the page, like creating an issue.
-If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
-If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.
-Independent bulk changes register together and finish independently, at most eight requests at a time. Each refused request stays in the shell's pending-writes indicator and has its own **Retry**; it does not hold the others.
-Reload restores requests already registered. New epic registers its parent changes only after the create answers; merge registers its reason and close only after its moves succeed.
+A refused change stays in the shell's pending-writes indicator and has its own **Retry**.
+When Start next stops before its end, by a refusal or a reload, the table names its issues and offers **Finish**, which sends the changes that are left, and **Dismiss**.
 
 Changes made in another tab or by another person appear live without reloading.
 Selection and the row being read stay in place when a live update inserts rows above it.
@@ -318,7 +302,7 @@ Title instead takes a typed, case-insensitive text filter.
 Values selected in one column match any of them, except Labels, which uses all-of matching: an issue must carry every picked label, compared case-insensitively in both List and Board.
 Different columns narrow one another.
 Each option count applies the search and every other column's filter, not its own column's picks.
-The **Search issues** box matches every word across keys, titles, epics, assignees, creators, claim holders and labels.
+The **Search issues** box matches every word across keys, titles, assignees, creators, claim holders and labels.
 A word of five or more characters can be one edit away.
 
 The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
@@ -469,6 +453,22 @@ longer see the issue. The first try may have been saved then, so the corner list
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
 some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
 refusal shown after a lost answer reads that way.
+
+The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
+**Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
+is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds. A new answer,
+approval, hand-on or snooze takes the place of a refused one too. A refused change of an answer that
+was saved before, or a refused request for changes on a document, stays, since its line alone still
+has its words.
+
+Both offer **Retry** after a refusal as long as Dispatch can take the same change later. For example,
+a refusal because the issue is closed keeps it, since the issue can be reopened. They offer none where
+only a different change can succeed: the question is already answered or was edited since, the time of
+a snooze has passed, the text is too large, or a spec does not have the form it needs. A change that
+replaces a version, such as an edit of a comment or an upload whose page you have left, can also be
+refused because that version is no longer the current one. Its line in the corner then has only
+**Discard**: read what is there now, then make the change again. If Dispatch could not read the
+document that an upload would replace, nothing was uploaded, and **Retry** reads the document again.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
@@ -652,6 +652,14 @@ A failed mention offers no **Retry** once a later attempt was sent.
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+In a document, select text and choose **Quote reply**.
+Press `q` when reading, or `Ctrl+Alt+Q` (`⌘+Option+Q` on a Mac) when editing.
+On an issue, the conversation composer gets the quote and a link back to the document.
+On a live project document, a selection within one block can start an anchored comment in the margin.
+A selection across blocks starts a document comment with a link to the first selected block.
+In a document that you can edit or comment on, a drag from one table cell to another selects the cells, and selected cells offer no **Quote reply**.
+A saved project version starts a document comment with a link to the saved block.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.
 

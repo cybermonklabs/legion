@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	"net/http"
-	apiMoveHttp "net/http"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -60,16 +58,16 @@ func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurn
 
 func ServerAgentReadingForTest(v *server) *core.AgentReadQueue { return &v.AgentReading }
 
-var ServerCancelGoingRunForTest = func(apiMoveServer *server, arg0 context.Context, arg1, arg2 string) (time.Time, error) {
-	return apigoing.ServerCancelGoingRunForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2)
+var ServerCancelGoingRunForTest = func(s *server, arg0 context.Context, arg1, arg2 string) (time.Time, error) {
+	return apigoing.ServerCancelGoingRunForTest(&apigoing.Server{Server: s.Server}, arg0, arg1, arg2)
 }
 
 var ServerConfirmGoingSignInOnForTest = func(s *server, ctx context.Context, q core.Queryer, grant core.GoingGrant) error {
 	return apigoing.Of(s.Server).ConfirmGoingSignInOn(ctx, q, grant)
 }
 
-var ServerCreateGoingRequestV2ForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
-	(&apigoing.Server{Server: apiMoveServer.Server}).CreateGoingRequestV2(arg0, arg1)
+var ServerCreateGoingRequestV2ForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request) {
+	(&apigoing.Server{Server: s.Server}).CreateGoingRequestV2(arg0, arg1)
 }
 
 var ServerGoingGrantCallerOnForTest = func(s *server, ctx context.Context, q core.Queryer, run string, leaseEnds time.Time, hold bool) (core.ResolvedCaller, error) {
@@ -94,24 +92,24 @@ var ServerHidesRunWordsForTest = func(s *server, ctx context.Context, reader mod
 	return apigoing.Of(s.Server).HidesRunWords(ctx, reader, run)
 }
 
-var ServerHoldShortCardForTest = func(apiMoveServer *server, arg0 context.Context, arg1 context.CancelCauseFunc, arg2 apigoing.GoingRequest) *duty.Hold {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).HoldShortCard(arg0, arg1, arg2)
+var ServerHoldShortCardForTest = func(s *server, arg0 context.Context, arg1 context.CancelCauseFunc, arg2 apigoing.GoingRequest) *duty.Hold {
+	return (&apigoing.Server{Server: s.Server}).HoldShortCard(arg0, arg1, arg2)
 }
 
 func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSettings] {
 	return &v.Hooks.NewIssueOverride
 }
 
-var ServerReadFirstLineForTest = func(apiMoveServer *server, arg0 context.Context, reader model.Actor, arg1 changeplan.Decide, arg2 changeplan.Request) apigoing.GoingLineForTest {
-	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, reader, arg1, arg2)
+var ServerReadFirstLineForTest = func(s *server, arg0 context.Context, reader model.Actor, arg1 changeplan.Decide, arg2 changeplan.Request) apigoing.GoingLineForTest {
+	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: s.Server}, arg0, reader, arg1, arg2)
 }
 
-var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 model.Actor) (apigoing.GoingRequest, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingRequest(arg0, arg1, arg2)
+var ServerReadGoingRequestForTest = func(s *server, arg0 context.Context, arg1 string, arg2 model.Actor) (apigoing.GoingRequest, error) {
+	return (&apigoing.Server{Server: s.Server}).ReadGoingRequest(arg0, arg1, arg2)
 }
 
-var ServerReadGoingStreamAtForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]apiMoveCore.GoingEvent, apigoing.GoingRunState, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingStreamAt(arg0, arg1, arg2, arg3)
+var ServerReadGoingStreamAtForTest = func(s *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]core.GoingEvent, apigoing.GoingRunState, error) {
+	return (&apigoing.Server{Server: s.Server}).ReadGoingStreamAt(arg0, arg1, arg2, arg3)
 }
 
 var ServerServeAgentReadForTest = func(s *server, ctx context.Context, caller core.ResolvedCaller, path string) agentwire.CallAnswer {

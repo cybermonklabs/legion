@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -605,6 +608,10 @@ func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.Ca
 	if refusal := unnamedRefusal(read, path); refusal != nil {
 		return refusal
 	}
+	if err := goingrun.NoteSources(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, reader, before,
+		goingrun.Sources{Named: read.projects()}); err != nil {
+		return Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
 	return Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, a.keepReadRecord(ctx, request.Run, request.LeaseToken, read, mentioned))
 }
 
@@ -831,7 +838,7 @@ func (s *Server) HiddenSources(ctx context.Context, reader model.Actor, wanted g
 	if len(sessions) == 0 {
 		return hidden, nil
 	}
-	roster, err := s.AgentRosterVisibility(core.WithHeldViewer(ctx, viewer), sessions, false)
+	roster, err := s.AgentRosterVisibility(core.WithHeldViewer(ctx, viewer), nil, sessions, false)
 	if err != nil {
 		return nil, err
 	}
@@ -927,3 +934,50 @@ var hiddenSourcesSQL = `
 	select 'place_issue', wanted.key from unnest($11::text[]) wanted(key) where (not $3 and ` + access.IssueKeyHiddenClause("wanted.key", "$1") + `)
 		or (not exists (select from issues i where i.key = wanted.key) and exists (select from projects p
 			where p.key = substring(wanted.key from '^(.*)-[^-]*$') and substring(wanted.key from '-([0-9]+)$')::numeric < p.next_number))`
+var (
+	projectKeyInText       = regexp.MustCompile(keyshape.ProjectKeyShape)
+	goingEveryProjectReads = []string{"/api/v2/agents", "/api/v2/priorities"}
+)
+
+func notedSources(request agentwire.CallRequest, asked string, answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) goingrun.Sources {
+	noted := sourcesShownIn(answer.Body)
+	noted.Named = append(noted.Named, projectsNamedIn([]byte(asked))...)
+	if refusal != nil {
+		noted.Named = append(noted.Named, projectsNamedIn([]byte(refusal.Message))...)
+	}
+	read, _, _ := strings.Cut(asked, "?")
+	change := request.Kind == agentwire.KindPlan || request.Row != nil
+	noted.Every = noted.Every || !change && slices.Contains(goingEveryProjectReads, read) ||
+		change && (refusal != nil || answer.Status >= http.StatusBadRequest)
+	return noted
+}
+
+func sourcesShownIn(body []byte) goingrun.Sources {
+	agents, err := contracts.FindDispatchAgents(body)
+	return goingrun.Sources{Named: projectsNamedIn(body), Every: err != nil || len(agents.Placed()) != 0}
+}
+
+func projectsNamedIn(texts ...[]byte) []string {
+	named := make(map[string]struct{})
+	for _, text := range texts {
+		for _, key := range projectKeyInText.FindAll(text, -1) {
+			named[string(key)] = struct{}{}
+		}
+	}
+	return slices.Collect(maps.Keys(named))
+}
+
+func (g goingSources) projects() []string {
+	var keys []string
+	for source := range g {
+		switch source.kind {
+		case sourceProject:
+			keys = append(keys, source.id)
+		case sourceIssue, sourcePlace:
+			if at := strings.LastIndex(source.id, "-"); at > 0 {
+				keys = append(keys, source.id[:at])
+			}
+		}
+	}
+	return keys
+}

@@ -745,11 +745,14 @@ func goingRowNamed(row goingplan.Row) (keys, logins []string) {
 		if json.Unmarshal(written, &fields) != nil {
 			continue
 		}
-		for _, field := range []string{"parent", "before", "after", "blocked_by"} {
-			key(fields[field])
-			several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
-			for _, one := range several {
-				key(one)
+		for field, value := range fields {
+			switch goingplan.IssueField(field) {
+			case "parent", "before", "after", "blocked_by":
+				key(value)
+				several, _ := goingtools.ArgumentList[json.RawMessage](value)
+				for _, one := range several {
+					key(one)
+				}
 			}
 		}
 		if login := goingtools.ArgumentText(fields["assignee"]); login != "" {

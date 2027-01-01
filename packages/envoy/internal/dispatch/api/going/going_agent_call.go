@@ -75,8 +75,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	if refusal != nil {
 		return answer, refusal
 	}
-	switch request.Kind {
-	case agentwire.KindDecision:
+	if request.Kind == agentwire.KindDecision {
 		var approved bool
 		err := a.S.Deps.Store.Pool.QueryRow(ctx, `select coalesce((select state = 'approved'
 			from going_plans where run_id = $1::uuid order by plan desc limit 1), false)`, request.Run).Scan(&approved)
@@ -90,12 +89,22 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 			return answer, refusal
 		}
 		return a.decisionCall(ctx, request, woken)
-	case agentwire.KindGrant:
+	}
+	if request.Kind == agentwire.KindGrant {
 		return a.grantCall(ctx, request, caller)
+	}
+	seen, err := a.S.ViewerOf(ctx, caller.Actor)
+	if err != nil {
+		return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	var asked string
+	var mapped []string
+	switch request.Kind {
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
+		asked = a.routeAsked(request)
 	case agentwire.KindGitHub:
-		answer, refusal = a.githubRead(ctx, request, caller)
+		answer, mapped, refusal = a.githubRead(ctx, request, caller)
 	case agentwire.KindWeb:
 		answer, refusal = a.webRead(ctx, request)
 	case agentwire.KindWebSearch:
@@ -108,20 +117,32 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		if refusal := a.keepPlanSources(ctx, request); refusal != nil {
 			return answer, refusal
 		}
-		return a.planCall(ctx, request)
+		if answer, refusal = a.planCall(ctx, request); refusal == nil {
+			return answer, nil
+		}
 	default:
 		return answer, GoingAgentRefusal(apicode.AgentBadRequest, "unsupported call kind %q", request.Kind)
 	}
 	if refusal.HasCode(apicode.AgentRowWaits) {
 		return agentwire.CallAnswer{}, refusal
 	}
-	if _, lost := a.authorizeCall(ctx, request); lost != nil {
-		return agentwire.CallAnswer{}, lost
+	if request.Kind != agentwire.KindPlan {
+		if _, lost := a.authorizeCall(ctx, request); lost != nil {
+			return agentwire.CallAnswer{}, lost
+		}
 	}
 	if refusal != nil {
-		return agentwire.CallAnswer{}, refusal
+		answer = agentwire.CallAnswer{}
 	}
-	return answer, nil
+	noted := notedSources(request, asked, answer, refusal)
+	noted.Named = append(noted.Named, mapped...)
+	if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil {
+		noted.Named = append(noted.Named, lease.sources.all().projects()...)
+	}
+	if err := goingrun.NoteSources(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, caller.Actor, seen, noted); err != nil {
+		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	return answer, refusal
 }
 
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (core.ResolvedCaller, *apirefusal.AgentRefusal) {
@@ -265,6 +286,15 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentUnknownTool, "%q is no tool of this server: every read and write is a call of %s", request.Tool, agentwire.ToolDispatch)
 	}
 	return a.dispatchToolCall(ctx, request, caller)
+}
+
+func (a *AgentListener) routeAsked(request agentwire.CallRequest) string {
+	if request.Row == nil {
+		if path, refusal := a.readPath(request); refusal == nil {
+			return path
+		}
+	}
+	return string(request.Arguments)
 }
 
 func (a *AgentListener) readPath(request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {

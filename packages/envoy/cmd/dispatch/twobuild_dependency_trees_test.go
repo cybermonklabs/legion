@@ -525,7 +525,7 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 			}()
 			queuedBackend(t, builds.database, headPause, []string{headWriterApplication}, commitStatement)
 			requireBlockedByAlone(t, builds.database, "the admission", admissionPID, admissionPause)
-			requireBlockedByAlone(t, builds.database, "the delivery write", writerPID, headPause)
+			requireBlockedByAlone(t, builds.database, "the delivery write", writerPID(), headPause)
 
 			admits := func() {
 				endPause(t, admissionPause)
