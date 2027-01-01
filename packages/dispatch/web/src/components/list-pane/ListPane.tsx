@@ -1028,7 +1028,9 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     ...(list.subject === undefined ? [] : [list.subject]),
   ].filter((row, index, rows) => {
     const id = idOf(row);
-    return !rowsById.has(id) && rows.findIndex((each) => idOf(each) === id) === index;
+    return (
+      !rowsById.has(id) && !stillListed(id) && rows.findIndex((each) => idOf(each) === id) === index
+    );
   });
   const was = unlisted.current;
   if (
