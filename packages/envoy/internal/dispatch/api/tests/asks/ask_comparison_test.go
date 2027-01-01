@@ -430,11 +430,11 @@ func TestAskComparisonNamesNothingThatTheAskerLostWhileTheModelRead(t *testing.T
 
 func TestAskComparisonChecksItsAskersCredentialAgainAfterTheModel(t *testing.T) {
 	t.Parallel()
-	held := func(t *testing.T) (w *comparisonWorld, minted apitest.AgentTokenResponse, ask func(query string) *httptest.ResponseRecorder, id string, finish func() *httptest.ResponseRecorder) {
+	held := func(t *testing.T, change ...func(*testserver.TestServerOptions)) (w *comparisonWorld, minted apitest.AgentTokenResponse, ask func(query string) *httptest.ResponseRecorder, id string, finish func() *httptest.ResponseRecorder) {
 		hold := make(chan struct{})
 		release := sync.OnceFunc(func() { close(hold) })
 		t.Cleanup(release)
-		w = newComparisonWorld(t, modeltest.Reply{Text: settlesFirst, Hold: hold})
+		w = newComparisonWorld(t, modeltest.Reply{Text: settlesFirst, Hold: hold}, change...)
 		w.answered(w.earlier, "May I push the branch?", "Push it.")
 		minted, id = w.mintedInDemo("alice"), uuid.NewString()
 		ask = func(query string) *httptest.ResponseRecorder {
@@ -469,7 +469,7 @@ func TestAskComparisonChecksItsAskersCredentialAgainAfterTheModel(t *testing.T) 
 
 	t.Run("a check that cannot be made leaves the question uncompared", func(t *testing.T) {
 		t.Parallel()
-		w, _, ask, id, finish := held(t)
+		w, _, ask, id, finish := held(t, func(options *testserver.TestServerOptions) { options.IdentityCacheOff = true })
 		apitest.SeedExec(t, w.database, "take the tokens out of reach", `alter table agent_tokens rename to agent_tokens_away`)
 		tried := finish()
 		apitest.SeedExec(t, w.database, "put the tokens back", `alter table agent_tokens_away rename to agent_tokens`)
