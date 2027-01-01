@@ -415,8 +415,6 @@ const (
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
 		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
-	catalogueCoverageIssue = `insert into public.search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
-		values ('CAT-1', true, false, 'cat-model', false, now(), '') on conflict do nothing`
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
 	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
@@ -639,6 +637,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject},
 		Calls: ownerCalls(`select * from public.dispatch_read_project_rank_revisions(array['CAT'])`),
 	},
+	"dispatch_meaning_owners_queued": {
+		Rows: []string{`insert into public.meaning_vectors_owner_repairs (id, kind, owner_id)
+			overriding system value values (900000001, 'message_block', 'message/` + catalogueMessageID + `') on conflict do nothing`},
+		Calls: ownerCalls(`select public.dispatch_meaning_owners_queued('message_block')`),
+	},
 	"dispatch_message_search_keys": {
 		Rows:  []string{catalogueProject, catalogueMessages},
 		Calls: ownerCalls(`select * from public.dispatch_message_search_keys('catalogueword'::tsquery, null, 10)`),
@@ -718,10 +721,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls:  ownerCalls(`select * from public.dispatch_search_condition_words('catalogueword'::tsquery, 100, interval '1 minute', null)`),
 		Tables: catalogueSearchedTables,
 		Unread: map[string]string{"agent_sessions": "only a filter by author reads it, and this function passes none; dispatch_search_items proves the same statement with one"},
-	},
-	"dispatch_search_coverage": {
-		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue, cataloguePublicProjects, catalogueNothingPrepared},
-		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
 	},
 	"dispatch_role_for_build": {
 		Calls: ownerCalls(`select public.dispatch_role_for_build(2)`),
@@ -842,6 +841,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, 'CAT', 'a', true, null, 'session:cat-session')`,
 			`select * from public.dispatch_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
+	},
+	"document_version_words_may_wait": {
+		Calls: ownerCalls(`select public.document_version_words_may_wait()`),
 	},
 	"embedding_windows_dequeue": {
 		Rows:  []string{catalogueQueuedWindow},

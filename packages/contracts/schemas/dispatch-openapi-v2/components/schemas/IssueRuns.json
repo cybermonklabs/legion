@@ -1,0 +1,57 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attestations": {
+      "items": {
+        "$ref": "#/components/schemas/AttestationRecord"
+      },
+      "type": "array"
+    },
+    "conversation_sessions": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "holders": {
+      "items": {
+        "$ref": "#/components/schemas/IssueRoleHolderSetRecord"
+      },
+      "type": "array"
+    },
+    "holders_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "next": {
+      "description": "Always null: an answer holds every run of the issue, and no run is left out.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/components/schemas/StepRecord"
+      },
+      "type": "array"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/IssueRunTask"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "issue",
+    "tasks",
+    "runs",
+    "attestations",
+    "next"
+  ],
+  "type": "object"
+}

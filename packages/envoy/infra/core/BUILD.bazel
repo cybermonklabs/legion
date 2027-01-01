@@ -22,7 +22,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude live_containment_test.go
-# gazelle:exclude live_control_test.go
 # gazelle:exclude live_evidence_test.go
 # gazelle:exclude live_flow_control_test.go
 # gazelle:exclude live_held_render_test.go
@@ -46,10 +45,14 @@ exports_files(
 # keep
 exports_files(
     glob(["testdata/authorization-login-level-*.golden"]),
-    visibility = [
-        "//packages/envoy/internal/cipher/natscallout:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
-    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "login_level_goldens",
+    srcs = glob(["testdata/authorization-login-level-*.golden"]),
+    visibility = ["//packages/envoy/internal/cipher/natscallout:__pkg__"],
 )
 
 # keep
@@ -73,6 +76,7 @@ go_library(
         "deny_render.go",
         "dispatch_env.go",
         "dispatch_roles.go",
+        "fanout.go",
         "hub_users.go",
         "input_error.go",
         "listener_alarms.go",
@@ -97,6 +101,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/principal",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
@@ -128,6 +133,7 @@ go_test(
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "export_test.go",
+        "fanout_test.go",
         "file_entry_test.go",
         "generic_validation_test.go",
         "held_helpers_test.go",
@@ -195,6 +201,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/fanout/service",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
@@ -353,7 +360,6 @@ go_test(
         "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
         "live_containment_test.go",
-        "live_control_test.go",
         "live_evidence_test.go",
         "live_flow_control_test.go",
         "live_held_render_test.go",
