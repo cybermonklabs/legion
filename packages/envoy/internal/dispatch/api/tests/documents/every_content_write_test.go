@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -359,7 +359,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			f.handler.ServeHTTP(response, request)
 			answered <- response
 		}()
-		if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
+		if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apidocuments.WritePauseStateForTest](t, parked).Parked {
 			t.Fatalf("%s did not park at after-read: %d %s", route.name, parked.Code, parked.Body.String())
 		}
 		f.restore(route.document)
@@ -414,7 +414,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 				f.handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, parked).Parked {
+			if parked := apitest.DispatchRequest(t, f.handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[apidocuments.WritePauseStateForTest](t, parked).Parked {
 				t.Fatalf("%s from %s did not park at after-read: %d %s", route.name, caller.name, parked.Code, parked.Body.String())
 			}
 			writeDeleteMark(t, f.handler, route.document, "mark")
@@ -511,7 +511,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	})
 
 	read := pageRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, apitest.CurrentPageBuild, true)
-	refused := apitest.DecodeBody[apiMoveDocuments.OutsideSchemaTextForTest](t, read)
+	refused := apitest.DecodeBody[apidocuments.OutsideSchemaTextForTest](t, read)
 	if read.Code != http.StatusConflict || refused.Code != "DOC_SCHEMA" || refused.DeleteCount == nil || *refused.DeleteCount != 1 {
 		t.Fatalf("the text read of the document outside the schema answered %d %s, want 409 DOC_SCHEMA naming delete_count 1",
 			read.Code, read.Body.String())

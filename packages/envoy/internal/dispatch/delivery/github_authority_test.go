@@ -108,7 +108,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	pool, ctx := deliveryTestPool(t)
 	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	broker, registry := events.NewBroker(), metrics.New()
-	broker.Count(registry)
+	t.Cleanup(broker.Count(registry, pool))
 	in := &Intake{pool: pool, events: broker, attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	first := authorityTestEnvelope(t, "first", "privatized")
 	for index := range 2 {

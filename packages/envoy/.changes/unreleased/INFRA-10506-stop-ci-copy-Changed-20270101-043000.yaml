@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch no longer copies the listener's CI runs of a merged pull request's final head into `ci_merged_head_runs`, which nothing read. A merge and a settled check of a merged pull request no longer read the listener's CI record, so they are not handed back or given up when that read fails, and a pass of the delivery reconcile with no reader of that record clears the merges and settlements it applied. The table and its rows stay.
+time: 2027-01-01T04:30:00Z
+custom:
+  Issue: INFRA-10506

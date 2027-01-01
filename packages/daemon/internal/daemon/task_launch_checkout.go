@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -20,33 +19,55 @@ func (w *workflowRuntime) endTaskCheckoutMismatch(ctx context.Context, launch st
 	return client.EndTaskCheckoutMismatch(ctx, launch.TaskLaunch, launch.TaskLaunchProof)
 }
 
-func (w *workflowRuntime) retireSelectedTaskLaunch(ctx context.Context, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch) (report.Retirement, error) {
-	bound := slices.ContainsFunc(attempt.Launches, func(held dispatch.WorkflowLaunch) bool {
-		return held.Number == launch.Launch && held.Session != ""
-	})
-	if launch.ProcessGeneration == 0 && launch.Session == "" && !bound {
-		return w.endTaskCheckoutMismatch(ctx, launch)
+type unendedTaskLaunch struct {
+	error
+	launch store.SavedTaskLaunch
+}
+
+func (e unendedTaskLaunch) Unwrap() error { return e.error }
+
+func refusedTaskLaunch(launch store.SavedTaskLaunch, refusal error) (refused store.SavedTaskLaunch, ending bool) {
+	var unended unendedTaskLaunch
+	if errors.As(refusal, &unended) {
+		return unended.launch, true
 	}
+	return launch, false
+}
+
+func (w *workflowRuntime) endTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) (report.Retirement, error) {
 	client, ok := w.dispatch.(dispatch.RunReports)
 	if !ok {
 		return report.Retirement{}, errors.New("the daemon cannot retire the task's ended launch in Dispatch")
 	}
-	return client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
+	var retirement report.Retirement
+	var err error
+	unserved := launch.ProcessGeneration == 0 && launch.Session == ""
+	if unserved {
+		retirement, err = w.endTaskCheckoutMismatch(ctx, launch)
+	}
+	if !unserved || dispatch.ReportConflict(err) {
+		retirement, err = client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
+	}
+	if dispatch.ReportMissing(err) {
+		retirement, err = client.SealReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
+	}
+	if err == nil {
+		return retirement, nil
+	}
+	err = unendedTaskLaunch{error: fmt.Errorf("end launch %d of task %s, attempt %s: %w", launch.Launch, launch.Task, launch.Attempt, err), launch: launch}
+	if taskCustodyRefusal(err) {
+		err = taskLaunchRefusal{err}
+	}
+	return report.Retirement{}, err
 }
 
-func (w *workflowRuntime) reportStands(issue string, retirement report.Retirement) bool {
-	if retirement.Receipt == nil {
-		return false
-	}
-	if w.life != nil {
-		go w.wakeTaskObservation(w.life, issue)
-	}
-	return true
-}
-
-func (w *workflowRuntime) endPassedTaskLaunches(ctx context.Context, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, retired uint64) (report.Retirement, error) {
+func (w *workflowRuntime) endEarlierTaskLaunches(ctx context.Context, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, ended uint64) (report.Retirement, error) {
+	var retired uint64
 	for _, held := range attempt.Launches {
-		if held.Retired || held.Number == launch.Launch {
+		if held.Number == launch.Launch {
+			return report.Retirement{}, nil
+		}
+		if held.Retired || held.Number == ended {
 			retired = max(retired, held.Number)
 		}
 	}
@@ -57,24 +78,20 @@ func (w *workflowRuntime) endPassedTaskLaunches(ctx context.Context, attempt dis
 	if err != nil {
 		return report.Retirement{}, err
 	}
-	for _, passed := range saved {
-		if passed.Attempt != launch.Attempt || passed.Launch <= retired || passed.Launch >= launch.Launch {
+	for _, earlier := range saved {
+		if earlier.Attempt != launch.Attempt || earlier.Launch <= retired || earlier.Launch >= launch.Launch || earlier.Launch == ended {
 			continue
 		}
-		retirement, err := w.retireSelectedTaskLaunch(ctx, attempt, passed)
-		if dispatch.ReportMissing(err) {
-			client, ok := w.dispatch.(dispatch.RunReports)
-			if !ok {
-				return report.Retirement{}, errors.New("the daemon cannot seal a launch that Dispatch never got")
-			}
-			retirement, err = client.SealReportLaunch(ctx, passed.Issue, passed.Attempt, passed.Launch)
-		}
-		if taskCustodyRefusal(err) {
-			err = taskLaunchRefusal{error: fmt.Errorf("end launch %d, which launch %d waits for: %w", passed.Launch, launch.Launch, err), launch: passed.TaskLaunch}
-		}
+		retirement, err := w.endTaskLaunch(ctx, earlier)
 		if err != nil || retirement.Receipt != nil {
 			return retirement, err
 		}
 	}
 	return report.Retirement{}, nil
+}
+
+func (w *workflowRuntime) readTaskIssueAgain(issue string) {
+	if w.life != nil {
+		go w.wakeTaskObservation(w.life, issue)
+	}
 }

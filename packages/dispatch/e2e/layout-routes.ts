@@ -319,7 +319,6 @@ const additions: Readonly<
   "issue-dashboard": { states: [...ISSUE_STATES, dashboardTilesOpen] },
   inbox: { states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened] },
   machine: { minElements: shortPage(46), reuseWide: true },
-  machines: { minElements: shortPage(15), reuseWide: true },
   "not-found": { minElements: shortPage(4), reuseWide: true },
   person: { minElements: shortPage(27), reuseWide: true },
   priority: { states: [priorityLabelsShown] },
