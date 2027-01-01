@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -175,6 +177,34 @@ func TestACommandPlanOfAMemberWhoBecameLimitedShowsNoPriorityAndItsUndoWritesNon
 		t.Errorf("the undo of a limited member reverses %v, want %v", undone, want)
 	}
 	requireIssueUnder(t, w, "after the undo", issue.Key, "Ferry timetable")
+}
+
+func TestARepeatedReviewNamesNoPriorityToAMemberWhoBecameLimited(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := issueUnderTheGoal(t, w)
+	path, _ := w.Propose(t, "Rename the ferry work", leaveTheGoal(t, issue.Key))
+	shown := w.ReadPlan(t, path)
+	review := func(stage string, kept bool) goingplan.Row {
+		t.Helper()
+		request := apitest.JsonRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
+			"decision": "approve", "plan": shown.Number, "version": shown.Version, "rows": []apitest.CommandTick{{Row: 0, Tick: true}},
+		}, nil)
+		request.Header.Set(contracts.IdempotencyKeyHeader, "ferry-review")
+		response := httptest.NewRecorder()
+		w.Alice.ServeHTTP(response, request)
+		apitest.RequireCommandStatus(t, stage, response, http.StatusOK)
+		if apitest.Replayed(response) != kept {
+			t.Fatalf("%s is answered from the kept answer: %t, want %t", stage, !kept, kept)
+		}
+		return apitest.DecodeBody[goingplan.Plan](t, response).Rows[0]
+	}
+	first := review("the review", false)
+	requirePlanAdvances(t, "the review before the change", first.Before, planAdvances{[]string{goalOfTheFerry}, issue.AdvancesRevision})
+	seedAliceOnEveryProject(t, w, "restricted")
+	repeated := review("the repeated review", true)
+	requirePlanAdvances(t, "the repeated review before the change", repeated.Before, planAdvances{})
+	requirePlanAdvances(t, "the repeated review after the change", repeated.After, planAdvances{})
 }
 
 func TestARefusedChangeTellsNoPriorityToAMemberWhoBecameLimited(t *testing.T) {
