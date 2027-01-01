@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -40,6 +39,13 @@ func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count i
 // that writes a read row carries them.
 func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) {
 	t.Helper()
+	if err := UpsertPullRequestHead(ctx, pool, nil, readHeadOf(t, ctx, pool, repo, number, state, issue)); err != nil {
+		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
+	}
+}
+
+func readHeadOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) PullRequestHead {
+	t.Helper()
 	read := time.Now()
 	marks, err := unreadMarksMade(ctx, pool)
 	if err != nil {
@@ -51,9 +57,7 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	if issue != "" {
 		head.IssueKey, head.AttributionSource, head.Title = &issue, string(sourceTitleBody), issue+": the work"
 	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
-		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
-	}
+	return withTestHeadIDs(head)
 }
 
 func windowAttributor() *Attributor {
@@ -145,8 +149,8 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	wakes := listenConn(t, ctx, pool, MergeWindowRefreshChannel)
 
 	mark(url("acme/widgets", 30))
-	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's mark"); wake.Payload != "acme/widgets" {
-		t.Fatalf("the mark of acme/widgets#30 woke %+v, want the refresh of acme/widgets", wake)
+	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's mark"); wake.Payload != "" {
+		t.Fatalf("the mark of acme/widgets#30 woke %+v, want no repository's name in it", wake)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 30)); got != "no issue, unread" {
 		t.Fatalf("acme/widgets#30 once its wake arrived = %s, want unread", got)
@@ -166,8 +170,8 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 
 	mark(url("acme/widgets", 30))
-	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's second mark"); wake.Payload != "acme/widgets" {
-		t.Fatalf("a second link change of the unread acme/widgets#30 woke %+v, want the refresh of acme/widgets", wake)
+	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's second mark"); wake.Payload != "" {
+		t.Fatalf("a second link change of the unread acme/widgets#30 woke %+v, want no repository's name in it", wake)
 	}
 }
 
@@ -550,12 +554,11 @@ func TestALinksMarkBesideAnOpenHeadWriteLeavesItsRowUnread(t *testing.T) {
 			storeLinks(t, ctx, pool, "LINK-2", []string{url})
 			marker := storetest.SingleConnection(t, &store.Store{Pool: pool}).Pool
 			pids := make(chan uint32, 1)
-			if err := marker.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-				pids <- conn.Conn().PgConn().PID()
-				return nil
-			}); err != nil {
+			var pid uint32
+			if err := marker.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 				t.Fatal(err)
 			}
+			pids <- pid
 			marked := make(chan error, 1)
 			go func() { marked <- NewAttributor().LeaveLinkedHeadsUnread(ctx, marker, []string{url}) }()
 			early := awaitParkingRace(t, pool, pids, marked)

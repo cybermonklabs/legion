@@ -47,7 +47,7 @@ Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
-A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data where it cannot tell which declaration a member or the key of a composite literal names.
 A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
 A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
 A map with `biome_format: true` also needs `biome` on `PATH` ("TypeScript and JSON files after a move", below).
@@ -257,11 +257,14 @@ Use `--no-commit` to leave a clean merge for you to commit: staged under git, or
 
 A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
 Resolve that file whole, and under git `git add` it.
+Where both sides added a declaration that the map's table names, put the declarations in the order of the table: the split refuses another order.
 The last `Next:` line then gives one command that finishes the merge and, for each map merged whole, runs `legion-carry apply <id>` and commits what it writes, so the resolved file is split into the move's layout: `git -C <root> commit --no-edit && legion-carry -C <root> apply <id> && git -C <root> commit --allow-empty -m 'legion-carry apply <id>'`, or in jj `jj -R <root> new && legion-carry -C <root> apply <id> && jj -R <root> describe -m 'legion-carry apply <id>' && jj -R <root> new`.
 Under git that commit may be empty: a resolution that keeps no entry leaves `apply` nothing to write.
 In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
 If an `apply` in that command refuses, do what its `Next:` line says, ending in the same `apply` command, then run the rest of the command after that `apply`.
 Push nothing before it has run: the merge alone holds the shared file whole, as before the move.
+
+`legion-carry: NOT MERGED WHOLE: map <id>: <reason>` names why the carry kept the merge part by part, and asks nothing of you: where those parts do not join, the carry refuses (`parts-apart`) and writes nothing.
 
 For a map with `patches`, this recovery uses `legion-carry apply --kind-only <id>` instead.
 `--kind-only` runs only the map's kind transform, with no patches and no `bazel_format`; normal `apply` is unchanged.

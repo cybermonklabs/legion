@@ -145,7 +145,7 @@ const (
 			- (clock_timestamp() - transaction_timestamp())) as remaining) held`
 )
 
-var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
+var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, TransactionTimeout}
 
 var errKeyFillOutOfTime error = &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled,
 	Message: "the fill's transaction has no time left for its next statement"}
@@ -162,14 +162,14 @@ func boundStatement(ctx context.Context, tx pgx.Tx) error {
 }
 
 func ranOutOfTime(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, "25P04")
+	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, TransactionTimeout)
 }
 
 func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
 	if err := boundStatement(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.Prepare(ctx, statement, statement); err != nil {
+	if _, err := pgxConnOf(tx).Prepare(ctx, statement, statement); err != nil {
 		return err
 	}
 	return boundStatement(ctx, tx)
@@ -347,7 +347,12 @@ func RowSecurityOwedTables() []string {
 
 // KeyFillsDone says whether every key fill has its done_at, a step that only another release knows included, the fill is not paused,
 // and no class-declared stored-key repair mark remains. A watch that has ended does not count as a pause here, because
-// whoever watches the fill leaves once it is done.
+// whoever watches the fill leaves once it is done. A session tuple mark is such a mark, so the answer can go from true back
+// to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
+//
+// It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet
+// stays without keys, and key_fills.unsourced counts it. The checks of the stored keys that a later release adds are the
+// proof, once they are validated.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	left, err := keyFillsLeft(ctx, s.Pool)
 	return err == nil && len(left) == 0, err

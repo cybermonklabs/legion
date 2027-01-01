@@ -29,10 +29,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1279,11 +1280,15 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 	if err := bindIssueList(corpus, "the test's corpus", mix); err != nil {
 		t.Fatal(err)
 	}
-	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	const readers = 4
+	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, readers)
 	tokens, err := mintTokens(ctx, a)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var reads errgroup.Group
+	reads.SetLimit(readers)
+	defer func() { _ = reads.Wait() }()
 	for _, aggregate := range mix.Routes {
 		requests := []route{aggregate}
 		if aggregate.cycle != nil {
@@ -1297,18 +1302,19 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 			if rt.Identity == identityToken {
 				as = who{token: tokens[issuelistseed.Login(0)]}
 			}
-			path := rt.render(seedIssue{}, "", nil, "")
-			res := rt.call(ctx, a, path, as, "")
-			var page struct {
-				Total *int64 `json:"total"`
-			}
-			if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
-				t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
-				continue
-			}
-			if want := count(rt.Caller); *page.Total != want {
-				t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
-			}
+			path, want := rt.render(seedIssue{}, "", nil, ""), count(rt.Caller)
+			reads.Go(func() error {
+				res := rt.call(ctx, a, path, as, "")
+				var page struct {
+					Total *int64 `json:"total"`
+				}
+				if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
+					t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
+				} else if *page.Total != want {
+					t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
+				}
+				return nil
+			})
 		}
 	}
 }
@@ -1678,7 +1684,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
 	}
 
-	if bound := apiMoveIssues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
+	if bound := apiissues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
 		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want above the stream's %v bound (api.DefaultIssueStreamBound), and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout, bound)
 	}
 }
@@ -1877,7 +1883,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 
 const issueListAgentToken = "issue-list-agent-token-not-a-secret"
 
-func startIssueListDispatch(t *testing.T, databaseURL string) string {
+func startIssueListDispatch(t *testing.T, databaseURL string, env ...string) string {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
 	home := t.TempDir()
@@ -1898,6 +1904,7 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 		"DISPATCH_WEB_DIST=" + home,
 		"DISPATCH_NATS_DISABLED=1",
 	}
+	cmd.Env = append(cmd.Env, env...)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	process := cmdtest.Start(t, "Dispatch", cmd)
 	base := "http://127.0.0.1:" + strconv.Itoa(held.Port)
@@ -2621,9 +2628,12 @@ func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name, output string
 		status       int
+		refused, why string
 	}{
-		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0},
-		{"step command failed", "probe: PASS\nruntime failed", 1},
+		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0, "", "the step was set aside"},
+		{"step command failed", "probe: PASS\nruntime failed", 1, "", "run-step.sh failed (step.log)"},
+		{"step command failed and the bucket refused its log", "probe: PASS\nruntime failed", 1, "dispatch.log.gz", "run-step.sh failed (step.log)"},
+		{"step command failed and its start state did not copy", "probe: PASS\nruntime failed", 1, "start-state.json", "run-step.sh failed (step.log)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -2638,10 +2648,12 @@ events=1 sessions=1 requests=1 warmup=0 duration=0 mix=fixture
 mkdir -p "$out" "$lt" "$LOADTEST_ROOT/runs/issue-lists" "$work/upload/visibility"
 gcloud() {
   local destination=${@: -1} source=${@: -2:1}
+  [ "$(basename "$source")" != "$TEST_REFUSED" ] || return 1
   destination=${destination#gs://fixture/run/}
   mkdir -p "$work/upload/$(dirname "$destination")"
   cp "$source" "$work/upload/$destination"
 }
+cp() { [[ " $* " != *"/$TEST_REFUSED "* ]] && command cp "$@"; }
 disk_watch_start() { :; }
 disk_watch_stop() { :; }
 cgroup_reading() { echo fixture; }
@@ -2650,6 +2662,7 @@ cat >"$lt/run-step.sh" <<'RUNTIME'
 dir=$LOADTEST_ROOT/runs/issue-lists
 printf '%s\n' '{"skipped":false,"reading":{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}}' >"$dir/start-state.json"
 printf '%s\n' '{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}' >"$dir/visibility-start.jsonl"
+for f in dispatch.log TABLES.md summary.json meta.json run.log; do echo "$f" >"$dir/$f"; done
 mkdir -p "$TEST_WORK/out/visibility"
 printf '%s\n' '{"reading":"window start","at":"2026-12-20T12:05:00Z","relpages":1000,"relallvisible":388,"autovacuum_count":3}' '{"reading":"window end","at":"2026-12-20T12:35:00Z","relpages":1000,"relallvisible":500,"autovacuum_count":3}' >"$TEST_WORK/out/visibility/window.jsonl"
 printf '%s\n' "$TEST_OUTPUT"
@@ -2664,13 +2677,24 @@ load_step
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status))
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status), "TEST_REFUSED="+tc.refused)
 			output, runErr := cmd.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(runErr, &exit) || exit.ExitCode() != 4 {
 				t.Fatalf("harness status %v, want infrastructure refusal 4:\n%s", runErr, output)
 			}
-			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
+			if !strings.Contains(string(output), "\nissue-list-run: v2-tenfold fail: "+tc.why) {
+				t.Errorf("a load that is %s does not end with %q:\n%s", tc.name, tc.why, output)
+			}
+			for _, name := range []string{"dispatch.log.gz", "step.tgz"} {
+				if name == tc.refused {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(work, "upload", name)); err != nil {
+					t.Errorf("a load that is %s lost its %s: %v\n%s", tc.name, name, err, output)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil && tc.refused != "start-state.json" {
 				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
 			}
 			var rep issueListReport

@@ -10,9 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const ReconnectRecheck = reconnectRecheck
+const (
+	ReconnectRecheck       = reconnectRecheck
+	StreamConfigGeneration = streamConfigGeneration
+)
 
-const LeaderReadTry = leaderReadTry
+var LeaderReadTry = leaderReadTry.again
 
 func AsPublished(items []contracts.Envelope) []BatchItem {
 	batch := make([]BatchItem, len(items))
@@ -118,10 +121,10 @@ func AwaitClientTimers(t testing.TB, client *Client, fake *clocktest.Fake) {
 	fake.AwaitArmedAt(t, "the connection's life check", fake.Now().Add(lifeCheckEvery))
 }
 func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
-	return rooms.seal.seal(subject, data, time.Now())
+	return rooms.seal.Seal(subject, data, time.Now())
 }
 
 func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
-	opened, _, ok := rooms.seal.open(subject, data, time.Now())
+	opened, _, ok := rooms.seal.Open(subject, data, time.Now())
 	return opened, ok
 }

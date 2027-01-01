@@ -20,19 +20,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly COMPLETE='test inventory: complete'
 base=$(git rev-parse --verify "${LEGION_BASE_SHA:?Missing CI comparison base}^{commit}")
 head=$(git rev-parse --verify 'HEAD^{commit}')
-inventory_start=2121ea9672b281b644972373e0ce0eab79e9347c
-inventory_checked=d421c85aaeabe0c07d3c52abf135f598853f5961
 main_push=false
 if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main && ${LEGION_BASE_KIND:-} == merged-range ]]; then
   main_push=true
 fi
-if [[ $main_push == true && $base == "$inventory_start" && $head != "$inventory_checked" ]] &&
-  git rev-list --first-parent --parents "$base..$head" |
-    awk -v start="$base" -v checked="$inventory_checked" '$1 == checked { seen = 1 } END { exit !(seen && $2 == start) }'; then
-  printf 'Main job 163043663584 checked inventory from %s to %s. Check from there; test selection still starts at %s.\n' \
-    "$base" "$inventory_checked" "$base"
-  base=$inventory_checked
-  base_rules=
+# On a push to main the inventory has a base of its own (.github/scripts/main-cache-inventory-base.sh).
+if [[ $main_push == true && -n ${LEGION_INVENTORY_BASE_SHA:-} ]]; then
+  inventory_base=$(git rev-parse --verify "$LEGION_INVENTORY_BASE_SHA^{commit}")
+  if [[ $inventory_base != "$base" ]]; then
+    printf 'The inventory is compared with %s; test selection still starts at %s.\n' "$inventory_base" "$base"
+    base=$inventory_base
+    # The rules that the caller read are those of the other base.
+    base_rules=
+  fi
 fi
 export LEGION_BASE_SHA=$base
 bazel=${BAZEL:-bazel}
@@ -49,6 +49,16 @@ cleanup() {
   for pid in "${replay_pids[@]}"; do
     wait "$pid" || true
   done
+  # On a push to main the runner is thrown away after this job, so the trees stay: removing them took up to 108 s
+  # of this step's time. Only their Bazel servers are asked to shut down, since each holds memory.
+  if [[ $main_push == true ]]; then
+    local stop_started=$SECONDS failed=0
+    for tree in "${own_trees[@]}"; do
+      (cd "$tree" && timeout --kill-after=1s 10s "$bazel" shutdown) > /dev/null 2>&1 || failed=$((failed + 1))
+    done
+    ((${#own_trees[@]} == 0)) || printf 'test inventory: ran bazel shutdown in %s trees in %s s; failed or cut after 10 s: %s\n' "${#own_trees[@]}" "$((SECONDS - stop_started))" "$failed"
+    return
+  fi
   for tree in "${own_trees[@]}"; do
     (cd "$tree" && "$bazel" clean --expunge) > /dev/null 2>&1 || true
     git worktree remove --force "$tree" > /dev/null 2>&1 || true

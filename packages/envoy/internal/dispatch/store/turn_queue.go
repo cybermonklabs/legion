@@ -31,13 +31,13 @@ const (
 )
 
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
-// long one request waits in all, over each of its transactions, before its first commit, and Requests
-// is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
-// all locks together, wait at a lock in Postgres, each with a connection: eight, or one less than
-// the pool has. The others are of a step of the server (Pool.InBackground): GiveWay is how long it
-// lets each write go before it, Round is how long it waits for several locks before it begins again
-// with fewer, Partial is how long it waits in Postgres with some of its locks, and Hold is how long
-// it keeps its locks where it states no time.
+// long one request waits in all, over each of its transactions, before its first commit that holds a
+// write, and Requests is how many requests wait for one owner. Zero is no limit for either. Places is
+// how many writers, for all locks together, wait at a lock in Postgres, each with a connection: eight,
+// or one less than the pool has. The others are of a step of the server (Pool.InBackground): GiveWay
+// is how long it lets each write go before it, Round is how long it waits for several locks before it
+// begins again with fewer, Partial is how long it waits in Postgres with some of its locks, and Hold
+// is how long it keeps its locks where it states no time.
 type TurnLimits struct {
 	Wait     time.Duration
 	Requests int
@@ -89,6 +89,7 @@ type turn struct {
 	outside bool
 	placed  bool
 	step    bool
+	kept    bool
 	found   map[turnLock]bool
 
 	gaveBack    uint64
@@ -102,11 +103,14 @@ func newTurnQueue(limits TurnLimits) *turnQueue {
 	}
 }
 
-func (q *turnQueue) join(request *turnRequest, load *TurnLoad) *turn {
+func (q *turnQueue) join(request *turnRequest, kept uint64, load *TurnLoad) *turn {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if kept == 0 {
+		kept = request.keptNumber(func() uint64 { q.last++; return q.last })
+	}
 	t := &turn{
-		number:  request.keptNumber(func() uint64 { q.last++; return q.last }),
+		number:  kept,
 		request: request,
 		writer:  request.writer(),
 		known:   map[turnLock]turnMode{},
@@ -271,6 +275,31 @@ func (q *turnQueue) end(t *turn) {
 	q.leaveEnded(t)
 }
 
+// keepPlace takes the claims from a turn that has not ended and leaves it in line, so that a writer
+// that came later still waits for it. It counts as no waiting request.
+func (q *turnQueue) keepPlace(t *turn) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if t.ended {
+		return false
+	}
+	q.leavePlace(t)
+	q.noteWork(t)
+	t.state, t.kept = turnWaiting, true
+	clear(t.claims)
+	clear(t.waits)
+	clear(t.found)
+	q.wakeAll()
+	return true
+}
+
+func (q *turnQueue) noteWork(t *turn) {
+	if !t.granted.IsZero() {
+		q.metrics.kept(t.writer, time.Since(t.granted))
+		t.granted = time.Time{}
+	}
+}
+
 func (q *turnQueue) leaveEnded(t *turn) {
 	if !t.ended || t.holds > 0 {
 		return
@@ -285,10 +314,7 @@ func (q *turnQueue) leaveEnded(t *turn) {
 }
 
 func (q *turnQueue) leave(t *turn, locks []turnLock) {
-	if !t.granted.IsZero() {
-		q.metrics.kept(t.writer, time.Since(t.granted))
-		t.granted = time.Time{}
-	}
+	q.noteWork(t)
 	for _, lock := range locks {
 		delete(t.claims, lock)
 		if q.loads[lock] == t {

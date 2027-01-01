@@ -136,6 +136,8 @@ func agentReading(t *testing.T, rig *testserver.BrokerTokenRig, name, person str
 
 func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 	t.Parallel()
+	const reachesAPrivateAgent, reachedPerson = "A remark of the open project for an agent.", "reached-through-an-agent"
+	var ownRemark string
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
 		for _, of := range []apitest.ProjectFixture{f.Seen, f.Hidden} {
@@ -157,7 +159,28 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'session', $1::text, 'alias_of', 'person', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
 			union all select 'comment', id::text, 'delivered_to', 'session', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
-				from comments where body = any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.", "A remark on HIDDEN."})
+				from comments where body like any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.%", "A remark on HIDDEN.%"})
+		apitest.SeedExec(t, rig.Database, "the record of that session", `insert into session_owners (session_id, login) values ($1, $2)`, "ses-of-the-reader", apitest.SightControl)
+		reached := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": reachesAPrivateAgent})
+		apitest.SeedExec(t, rig.Database, "the page of who has an agent at work in HIDDEN alone", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('person', $1::text, 'person', 'project', 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0)`, reachedPerson)
+		for _, login := range []string{apitest.SightControl, reachedPerson} {
+			agent := "ses-at-work-of-" + login
+			apitest.SeedExec(t, rig.Database, "place an agent in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, apitest.SightHidden)
+			apitest.SeedExec(t, rig.Database, "a remark of SEEN reaches that agent", `
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('session', $1::text, 'alias_of', 'person', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0),
+				       ('comment', $3::text, 'delivered_to', 'session', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0)`, agent, login, reached)
+		}
+		wrote := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+f.Seen.Issue+"/comments",
+			map[string]any{"body": "A remark that the reader wrote."}, apitest.SightControl)
+		apitest.RequireTaken(t, "the reader's own remark", wrote, http.StatusCreated)
+		ownRemark = apitest.DecodeBody[struct{ ID string }](t, wrote).ID
+		apitest.SeedExec(t, rig.Database, "it reaches the reader's agent in HIDDEN", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', $1::text, 'delivered_to', 'session', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $3::text), 0)`,
+			ownRemark, "ses-at-work-of-"+apitest.SightControl, apitest.SightControl)
 		deleted := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": "A remark to delete."})
 		apitest.SeedExec(t, rig.Database, "HIDDEN's agent deletes it", `update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, deleted, hiddenAgent)
 		apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
@@ -182,13 +205,14 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
-		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
+		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
+		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},
 		{"/api/v1/people", []string{apitest.SightControl}, nil},
 		{"/api/v1/users", []string{apitest.SightControl}, nil},
 		{"/api/v2/users", []string{apitest.SightControl}, nil},
 	}
+	personPages := []string{"/api/v1/people/%s/nodes", "/api/v2/nodes?person=%s"}
 	require := func(when string, reader listReader, target string, want, without []string) {
 		t.Helper()
 		response := reader.get(t, target)
@@ -226,6 +250,41 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		}
 		if hidden, missing := of(apitest.SightHidden), of("NOSUCH"); hidden != missing {
 			t.Errorf("the nodes of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", reader.name, hidden, missing)
+		}
+		for _, page := range personPages {
+			of := func(login string) string {
+				response := reader.get(t, fmt.Sprintf(page, login))
+				return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), login, "THE-LOGIN")
+			}
+			if reached, nobody := of(reachedPerson), of("nobody-at-all"); reached != nobody {
+				t.Errorf("%s of who was reached through a hidden agent alone, as %s: %s, want what a login that nobody holds answers: %s", page, reader.name, reached, nobody)
+			}
+		}
+	}
+	type node struct {
+		ID        string
+		Relations []string
+	}
+	for _, page := range personPages {
+		for _, reader := range members {
+			require("while HIDDEN is private", reader, fmt.Sprintf(page, reachedPerson), []string{reachesAPrivateAgent, graphstore.TupleDeliveredTo}, nil)
+		}
+		for _, reader := range slices.Concat(members, others) {
+			want := []string{graphstore.TupleAuthoredBy}
+			if slices.ContainsFunc(members, func(member listReader) bool { return member.name == reader.name }) {
+				want = append(want, graphstore.TupleDeliveredTo)
+			}
+			response := reader.get(t, fmt.Sprintf(page, apitest.SightControl))
+			answer := apitest.DecodeBody[struct {
+				Total       int
+				Rows, Items []node
+			}](t, response)
+			nodes := append(answer.Rows, answer.Items...)
+			at := slices.IndexFunc(nodes, func(row node) bool { return row.ID == ownRemark })
+			if at < 0 || !slices.Equal(nodes[at].Relations, want) || answer.Total != len(nodes) {
+				t.Errorf("%s of %s as %s: %s, want the remark %s with %q, and the number of its rows as the total",
+					page, apitest.SightControl, reader.name, response.Body, ownRemark, want)
+			}
 		}
 	}
 	for _, row := range rows {
@@ -448,7 +507,11 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), nil)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), func(f *testserver.SightFixture) {
+		apitest.SeedExec(t, f.Rig.Database, "a session of the person whose page is read", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('session', 'ses-of-the-person', 'alias_of', 'person', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0)`, apitest.BrokerTestPerson)
+	})
 	statements := func(target, condition string) (judged, all int) {
 		t.Helper()
 		for range 2 {
@@ -469,17 +532,18 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		return judged, all
 	}
 	// A person's nodes are always held to the project of a check's result, so only the rule for a node tells their hiding
-	// form. Whether the page is shown is a statement of its own.
+	// form. Whether the page is shown is a statement of its own. While a project is private, two more statements find the
+	// person's sessions that the reader sees.
 	const ofAProject, ofANode = "->'sees'", access.Marker + "StoreNodeClause"
 	lists := []struct {
 		target, condition string
-		judged            int
+		judged, hiding    int
 	}{
-		{"/api/v1/settings/project-default-assignees", ofAProject, 1},
-		{"/api/v1/settings/architecture-sources", ofAProject, 1},
-		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1},
-		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2},
-		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2},
+		{"/api/v1/settings/project-default-assignees", ofAProject, 1, 0},
+		{"/api/v1/settings/architecture-sources", ofAProject, 1, 0},
+		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
+		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2, 2},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2, 2},
 	}
 	private := map[string]int{}
 	for _, list := range lists {
@@ -487,7 +551,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		if judged != list.judged {
 			t.Errorf("%s judges %d statements while a project is private, want %d", list.target, judged, list.judged)
 		}
-		private[list.target] = all
+		private[list.target] = all - list.hiding
 	}
 	f.HiddenNoLonger(t)
 	for _, list := range lists {

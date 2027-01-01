@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect } from "react";
 import { Timestamp } from "../../components/list/age";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { textMutedOnSurface, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
 import { POST_MARK_WORDS, type PostDeletion } from "./post-marks";
 
@@ -10,6 +10,7 @@ export function DeletedBody({
   deleted,
   elementTiming,
   marks,
+  onGrey = false,
   onRendered,
 }: {
   actorName?: string;
@@ -20,6 +21,7 @@ export function DeletedBody({
     readonly own: Readonly<Record<string, string>>;
     readonly theirs: Readonly<Record<string, string>>;
   };
+  onGrey?: boolean;
   onRendered?: () => void;
 }): ReactNode {
   useEffect(() => onRendered?.(), [onRendered]);
@@ -30,7 +32,7 @@ export function DeletedBody({
   const time = <Timestamp at={deleted.at} />;
   return (
     <span
-      className={`italic ${textMutedOnSurface} ${className}`}
+      className={`italic ${onGrey ? textMutedOnSurfaceMuted : textMutedOnSurface} ${className}`}
       data-post-deleted=""
       {...{ elementtiming: elementTiming }}
       {...marks?.own}

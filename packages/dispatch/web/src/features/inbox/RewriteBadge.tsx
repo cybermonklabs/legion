@@ -265,6 +265,7 @@ export function RewriteBadgeSizes({
       </span>
       {[FAILED, REWRITTEN, ORIGINAL].map((words) => (
         <span className={box} key={words}>
+          {/* biome-ignore lint/plugin/native-control: an invisible copy of the badge's button, drawn only to measure its width; nobody can press it */}
           <button className={HIT} disabled tabIndex={-1} type="button">
             <StripMeasure className={PILL} text={words} />
           </button>

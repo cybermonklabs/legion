@@ -475,8 +475,8 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	if _, err := recordEvents(ctx, tx, project, message.At, lastValues(events)); err != nil {
 		return outcomeDone, nil, err
 	}
-	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil, projects); err != nil {
-		return outcomeDone, nil, fmt.Errorf("store the Legion state events of %s: %w", project, err)
+	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil, projects, StateChannel); err != nil {
+		return outcomeDone, nil, fmt.Errorf("store and announce the Legion state events of %s: %w", project, err)
 	}
 	var run *string
 	if message.Run != "" {
@@ -502,12 +502,9 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		return outcomeDone, nil, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
 	}
 	if len(held) > 0 {
-		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
+		if _, err := tx.Exec(ctx, deleteEventPartsQuery, project); err != nil {
 			return outcomeDone, nil, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
-	}
-	if err := NotifyRead(ctx, tx, project); err != nil {
-		return outcomeDone, nil, err
 	}
 	return finish(outcomeDone)
 }

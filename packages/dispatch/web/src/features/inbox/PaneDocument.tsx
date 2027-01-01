@@ -20,6 +20,7 @@ import {
 import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
@@ -35,7 +36,6 @@ import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -109,16 +109,14 @@ export function PaneFrame({
   after,
   children,
   content,
-  head,
   label = "Selected question",
   scroller,
   sectionBar,
 }: {
-  // biome-ignore lint/plugin/free-element-prop: carries main's after content (DocumentPane's after, AskThreadFrame's after) into the pane; typing it belongs to those main props
+  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of whichever item it shows; DonePane draws an answered item's tail there, and DonePane imports this file
   after?: ReactNode;
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
-  head: ReactNode;
   label?: string;
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
@@ -132,7 +130,6 @@ export function PaneFrame({
       id="inbox-pane"
       {...ARM_ON_PRESS}
     >
-      {head}
       <PaneScrollContext value={pane}>{children}</PaneScrollContext>
     </section>
   );
@@ -431,12 +428,14 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
+  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of whichever item it shows; DonePane draws an answered item's tail there, and DonePane imports this file
   after?: ReactNode;
   anchoredThread: ProofDocumentProps["anchoredThread"];
   // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
   around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
+  // biome-ignore lint/plugin/free-element-prop: drawn in place of a document that cannot be opened, as an error boundary's fallback is; each caller draws its own card there
   fallback: ReactNode;
   hostedBlockId?: string;
   issueKey: string | null;
@@ -497,7 +496,6 @@ export function DocumentPane({
     <PaneFrame
       after={after}
       content={document.content}
-      head={null}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}

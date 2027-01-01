@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -12,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
@@ -28,14 +29,13 @@ var outboxSendBuckets = func() []float64 {
 	return append(bounds, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5, 5)
 }()
 
-func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
-	closeStream = func() {}
-	closeNATS = func() {}
+func (state *startupState) connectMessageBus() (closeNATS func()) {
+	var clients []natsExitClient
+	closeNATS = func() { closeNATSOnExit(clock.Real(), clients...) }
 	returned := false
 	defer func() {
 		if !returned {
-			defer closeNATS()
-			defer closeStream()
+			closeNATS()
 		}
 	}()
 
@@ -64,7 +64,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
+		clients = append(clients, natsExitClient{"publisher", natsClient.Close})
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
 		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
 		if outboxDialed != nil {
@@ -75,16 +75,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				state.exitBoot()
 			}
 			replyPath = outbox.path
-			closePublisher := closeNATS
-			closeNATS = func() {
-				outboxClosed := make(chan struct{})
-				go func() {
-					defer close(outboxClosed)
-					closeNATSOnExit(clk, "outbox", replyPath.Close)
-				}()
-				closePublisher()
-				<-outboxClosed
-			}
+			clients = append(clients, natsExitClient{"outbox", replyPath.Close})
 		}
 	}
 
@@ -109,9 +100,24 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", closeConnection) }
+			clients = append(clients, natsExitClient{"agent-stream", closeConnection})
 			agentStream = source
 		}
+	}
+
+	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
+		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
+		if err != nil {
+			slog.Error("dispatch: connect the role service", "error", err)
+			state.exitBoot()
+		}
+		clients = append(clients, natsExitClient{"role-service", client.Close})
+		clk, logger := clock.Real(), slog.Default()
+		access := natsAccesses{{name: roleServiceReplies, right: client}}
+		access.awaitStart(state.ctx, clk)
+		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
+		state.natsAccess = access
+		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 	}
 
 	var agentPublisher core.AgentPublisher
@@ -129,7 +135,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
-	return closeStream, closeNATS
+	return closeNATS
 }
 
 func (state *startupState) openAgentStream(publisher *bus.Client) (source *agentstream.NATS, closeConnection func(), err error) {
@@ -146,13 +152,12 @@ type outboxDial struct {
 }
 
 func (state *startupState) startOutboxDial() <-chan outboxDial {
-	sends := state.met.NewHistogram("envoy_dispatch_outbox_publish_round_trip_seconds",
-		"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+	state.outboxRoundTrips = outbox.NewRoundTrips(state.met, outboxSendBuckets)
 	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, state.natsTries.First())
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, state.outboxRoundTrips.Observe, state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
@@ -166,12 +171,17 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int) 
 	return bus.SharedInbox(), 1
 }
 
-func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(bus.AcknowledgedSend), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
 	options, err := serverClient("dispatch-outbox", lookup, credential, extra...)
 	if err != nil {
 		return nil, err
 	}
-	return bus.DialReplyPath(urls, inbox, observe, options...)
+	path, err := bus.DialReplyPath(urls, inbox, nil, options...)
+	if err != nil {
+		return nil, err
+	}
+	path.ObserveSends(observe)
+	return path, nil
 }
 
 func dialAgentStream(urls []string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.DialOption) (*natsgo.Conn, error) {

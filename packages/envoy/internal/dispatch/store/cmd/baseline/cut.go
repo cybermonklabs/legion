@@ -103,11 +103,12 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	dumped, err := guardStatements(source, in.cut, in.dumped)
-	if err != nil {
+	if _, err := guardStatements(source, in.cut, in.dumped); err != nil {
 		return "", err
 	}
-	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded, judging, dumped), roles); err != nil {
+	declared := slices.Concat(in.guards, in.dumped)
+	revokes, err := decidedRevokes(source, in.cut, declared, roles)
+	if err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")
@@ -203,11 +204,10 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	text.WriteString(objects)
 	text.WriteString(data)
 	text.WriteString(laterObjects)
-	for _, statement := range guarded {
+	for _, statement := range slices.Concat(guarded, revokes) {
 		text.WriteString(statement + ";\n")
 	}
-	text.WriteString(rights)
-	text.WriteString(laterRights)
+	text.WriteString(joinedRights(rights + laterRights))
 	for _, statement := range judging {
 		text.WriteString(statement + ";\n")
 	}

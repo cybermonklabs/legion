@@ -1,4 +1,5 @@
 import { expect, onTestFinished, spyOn, test } from "bun:test"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -93,6 +94,7 @@ function steppedClock() {
   let running = 0
   const waits = new Map<unknown, Wait>()
   const asked: { readonly at: number; readonly path: string }[] = []
+  const firstQuestionDue = new AsyncLocalStorage<number[]>()
   const { clearInterval, clearTimeout, fetch, setInterval, setTimeout } = globalThis
   const waitsFor = (key: unknown, wait: Wait): void => {
     acts += 1
@@ -122,7 +124,9 @@ function steppedClock() {
       if (typeof timer !== "string") clearTimeout(timer)
     }),
     spyOn(globalThis, "fetch").mockImplementation((async (url: string, init: SocketInit) => {
-      if (url.endsWith(MOD_ROUTE_LEAVE)) asked.push({ at: now, path: init.unix ?? "" })
+      if (url.endsWith(MOD_ROUTE_LEAVE)) {
+        asked.push({ at: firstQuestionDue.getStore()?.pop() ?? now, path: init.unix ?? "" })
+      }
       acts += 1
       running += 1
       try {
@@ -155,7 +159,7 @@ function steppedClock() {
       for (const [key, wait] of [...waits]) {
         if (wait.due > now || !waits.delete(key)) continue
         if (wait.every !== undefined) waits.set(key, { ...wait, due: now + wait.every })
-        wait.run()
+        firstQuestionDue.run([now], wait.run)
       }
     },
     async settles(): Promise<void> {
@@ -339,7 +343,8 @@ async function plays(
   const before = clock.questionsIn(directory).length
   const from = Date.now()
   await clock.sleep(MOD_POLL_HOLD_MS * 2)
-  const questions = clock.questionsIn(directory).slice(before)
+  const asked = clock.questionsIn(directory).slice(before)
+  const questions = asked.filter(({ at }) => at >= from)
   if (shown().join("; ") !== awaited.join("; ")) return shown().join("; ")
   if (questions.length <= (isShared ? 3 : 0)) return undefined
   const told = questions.map(({ at, path }) => `${names.get(path)} after ${at - from} ms`)

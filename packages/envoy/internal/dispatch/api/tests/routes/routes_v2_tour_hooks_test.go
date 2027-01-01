@@ -15,11 +15,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -85,7 +86,7 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
+		visits := apptest.VisitsOf(t, true, testserver.Toured)
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
@@ -167,7 +168,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			if step.Method == http.MethodGet {
 				continue
 			}
-			if tour.StepRoute(t, step).Body.Kind == api.BodyNoneForTest {
+			if tour.StepRoute(t, step).Body.Kind == requestkit.BodyNoneForTest {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
@@ -268,13 +269,13 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		var daemonWrites []string
 		for _, route := range apptest.ReadOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
+			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
 		slices.Sort(daemonWrites)
 		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
-			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every /api/v2 write of a Legion daemon's rule, %d:\n\t%s",
+			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
 				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
 		}
 	})
@@ -308,7 +309,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
-			if !core.KeyedMethodForTest(route) {
+			if !usecases.KeyedMethodForTest(route) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {

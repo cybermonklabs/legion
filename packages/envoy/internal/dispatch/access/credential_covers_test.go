@@ -26,6 +26,8 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 		{"carol's token that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lists PRIV", Credential{Listed: []string{"PRIV"}}, []string{"", "PRIV", "PUB"}},
+		{"the token that lists PRIV of a person who does not see it", Credential{Listed: []string{"PRIV"}, Unseen: true}, []string{"", "PUB"}},
+		{"the token that lists PUB of a restricted member who is not on its list", Credential{Listed: []string{"PUB"}, Restricted: true, Unseen: true}, []string{"PUB"}},
 	} {
 		for project, isPrivate := range private {
 			if got, want := CredentialCovers(test.cred, project, isPrivate), slices.Contains(test.covers, project); got != want {
@@ -103,7 +105,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 	}
 	withLost := func(actor model.Actor) model.Actor {
 		credential := *actor.Credential
-		credential.LostProjects = true
+		credential.LostProjects = []string{"PRIV"}
 		actor.Credential = &credential
 		return actor
 	}
@@ -120,7 +122,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 			model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: list}}, "", false, list, false})
 	}
 	callers = append(callers, caller{"a token of no person that lost its whole list",
-		model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{LostProjects: true}}, "", false, nil, true})
+		model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{LostProjects: []string{"PRIV"}}}, "", false, nil, true})
 	personSees := map[string][]string{}
 	for _, person := range []string{full, restricted} {
 		viewer, err := Resolve(ctx, database.Pool, cookie(person))

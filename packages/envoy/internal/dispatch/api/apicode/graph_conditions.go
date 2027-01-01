@@ -3,8 +3,9 @@ package apicode
 var (
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
-	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, or a pinned
-	// result request whose check cannot yet be stamped with its current words.
+	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, a document write
+	// whose new pointer needs a target or type an owed index may provide, or a pinned result request
+	// whose check cannot yet be stamped with its current words.
 	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 )
 
@@ -53,6 +54,7 @@ var (
 	NodeOperationInvalid      = Condition{"node operation input invalid"}
 	NodeSourceIneligible      = Condition{"node source ineligible"}
 	NodeRevisionMoved         = Condition{"node revision moved"}
+	NodeHeadSuperseded        = Condition{"second supersession of a head"}
 	NodeMissing               = Condition{"requirement or check missing"}
 	NodeHeldGone              = Condition{"requirement or check gone"}
 	NodeHeldNotProposed       = Condition{"requirement or check not proposed"}

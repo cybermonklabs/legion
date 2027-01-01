@@ -488,7 +488,7 @@ type senderStandIn struct {
 func (r *hourRig) senderReceives(sessionID string) *senderStandIn {
 	r.t.Helper()
 	relay := newRelayRigUnownedOnAs(r.t, relayRigClient(r.t, r.uri), r.uri, relayPauseFirst, relayPauseMax, nil)
-	relay.relays.setOwned(true)
+	relay.relays.setOwned(endlessTerm())
 	sender := &senderStandIn{sessionID: sessionID, standIn: startSessionStandIn(r.t, r.uri, sessionID, answerDone)}
 	relay.subscribe(r.t, consumerRegistration(sessionID, "epoch-1"))
 	return sender
@@ -1469,7 +1469,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		interval := roleWakeInterval
 		phase := sweepPhase("hour-sweep-loop kept role sweep", interval)
 		ctx, cancel := context.WithCancel(rig.ctx)
-		done := startKeptRoleSweep(ctx, first.cfg, interval, phase)
+		done := startSweepingWalks(ctx, first.cfg, interval, phase)
 		t.Cleanup(func() {
 			cancel()
 			testwait.Receive(t, "the sweep's loop to return once its context ended", done)

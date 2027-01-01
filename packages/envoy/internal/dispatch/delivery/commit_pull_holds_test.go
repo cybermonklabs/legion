@@ -319,6 +319,7 @@ func TestPullRequestEventsArriveReadsTheIntakesDeliveries(t *testing.T) {
 		{"a run applied now", `insert into applied_deliveries (delivery_id, effect) values ('d-run', 'run')`, false},
 		{"a head applied 25 h ago", `insert into applied_deliveries (delivery_id, effect, applied_at)
 			values ('d-old', 'pull_request_head', now() - interval '25 hours')`, false},
+		{"an event applied now", `insert into applied_deliveries (delivery_id, effect) values ('d-event', 'pull_request_event')`, true},
 		{"a head applied 23 h ago", `insert into applied_deliveries (delivery_id, effect, applied_at)
 			values ('d-recent', 'pull_request_head', now() - interval '23 hours')`, true},
 		{"a head applied now", `insert into applied_deliveries (delivery_id, effect) values ('d-now', 'pull_request_head')`, true},
@@ -334,6 +335,9 @@ func TestPullRequestEventsArriveReadsTheIntakesDeliveries(t *testing.T) {
 		}
 		if arrive != row.arrive {
 			t.Fatalf("PullRequestEventsArrive with %s = %v, want %v", row.name, arrive, row.arrive)
+		}
+		if _, err := pool.Exec(ctx, `delete from applied_deliveries`); err != nil {
+			t.Fatalf("%s: reset deliveries: %v", row.name, err)
 		}
 	}
 }

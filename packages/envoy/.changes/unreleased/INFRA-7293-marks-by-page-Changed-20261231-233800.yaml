@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v2/me/marks` reads the marks of issues, documents, threads and asks a page at a time. Before,
+  every page read the person's whole list. The answers, their order and their `total` stay the same. The
+  threads get an index for it, `user_threads_login_thread_project`, which is built concurrently.
+time: 2026-12-31T23:38:00Z
+custom:
+  Issue: INFRA-7293

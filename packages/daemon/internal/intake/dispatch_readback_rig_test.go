@@ -597,7 +597,7 @@ func supersessionPair(t *testing.T) capturedPair {
 		source := object(t, fields, "payload")
 		fields["type"] = "result.superseded"
 		fields["payload"] = map[string]any{
-			"result_id": source["result_id"], "check_block_id": source["check_block_id"], "commit_sha": source["commit_sha"],
+			"result_id": source["result_id"], "check_block_id": source["check_block_id"],
 			"supersedes": "00000000-0000-4000-8000-0000000000d1",
 		}
 	})

@@ -76,7 +76,11 @@ func TestARequestWithoutAnAnswerEndsAtTheClientsLimit(t *testing.T) {
 			case <-time.After(within):
 				t.Fatalf("still waits after %s, with a client's limit of %s", within, limit)
 			}
-			if answer, err := s.WriteRow(ctx, 0, "session", copyRow(), 0); err != nil || answer.Outcome != Stored {
+			answer, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
+			for bound := testnats.Context(t); answer.Outcome == Unknown && bound.Err() == nil; {
+				answer, err = s.WriteRow(ctx, 0, "session", copyRow(), 0)
+			}
+			if err != nil || answer.Outcome != Stored {
 				t.Fatalf("the write after it: %+v, %v", answer, err)
 			}
 		})

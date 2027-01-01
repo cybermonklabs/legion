@@ -3,14 +3,13 @@
 package issuelists_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
@@ -27,17 +26,19 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=ACTR")
-	tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	ctx, read, err := issues.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), "declare "+issues.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...); err != nil {
+	defer issues.IssueListReadReleaseForTest(read, ctx)
+	if err := issues.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
+		batch.Queue("declare "+issues.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	setIssueStreamBlocks(served, 2, 2)
 	setIssueStreamRun(served, 4)
-	stream, read := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: issues.NewIssueBlockForTest(false)}), issues.NewIssueListReadForTest(issues.IssueListReadFieldsForTest{Tx: tx})
+	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: issues.NewIssueBlockForTest(false)})
 	for block := range 3 {
 		items, last, err := issues.IssueStreamNextForTest(&stream, t.Context(), read)
 		if err != nil {
@@ -64,26 +65,28 @@ func TestAStreamRetainsNoValuesOfTheBlocksItHasRead(t *testing.T) {
 	t.Parallel()
 	trace := &testserver.SpeedTrace{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: trace})
-	seedLongStreamIssues(t, database, "VALUES", issues.DefaultIssueStreamBlockSizeForTest+3*core.IssueRunPartForTest)
+	seedLongStreamIssues(t, database, "VALUES", issues.DefaultIssueStreamBlockSizeForTest+3*issues.IssueRunPartForTest)
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=VALUES")
-	tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	ctx, read, err := issues.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), "declare "+issues.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...); err != nil {
+	defer issues.IssueListReadReleaseForTest(read, ctx)
+	if err := issues.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
+		batch.Queue("declare "+issues.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
+	}); err != nil {
 		t.Fatal(err)
 	}
-	stream, read := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: issues.NewIssueBlockForTest(false)}), issues.NewIssueListReadForTest(issues.IssueListReadFieldsForTest{Tx: tx})
+	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: issues.NewIssueBlockForTest(false)})
 	ended, waiting := 0, 0
 	for last := false; !last; {
 		if _, last, err = issues.IssueStreamNextForTest(&stream, t.Context(), read); err != nil {
 			t.Fatal(err)
 		}
 		for part := range issues.IssueRunPartsForTest(issues.IssueStreamKeyedForTest(&stream)) {
-			held := len(core.IssueFactRowsRowsForTest(&issues.IssueRunPartsForTest(issues.IssueStreamKeyedForTest(&stream))[part][issues.IssueFactResolvedForTest]))
+			held := len(issues.IssueFactRowsRowsForTest(&issues.IssueRunPartsForTest(issues.IssueStreamKeyedForTest(&stream))[part][issues.IssueFactResolvedForTest]))
 			switch {
-			case part < (issues.IssueStreamReadForTest(&stream)+1)/core.IssueRunPartForTest:
+			case part < (issues.IssueStreamReadForTest(&stream)+1)/issues.IssueRunPartForTest:
 				ended++
 				if held > 0 {
 					t.Errorf("after %d issues of a run, the stream holds the values of %d issues of part %d, all of them read", issues.IssueStreamReadForTest(&stream), held, part)

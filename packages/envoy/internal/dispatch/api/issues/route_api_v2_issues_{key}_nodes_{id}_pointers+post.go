@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -34,9 +35,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: pointerInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: pointerWritten{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredPointer(s, r, stored)
+		},
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.PointerInputInvalid, Code: apicode.PointerInput},
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			{Condition: apicode.PointerAlreadyStands, Code: apicode.PointerAlreadyAsserted},

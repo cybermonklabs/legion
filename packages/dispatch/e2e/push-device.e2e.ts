@@ -23,7 +23,7 @@ import {
 } from "./push-browser-fixture";
 import { type PushRig, pushTest } from "./push-rig";
 import { openInboxFromRail } from "./rail";
-import { failBuildScript } from "./shell";
+import { failBuildScript, openSignOut } from "./shell";
 
 declare global {
   interface Window {
@@ -156,7 +156,7 @@ pushTest(
       await expect(toggle).toBeChecked();
       expect(await rig.sql("select login from push_subscriptions")).toBe("alice");
 
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       expect(await subscriptionCount(rig)).toBe("0");
       const response = await context.request.get(new URL(devSignInPath("bob"), rig.origin).href, {
@@ -251,7 +251,7 @@ pushTest("sign-out revokes the session when push cleanup is refused", async ({ b
       await route.fulfill({ status: 503, json: { code: "UNAVAILABLE", error: "Try again later" } });
     });
 
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await (await openSignOut(page)).click();
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     expect(await rig.sql("select generation from user_sessions where login = 'alice'")).toBe(
       String(Number(generation) + 1)
@@ -295,7 +295,7 @@ pushTest(
         return held.promise;
       });
       try {
-        await page.getByRole("button", { name: "Sign out" }).click();
+        await (await openSignOut(page)).click();
         await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
           timeout: 10_000,
         });
@@ -334,7 +334,7 @@ pushTest(
       const generation = await rig.sql(
         "select generation from user_sessions where login = 'alice'"
       );
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
         timeout: 10_000,
       });
@@ -364,7 +364,7 @@ pushTest(
       await page.route("**/assets/PushBrowser-*.js", (route) => route.abort());
       await page.goto(rig.origin, { waitUntil: "commit" });
       await expect(page.locator("html")).toHaveAttribute("data-push-download-failed", "true");
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     } finally {
       await context.close();

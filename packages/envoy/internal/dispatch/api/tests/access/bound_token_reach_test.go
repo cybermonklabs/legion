@@ -54,7 +54,7 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 		token := row.token
 		actor := model.Actor{Kind: "session", ID: "ses_bound", Project: new(bound), Credential: &token}
 		if row.lost {
-			token.Projects, token.LostProjects, actor.Project = nil, true, nil
+			token.Projects, token.LostProjects, actor.Project = nil, []string{bound}, nil
 		}
 		tie := core.TieOf(actor)
 		if !tie.Tied() {
@@ -69,7 +69,6 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 	}
 }
 
-// fullOnly marks a route that Dispatch serves to no limited member, whatever their token names.
 type reachAttempt struct {
 	name     string
 	fullOnly bool

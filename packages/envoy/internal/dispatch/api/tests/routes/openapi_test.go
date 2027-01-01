@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -636,7 +637,7 @@ func requireInvocationHeaders(t *testing.T, document map[string]any, routes []co
 		contracts.DispatchInvocationDigestHeader,
 	}
 	for _, route := range routes {
-		want := route.Version == core.ApiV2ForTest && core.KeyedMethodForTest(route)
+		want := route.Version == core.ApiV2ForTest && usecases.KeyedMethodForTest(route)
 		if want {
 			keyed++
 		}

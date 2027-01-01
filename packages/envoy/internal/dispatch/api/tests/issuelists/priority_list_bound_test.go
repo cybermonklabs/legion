@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -170,7 +170,7 @@ var priorityListV2PageShape = func() map[string]relationShape {
 }()
 
 func readsFacts(read apitest.SpeedStatement) bool {
-	return read.Sql == apiMoveIssues.IssueFactsQueryForTest
+	return read.Sql == apiissues.IssueFactsQueryForTest
 }
 
 func (request priorityListRequest) runViolations(t *testing.T, corpus listCorpus, reads []apitest.SpeedStatement, readings []forcedPlanReading, listed []displaymodel.IssueSummary) []string {
@@ -421,12 +421,7 @@ func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string
 func (p forcedPlan) readTakingShare(statement apitest.SpeedStatement) func() error {
 	return func() error {
 		ctx := context.Background()
-		connection, err := p.store.Pool.Acquire(ctx)
-		if err != nil {
-			return fmt.Errorf("take the forced plan's connection: %w", err)
-		}
-		defer connection.Release()
-		tx, err := connection.Begin(ctx)
+		tx, err := p.store.Pool.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin the planted read: %w", err)
 		}

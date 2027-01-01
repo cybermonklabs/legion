@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The architect of an issue now hears when the conversation of one of its agents is not saved outside its
+  pod. The launcher saves the conversation of an agent whose program it runs itself (a role in `acp_roles`)
+  every two seconds. When every save of new turns has failed for a minute, the launcher tells the daemon,
+  and the daemon queues one `message-refused` notice for the issue's architect, with the agent, the time of
+  the first failure and the error of the store. The architect hears of the same failure once, also after a
+  restart of the daemon, and an agent causes at most one such notice an hour. Nobody else is told. Before,
+  only the launcher's log had these failures. Agents of other roles work as before.
+time: 2026-12-31T19:24:09Z
+custom:
+  Issue: INFRA-8609

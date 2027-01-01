@@ -1,10 +1,7 @@
 import { z } from "zod";
 import type {
   IssueWorkflowSnapshot,
-  PlanRecord,
-  PlanTask,
   ResultPullRequest,
-  TaskAttempt,
   TaskCIFailure,
   TaskSlot,
 } from "./dispatch-api-v2.generated";
@@ -119,7 +116,6 @@ const facts = /* @__PURE__ */ lazySchema("workflowSnapshotFacts", () =>
     opening_pull_request: openingPullRequest.nullable(),
     plan: z
       .looseObject({
-        production_check_role: key.optional(),
         tasks: z.array(taskBrief.extend(PlanTaskFixesDefectSchema.shape)).nullable(),
       })
       .nullable(),
@@ -153,15 +149,17 @@ export const WorkflowSnapshotFactsSchema = /* @__PURE__ */ lazySchema(
 
 type Facts = z.output<typeof facts>;
 type PlanFacts = NonNullable<Facts["plan"]>;
-type WorkflowPlan = Omit<PlanRecord, "tasks"> & {
-  production_check_role?: PlanFacts["production_check_role"];
-  tasks: (PlanTask & NonNullable<PlanFacts["tasks"]>[number])[] | null;
+type SnapshotPlan = NonNullable<IssueWorkflowSnapshot["plan"]>;
+type WorkflowPlan = Omit<SnapshotPlan, "tasks"> & {
+  tasks:
+    | (NonNullable<SnapshotPlan["tasks"]>[number] & NonNullable<PlanFacts["tasks"]>[number])[]
+    | null;
 };
 
 export type WorkflowSnapshot = Omit<IssueWorkflowSnapshot, keyof Facts> &
   Omit<Facts, "plan" | "tasks" | "attempts" | "ci_failures"> & {
     plan: WorkflowPlan | null;
     tasks: (TaskSlot & Facts["tasks"][number])[];
-    attempts: (TaskAttempt & Facts["attempts"][number])[];
+    attempts: (IssueWorkflowSnapshot["attempts"][number] & Facts["attempts"][number])[];
     ci_failures: (TaskCIFailure & Facts["ci_failures"][number])[];
   };

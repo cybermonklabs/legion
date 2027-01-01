@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -37,7 +39,7 @@ type nearCopyChecksV2Query struct {
 
 const (
 	nearCopyChecksV2PageQuery = `
-select ` + core.NearCopyCheckColumns + `, null::text
+select ` + graphkit.NearCopyCheckColumns + `, null::text
   from near_copy_checks
  where project_key = $1
    and ($2::timestamptz is null or created_at >= $2)
@@ -79,14 +81,14 @@ func (s *Server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
 		var check model.NearCopyCheck
-		err := core.ScanNearCopyCheck(row, &check)
+		err := graphkit.ScanNearCopyCheck(row, &check)
 		return check, err
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
+	if err := graphkit.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -129,7 +131,10 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	withIssues := slices.Contains(query.Include, "fault_issues")
 	summary := query.Limit == 0 && !withIssues
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
-	body, live, err := s.ReadPriorities(r.Context(), projects, summary)
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
+	body, live, err := s.ReadPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

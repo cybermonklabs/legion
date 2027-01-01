@@ -19,8 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -94,7 +94,8 @@ func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRec
 // and writes nothing, whichever credential it is, whatever ended it, and wherever in the body the
 // late bytes fall. Each credential ends on another server process, whose end reaches this one's
 // identity cache by its entries' age alone, and the body ends revokedWithin later. The same write
-// under the same credential, as late but not ended, is written.
+// under the same credential, as late but not ended, is written. A refusal of a body whose read failed
+// also closes its connection, since the rest of that body cannot be told from a next request.
 //
 // Controls: a body that asks nothing writes every row's write; one that asks at its end alone
 // writes the uploads, whose last boundary precedes it; one that asks only where a read brought no
@@ -183,6 +184,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		{name: "a comment after its token's expiry", as: expiredToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_EXPIRED"},
 		{name: "an upload after its token's revoke", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, written: files, code: "TOKEN_REVOKED"},
 		{name: "an upload whose last chunk is malformed", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, fails: errors.New("malformed chunked encoding"), written: files, code: "TOKEN_REVOKED"},
+		{name: "an upload whose bytes after its form are late", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, trailer: "\r\nafter", tail: 5, written: files, code: "TOKEN_REVOKED"},
 		{name: "a later step of an invocation", as: revokedToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_REVOKED", step: true},
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -229,6 +231,12 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 				}))
 				if rows := apitest.CountRows(t, pair.Database, row.written); rows != before+1 {
 					t.Errorf("the write whose credential ended before its body did wrote %d rows, want none", rows-before-1)
+				}
+				if row.fails != nil {
+					if closing := late.Result().Header.Get("Connection"); closing != "close" {
+						t.Errorf("the write whose body could not be read to its end was answered with Connection %q, want close", closing)
+					}
+					late.Result().Header.Del("Connection")
 				}
 				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, row.code)
 			})
@@ -593,7 +601,7 @@ func (v *lapsingVerifier) VerifyClaims(ctx context.Context, raw string, into ...
 
 // A service account's write whose body ends after its token expired is refused as a new request of
 // that token is, and one as late under a token still valid is written. Its caller is decided outside
-// the layer that reads the body (decideServiceToken), so the request that the late question judges
+// the layer that reads the body (DecideServiceToken), so the request that the late question judges
 // carries the first answer.
 //
 // Control: a question answered by the caller the request carries writes the late assignment.

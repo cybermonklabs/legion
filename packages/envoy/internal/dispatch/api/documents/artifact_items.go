@@ -6,6 +6,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -29,19 +32,19 @@ func (s *Server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, ok := s.DocumentOwnerForHandler(w, r, core.ReadsDeleted)
+	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.ReadsDeleted)
 	if !ok {
 		return
 	}
-	s.AnswerCommentList(w, r, who, owner, "", r.PathValue("id"))
+	issuekit.Of(s.Server).AnswerCommentList(w, r, who, owner, "", r.PathValue("id"))
 }
 
 func (s *Server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted)
+	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted)
 	if !ok {
 		return
 	}
-	s.CreateCommentFor(w, r, owner)
+	conversationkit.Of(s.Server).CreateCommentFor(w, r, owner)
 }
 
 func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +52,7 @@ func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, ok := s.DocumentOwnerForHandler(w, r, core.ReadsDeleted)
+	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.ReadsDeleted)
 	if !ok {
 		return
 	}
@@ -73,5 +76,5 @@ func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
+	core.WriteTreesJSON(w, r, core.ScopedEvents(events))
 }

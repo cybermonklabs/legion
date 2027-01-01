@@ -62,7 +62,7 @@ type standaloneDocumentVersion struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string) *standaloneReaderFixture {
+func (proof *standaloneReaderProof) fixture(t *testing.T, binary string) *standaloneReaderFixture {
 	t.Helper()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
@@ -89,8 +89,8 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 	health := fixture.call(t, "health", http.MethodGet, "/healthz", "", http.StatusOK)
 	if got := standaloneJSON[struct {
 		Commit string `json:"commit"`
-	}](t, health.body).Commit; got != commit {
-		t.Fatalf("Dispatch serves commit %q, want the checkout's actual %s", got, commit)
+	}](t, health.body).Commit; got != headBuildStamp {
+		t.Fatalf("Dispatch serves commit %q, want this build's stamp %s", got, headBuildStamp)
 	}
 	signedIn := fixture.process.send(t, http.MethodGet, "/auth/whoami", "", asUser(dispatchTestLogin))
 	proof.keep(t, "answers/signin.http", rawAnswer(signedIn))

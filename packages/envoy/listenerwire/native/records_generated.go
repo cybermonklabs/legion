@@ -21,7 +21,7 @@ type DeadLetter struct {
 	*DeadLetterHolder
 	MailboxStreamID string                  `json:"mailbox_stream_id"`
 	Reason          DeadLetterReason        `json:"reason"`
-	SenderRouting   DeadLetterSenderRouting `json:"sender_routing"`
+	SenderRouting   DeadLetterSenderRouting `json:"sender_routing,omitzero"`
 }
 
 // DeadLetterHolder is the holder of the role lease at the refusal that a role-form record records,
@@ -45,62 +45,32 @@ type DeadLetterRecipient struct {
 	Role      string `json:"role,omitempty"`
 }
 
+// DeadLetterReason is why a recipient refuses a message for good. Kind, and Case beside
+// AgentInputRefused, can each be a word of a later release (KnownRefusalCase).
 type DeadLetterReason struct {
 	Kind string `json:"kind"`
 	Case string `json:"case,omitempty"`
 }
 
+// DeadLetterSenderRouting is the session that sent the message and the subject on which it is told.
+// It is empty, and no field, where no session has sent the message.
 type DeadLetterSenderRouting struct {
 	SessionID string `json:"session_id"`
 	Subject   string `json:"subject"`
 }
 
-// The protocol version a presence, a position and a role push carry, and the version a transfer
-// record carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
-// ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
+// The protocol version a presence and a role push carry, and the version a transfer record carries
+// in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL, ROLE_PUSH_PROTOCOL and
+// ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = 1
-	PositionProtocol = 1
 	RolePushProtocol = 1
 	TransferVersion  = 2
 )
 
 // PresenceMissingInstance is the presence key's instance token for a client that sent no instance
-// id, and LegacyPositionToken the position key's token for a session's legacy path. Generated
-// from ENVOY_PRESENCE_MISSING_INSTANCE and ENVOY_LEGACY_POSITION_TOKEN.
-const (
-	PresenceMissingInstance = "_"
-	LegacyPositionToken     = "legacy"
-)
-
-// NativePositionKeyToken opens a native context's position key, n.<pkey>, and
-// PredecessorProgressKeyToken a predecessor-progress key, p.<pred>, each before a digest whose
-// domain tag is PositionKeyTag or PredecessorProgressKeyTag. Generated from
-// ENVOY_NATIVE_POSITION_KEY_TOKEN, ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN, ENVOY_POSITION_KEY_TAG and
-// ENVOY_PREDECESSOR_PROGRESS_KEY_TAG.
-const (
-	NativePositionKeyToken      = "n"
-	PredecessorProgressKeyToken = "p"
-	PositionKeyTag              = "envoy-position-key-v1"
-	PredecessorProgressKeyTag   = "envoy-pred-progress-v1"
-)
-
-// PositionOutcome is why the last write of a native position advanced it. Generated from
-// ENVOY_POSITION_OUTCOMES.
-type PositionOutcome string
-
-const (
-	OutcomeHandled    PositionOutcome = "handled"
-	OutcomeRepeat     PositionOutcome = "repeat"
-	OutcomeRefused    PositionOutcome = "refused"
-	OutcomeGap        PositionOutcome = "gap"
-	OutcomeTransfer   PositionOutcome = "transfer"
-	OutcomeRegistered PositionOutcome = "registered"
-	OutcomeAccounted  PositionOutcome = "accounted"
-)
-
-// positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.
-var positionOutcomes = []PositionOutcome{OutcomeHandled, OutcomeRepeat, OutcomeRefused, OutcomeGap, OutcomeTransfer, OutcomeRegistered, OutcomeAccounted}
+// id. Generated from ENVOY_PRESENCE_MISSING_INSTANCE.
+const PresenceMissingInstance = "_"
 
 // TransferState is the state of a session's transfer record. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string

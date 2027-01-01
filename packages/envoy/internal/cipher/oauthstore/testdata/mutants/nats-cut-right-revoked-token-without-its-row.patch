@@ -1,0 +1,15 @@
+# nats-cut-right-revoked-token-without-its-row: a token that is revoked leaves no ended right, so its connections stay until their logins end.
+# package: ./cmd/cipherd/
+# must fail: TestARevokedRightIsCutWithinTenSeconds/a-token
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -838,9 +838,6 @@
+ 	if err := s.EndAccessTokens(ctx, requestID); err != nil {
+ 		return err
+ 	}
+-	if err := writeEndedRight(ctx, s.db(ctx), "token", requestID, "token_revoked"); err != nil {
+-		return err
+-	}
+ 	return s.Commit(ctx)
+ }
+ 
