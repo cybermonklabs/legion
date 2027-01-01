@@ -1,105 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { renderHook } from "@testing-library/react";
 
-import { useFieldInSight } from "./field-in-sight";
+import { forgetThePhone, LINE, measureLines, phone } from "../../__tests__/field-in-sight-phone";
 
-const LINE = 24;
+beforeEach(measureLines);
 
-const lineHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-const scrollBy = window.scrollBy;
-
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this instanceof HTMLSpanElement ? LINE : 0;
-    },
-  });
-});
-
-afterEach(() => {
-  if (lineHeight !== undefined) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", lineHeight);
-  }
-  window.scrollBy = scrollBy;
-  for (const name of ["visualViewport", "innerHeight", "scrollY"]) {
-    Reflect.deleteProperty(window, name);
-  }
-  for (const name of ["scrollHeight", "clientHeight"]) {
-    Reflect.deleteProperty(document.documentElement, name);
-  }
-  document.body.replaceChildren();
-});
-
-function phone({
-  fieldTop = 488,
-  fieldHeight = LINE,
-  pageHeight = 5000,
-  room = 664,
-  inTree = true,
-  pane = false,
-}: {
-  readonly fieldTop?: number;
-  readonly fieldHeight?: number;
-  readonly pageHeight?: number;
-  readonly room?: number;
-  readonly inTree?: boolean;
-  readonly pane?: boolean;
-} = {}) {
-  let page = 0;
-  let inside = 0;
-  const viewport = Object.assign(new EventTarget(), { height: room, offsetTop: 0 });
-  Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 664 });
-  Object.defineProperty(window, "scrollY", { configurable: true, get: () => page });
-  Object.defineProperty(document.documentElement, "scrollHeight", {
-    configurable: true,
-    value: pageHeight,
-  });
-  Object.defineProperty(document.documentElement, "clientHeight", {
-    configurable: true,
-    value: 664,
-  });
-  window.scrollBy = ((_across: number, down: number) => {
-    page += down;
-  }) as typeof window.scrollBy;
-  const scroller = document.createElement("div");
-  const tab = document.createElement("div");
-  const field = document.createElement("textarea");
-  if (pane) {
-    scroller.style.overflowY = "auto";
-    Object.defineProperty(scroller, "scrollHeight", { value: 3000 });
-    Object.defineProperty(scroller, "clientHeight", { value: 664 });
-    Object.defineProperty(scroller, "scrollTop", {
-      get: () => inside,
-      set: (value: number) => {
-        inside = value;
-      },
-    });
-    scroller.getBoundingClientRect = () => ({ bottom: 664, top: 0 }) as DOMRect;
-  }
-  scroller.append(tab);
-  document.body.append(scroller);
-  if (inTree) tab.append(field);
-  else document.body.append(field);
-  field.getBoundingClientRect = () => {
-    const top = fieldTop - page - inside;
-    return { bottom: top + fieldHeight, top } as DOMRect;
-  };
-  const hook = renderHook(() => useFieldInSight(tab));
-  field.focus();
-  return {
-    hook,
-    inside: () => inside,
-    page: () => page,
-    async keyboard(height: number, offsetTop = 0) {
-      viewport.height = height;
-      viewport.offsetTop = offsetTop;
-      viewport.dispatchEvent(new Event("resize"));
-      await new Promise((frame) => requestAnimationFrame(frame));
-    },
-  };
-}
+afterEach(forgetThePhone);
 
 test("as on an iPhone, only the visual viewport shrinks under a tree field: the page scrolls just far enough that the caret stands above the keyboard", async () => {
   const drawn = phone();
@@ -156,9 +61,9 @@ test("after the reader's own finger scroll, a keyboard that grows taller moves n
   try {
     await drawn.keyboard(500);
     expect(drawn.page()).toBe(488 + LINE - 500);
-    window.dispatchEvent(new Event("touchmove"));
+    await drawn.finger(-10);
     await drawn.keyboard(345);
-    expect(drawn.page()).toBe(488 + LINE - 500);
+    expect(drawn.page()).toBe(488 + LINE - 500 - 10);
   } finally {
     drawn.hook.unmount();
   }
@@ -168,9 +73,9 @@ test("after the reader's own scroll and the keyboard put away, a second tap on t
   const drawn = phone();
   try {
     await drawn.keyboard(500);
-    window.dispatchEvent(new Event("touchmove"));
+    await drawn.finger(-10);
     await drawn.keyboard(664);
-    document.querySelector("textarea")?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await drawn.tapTheField();
     await drawn.keyboard(345);
     expect(drawn.page()).toBe(488 + LINE - 345);
   } finally {
@@ -182,15 +87,9 @@ test("after the reader's own scroll and the keyboard put away, the next field op
   const drawn = phone();
   try {
     await drawn.keyboard(500);
-    window.dispatchEvent(new Event("touchmove"));
+    await drawn.finger(-10);
     await drawn.keyboard(664);
-    const next = document.createElement("textarea");
-    document.querySelector("textarea")?.parentElement?.append(next);
-    next.getBoundingClientRect = () => {
-      const top = 600 - drawn.page();
-      return { bottom: top + LINE, top } as DOMRect;
-    };
-    next.focus();
+    await drawn.open(600);
     await drawn.keyboard(345);
     expect(drawn.page()).toBe(600 + LINE - 345);
   } finally {
