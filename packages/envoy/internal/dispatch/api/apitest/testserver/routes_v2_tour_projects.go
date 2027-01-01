@@ -354,7 +354,7 @@ func (tour *RouteTour) SpecSource(t *testing.T) (project, repo string) {
 func (tour *RouteTour) Priority(t *testing.T) string {
 	t.Helper()
 	id := fmt.Sprintf("tour-priority-%d", tour.Keys.Add(1))
-	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"id": id, "title": "A toured priority " + id,
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("write priority %s: %d %s", id, created.Code, created.Body.String())
