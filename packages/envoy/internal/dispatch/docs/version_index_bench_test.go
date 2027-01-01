@@ -133,7 +133,7 @@ func (f *versionIndexFixture) index(ctx context.Context, version int, rendered r
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	queued, ledger := queueWrites(ctx, tx)
-	if _, _, err := f.service.indexDocument(queued, tx, f.artifactID, version, f.versionAt, rendered.markdown, rendered, nil, false); err != nil {
+	if _, err := f.service.indexDocument(queued, tx, f.artifactID, version, f.versionAt, rendered.markdown, rendered, nil, indexWhole); err != nil {
 		return err
 	}
 	if err := ledger.writes.Send(queued); err != nil {

@@ -24,6 +24,8 @@ type Querier interface {
 
 var ErrCorruptVersion = errors.New("corrupt stored document version")
 
+var ErrLostVersion = errors.New("stored document version holds neither text nor a file")
+
 var ErrInvalidSchemaVersion = errors.New("document version schema_version must be at least 1")
 
 func CheckSchemaVersion(schemaVersion int) error {
@@ -328,6 +330,18 @@ func wrapReadError(err error) error {
 		return fmt.Errorf("%w: %w", ErrCorruptVersion, err)
 	}
 	return err
+}
+
+// IsLost is whether a version that has no text is no file either. IsFile alone does not tell the two apart.
+func IsLost(alias string) string {
+	p := colPrefix(alias)
+	return IsFile(alias) + " and " + p + "content is null and " + p + "sha256 is null"
+}
+
+func Lost(ctx context.Context, q Querier, artifactID string, number int) (lost bool, err error) {
+	err = q.QueryRow(ctx, `select `+IsLost("v")+` from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2`,
+		artifactID, number).Scan(&lost)
+	return lost, wrapReadError(err)
 }
 
 func Text(ctx context.Context, q Querier, artifactID string, number int) (Stored, error) {

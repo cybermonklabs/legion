@@ -90,7 +90,7 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 			act:   changes,
 			read:  new(currentRead(changes)),
 			want: []string{"The wait of your spec step on an ancestor's approval request ended: user:alice requested changes on version 4 of the primary document of LEGION-100",
-				"no longer waits on approval request ask-100", "Read that document before you register the spec step again."},
+				"no longer waits on approval request ask-100", "Read that document. Then you can request approval of your own primary document."},
 			not: []string{"A person requested changes to your", "revise the primary document as they ask"},
 		},
 		{
@@ -142,21 +142,24 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 	}
 }
 
-func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
+func TestTheKeptDecisionsTaskNamesThePersonsApproval(t *testing.T) {
 	t.Parallel()
 	task, kept := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
 		record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 5}})
 	if kept.Step != record.DesignStepSpec || kept.Approved != 2 || kept.Latest != 5 {
 		t.Fatalf("kept approval = %+v, want spec versions 2 and 5", kept.KeptApproval)
 	}
-	for _, detail := range []string{"version 2", "version 5", "dispatch request-approval", "LEGION-208", "ancestor's approval"} {
+	for _, detail := range []string{"version 2", "version 5", "dispatch request-approval"} {
 		if !strings.Contains(task, detail) {
 			t.Errorf("start task %q omits %q", task, detail)
 		}
 	}
+	if strings.Contains(task, "view on an approved ancestor") || strings.Contains(task, "register") {
+		t.Errorf("start task %q names a registration on an ancestor's approval, which no route takes", task)
+	}
 	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/spec",
 		Decision: record.DecisionDesignApproved, Actor: "user:alice"}}})
 	if strings.Contains(decided, "view on an approved ancestor") || strings.Contains(decided, "Request approval") {
-		t.Fatalf("the start task %q with no approval kept names a request or R1's path", decided)
+		t.Fatalf("the start task %q with no approval kept names a request or a view on an ancestor", decided)
 	}
 }
