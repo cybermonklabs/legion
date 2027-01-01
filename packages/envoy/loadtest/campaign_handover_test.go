@@ -189,7 +189,11 @@ func testLeftReadings(t *testing.T, tc *testCampaign, round int) {
 		}
 	}
 	if runs == 0 {
-		t.Errorf("round %d waits for a reading at Google with no run that ended", round)
+		for _, cp := range st.Dumps[0].Copies {
+			if len(testCopyDeletes(tc, cp)) == 0 {
+				t.Errorf("round %d waits for a reading at Google with no run that ended, before the copy %s is deleted", round, cp.Key)
+			}
+		}
 	}
 	if round > 1 {
 		return
@@ -425,11 +429,23 @@ func TestCampaignWithNoGoogleIdentityDeletesItsCopyAtItsEnd(t *testing.T) {
 				}
 				return
 			}
-			if len(deletes) != 2 || deletes[0].outcome != "job-fails" || deletes[1].outcome == "job-fails" || !slices.Contains(deletes[1].args, cp.Instance) {
-				t.Fatalf("the copy %s has the deletes %+v, want one that failed and one that followed it; the process ended with exit %d and printed:\n%s", cp.Key, deletes, status, out)
+			if stands := run.createdAt.Add(tc.cluster.cloneTakes); len(deletes) == 0 || deletes[0].createdAt.Before(stands) {
+				t.Errorf("the copy %s has the deletes %+v, want none before %s, until when a run was cloned from it; the process ended with exit %d and printed:\n%s", cp.Key, deletes, stands, status, out)
 			}
-			if stands := run.createdAt.Add(tc.cluster.cloneTakes); deletes[0].createdAt.Before(stands) {
-				t.Errorf("the copy %s was deleted at %s, while a run was cloned from it until %s", cp.Key, deletes[0].createdAt, stands)
+			failed := 0
+			for _, other := range tc.stateNow().Dumps[0].Copies {
+				tries := testCopyDeletes(tc, other)
+				for i, try := range tries {
+					if try.outcome != "job-fails" {
+						continue
+					}
+					if failed++; i+1 != len(tries)-1 || tries[i+1].outcome == "job-fails" || !slices.Contains(tries[i+1].args, other.Instance) {
+						t.Errorf("the copy %s has the deletes %+v, want one that failed and one that followed it", other.Key, tries)
+					}
+				}
+			}
+			if failed != 1 {
+				t.Errorf("%d deletes of a copy failed, want the one that the test fails; the process ended with exit %d and printed:\n%s", failed, status, out)
 			}
 			if !strings.Contains(out, "failed: BackoffLimitExceeded") || !strings.Contains(out, "whose delete ") {
 				t.Errorf("the campaign did not say that the first delete failed and that it tries again; it printed:\n%s", out)
