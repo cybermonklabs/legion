@@ -1,0 +1,8 @@
+-- 20270101230001_document_words_removal.down.sql: run it by hand before 20270101230000_document_words.down.sql, once no
+-- process serves a build that stores the words of a document in rows. A document that is removed while the table stands
+-- without this trigger leaves its rows there.
+-- Locks: ACCESS EXCLUSIVE on artifact_versions, ROW EXCLUSIVE on schema_migrations.
+set local lock_timeout = '3s';
+drop trigger artifact_versions_document_words on public.artifact_versions;
+drop function public.document_words_remove();
+delete from public.schema_migrations where version = 20270101230001;

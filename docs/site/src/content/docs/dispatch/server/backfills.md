@@ -307,3 +307,26 @@ The builder leaves it out and tries it again after one second, then after longer
 While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.
+
+### The words of documents in rows
+
+The same two builders store the words of each document's newest version in the table `document_words`, one row for each word (`Store.StoreDocumentWords`).
+No search reads the table yet.
+A builder does so for one document at a time, whenever no version waits for its words.
+
+First come the documents that were saved since their rows were stored.
+Then the first builder of each process takes the documents that have no rows yet, which is the first fill of the table.
+One process fills at a time: each document of the fill takes the lease `document-words-fill`.
+To find the documents, each process reads `document_search` at most once a second for each of the two kinds, 32 documents at a time.
+That read took 8 ms over 159,000 documents when none waited, and it grows with their number.
+
+The first fill rests while the whole PostgreSQL server writes more than 10 MB of write-ahead log a second, whoever writes it.
+Before each document it reads how much log was written, and it waits until the time since then has paid for it at that rate, for at most ten seconds' worth.
+A version that waits for its words, or a document that was saved, does not wait for that.
+When the fill has rested for ten minutes, a builder logs `dispatch: the first fill of document_words rests, because the server writes more write-ahead log than the fill allows`, with the bytes that the server wrote each second and the limit.
+It logs that again after each further ten minutes.
+
+A document whose rows cannot be stored is logged with its version (`dispatch: store the search words of a document in rows`).
+It is left out and tried again as a version is, and the other documents go on.
+
+To read how far the fill is: `select count(*) filter (where words_version is null) as without_rows, count(*) filter (where words_version <> number) as of_an_older_version, count(*) as documents from document_search where search is not null`.

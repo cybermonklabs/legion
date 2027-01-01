@@ -140,6 +140,9 @@ const (
 	PersonMarksNamespace   int32 = 0x4D41524B
 	TestHookNamespace      int32 = 0x484F4F4B
 	ProjectCopiesNamespace int32 = 0x434F5059
+	// DocumentWordsNamespace, "WORD" in ASCII, is the first key of the lock of a document's rows in
+	// document_words (DocumentWords). The trigger document_words_remove takes it as a number.
+	DocumentWordsNamespace int32 = 0x574F5244
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
@@ -221,6 +224,7 @@ const (
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
+	documentWordsTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
@@ -495,6 +499,14 @@ var (
 		Guards: "Durable document room writes, checkpoint and settlement ordering.", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}, {Tried, Transaction, documentRoomTxTry}}, unlockSQL: documentRoomUnlock,
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "300595b2"}},
+	}
+	DocumentWords = Row{
+		Name: "document-words", Key: pair(literal(int64(DocumentWordsNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The rows of one document in document_words, and the two columns of document_search that say which rows count. The step that stores rows tries it (Store.StoreDocumentWords), and the trigger of a removed version waits for it (document_words_remove), so no step adds rows to a document whose rows a removal has deleted.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "977b19ca4d5",
+		Statements:    []Statement{{Tried, Transaction, documentWordsTry}},
+		SQLModes:      []SQLMode{{Mode: Exclusive, Function: "document_words_remove", KeyCapturedAt: "977b19ca4d5"}},
 	}
 	DutyLease = Row{
 		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,
@@ -838,7 +850,7 @@ var Rows = []*Row{
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies,
-	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
+	&ProjectArtifacts, &DocumentRoom, &DocumentWords, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
@@ -854,6 +866,7 @@ var SQLFunctions = map[string][]*Row{
 	"cancel_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
+	"document_words_remove":                 {&DocumentWords},
 	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
 	"going_copies_lock":                     {&CommandBarItem},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
