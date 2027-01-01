@@ -1,0 +1,16 @@
+# nats-private-projects-called-whole-without-its-marker: Dispatch logs that the bucket holds the private projects after each pass without an error, also where a refused key kept the marker from the bucket.
+# package: ./internal/dispatch/privateprojects/
+# must fail: TestTheBucketIsCalledWholeOnlyWhereItsMarkerStands/the_key_of_a_private_project_is_refused
+# must fail: TestTheBucketIsCalledWholeOnlyWhereItsMarkerStands/the_completion_marker_is_refused
+# must fail: TestTheBucketIsCalledWholeOnlyWhereItsMarkerStands/another_writer_moved_the_marker
+--- a/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
++++ b/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
+@@ -405,7 +405,7 @@
+ 
+ func outcomeOf(result envoybus.PrivateProjectsSync, err error) outcome {
+ 	switch {
+-	case err == nil && result.Complete:
++	case err == nil && (result.Complete || result.Compared || result.Overtaken):
+ 		return synced
+ 	case err == nil && result.Overtaken:
+ 		return unreported

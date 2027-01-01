@@ -5,6 +5,9 @@ The default selects the available `readers` case.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
 `//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case, then the `upgrade` case.
+Each driver run writes its Go report to a file of its own, and at the end the script joins those reports into the test's one JUnit report.
+So `bazel/slow_tests.py` times each top-level test against its limit of 60 seconds ([which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md)).
+If the runs pass but a run wrote no report of its own, or a report is missing or holds another test, the test fails.
 The reader build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
 The upgrade build compiles each writer from its release's pinned source, module proxy and order stamp ([scripts/e2e/lib/composed-upgrade.bzl](../lib/composed-upgrade.bzl)).
 It packs each writer's own pi-envoy and pi-legion with that release's frozen lockfile: that one action downloads the locked Bun packages, as the release source's own fetch does.
@@ -174,11 +177,24 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 ```
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
-The two releases run at the same time, each with its own broker, databases and daemons, and `upgrade-exit.tsv` records each release's exit status.
+The candidate then imports that work in three top-level tests, each in a driver run of its own, with its own broker, databases and daemons:
+
+- `TestTaskWorkflowImportContinuesAReleasedWriterLive` imports the `legion-v34.1.0` writer's work.
+
+- `TestTaskWorkflowImportContinuesAnOpenTurnLive` imports the `legion-v35.2.2` writer's work while the implementer's turn is open.
+
+- `TestTaskWorkflowImportContinuesAnIdleImplementerLive` imports the `legion-v35.2.2` writer's work while the implementer is idle between two turns.
+
+The imports run one after another, so that they do not compete for the machine.
+An import that fails does not stop the next one.
+`upgrade-exit.tsv` records each release's exit status.
+Each import declares ClickHouse's reader of the notification stream, as a deployment has one, so a daemon stops without a 5-second wait for that reader.
 The candidate retains the running pane and receives its legacy report during the import.
-The test stops the candidate daemon at the Dispatch import transaction's commit, at the committed import reply, and at the committed report reply.
+The test stops the candidate daemon before the Dispatch import transaction commits and checks that the transaction rolled back.
+It then stops the candidate daemon at the committed import reply and at the committed report reply.
 It reads the original worker's workspace path from the process and checks the same directory and report identity after recovery.
-The evidence contains a `task-import-complete.json` and process logs for each writer.
+The evidence contains a `task-import-complete.json` and process logs for each import.
+The idle import of `legion-v35.2.2` keeps its evidence in `legion-v35.2.2/idle_between_turns/`.
 
 In the Bazel run, `LEGION_E2E_UPGRADE_WRITERS` names each writer's build, and `LEGION_E2E_UPGRADE_CLIENT` names the candidate's.
 The candidate's build is a Git bundle of its sources, with its legion and legiond linked to that bundle's commit and to the candidate's order of the contract entries ([owner_order.txt](../../../packages/daemon/internal/daemon/owner_order.txt)).

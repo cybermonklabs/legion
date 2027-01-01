@@ -57,7 +57,7 @@ func openTransaction(t *testing.T, database *store.Store, statements ...string) 
 			t.Fatalf("run %q in the transaction: %v", statement, err)
 		}
 	}
-	pid = tx.Conn().PgConn().PID()
+	pid = store.BackendPID(tx)
 	awaitActivity(t, database, pid, idleInATransaction)
 	return tx, pid
 }

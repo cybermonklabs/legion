@@ -33,18 +33,14 @@ interface OfferPress {
   readonly press: () => void;
 }
 
-function handingOn({ label, press }: OfferPress) {
-  return { label, press: heldPress(false, () => press()).onClick };
-}
-
 export function DraftOffer({
   body,
-  drop: dropped,
+  drop,
   lead,
   left,
   note,
   replacement = "",
-  take: taken,
+  take,
 }: {
   readonly body: string;
   readonly drop: OfferPress;
@@ -54,8 +50,6 @@ export function DraftOffer({
   readonly replacement?: string;
   readonly take?: OfferPress;
 }): ReactNode {
-  const drop = handingOn(dropped);
-  const take = taken === undefined ? undefined : handingOn(taken);
   return (
     <div className="space-y-2" ref={left}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
@@ -81,13 +75,13 @@ export function DraftOffer({
       <div className="flex flex-wrap gap-3">
         {take === undefined ? null : (
           <div className="flex items-center any-pointer-coarse:min-h-11">
-            <Button onClick={take.press} variant="link" wrap>
+            <Button onClick={heldPress(false, () => take.press()).onClick} variant="link" wrap>
               {take.label}
             </Button>
           </div>
         )}
         <div className="flex items-center any-pointer-coarse:min-h-11">
-          <Button onClick={drop.press} variant="link-danger" wrap>
+          <Button onClick={heldPress(false, () => drop.press()).onClick} variant="link-danger" wrap>
             {drop.label}
           </Button>
         </div>
