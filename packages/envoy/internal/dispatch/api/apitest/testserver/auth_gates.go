@@ -279,7 +279,7 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 	follow := apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, "")
 	follow.AddCookie(w.AliceCookie)
 	return []apitest.GateRow{
-		{What: "a person's read of the GitHub account their sign-in linked", Gate: "core.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's read of the GitHub account their sign-in linked", Gate: "sightkit.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
 		}},
 		{What: "a person's read of a run's plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
