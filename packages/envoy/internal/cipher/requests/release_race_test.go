@@ -176,20 +176,22 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 
 // TestAReleaseThatWaitsGivesAnEndedServiceNothing: somebody holds the row of a grant, a release waits for it, and the
 // clean-up of an end waits for it too until it gives up. By then the end has cut the enrollment off: the release gives
-// nothing out and the enrollment gets no new grant, although nobody sends the end again. A session of an ended
-// account has no airlock password left either. The same holds for an enrollment whose own row a request holds when the
-// end comes.
+// nothing out, the enrollment gets no new grant and no airlock password is left, although nobody sends the end again.
+// The same holds for an enrollment whose own row a request holds when the end comes, also for a password that is given
+// out while the end waits for that row, and where the row stays held for so long that its lease was not cut.
 func TestAReleaseThatWaitsGivesAnEndedServiceNothing(t *testing.T) {
 	t.Parallel()
 	const account = "example-fleet@example-project.iam.gserviceaccount.com"
 	for _, row := range []struct {
-		name, kind string
-		busy       bool
+		name, kind    string
+		busy, through bool
 	}{
 		{name: "a pod", kind: serviceends.KindPod},
 		{name: "a busy pod", kind: serviceends.KindPod, busy: true},
 		{name: "an account's session", kind: serviceends.KindAccount},
 		{name: "a busy session of an account", kind: serviceends.KindAccount, busy: true},
+		{name: "a pod that stays busy", kind: serviceends.KindPod, busy: true, through: true},
+		{name: "a session of an account that stays busy", kind: serviceends.KindAccount, busy: true, through: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -207,9 +209,13 @@ func TestAReleaseThatWaitsGivesAnEndedServiceNothing(t *testing.T) {
 					t.Fatalf("make the session one of the account's machine: %v", err)
 				}
 			}
-			if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot) values ('password', 'password', $1, $2, 'value')`, grant, name); err != nil {
-				t.Fatalf("give out an airlock password: %v", err)
+			givePassword := func(password string) {
+				if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot) values ($3, $3, $1, $2, 'value')`, grant, name, password); err != nil {
+					t.Fatalf("give out an airlock password: %v", err)
+				}
 			}
+			givePassword("before the end")
+			asker := fixturePrincipal(t, m, enrolled)
 			hold := func(row, id string) pgx.Tx {
 				conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig)
 				if err != nil {
@@ -262,23 +268,28 @@ func TestAReleaseThatWaitsGivesAnEndedServiceNothing(t *testing.T) {
 			}()
 			if row.busy {
 				waitBehind("the end to wait for the enrollment's row", request)
-				letGo(request)
+				if !row.through {
+					givePassword("while the end waits")
+					letGo(request)
+				}
 			}
 			if err := testwait.Receive(t, "the end to answer", ended); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("the end behind a held grant answered %v; want it to run out of time", err)
 			}
-			if row.kind == serviceends.KindAccount {
-				var left int
-				if err := m.Store.Pool.QueryRow(ctx, `select count(*) from airlock_placeholders where grant_id = $1`, grant).Scan(&left); err != nil || left != 0 {
-					t.Errorf("%d airlock passwords of an ended account's session are left, %v", left, err)
-				}
+			var left int
+			var cut bool
+			if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from airlock_placeholders where grant_id = $1), lease_expires_at < now() from enrollments where id = $2`, grant, enrolled).Scan(&left, &cut); err != nil || left != 0 {
+				t.Errorf("%d airlock passwords of the ended enrollment are left, %v", left, err)
+			}
+			if cut == row.through {
+				t.Fatalf("the lease of the enrollment was cut: %t", cut)
 			}
 			letGo(holder)
 			if got := testwait.Receive(t, "the release to answer", released); got.values != 0 || !errors.Is(got.err, ErrGrantNotLive) {
 				t.Errorf("the release that waited through the end gave %d values, %v; want ErrGrantNotLive", got.values, got.err)
 			}
-			if request, err := m.Create(ctx, fixturePrincipal(t, m, enrolled), signRequest(t, m, key, "after the end", name), ""); err == nil {
-				t.Errorf("a request after the end got %+v", request)
+			if request, err := m.CreateFresh(ctx, asker, signRequest(t, m, key, "after the end", name), ""); !errors.Is(err, pgx.ErrNoRows) {
+				t.Errorf("a request after the end got %+v, %v; want none", request, err)
 			}
 		})
 	}
