@@ -1213,7 +1213,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
-	tables := []string{"workflow_task_attempts", "workflow_run_launches", "workflow_run_reports", "workflow_step_order"}
+	tables := []string{"issues", "workflow_task_attempts", "workflow_run_launches", "workflow_run_reports", "workflow_step_order"}
 	for _, table := range tables {
 		apitest.SeedExec(t, rig.Database, "keep the fixture unvacuumed", "alter table "+table+" set (autovacuum_enabled = false)")
 	}
