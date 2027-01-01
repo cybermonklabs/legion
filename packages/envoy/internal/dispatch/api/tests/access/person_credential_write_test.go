@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +47,7 @@ func checkPausedPersonalTokenMintExpiry(t *testing.T, holdPerson bool) {
 	go func() {
 		answers <- apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "paused mint"}, token)
 	}()
-	blocker := int32(lock.Conn().PgConn().PID())
+	blocker := int32(store.BackendPID(lock))
 	early := testwait.Until(t, "personal mint to wait behind its person's lock", func() (*httptest.ResponseRecorder, bool) {
 		select {
 		case w := <-answers:
