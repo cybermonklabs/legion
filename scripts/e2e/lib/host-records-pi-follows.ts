@@ -165,13 +165,16 @@ export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Pr
       await post(scenarios, host, own, "owed-own")
     );
   });
-  await shownOnce(scenarios, host, owed);
+  const [, owedOwn] = owed as [Post, Post];
+  await shownOnce(scenarios, host, [owedOwn]);
+  await scenarios.awaitFollow(host.id, listed, false);
   await scenarios.restart(host);
-  for (const topic of [own, listed]) await scenarios.awaitFollow(host.id, topic, true);
-  await shownOnce(scenarios, host, [
-    await post(scenarios, host, listed, "listener-only-goes-on"),
-    ...owed,
-  ]);
+  await scenarios.awaitFollow(host.id, own, true);
+  await shownOnce(scenarios, host, [await post(scenarios, host, own, "own-goes-on"), owedOwn]);
+  assert(
+    !(await scenarios.topics(host.id)).includes(listed),
+    "A topic that only an older release had registered came back after a start"
+  );
 }
 
 /**
