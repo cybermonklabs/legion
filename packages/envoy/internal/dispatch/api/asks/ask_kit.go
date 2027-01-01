@@ -248,13 +248,13 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 	return conversationkit.Of(k.Server).RefuseAskQuote(ctx, q, own, input.Anchor)
 }
 
-func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
-	s.AskRoutes().Create(w, r, s.askIssue(r))
+func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	s.AskRoutes().Create(w, r, s.askIssue(r), conversationkit.KeepOpenedAsk(recovery))
 }
 
-func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
+func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().Create(w, r, conversationkit.Of(s.Server).AskOwner(owner))
+		s.AskRoutes().Create(w, r, conversationkit.Of(s.Server).AskOwner(owner), conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
@@ -266,17 +266,17 @@ func createAskQuery(r *http.Request) askroutes.CreateAskQuery {
 	return query
 }
 
-func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
+func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
 	query := createAskQuery(r)
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), query)
+		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
-func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
+func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
 	query := createAskQuery(r)
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), query)
+		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 

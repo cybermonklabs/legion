@@ -68,12 +68,12 @@ type CreatedAskV2 struct {
 }
 
 // Create opens an ask on /api/v1.
-func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
+func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, keep asking.KeepOpened) {
 	var input CreateAskInput
 	if !h.decode(w, r, &input) {
 		return
 	}
-	opened, suggestions, ok := h.open(w, r, owner, input, nil)
+	opened, suggestions, ok := h.open(w, r, owner, input, nil, keep)
 	if !ok {
 		return
 	}
@@ -110,13 +110,13 @@ func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened as
 }
 
 // CreateV2 opens an ask on /api/v2, or with dry_run only compares it with the answered ones.
-func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, query CreateAskQuery) {
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, query CreateAskQuery, keep asking.KeepOpened) {
 	if query.DryRun {
 		h.compare(w, r, owner, input)
 		return
 	}
 	written := h.NewWritten(r)
-	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack)
+	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack, keep)
 	if !ok {
 		return
 	}
@@ -161,7 +161,7 @@ func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written
 	}, opened.Advice, suggestions))
 }
 
-func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack) (asking.Written, *displaymodel.Suggestions, bool) {
+func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, bool) {
 	refused := func(err error) (asking.Written, *displaymodel.Suggestions, bool) {
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
@@ -178,7 +178,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 			return refused(err)
 		}
 	}
-	opened, err := h.Asks.Open(r.Context(), ask, actor, read)
+	opened, err := h.Asks.Open(r.Context(), ask, actor, read, keep)
 	if err != nil {
 		return refused(err)
 	}
