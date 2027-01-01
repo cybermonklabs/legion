@@ -48,8 +48,6 @@ export function firstFocusableIn(
   return undefined;
 }
 
-// An element can leave the page before the box around it does. The box then holds it no more, so its
-// place is followed from box to box.
 export function removalOf(
   element: Node,
   records: readonly MutationRecord[]
@@ -926,10 +924,6 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
   if (armed?.control === control) armed.watchControl();
 }
 
-/**
- * Arms the press of an action its control accepts. A press the reader left on that control ends
- * first, so the action has a press of its own, which the earlier writes can neither keep nor end.
- */
 export function armAcceptedHandOff(
   control: Element,
   root?: Element,
@@ -950,7 +944,6 @@ export function armAcceptedHandOff(
   armHandOff(control, root, rows);
 }
 
-/** Arms an accepted action and watches its control for removal or disablement. */
 export function armAcceptedPress(control: Element): void {
   armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
@@ -1047,7 +1040,6 @@ export function pressLive(press: WritePress): boolean {
 
 type HeldControlLoss = "unhandled" | "handled" | "pending" | "yielded";
 
-/** Resolves the active watcher's exact control loss; a claimed owner may still be settling. */
 export function resolveHeldControlLoss(control: Element): HeldControlLoss {
   return armed?.resolveHeldLoss(control) ?? "unhandled";
 }
@@ -1199,7 +1191,6 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
-/** Ends the live press before the app goes to another page, whose drawing takes its control away. */
 export function endPressOnLeaving(): void {
   armed?.end();
 }
