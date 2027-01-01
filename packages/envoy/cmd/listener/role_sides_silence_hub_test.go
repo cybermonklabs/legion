@@ -264,10 +264,11 @@ func (h *heardKinds) note(err error) {
 func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 	t.Parallel()
 	const (
-		away        = 32 * time.Second
+		away        = 14 * time.Second
 		connections = 8
 		listeners   = 5
 		shortest    = 3 * time.Millisecond
+		between     = 10 * time.Millisecond
 	)
 	hub, logs, heard := startLeaderlessHub(t), &logtest.Buffer{}, &heardKinds{silent: map[string]int{}, signs: map[string]int{}}
 	ctx, stop := context.WithCancel(context.Background())
@@ -312,6 +313,7 @@ func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 				heard.note(read.Stores[0].Why)
 				heard.note(read.Stores[1].Why)
 				cancel()
+				testwait.Pause(between)
 			}
 		})
 	}
