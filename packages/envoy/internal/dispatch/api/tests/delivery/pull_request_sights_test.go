@@ -72,10 +72,10 @@ func TestEachStoredTieToAnIssueDecidesWhoSeesAPullRequest(t *testing.T) {
 	})
 }
 
-// TestATieThatOnlyTheDeliveryRecordHasHidesAPullRequest: a row of the delivery record that names an issue of
-// VAULT, as its issue, in its title or as a key of its branch, hides its pull request from a viewer who does not
-// see VAULT, with a stored head that names no issue and without one.
-func TestATieThatOnlyTheDeliveryRecordHasHidesAPullRequest(t *testing.T) {
+// TestATieThatOnlyTheDeliveryRecordHasDecidesNothing: a row of the delivery record that names an issue of VAULT,
+// as its issue, in its title or as a key of its branch, hides no pull request and gives no answer on one without
+// a stored head. A link of VAULT's issue hides each of them from a viewer who does not see VAULT.
+func TestATieThatOnlyTheDeliveryRecordHasDecidesNothing(t *testing.T) {
 	t.Parallel()
 	const byIssue, byTitle, byBranch, withHead = 11, 12, 13, 14
 	database := newVaultAndHub(t)
@@ -89,11 +89,12 @@ func TestATieThatOnlyTheDeliveryRecordHasHidesAPullRequest(t *testing.T) {
 	apitest.SeedExec(t, database, "a stored head that names no issue", `insert into pull_request_heads (repo, number, head_sha, state, title, head_ref)
 		values ($1, 14, repeat('e', 40), 'merged', 'feat: a change', 'work')`, sightsRepo)
 	numbers := []int{byIssue, byTitle, byBranch, withHead}
-	hidden := map[int]core.PullRequestSight{byIssue: {Hidden: true}, byTitle: {Hidden: true}, byBranch: {Hidden: true}, withHead: {Hidden: true}}
 
-	requireSights(t, database, "a viewer outside VAULT", outsideVault, numbers, hidden)
+	requireSights(t, database, "a viewer outside VAULT", outsideVault, numbers, map[int]core.PullRequestSight{withHead: {}})
 
 	apitest.SeedExec(t, database, "the links of VAULT's issue", `insert into issue_external_links (issue_key, url, kind)
 		select 'VAULT-1', 'https://github.com/acme/web/pull/' || number, 'url' from unnest($1::integer[]) number`, numbers)
-	requireSights(t, database, "a viewer outside VAULT, once its issue links them", outsideVault, numbers, hidden)
+	requireSights(t, database, "a viewer outside VAULT, once its issue links them", outsideVault, numbers, map[int]core.PullRequestSight{
+		byIssue: {Hidden: true}, byTitle: {Hidden: true}, byBranch: {Hidden: true}, withHead: {Hidden: true},
+	})
 }

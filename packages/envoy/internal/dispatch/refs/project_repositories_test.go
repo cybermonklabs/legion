@@ -79,9 +79,9 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 	}
 }
 
-// A pull request that only a row of the delivery record ties to an issue of the project adds its
-// repository to the project's.
-func TestProjectRepositoriesHoldARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T) {
+// A row of the delivery record that ties a pull request to an issue of the project adds no
+// repository to the project's. A link of the issue adds it.
+func TestProjectRepositoriesLeaveOutARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
@@ -99,7 +99,7 @@ func TestProjectRepositoriesHoldARepositoryThatOnlyTheDeliveryRecordTies(t *test
 		}
 	}
 
-	requireRepositories("with a row of the delivery record alone", "acme/recorded", "acme/widgets")
+	requireRepositories("with a row of the delivery record alone", "acme/widgets")
 	if _, err := database.Pool.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind)
 		values ('WID-1', 'https://github.com/acme/recorded/pull/4', 'url')`); err != nil {
 		t.Fatalf("link the pull request from WID-1: %v", err)

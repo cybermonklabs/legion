@@ -927,13 +927,13 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 }
 
 // A plan that takes over a pull request whose stored head has GitHub's ids reads nothing from GitHub, and keeps the
-// author of the stored head. Where the head has none, it keeps the author of the delivery record's row.
+// author of the stored head. Where the head has none, it keeps none, also where the delivery record has one.
 func TestAPlanBindingKeepsTheStoredAuthorOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	for _, tc := range []struct{ name, ofHead, want string }{
 		{name: "the stored head has one", ofHead: "renovate[bot]", want: "renovate[bot]"},
-		{name: "only the delivery record has one", want: "octocat"},
+		{name: "only the delivery record has one"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

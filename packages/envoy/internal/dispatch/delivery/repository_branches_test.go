@@ -163,9 +163,10 @@ func TestRepositoryBranchRefreshBacksOffARefusedRepository(t *testing.T) {
 	}
 }
 
-// TestTheDefaultBranchOfARepositoryThatOnlyTheDeliveryRecordTies: a pass reads the default branch of a
-// repository whose pull request a row of the delivery record ties to an issue.
-func TestTheDefaultBranchOfARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T) {
+// TestNoPassReadsTheDefaultBranchOfARepositoryThatOnlyTheDeliveryRecordTies: a row of the delivery record
+// that ties a pull request to an issue has no pass read its repository's default branch. A stored head
+// with the issue does.
+func TestNoPassReadsTheDefaultBranchOfARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const repo = "acme/recorded"
@@ -190,7 +191,7 @@ func TestTheDefaultBranchOfARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T
 			t.Errorf("%s, the passes read %s %d times, want %d", when, repo, got, want)
 		}
 	}
-	pass("with a row of the delivery record alone", 1)
+	pass("with a row of the delivery record alone", 0)
 	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, attribution_complete)
 		values ($1, 191, repeat('a', 40), 'merged', $2, true)`, repo, issue); err != nil {
 		t.Fatal(err)
