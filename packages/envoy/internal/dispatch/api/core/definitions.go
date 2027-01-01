@@ -318,9 +318,21 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 // where the send failed otherwise, or where the definition names no answer route, and the question
 // stays owed. Error is that send's failure. Route is the route on which the earlier release takes the
 // answer: the comment route of the definition's document, or of the ask's issue where the ask has no
-// document.
+// document. Kept is also the answer where the listener answered a later send under the question's key
+// as a repeat of the copy it keeps, and expired where a kept question's deadline passed with no take
+// proven, which settles it unsent, as this release's forward path expires an untaken kept copy.
+// EnvelopeID and Duplicate are the listener's answer to the send; Deadline is the question's deadline,
+// its creation plus its intent day.
 type CarriedSideQuestion struct {
 	Definition, Session, Answer, Error, Rule, Route string
+	EnvelopeID                                      string
+	Duplicate                                       bool
+	Deadline                                        time.Time
+}
+
+type carriedState struct {
+	unproven, kept, expired bool
+	deadline                time.Time
 }
 
 type answerRoute struct {
@@ -361,10 +373,25 @@ const ForwardPathControllerRule = "internal/dispatch/api/core/definitions.go:300
 
 const carriedUnproven = `(side_question_sent_at is not null and side_question_claimed_at is null)`
 
+var carriedExpired = `(side_question_kept_at is not null and created_at + ` + sideQuestionIntentDay + ` <= now())`
+
 func carriedSideQuestion(claimBound string) string {
 	return `agent_answer is null and side_question_writer is not null
-		and created_at + ` + sideQuestionIntentDay + ` > now()
-		and (` + strings.ReplaceAll(SideQuestionClaimable, "$3::interval", claimBound) + ` or ` + sideQuestionSettledByAnOlderRelease + ` or ` + carriedUnproven + `)`
+		and ((created_at + ` + sideQuestionIntentDay + ` > now()
+		and (` + strings.ReplaceAll(SideQuestionClaimable, "$3::interval", claimBound) + ` or ` + sideQuestionSettledByAnOlderRelease + ` or ` + carriedUnproven + `))
+		or (` + carriedExpired + ` and (side_question_claimed_at is null or side_question_claimed_at + ` + claimBound + ` <= now())))`
+}
+
+func (s *Server) leaveSideQuestionKept(claim SideQuestionClaim) error {
+	ctx, cancel := context.WithTimeout(s.PostContext(), dispatchenvoy.CallWindow)
+	defer cancel()
+	_, err := s.Deps.Store.Pool.Exec(ctx, `
+		update definitions set question_owed = true, side_question_claimed_at = null,
+			side_question_unavailable_at = coalesce(side_question_unavailable_at, now()),
+			side_question_kept_at = coalesce(side_question_kept_at, now()),
+			side_question_writer = writer, side_question_text = agent_question
+		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
+	return err
 }
 
 func (s *Server) leaveSideQuestionUnproven(claim SideQuestionClaim) error {
@@ -426,30 +453,38 @@ func (s *Server) CarryOwedSideQuestions(ctx context.Context) ([]CarriedSideQuest
 func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQuestion, error) {
 	claim := SideQuestionClaim{id: id}
 	var route answerRoute
-	var unproven bool
+	var state carriedState
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp(),
 			writer = side_question_writer, agent_question = side_question_text
 		where id = $1::uuid and `+carriedSideQuestion("$2::interval")+`
 		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
 			coalesce(artifact_id::text, (select a.artifact_id::text from asks a where a.id = definitions.ask_id), ''),
-			coalesce((select a.issue_key from asks a where a.id = definitions.ask_id), ''), side_question_sent_at is not null`,
-		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at, &route.artifact, &route.issue, &unproven)
+			coalesce((select a.issue_key from asks a where a.id = definitions.ask_id), ''), side_question_sent_at is not null,
+			side_question_kept_at is not null, `+carriedExpired+`, created_at + `+sideQuestionIntentDay,
+		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at, &route.artifact, &route.issue,
+		&state.unproven, &state.kept, &state.expired, &state.deadline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CarriedSideQuestion{}, nil
 	}
 	if err != nil {
 		return CarriedSideQuestion{}, fmt.Errorf("claim definition %s's side question: %w", id, err)
 	}
-	carried, err := s.carryClaimedSideQuestion(ctx, claim, route, unproven)
+	carried, err := s.carryClaimedSideQuestion(ctx, claim, route, state)
 	if err != nil {
 		return carried, fmt.Errorf("settle definition %s's side question after its send: %w", id, err)
 	}
 	return carried, nil
 }
 
-func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim, route answerRoute, unproven bool) (CarriedSideQuestion, error) {
-	carried := CarriedSideQuestion{Definition: claim.id, Session: claim.writer, Route: route.String()}
+func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim, route answerRoute, state carriedState) (CarriedSideQuestion, error) {
+	carried := CarriedSideQuestion{Definition: claim.id, Session: claim.writer, Route: route.String(), Deadline: state.deadline}
+	if state.expired {
+		carried.Answer, carried.Error = "expired", "its deadline passed while the earlier release's listener kept its copy, with no take of it proven"
+		slog.Warn("dispatch: a carried side question expired kept", "definition", claim.id, "session", claim.writer,
+			"deadline", state.deadline)
+		return carried, s.SettleSideQuestion(claim, false)
+	}
 	if carried.Route == "" {
 		carried.Answer, carried.Error = "owed", "no answer route: the definition names no document, and its ask names neither a document nor an issue"
 		slog.Warn("dispatch: send a definition's side question", "definition", claim.id, "session", claim.writer,
@@ -463,7 +498,7 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 			"route", "earlier release", "error", carried.Error)
 		return carried, s.SettleSideQuestion(claim, false)
 	}
-	if err != nil && unproven {
+	if err != nil && state.unproven {
 		carried.Answer, carried.Error = "unproven", "an earlier run's send stored it, and the recipient's roles cannot be read: "+err.Error()
 		slog.Warn("dispatch: a carried side question's recipient may hold a controller role", "definition", claim.id,
 			"session", claim.writer, "error", carried.Error)
@@ -490,12 +525,17 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
 		return carried, s.leaveSideQuestionOwed(claim)
 	}
+	carried.EnvelopeID, carried.Duplicate = sent.EnvelopeID, sent.Duplicate
+	keptCopy := sent.Kept || sent.Duplicate && state.kept
 	carried.Answer = "delivered"
-	if sent.Kept {
+	if keptCopy {
 		carried.Answer = "kept"
 	}
+	if !sent.Kept && keptCopy {
+		carried.Error = "the listener answered a repeat of the copy it keeps (envelope " + sent.EnvelopeID + ", duplicate), which is no delivery"
+	}
 	slog.Info("dispatch: sent a definition's side question", "definition", claim.id, "session", carried.Session,
-		"answer", carried.Answer, "route", "earlier release")
+		"answer", carried.Answer, "route", "earlier release", "envelope", sent.EnvelopeID, "duplicate", sent.Duplicate)
 	if role, err := s.controllerRoleOf(ctx, claim.writer); err != nil || role != "" {
 		carried.Error = fmt.Sprintf("the listener %s it, and after the send the recipient's roles read %q (%v): it may hold a controller role since before the copy was stored",
 			carried.Answer, role, err)
@@ -504,8 +544,8 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 			"session", carried.Session, "error", carried.Error)
 	}
 	switch {
-	case sent.Kept:
-		return carried, s.leaveSideQuestionOwed(claim)
+	case keptCopy:
+		return carried, s.leaveSideQuestionKept(claim)
 	case carried.Answer == "unproven":
 		return carried, s.leaveSideQuestionUnproven(claim)
 	}

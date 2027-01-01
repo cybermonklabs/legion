@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -24,17 +25,22 @@ answer on the reply route only in the first 60 seconds after the question, so th
 with the comment route of the definition's document, or of the ask's issue where the ask has no
 document, on which the recipient posts its answer. It sends nothing to a writer session that holds a
 controller role, and reads that session's roles again after each send. It prints one line per
-question: delivered; kept (the listener kept the copy, which is no receipt; the question stays owed
-and the next run lists it again); gone (the listener knows no registration of the writer session)
+question: delivered; kept (the listener kept the copy, which is no receipt, or answered a later send
+under the question's key as a repeat of the copy it keeps, which is no delivery either; the question
+stays owed, the next run lists it again, and the line names the recipient and the question's deadline,
+its creation plus 24 hours in RFC 3339 UTC); expired (a kept question whose deadline passed with no
+take proven, settled unsent as this release's forward path expires an untaken kept copy, listed once);
+gone (the listener knows no registration of the writer session)
 or controller (the writer session holds a controller role), each settled unsent as this release's
 forward path settles it, with that rule's file and line; unproven (the listener took it, and the
 roles read after the send show or cannot rule out a controller role; the next run lists it again
 until a run proves it delivered, controller or gone, or its intent day ends); or owed (any other failed
 send, whatever the earlier release's listener answered, or no answer route; the question stays
-owed). A line "definition <id>: answer route: <route>" follows each question that has a route. Any
-other unsent settle is counted as unsent. Exit 0: every question it found was delivered, gone or
-controller. Exit 3: a question was kept, unproven, stays owed or was settled unsent otherwise; run it
-again.
+owed). A line "definition <id>: answer route: <route>" follows each question that has a route, and a
+line "definition <id>: envelope <id>, duplicate <true|false>" follows each listener answer that names
+an envelope. Any other unsent settle is counted as unsent. Exit 0: every question it found was
+delivered, gone, controller or expired. Exit 3: a question was kept, unproven, stays owed or was
+settled unsent otherwise; run it again.
 Exit 1: the database could not be read or written. Exit 2: usage.
 `
 
@@ -88,19 +94,25 @@ func carrySideQuestions(ctx context.Context, args []string, env settingValues, o
 		if one.Rule != "" {
 			line += "; rule: " + one.Rule
 		}
+		if one.Answer == "kept" || one.Answer == "expired" {
+			line += "; deadline " + one.Deadline.UTC().Format(time.RFC3339)
+		}
 		fmt.Fprintln(out, line)
 		if one.Route != "" {
 			fmt.Fprintf(out, "definition %s: answer route: %s\n", one.Definition, one.Route)
 		}
+		if one.EnvelopeID != "" {
+			fmt.Fprintf(out, "definition %s: envelope %s, duplicate %t\n", one.Definition, one.EnvelopeID, one.Duplicate)
+		}
 	}
-	fmt.Fprintf(out, "%s: %d side questions owed after the way back: delivered %d, kept %d, owed %d, unsent %d, gone %d, controller %d, unproven %d\n",
+	fmt.Fprintf(out, "%s: %d side questions owed after the way back: delivered %d, kept %d, owed %d, unsent %d, gone %d, controller %d, unproven %d, expired %d\n",
 		name, len(carried), answers["delivered"], answers["kept"], answers["owed"], answers["unsent"], answers["gone"],
-		answers["controller"], answers["unproven"])
+		answers["controller"], answers["unproven"], answers["expired"])
 	if err != nil {
 		fmt.Fprintln(errOut, name+":", err)
 		return 1
 	}
-	if answers["delivered"]+answers["gone"]+answers["controller"] != len(carried) {
+	if answers["delivered"]+answers["gone"]+answers["controller"]+answers["expired"] != len(carried) {
 		return 3
 	}
 	return 0
