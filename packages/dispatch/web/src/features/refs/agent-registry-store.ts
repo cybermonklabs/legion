@@ -7,11 +7,12 @@ import {
   type QueryClient,
   type QueryStatus,
 } from "@tanstack/react-query";
-import { isAgentListRefilling } from "../../api/client";
+import { type AgentStatesRead, isAgentListRefilling } from "../../api/client";
 import {
   type AgentRegistry,
   type AgentRow,
   type AgentState,
+  agentAbsenceQuery,
   agentStatesQuery,
   agentsQuery,
   chunkValues,
@@ -229,6 +230,7 @@ class RegistryPage extends Subscribed {
 }
 
 interface StatesEntry {
+  readonly absenceUnknown: boolean | undefined;
   readonly rows: readonly AgentStateRow[] | undefined;
   readonly current: boolean;
   readonly failure: Error | undefined;
@@ -323,14 +325,19 @@ class StatesLedger extends Subscribed {
 
   readonly titles = (): ReadonlyMap<string, string> => this.#snapshot.titles();
 
-  answered(values: readonly string[], rows: readonly AgentStateRow[], read: number): void {
+  answered(
+    values: readonly string[],
+    { absenceUnknown, rows }: AgentStatesRead,
+    read: number
+  ): void {
     this.#settle(values, read, (previous, value) =>
       previous?.current === true &&
       previous.failure === undefined &&
+      previous.absenceUnknown === absenceUnknown &&
       (previous.rows === rows ||
         sameStateRow(valueRow(previous.rows, value), valueRow(rows, value)))
         ? previous
-        : { current: true, failure: undefined, rows }
+        : { absenceUnknown, current: true, failure: undefined, rows }
     );
   }
 
@@ -338,7 +345,12 @@ class StatesLedger extends Subscribed {
     this.#settle(values, read, (previous) =>
       previous !== undefined && !previous.current && previous.failure === failure
         ? previous
-        : { current: false, failure, rows: previous?.rows }
+        : {
+            absenceUnknown: previous?.absenceUnknown,
+            current: false,
+            failure,
+            rows: previous?.rows,
+          }
     );
   }
 
@@ -376,6 +388,18 @@ class StatesLedger extends Subscribed {
   }
 }
 
+class AbsenceWord extends Subscribed {
+  #unknown: boolean | undefined;
+
+  readonly unknown = (): boolean | undefined => this.#unknown;
+
+  settle(unknown: boolean | undefined): void {
+    if (this.#unknown === unknown) return;
+    this.#unknown = unknown;
+    this.notify();
+  }
+}
+
 const failures = new WeakMap<Query, Error>();
 
 const sentReads = new WeakMap<Query, number>();
@@ -387,8 +411,10 @@ function nextRead(): number {
 }
 
 const AGENT_LIST_HASH = hashKey(agentsQuery().queryKey);
+const AGENT_ABSENCE_HASH = hashKey(agentAbsenceQuery().queryKey);
 
 interface ClientRegistry {
+  readonly absence: AbsenceWord;
   readonly ledger: StatesLedger;
   readonly page: RegistryPage;
 }
@@ -406,16 +432,21 @@ function settleQuery(
     else if (settled === "success") failures.delete(query);
     return;
   }
+  if (query.queryHash === AGENT_ABSENCE_HASH) {
+    registry.absence.settle(settled === "error" || query.state.data === true);
+    return;
+  }
   const values = chunkValues(query.queryKey);
   if (values === undefined) return;
-  if (settled === "success" && Array.isArray(query.state.data)) {
-    registry.ledger.answered(values, query.state.data as AgentStateRow[], read);
+  if (settled === "success" && query.state.data !== undefined) {
+    registry.ledger.answered(values, query.state.data as AgentStatesRead, read);
   } else if (settled === "error" && query.state.error !== null) {
     registry.ledger.failed(values, query.state.error, read);
   }
 }
 
-function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Query): void {
+function forgetRemoved(registry: ClientRegistry, cache: QueryCache, removed: Query): void {
+  if (removed.queryHash === AGENT_ABSENCE_HASH) registry.absence.settle(undefined);
   const values = chunkValues(removed.queryKey);
   if (values === undefined) return;
   const named = new Set<string>();
@@ -430,15 +461,19 @@ function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Que
 function registryOf(client: QueryClient): ClientRegistry {
   const registry = registries.get(client);
   if (registry !== undefined) return registry;
-  const made: ClientRegistry = { ledger: new StatesLedger(), page: new RegistryPage() };
+  const made: ClientRegistry = {
+    absence: new AbsenceWord(),
+    ledger: new StatesLedger(),
+    page: new RegistryPage(),
+  };
   registries.set(client, made);
   const cache = client.getQueryCache();
   for (const query of cache.getAll()) {
-    if (Array.isArray(query.state.data)) settleQuery(made, query, "success", 0);
+    if (query.state.data !== undefined) settleQuery(made, query, "success", 0);
     if (query.state.status === "error") settleQuery(made, query, "error", 0);
   }
   cache.subscribe((event) => {
-    if (event.type === "removed") forgetUnnamed(made, cache, event.query);
+    if (event.type === "removed") forgetRemoved(made, cache, event.query);
     if (event.type !== "updated") return;
     const { action, query } = event;
     if (action.type === "fetch") sentReads.set(query, nextRead());
@@ -480,21 +515,28 @@ function listSettled(
   return { current, failure, isError, refilling: isError && isAgentListRefilling(failure) };
 }
 
-function rowState(row: AgentRow | undefined): AgentState {
-  if (row === undefined) return "not-running";
-  return row.state === "unresponsive" ? "unresponsive" : "running";
+function rowState(row: AgentRow | undefined, absenceUnknown: boolean | undefined): AgentState {
+  if (row !== undefined && row.state !== "unresponsive") return "running";
+  if (absenceUnknown !== false) return "unknown";
+  return row === undefined ? "not-running" : "unresponsive";
 }
 
-function listRegistry(agents: readonly Agent[] | undefined, settled: Settled): AgentRegistry {
+function listRegistry(
+  agents: readonly Agent[] | undefined,
+  settled: Settled,
+  absenceUnknown: boolean | undefined
+): AgentRegistry {
   const lookup = registryLookup(agents ?? EMPTY_AGENTS);
   return {
+    absenceUnknown: settled.current ? absenceUnknown : undefined,
     failure: settled.isError ? settled.failure : undefined,
     isError: settled.isError,
     known: settled.current,
     lastSeen: (sessionId) => lookup.byId.get(sessionId)?.last_seen,
     refilling: settled.refilling,
     rows: agents,
-    state: (sessionId) => (settled.current ? rowState(lookup.byId.get(sessionId)) : "unknown"),
+    state: (sessionId) =>
+      settled.current ? rowState(lookup.byId.get(sessionId), absenceUnknown) : "unknown",
     title: (sessionId) => registeredTitle(agents, sessionId),
     titles: lookup.titles,
   };
@@ -502,6 +544,7 @@ function listRegistry(agents: readonly Agent[] | undefined, settled: Settled): A
 
 function statesRegistry(states: StatesSnapshot, values: readonly string[]): AgentRegistry {
   let known = true;
+  let absenceUnknown = false;
   let failure: Error | undefined;
   let answered = false;
   const rows: AgentRow[] = [];
@@ -509,6 +552,7 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   for (const value of values) {
     const entry = states.entry(value);
     if (entry?.current !== true) known = false;
+    else if (entry.absenceUnknown === true) absenceUnknown = true;
     failure ??= entry?.failure;
     if (entry?.rows === undefined) continue;
     answered = true;
@@ -520,6 +564,7 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   }
   const isError = failure !== undefined;
   return {
+    absenceUnknown: known ? absenceUnknown : undefined,
     failure,
     isError,
     known,
@@ -529,7 +574,9 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
     rows: answered ? rows : undefined,
     state: (sessionId) => {
       const entry = states.session(sessionId);
-      return entry?.current === true ? rowState(registeredAgent(entry.rows, sessionId)) : "unknown";
+      return entry?.current === true
+        ? rowState(registeredAgent(entry.rows, sessionId), entry.absenceUnknown)
+        : "unknown";
     },
     title: (sessionId) => registeredTitle(states.session(sessionId)?.rows, sessionId),
     titles: states.titles(),
@@ -562,7 +609,7 @@ export async function readAgentStates(
     );
     const rows = new Map<string, AgentRow>();
     for (const answer of answers) {
-      for (const row of answer) rows.set(row.session_id, row);
+      for (const row of answer.rows) rows.set(row.session_id, row);
     }
     return [...rows.values()];
   } finally {

@@ -311,7 +311,7 @@ export function ComposeDialog({
   const client = useQueryClient();
   const writes = useWrites();
   const heldSends = useHeldSends();
-  const { agents, current, refilling } = useAgentRows();
+  const { agents, current, refilling, state: agentState } = useAgentRows();
   const seen = useRef(new Map<string, Agent>());
   for (const agent of agents) seen.current.set(agent.session_id, agent);
   const listed = new Map(agents.map((agent) => [agent.session_id, agent]));
@@ -391,13 +391,12 @@ export function ComposeDialog({
       : undefined;
 
   const stateOf = (sessionId: string): RecipientState => {
-    if (!current) return "unknown";
-    const agent = listed.get(sessionId);
-    if (agent === undefined) {
+    if (current && !listed.has(sessionId)) {
       if (commentOwner !== undefined) return "unlisted on issue";
       return recipients.length > 1 ? "unlisted" : "unlisted alone";
     }
-    return agent.state === "unresponsive" ? "unresponsive" : "running";
+    const state = agentState(sessionId);
+    return state === "running" || state === "unresponsive" ? state : "unknown";
   };
 
   const beginSend = (key: string) => {
@@ -685,9 +684,7 @@ export function ComposeDialog({
                     />{" "}
                     <AgentUnresponsiveNote
                       lastSeen={listed.get(sessionId)?.last_seen}
-                      state={
-                        listed.get(sessionId)?.state === "unresponsive" ? "unresponsive" : "running"
-                      }
+                      state={agentState(sessionId)}
                     />
                     <span>
                       {" · "}

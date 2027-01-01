@@ -500,6 +500,10 @@ type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
 
 export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a moment.";
 
+export const AGENTS_RUNNING_UNKNOWN = "Envoy can't tell right now which agents are running.";
+
+export const AGENT_RUNNING_UNKNOWN = "Envoy can't tell right now whether this agent is running.";
+
 export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
 }
@@ -1129,6 +1133,11 @@ function watchBody(
     status: response.status,
     statusText: response.statusText,
   });
+}
+
+export interface AgentStatesRead {
+  readonly absenceUnknown: boolean;
+  readonly rows: readonly AgentStateRow[];
 }
 
 export function statesOfList(
@@ -1841,10 +1850,15 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents", {});
   }
 
+  async agentAbsenceUnknown(): Promise<boolean> {
+    const page = await this.read("/api/v2/agents", {}, { limit: 1 });
+    return page.absence_unknown === true;
+  }
+
   async listAgentStates(
     sessions: readonly string[],
     roles: readonly string[]
-  ): Promise<AgentStateRow[]> {
+  ): Promise<AgentStatesRead> {
     const same = sameRead();
     if (!this.#statesRouteAbsent) {
       try {
@@ -1853,13 +1867,14 @@ export class DispatchApiClient {
           {},
           { id: [...sessions], role: [...roles] }
         );
-        return page.items ?? [];
+        return { absenceUnknown: page.absence_unknown === true, rows: page.items ?? [] };
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
         this.#statesRouteAbsent = true;
       }
     }
-    return statesOfList(await same(() => this.listAgents()), sessions, roles);
+    const agents = await same(() => this.listAgents());
+    return { absenceUnknown: false, rows: statesOfList(agents, sessions, roles) };
   }
 
   async listAgentPods(sessions: readonly string[]): Promise<AgentPodRow[]> {

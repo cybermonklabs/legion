@@ -44,6 +44,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -2165,7 +2166,7 @@ test("a delivery fact links its session only once the delivery found it or Dispa
       .filter((session) => session === "recorded")
       .map((session) => ({ session_id: session, title: null })),
   }));
-  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const facts = drawCommentFacts(
     bobsComment("comment-2", {
       deliveries: [

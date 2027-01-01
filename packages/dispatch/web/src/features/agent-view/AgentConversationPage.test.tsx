@@ -70,11 +70,12 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerRegistry } from "../../__tests__/registry-states";
+import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   AGENT_LIST_REFILLING,
+  type AgentStatesRead,
   ApiError,
   api,
   createApiClient,
@@ -6991,6 +6992,33 @@ test("a failed read of the registry list leaves its last word standing: no Live 
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(LEFT_LIST_TEXT);
 });
 
+test("a failed read after an answer that could not tell whether the agent runs brings back no Unresponsive", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  await screen.findByTestId("agent-footer-machine");
+  (api.listAgentStates as Mock<typeof api.listAgentStates>).mockImplementation(
+    statesOf([{ ...agent, state: "unresponsive" }], () => true)
+  );
+  await act(async () => {
+    await view.refetchQueries({ queryKey: ["agent-states"] });
+  });
+  await screen.findByTestId("agent-last-seen");
+  expect(screen.queryByTestId("agent-unresponsive")).not.toBeInTheDocument();
+
+  await nextRegistryRead(
+    view,
+    new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING })
+  );
+  await screen.findByTestId("agent-list-refilling");
+  expect(screen.getByTestId("agent-last-seen")).toBeInTheDocument();
+  expect(screen.queryByTestId("agent-unresponsive")).not.toBeInTheDocument();
+  expect(connectionStatus()).toEqual(["Live"]);
+});
+
 const LIST_SILENCES: readonly {
   readonly list: Agent[];
   readonly note: boolean;
@@ -7304,7 +7332,9 @@ function sendHeld(): boolean {
 async function statesRead(client: QueryClient): Promise<void> {
   await waitFor(() =>
     expect(
-      client.getQueriesData({ queryKey: ["agent-states"] }).flatMap(([, rows]) => rows)
+      client
+        .getQueriesData<AgentStatesRead>({ queryKey: ["agent-states"] })
+        .flatMap(([, read]) => read?.rows)
     ).toEqual([expect.objectContaining({ session_id: SESSION })])
   );
   await act(async () => {});

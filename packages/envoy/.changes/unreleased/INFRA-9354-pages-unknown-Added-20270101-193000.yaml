@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  While Dispatch cannot tell whether an agent stopped (`absence_unknown`), its pages show no agent as
+  stopped or unresponsive. An agent that is live stays so. Each other one gets the grey mark of an
+  unknown state and the time it was last seen, or no time once its presence is gone. This holds for the
+  Agents page, which says "Envoy can't tell right now which agents are running." above its rows, for
+  each single name, for an issue's route and for the holder of a claim.
+time: 2027-01-01T19:30:00Z
+custom:
+  Issue: INFRA-9354

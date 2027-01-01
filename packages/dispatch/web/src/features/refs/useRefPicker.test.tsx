@@ -251,6 +251,7 @@ function renderHost({
   searchAnswer?: typeof api.search;
 } = {}): Pane {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
+  const agentAbsence = spyOn(api, "agentAbsenceUnknown").mockResolvedValue(false);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     collaborators
   );
@@ -285,6 +286,7 @@ function renderHost({
       getArchitecture.mockRestore();
       listUsers.mockRestore();
       getIssueCollaborators.mockRestore();
+      agentAbsence.mockRestore();
       listAgents.mockRestore();
     },
     search,

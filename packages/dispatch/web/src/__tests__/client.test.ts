@@ -2413,7 +2413,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   ]);
 });
 
-test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {
+test("listAgentStates names each session and role in a parameter of its own and answers the page's rows and whether an absence cannot be known", async () => {
   const row = {
     capabilities: ["steer"],
     dir: "/work/legion",
@@ -2427,18 +2427,38 @@ test("listAgentStates names each session and role in a parameter of its own and 
   };
   const stub = stubFetch((request) =>
     request.path.includes("role=")
-      ? Response.json({ items: [row], limit: 100, offset: 0, total: 1 })
+      ? Response.json({ absence_unknown: true, items: [row], limit: 100, offset: 0, total: 1 })
       : Response.json({ items: null, limit: 100, offset: 0, total: 0 })
   );
   const api = createApiClient(stub.fetch);
 
-  expect(await api.listAgentStates(["planner-session", "gone-session"], ["implementer"])).toEqual([
-    row,
-  ]);
-  expect(await api.listAgentStates(["gone-session"], [])).toEqual([]);
+  expect(await api.listAgentStates(["planner-session", "gone-session"], ["implementer"])).toEqual({
+    absenceUnknown: true,
+    rows: [row],
+  });
+  expect(await api.listAgentStates(["gone-session"], [])).toEqual({
+    absenceUnknown: false,
+    rows: [],
+  });
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v1/agents/states?id=planner-session&id=gone-session&role=implementer",
     "/api/v1/agents/states?id=gone-session",
+  ]);
+});
+
+test("agentAbsenceUnknown reads one row of the agent list and answers its word, false where the list says none", async () => {
+  let word = {};
+  const stub = stubFetch(() =>
+    Response.json({ items: [], limit: 1, offset: 0, total: 2, ...word })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.agentAbsenceUnknown()).toBe(false);
+  word = { absence_unknown: true };
+  expect(await api.agentAbsenceUnknown()).toBe(true);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/agents?limit=1",
+    "/api/v2/agents?limit=1",
   ]);
 });
 
@@ -2503,7 +2523,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
   const api = createApiClient(stub.fetch, undefined, async () => {});
 
   expect(
-    await api.listAgentStates(["planner-session", "gone-session"], ["legion-reviewer"])
+    (await api.listAgentStates(["planner-session", "gone-session"], ["legion-reviewer"])).rows
   ).toEqual([
     {
       capabilities: ["steer", "aside"],
@@ -2539,7 +2559,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     "/api/v1/agents",
   ]);
 
-  expect(await api.listAgentStates(["other-session"], [])).toEqual([
+  expect((await api.listAgentStates(["other-session"], [])).rows).toEqual([
     {
       capabilities: null,
       dir: "/work/other",
@@ -2694,7 +2714,7 @@ test("a states read refused for another reason rejects with that refusal, reads 
     status: 503,
   });
   refuse = false;
-  expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect((await api.listAgentStates(["planner-session"], [])).rows).toEqual([]);
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v1/agents/states?id=planner-session",
     "/api/v1/agents/states?id=planner-session",

@@ -2,41 +2,69 @@ import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { useTooltips } from "../../components/tooltips";
 import { pageStateText, pageWaitingChip } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
+  pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { sessionOfAddress } from "../refs/party-mention";
+import { addressNames, registeredAgent, useAgentRegistry } from "../refs/agent-registry";
+import { partyOfAddress, sessionOfAddress } from "../refs/party-mention";
+import { roleHolders } from "../refs/role-holders";
 
 type RoutedIssue = Pick<
   IssueDetails,
   "route" | "route_status" | "route_holder" | "route_status_reason"
 >;
 
+function useRouteLastSeen(route: string | null): string | undefined {
+  const { rows } = useAgentRegistry(addressNames([route]), route !== null);
+  const party = route === null ? undefined : partyOfAddress(route);
+  const holder =
+    party?.kind === "role"
+      ? roleHolders(rows ?? []).get(party.role)
+      : party?.kind === "agent-session"
+        ? registeredAgent(rows, party.session)
+        : undefined;
+  return holder?.last_seen == null ? undefined : new Date(holder.last_seen).toISOString();
+}
+
 export function RouteReachUnknownMarker({
   className,
+  issue,
   testId,
 }: {
   className?: string;
+  issue: Pick<RoutedIssue, "route" | "route_status_reason">;
   testId?: string;
 }): ReactNode {
   const tooltips = useTooltips();
+  const absenceUnknown = issue.route_status_reason === "absence_unknown";
+  const seen = useRouteLastSeen(absenceUnknown ? issue.route : null);
   return (
     <span
-      className={`${className === undefined ? "" : `${className} `}text-xs ${tooltips ? textMutedOnSurface : pageStateText.waiting}`}
+      className={`${className === undefined ? "" : `${className} `}text-xs ${tooltips ? textMutedOnSurface : absenceUnknown ? pageQuietText : pageStateText.waiting}`}
       data-testid={testId}
       title={
         tooltips
-          ? "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route."
+          ? absenceUnknown
+            ? "Envoy can't tell right now which agents are running, so Dispatch cannot tell whether anyone receives this route."
+            : "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route."
           : undefined
       }
     >
       Route reach unknown
+      {seen === undefined ? null : (
+        <>
+          {" "}
+          · last seen <Timestamp at={seen} form="short" />
+        </>
+      )}
     </span>
   );
 }

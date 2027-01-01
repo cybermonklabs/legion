@@ -19,7 +19,7 @@ import {
 } from "react";
 
 import { askRefusals } from "../../api/ask-refusals";
-import { api } from "../../api/client";
+import { AGENT_RUNNING_UNKNOWN, api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type {
@@ -1268,7 +1268,7 @@ function AgentThreadBody({
       {}
       {opening === undefined && agent === undefined && !live.isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
-          {ENDED_SESSION_LINE}
+          {live.absenceUnknown === true ? AGENT_RUNNING_UNKNOWN : ENDED_SESSION_LINE}
         </p>
       ) : null}
     </>

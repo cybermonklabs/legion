@@ -89,6 +89,7 @@ const shellHandlers: RequestHandler[] = [
     const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));
     return Response.json({ items, limit: reads.length, offset: 0, total: reads.length });
   }),
+  http.get("/api/v2/agents", () => Response.json({ items: [], limit: 1, offset: 0, total: 0 })),
 ];
 
 const SINGLE_READS = [

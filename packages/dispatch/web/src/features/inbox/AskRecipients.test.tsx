@@ -8,6 +8,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
+import { statesOf } from "../../__tests__/registry-states";
 import { capitalClasses } from "../../__tests__/sentence-case";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -51,7 +52,7 @@ function agent(sessionId: string, title: string): Agent {
 }
 
 test("AskRecipients names the count in its heading and lists every session at once, with no fold", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -67,6 +68,7 @@ test("AskRecipients names the count in its heading and lists every session at on
           route={null}
           routeHolder={null}
           routeStatus={null}
+          routeStatusReason={null}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -330,6 +332,7 @@ function renderThread(
           route={null}
           routeHolder={null}
           routeStatus={null}
+          routeStatusReason={null}
         />
       </main>
     );
@@ -792,7 +795,7 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
 });
 
 test("AskRecipients draws no Reaches count while the subscriber read is out, and counts at once with none to read", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const held = Promise.withResolvers<Subscriber[]>();
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
     () => held.promise
@@ -812,6 +815,7 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
             route={null}
             routeHolder={null}
             routeStatus={null}
+            routeStatusReason={null}
           />
         </QueryClientProvider>
       </MemoryRouter>
@@ -852,7 +856,7 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
 });
 
 test("the card's closed Reaches names no number while the ask's own read is out or failed, though the subscribers are read, and counts once both are read", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
     subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
   ]);
@@ -1099,7 +1103,7 @@ test("Escape on the open Reaches list closes it and puts the focus on Reaches be
 });
 
 test("the card's closed Reaches reads the subscribers only for an ask the reader stays on: none when the card goes in the task that drew it, one when it stays", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
     subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
   ]);
@@ -1117,6 +1121,7 @@ test("the card's closed Reaches reads the subscribers only for an ask the reader
           route={null}
           routeHolder={null}
           routeStatus={null}
+          routeStatusReason={null}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -1364,7 +1369,7 @@ test("AskRecipients reads a project document's subscribers for a document-owned 
 });
 
 test("AskRecipients never asks for subscribers unless the signed-in principal is a user", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1380,6 +1385,7 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
           route={null}
           routeHolder={null}
           routeStatus={null}
+          routeStatusReason={null}
         />
       </QueryClientProvider>
     </MemoryRouter>
