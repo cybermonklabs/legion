@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "held": {
+      "$ref": "#/components/schemas/MergeBotBuildHeldV2"
+    },
     "jobs": {
       "items": {
         "$ref": "#/components/schemas/MergeBotBuildJobV2"
