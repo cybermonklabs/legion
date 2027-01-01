@@ -96,7 +96,7 @@ On the full hub, production's build must ask for no store that the other build d
    ```sh
    "$LEGION_REMOTE_TEST" --ref "$commit" --class build-nosandbox-spot --shm 4Gi --mem 16Gi --out "$log" \
      --input "nats-server=$object#$generation@$sha256" \
-     --sh 'chmod +x "$RT_INPUTS/nats-server" && STOREAUDIT_NATS_SERVER="$RT_INPUTS/nats-server" go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease -run "^TestReleaseCheckOfDispatchsWorker$" -timeout 900s -count 1 -v'
+     --sh 'chmod +x "$RT_INPUTS/nats-server" && STOREAUDIT_NATS_SERVER="$RT_INPUTS/nats-server" go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease,testhooks -run "^TestReleaseCheckOfDispatchsWorker$" -timeout 900s -count 1 -v'
    ```
 
 4. Read the three lines that the test prints, each one JSON value after its title.
@@ -149,7 +149,7 @@ A store that the process needs and does not name fails the check, though the tes
 
    ```sh
    mkdir -p "$grants"
-   go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease -run '^TestPrintTheTreesGrants$' -count 1 -v |
+   go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease,testhooks -run '^TestPrintTheTreesGrants$' -count 1 -v |
      sed -n 's/.*storeaudit grant \([^ ]*\) /\1 /p' |
      while read -r machine grant; do printf '%s\n' "$grant" >"$grants/$machine.json"; done
    ```
@@ -198,7 +198,7 @@ Before a deployment gives a process such a value:
   Only an alert on the hub's own answers finds it.
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
-  `envoy-infra topology check` against the deployment's hub shows it.
+  `envoy-infra topology check` against the deployment's hub shows it, with the `--set` that names the hub's servers.
 
 - A store that the hub's session listener makes after it serves and that `bus.ListenerBuckets()` does not list.
   The full hub can lack it, since its fill waits for that list and for the listener to serve.

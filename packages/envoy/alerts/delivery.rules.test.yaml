@@ -318,7 +318,7 @@ tests:
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
-              summary: A session's move between the two paths has stood open, or its record unreadable, for more than 30 minutes.
+              summary: For more than 30 minutes, a session's move between the two paths has stood open, has owed the end of the session's list on the new path, or has had an unreadable record.
 
   # The move ends at 31m, exactly 30 minutes after it opened.
   - name: 'envoy_session_move_unfinished: a move ends at the bound'
@@ -2954,6 +2954,54 @@ tests:
       - {eval_time: 12m30s, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_catchup_replaced_unread, exp_alerts: []}
 
+  # The second replica starts at 1m, and its first sample has the age already.
+  - name: 'envoy_catchup_mail_waits: a copy of 901 seconds in the first sample of a replica'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x8'
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_ _ 901 901 0x4'
+    promql_expr_test:
+      - expr: max(envoy_catchup_oldest_owed_seconds)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 901
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - eval_time: 1m
+        alertname: envoy_catchup_mail_waits
+        exp_alerts:
+          - exp_annotations:
+              owner: catchup
+              summary: A message has waited for more than 15 minutes for a session whose host could take it.
+      - {eval_time: 2m, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+
+  - name: 'envoy_catchup_mail_waits: copies of 899 and of 900 seconds'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 899x10 900x10'
+      - series: 'envoy_catchup_oldest_owed_seconds{pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '0x22'
+    promql_expr_test:
+      - expr: max(envoy_catchup_oldest_owed_seconds)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 899
+      - expr: max(envoy_catchup_oldest_owed_seconds)
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 900
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_mail_waits, exp_alerts: []}
+
   # Of 1,000 heartbeats in 5 minutes, 50 did not get through, 10 in each of the five ways. The one
   # whose answer the server refused counts as a heartbeat by its outcome, stands.
   - name: 'envoy_catchup_heartbeats_refused: 5 percent'
@@ -4672,6 +4720,75 @@ tests:
               summary: The record of a session's move between the mail paths says unknown, or is missing, so the session cannot sign in.
       - {eval_time: 30m, alertname: envoy_catchup_move_unknown, exp_alerts: []}
 
+  - name: 'envoy_catchup_handover_old: the first case of a replica, and one before the first scrape of another'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="handover_old",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x60'
+      - series: 'envoy_catchup_cases_total{case="value_too_large",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x66'
+      - series: 'envoy_catchup_cases_total{case="handover_old",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x40 1x25'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m]))'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_catchup_handover_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
+      - eval_time: 12m
+        alertname: envoy_catchup_handover_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
+      - {eval_time: 12m30s, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_handover_old, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_catchup_handover_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
+      - eval_time: 29m30s
+        alertname: envoy_catchup_handover_old
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
+      - {eval_time: 30m, alertname: envoy_catchup_handover_old, exp_alerts: []}
+
   - name: 'envoy_catchup_value_too_large: the first case of a replica, and one before the first scrape of another'
     interval: 30s
     input_series:
@@ -5536,3 +5653,80 @@ tests:
               owner: catchup
               summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
       - {eval_time: 13m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+
+  - name: 'envoy_catchup_reader_silent: a single count, one session, and a new replica'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="reader_silent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x8 2 2 3 3 4x30'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x43'
+      - series: 'envoy_catchup_cases_total{case="reader_silent",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x20 3 5 7 9 11 13x20'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 1.5
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s]))'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - eval_time: 7m
+        alertname: envoy_catchup_reader_silent
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - eval_time: 7m30s
+        alertname: envoy_catchup_reader_silent
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - {eval_time: 8m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_reader_silent, exp_alerts: []}
+      - eval_time: 12m30s
+        alertname: envoy_catchup_reader_silent
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - {eval_time: 13m30s, alertname: envoy_catchup_reader_silent, exp_alerts: []}

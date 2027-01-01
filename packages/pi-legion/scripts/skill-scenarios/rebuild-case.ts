@@ -3,7 +3,8 @@ import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
 import { capturedAtV1, overridesAtV1, withheldPaths } from "./captured-v2";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
-import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
+import { ClassificationReply } from "./forward-classification";
+import { CaseBase, CaseClassification, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
@@ -38,7 +39,6 @@ export const CASE_MOMENTS = [
   "reviewing",
   "retro-closed",
   "retro-merged",
-  "child-status",
   "planning",
 ] as const;
 
@@ -156,6 +156,7 @@ const PullWorld = z.strictObject(
     ...WORLD_MEMBERS,
     ...PULL_MEMBERS,
     moment: CaseMoment.exclude(["planning", "notice"]),
+    classification: CaseClassification.extend({ reply: ClassificationReply }).optional(),
   },
   { error: memberRefusal }
 );

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,7 +115,7 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	core.WriteJSON(w, http.StatusCreated, attempt)
+	routing.WriteJSON(w, http.StatusCreated, attempt)
 }
 
 func (s *Server) commitMessageRetryIntent(
@@ -516,14 +517,15 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	committed := s.Deps.Events.CommitReturned()
 	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
 	if s.DeliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
 			s.DeliveryAcceptLatency.Observe(elapsed.Seconds())
 		}
 	}
-	s.Publish(ctx, appended)
-	core.WriteJSON(w, http.StatusOK, AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+	s.PublishAt(ctx, committed, appended)
+	routing.WriteJSON(w, http.StatusOK, AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
 
 func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -1066,7 +1068,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	s.Publish(r.Context(), events...)
 	s.PublishUnnamed(r.Context(), receipts...)
-	core.WriteJSON(w, status, response)
+	routing.WriteJSON(w, status, response)
 }
 
 func ReplyInputRefusal(input MessageReplyInput, body bool) error {

@@ -73,6 +73,8 @@ func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOpti
 	return acknowledged()
 }
 
+func (censusStream) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (censusStream) Probe(time.Duration) error { return nil }
 
 func acknowledged() <-chan error {
@@ -408,7 +410,7 @@ func (rig *roleCensusRig) published(t *testing.T) {
 	for {
 		var unpublished int
 		if err := rig.database.Pool.QueryRow(ctx,
-			`select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
+			`select count(*) from event_delivery where published_at is null`).Scan(&unpublished); err != nil {
 			t.Fatalf("count the events the outbox has not published: %v", err)
 		}
 		if unpublished == 0 {
@@ -432,7 +434,7 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 			return null;
 		end;
 		$$;
-		create or replace trigger census_outbox_commit after update of published_at on events
+		create or replace trigger census_outbox_commit after update of published_at on event_delivery_state
 			for each statement execute function census_outbox_commit();
 	`); err != nil {
 		t.Fatalf("watch the outbox's database writes: %v", err)

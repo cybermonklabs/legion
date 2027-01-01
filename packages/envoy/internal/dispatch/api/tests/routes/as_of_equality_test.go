@@ -433,11 +433,11 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		}
 		return response
 	}
-	answers := "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"
 	listed := func(t *testing.T, response *httptest.ResponseRecorder) (time.Time, []string) {
 		t.Helper()
 		answer := apitest.DecodeBody[struct {
 			Since time.Time `json:"since"`
+			From  time.Time `json:"from"`
 			Items []struct {
 				ID string `json:"id"`
 			} `json:"items"`
@@ -445,6 +445,9 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		ids := []string{}
 		for _, item := range answer.Items {
 			ids = append(ids, item.ID)
+		}
+		if answer.Since.IsZero() {
+			return answer.From, ids
 		}
 		return answer.Since, ids
 	}
@@ -477,31 +480,48 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 			t.Errorf("open asks as of the cut = %v, want the one ask open then, %s", ids, open)
 		}
 	})
-	t.Run("the answers' default since", func(t *testing.T) {
-		response := read(t, answers)
-		if response.Code != http.StatusOK {
-			t.Fatalf("answers as of the cut: status=%d body=%s", response.Code, response.Body.String())
+	for _, window := range []struct{ answers, start string }{
+		{"/api/v1/agents/" + apitest.AsOfListenerSession + "/answers", "since"},
+		{"/api/v2/agents/" + apitest.AsOfListenerSession + "/answers", "from"},
+	} {
+		starting := func(at time.Time) string {
+			return window.answers + "?" + url.Values{window.start: {at.Format(time.RFC3339Nano)}}.Encode()
 		}
-		since, ids := listed(t, response)
-		if want := cut.Time().Add(-conversations.SessionAnswersWindowForTest); !since.Equal(want) {
-			t.Errorf("since = %s, want the cut less 72 hours, %s", since.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
-		}
-		if !slices.Equal(ids, []string{before}) {
-			t.Errorf("answers as of the cut = %v, want the one message sent before it, %s", ids, before)
-		}
-	})
-	t.Run("a since a week before the cut", func(t *testing.T) {
-		week := cut.Time().Add(-conversations.SessionAnswersOldestForTest)
-		taken := read(t, answers+"?"+url.Values{"since": {week.Add(time.Second).Format(time.RFC3339Nano)}}.Encode())
-		if taken.Code != http.StatusOK {
-			t.Errorf("a since a second inside the week before the cut: status=%d body=%s, want 200: the week counts back from the cut",
-				taken.Code, taken.Body.String())
-		}
-		refused := read(t, answers+"?"+url.Values{"since": {week.Add(-time.Second).Format(time.RFC3339Nano)}}.Encode())
-		if refused.Code != http.StatusBadRequest {
-			t.Errorf("a since a second before the week before the cut: status=%d body=%s, want 400", refused.Code, refused.Body.String())
-		}
-	})
+		t.Run("the default "+window.start+" of the answers", func(t *testing.T) {
+			response := read(t, window.answers)
+			if response.Code != http.StatusOK {
+				t.Fatalf("answers as of the cut: status=%d body=%s", response.Code, response.Body.String())
+			}
+			start, ids := listed(t, response)
+			if want := cut.Time().Add(-conversations.SessionAnswersWindowForTest); !start.Equal(want) {
+				t.Errorf("%s = %s, want the cut less 72 hours, %s", window.start, start.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+			}
+			if !slices.Equal(ids, []string{before}) {
+				t.Errorf("answers as of the cut = %v, want the one message sent before it, %s", ids, before)
+			}
+		})
+		t.Run("a "+window.start+" a week before the cut", func(t *testing.T) {
+			week := cut.Time().Add(-conversations.SessionAnswersOldestForTest)
+			taken := read(t, starting(week.Add(time.Second)))
+			if taken.Code != http.StatusOK {
+				t.Errorf("a %s a second inside the week before the cut: status=%d body=%s, want 200: the week counts back from the cut",
+					window.start, taken.Code, taken.Body.String())
+			}
+			refused := read(t, starting(week.Add(-time.Second)))
+			if refused.Code != http.StatusBadRequest {
+				t.Errorf("a %s a second before the week before the cut: status=%d body=%s, want 400", window.start, refused.Code, refused.Body.String())
+			}
+		})
+		t.Run("a "+window.start+" after the cut", func(t *testing.T) {
+			response := read(t, starting(cut.Time().Add(time.Second)))
+			if response.Code != http.StatusOK {
+				t.Fatalf("answers from a second after the cut: status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			if _, ids := listed(t, response); len(ids) != 0 {
+				t.Errorf("answers from a second after the cut = %v, want none", ids)
+			}
+		})
+	}
 }
 
 // TestThePastTimeIssueListingRefusesAFilterWithNoHistory: the issue listing serves route_status

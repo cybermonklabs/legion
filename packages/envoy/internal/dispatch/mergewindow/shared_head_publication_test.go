@@ -26,8 +26,8 @@ import (
 // and #7 at rank 40 (a non-top sibling) or 20 (tied). #9, at rank 5, conflicts with nothing;
 // every layer asks about it, so its answer carries a member's conflict with main. Peer #3 can
 // conflict with #6's change (so with #1's landing), peer #10 with #7's change, or with #4's own
-// where #4 is alone. #11 is a queue entry with no recorded head. #20 takes one place of a queue
-// cap of three (room) or of one (full).
+// where #4 is alone. #11, at rank 15, above both members, is a queue entry with no recorded head.
+// #20 takes one place of a queue cap of three (room) or of one (full).
 
 // This test reads the dimensions of a shared head from shared_head_own_facts_test.go, which names
 // each landing, holder, own fact, queue entry with no head and queue cap. ownStrictGreen is the
@@ -157,7 +157,7 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 		case ownRank:
 			upper.Rank = stOwed(r.number)
 		case ownReadiness:
-			upper.Unread = []string{mergewindow.UnreadChecks}
+			unreadChecks(&upper)
 		case ownStrict, ownStrictGreen:
 			upper.Unread = []string{mergewindow.UnreadQueue}
 			strict = true
@@ -185,12 +185,14 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	prs = append(prs, pull(9, issueAt("ACME", 5)))
 	switch c.noHead {
 	case noHeadQueued:
-		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), queued, func(p *mergewindow.PullRequest) {
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
 	case noHeadQueueUnread:
-		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
-			p.Approvals = nil
+		prs = append(prs, pull(11, issueAt("ACME", 15), func(p *mergewindow.PullRequest) {
+			if p.GitHubReadiness != nil {
+				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
+			}
 			p.Unread = []string{mergewindow.UnreadQueue}
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
@@ -208,11 +210,11 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 		}
 	}
 	if strict {
-		s.BotHeadChecks = true
+		strictBot(&s)
 		for k := range s.PullRequests {
 			p := &s.PullRequests[k]
-			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) || slices.Contains(green, p.Number) {
-				p.SuccessfulChecks = []string{"ci-ok"}
+			if slices.Contains(p.Unread, mergewindow.UnreadQueue) && !slices.Contains(green, p.Number) && p.GitHubReadiness.HeadChecks != nil {
+				headCIOKPending(p)
 			}
 		}
 	}
@@ -567,7 +569,7 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	// realized one would show none of it.
 	for _, marker := range []string{
 		"the stack of #1, not up to date", "the stack of #4, not up to date", "the queue of #1", "the queue of #4",
-		"the Dispatch issue of #1", "the Dispatch issue of #4", "the checks of #1", "the checks of #4",
+		"the Dispatch issue of #1", "the Dispatch issue of #4", "the required checks of #1", "the required checks of #4",
 		"the Dispatch issue of #3", "the Dispatch issue of #10", "the state of #11", "Held[#3", "Held[#10@#7", "Held[#10@#4",
 	} {
 		if !slices.ContainsFunc(outcomes, func(o stOutcome) bool { return strings.Contains(o.v1, marker) || strings.Contains(o.v4, marker) }) {

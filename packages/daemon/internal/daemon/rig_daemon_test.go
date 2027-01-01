@@ -94,7 +94,7 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	}
 	r.stepRecordsRig.githubRepository = standIn.options.repository
 	if base := r.world.basePull; base != nil {
-		r.standIn.openOn(base.Number, base.Branch, base.HeadSHA, base.Base)
+		r.standIn.seedRigBasePull(*base)
 	}
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r
@@ -367,7 +367,20 @@ type rigDaemonRecord struct {
 	Defects      []rigDaemonDefect `json:"defects"`
 	Steps        []rigDaemonStep   `json:"steps"`
 	Pushes       []rigDaemonPush   `json:"pushes"`
+	TaskReport   *rigNativeReport  `json:"taskReport,omitempty"`
+	Provenance   string            `json:"provenance,omitempty"`
 	ChildStarted bool              `json:"childStarted,omitempty"`
+}
+
+type rigNativeReport struct {
+	ID          string   `json:"id"`
+	Run         string   `json:"run"`
+	Launch      uint64   `json:"launch"`
+	Commit      string   `json:"commit"`
+	Summary     string   `json:"summary"`
+	Verdict     string   `json:"verdict"`
+	Decision    string   `json:"decision"`
+	FailedTasks []string `json:"failedTasks"`
 }
 
 type rigDaemonCall struct {

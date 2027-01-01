@@ -1,17 +1,17 @@
+//go:build testhooks
+
 package store
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -353,7 +353,6 @@ func contentSessionOwnersKeyCase() rowSecurityKeyCase {
 		WriteOldNotApplicable: "access.TieSession inserts a broker-proven session/person tie only when absent; it never updates the first-at timestamp or an existing tie.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			setSessionHistory(t, database, "-infinity")
 			if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "catalog-session", Person: "carol"}); err != nil {
 				t.Fatal(err)
 			}
@@ -622,28 +621,6 @@ func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 	}
 }
 
-func seedContentProjects(t *testing.T, database *Store) {
-	t.Helper()
-	contentExec(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'alpha control', 'carol'), ('BETA', 'beta control', 'carol'), ('GAMMA', 'gamma control', 'carol'), ('SEEDA', 'seed alpha', 'carol'), ('SEEDB', 'seed beta', 'carol')`)
-	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-1', 'SEEDA', 1, 'catalog source control', '00000000000000000001', '{"kind":"user","id":"carol"}'), ('KEYCASE-2', 'SEEDB', 2, 'other source control', '00000000000000000002', '{"kind":"user","id":"dave"}')`)
-}
-
-func contentExec(t *testing.T, database *Store, statement string, args ...any) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), statement, args...)
-	if err != nil || tag.RowsAffected() == 0 {
-		t.Fatalf("content write affected %d rows: %s (%v)", tag.RowsAffected(), statement, err)
-	}
-}
-
-func contentWant(t *testing.T, database *Store, statement, want string) {
-	t.Helper()
-	var got string
-	if err := database.Pool.QueryRow(context.Background(), statement).Scan(&got); err != nil || got != want {
-		t.Errorf("%s = %q (%v), want %q", statement, got, err, want)
-	}
-}
-
 func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 	t.Helper()
 	seedContentRows(t, database, allocated, contentSeedOverrides)
@@ -690,7 +667,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 		if !found || !entry.Keyed() || entry.Unkeyed {
 			continue
 		}
-		_, stripped := rowSecurityStoredProtection(t, database, name)
+		_, stripped, _ := protectionStoredNow(t, database, name)
 		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return slices.Contains(stripped, column.name) })
 	}
 	for _, name := range []string{"asks", "comments", "ask_followers"} {
@@ -729,51 +706,6 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 	if t.Failed() {
 		t.FailNow()
 	}
-}
-
-func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *seedTable, overrides func(string) map[string]string) error {
-	t.Helper()
-	var held int
-	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil || held > 0 {
-		return err
-	}
-	rows, ok := seedEntryRows(table.name)
-	if !ok {
-		rows = []map[string]string{nil}
-	}
-	rows = rows[:1]
-	parents := map[string][][]string{}
-	for _, key := range table.keys {
-		if key.parent != table.name {
-			read, err := parentKeys(ctx, conn, key)
-			if err != nil {
-				return err
-			}
-			parents[key.name] = read
-		}
-	}
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		for i, values := range rows {
-			row := maps.Clone(values)
-			if row == nil {
-				row = map[string]string{}
-			}
-			maps.Copy(row, overrides(table.name))
-			statement, args, err := seedInsert(table, row, i+1, parents)
-			if err != nil {
-				return err
-			}
-			_, err = tx.Exec(ctx, statement, args...)
-			if err != nil {
-				state := ReadSQLState(err)
-				if state.Is(pgerrcode.UniqueViolation) {
-					return fmt.Errorf("seed duplicate %s: %w", table.name, err)
-				}
-				return fmt.Errorf("seed %s: %w", table.name, err)
-			}
-		}
-		return facts.Follow(ctx, tx)
-	})
 }
 
 func contentSeedOverrides(table string) map[string]string {

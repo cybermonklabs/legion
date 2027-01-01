@@ -53,7 +53,7 @@ func requireRefusedAt(t *testing.T, handler http.Handler, read apiRead, code api
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, read.path, nil, "alice")
 	status, name := apitest.CodeAnsweredOn(read.api, code)
-	refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != status || refusal.Code != name {
 		t.Errorf("GET %s: status=%d body=%s; want %d %s", read.path, response.Code, response.Body.String(), status, name)
 		return
@@ -300,10 +300,10 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 			for _, read := range changesAtBothAPIs(plan, 1, 2) {
 				first := read.api + "/artifacts/" + plan + "/versions/1"
 				version := apitest.DispatchRequest(t, handler, http.MethodGet, first, nil, "alice")
-				versionRefusal := apitest.DecodeBody[apitest.RefusedAnswer](t, version)
+				versionRefusal := apitest.DecodeBody[apitest.RefusalAnswer](t, version)
 				changes := apitest.DispatchRequest(t, handler, http.MethodGet, read.path, nil, "alice")
 				answered := apitest.DecodeBody[struct {
-					apitest.RefusedAnswer
+					apitest.RefusalAnswer
 					Unchanged bool `json:"unchanged"`
 				}](t, changes)
 				switch {

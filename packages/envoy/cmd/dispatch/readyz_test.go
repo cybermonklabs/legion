@@ -170,7 +170,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"workflow-step-order-fill", "workflow-task-attempt-keys-fill", "dashboard-assets"} {
+	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -411,11 +411,12 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	requireStartingRoutes(t, p)
 }
 
+var refreshTokensRetiredLine = logLine("dispatch: retired the refresh tokens stored in plain text")
+
 //nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	seedReleaseFill(t, db, 1)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -423,14 +424,12 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	requireStartingRoutes(t, p)
 	releaseWaitSnapshot(t, env, 0, "")
 	requireReadyz(t, p.url(""), time.Second, "registry")
-	if !taskRunStartsOwed(t, db) {
-		t.Fatal("the task run starts were filled before registration")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Fatal("a boot repair ran before registration")
 	}
 	unlock()
 	waitReadyz(t, p)
-	testwait.Eventually(t, "the boot repair to fill the task run starts after the gate opens", func() bool {
-		return !taskRunStartsOwed(t, db)
-	})
+	p.awaitLoggedLine(t, refreshTokensRetiredLine)
 }
 
 func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
@@ -670,8 +669,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered without their build's assets", n)
 	}
-	if !taskRunStartsOwed(t, db) {
-		t.Error("the task run starts fill ran while the assets were absent")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Error("a boot repair ran while the assets were absent")
 	}
 	if migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) {
 		t.Error("the BM25 counts fill ran while the assets were absent")
@@ -684,7 +683,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 		t.Errorf("registered processes after publish = %d, want 1", n)
 	}
 	testwait.Eventually(t, "the repairs and the BM25 counts fill to run after registration", func() bool {
-		return migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) && !taskRunStartsOwed(t, db)
+		return migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) && p.loggedLine(refreshTokensRetiredLine)
 	})
 }
 

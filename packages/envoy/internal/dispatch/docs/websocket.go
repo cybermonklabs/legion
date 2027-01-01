@@ -138,18 +138,23 @@ func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room str
 		return nil, err
 	}
 	defer accesslog.EditOf(ctx).Load()()
-	return a.LoadDoc(room)
+	return a.load(ctx, room)
 }
 
-func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
+func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
+	return a.load(context.Background(), room)
+}
+
+func (a *servicePersistenceAdapter) load(ctx context.Context, room string) (_ []byte, err error) {
 	defer a.service.logLoadFailure(room, "load_doc", &err)
-	load := a.service.beginRoomLoad(room)
+	attempt := store.RoomAttemptFrom(ctx)
+	load := a.service.beginRoomLoad(attempt, room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w: %v", errLoadPanic, recovered)
 		}
 		if err != nil {
-			a.service.failRoomLoad(room, load, err)
+			a.service.failRoomLoad(attempt, room, load, err)
 		}
 	}()
 	if loaded, rendered, ok := a.service.takePreload(room); ok {
@@ -214,7 +219,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			instance:       class.instance,
 		}}
 		started := time.Now()
-		err = a.service.failNextAppend(room)
+		err = a.service.safeDeleteHooks.BeforeAppend(room)
 		if err == nil {
 			_, err = a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates)
 		}
@@ -245,7 +250,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
 	started := time.Now()
-	err = a.service.failNextAppend(room)
+	err = a.service.safeDeleteHooks.BeforeAppend(room)
 	if err == nil {
 		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
 	}
@@ -293,10 +298,10 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 	return err
 }
 
-func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
+func (s *Service) failRoomLoad(attempt *store.Attempt, room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
 	if !errors.Is(cause, errLoadTimedOut) {
-		s.failRoom(room, cause)
+		s.failRoomOf(attempt, room, cause)
 	}
 }
 
@@ -427,10 +432,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 	}()
 	if err := s.bootstrapLoadedState(room, doc, stored); err != nil {
+		attempt := store.RoomAttemptFrom(ctx)
 		if held {
-			s.failRoomLoad(room, load.(*roomLoad), err)
+			s.failRoomLoad(attempt, room, load.(*roomLoad), err)
 		} else {
-			s.failRoom(room, err)
+			s.failRoomOf(attempt, room, err)
 		}
 		return err
 	}
@@ -527,6 +533,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.askBlocks = nil
 	} else {
 		state.observeAskBlocks(loaded.askBlocks, nil)
+		if state.liveWriter == nil {
+			state.pendingAskAuthors = nil
+		}
 	}
 	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
@@ -552,7 +561,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		if repair, identityRepair := origin.(*identityClosureOrigin); identityRepair {
 			s.recordSuppressedCommit(repair.slot, update)
 		} else {
-			s.delayObserver()
+			s.safeDeleteHooks.DelayObserver()
 			s.serviceSeams.runBeforeObserveUpdate(room)
 		}
 		s.observeRoomUpdates(room, rendering)
@@ -784,9 +793,9 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	record := connectedCreditLocked(state)
-	record.seq = state.creditSeq.Add(1)
+	record.seq, record.askAuthors = state.creditSeq.Add(1), askAuthors
 	state.inflight[record.seq] = record
-	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
+	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold}
 }
 
 func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *UpdateCredit {

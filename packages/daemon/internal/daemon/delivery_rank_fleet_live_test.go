@@ -8,13 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
-
-const rankSigningKey = "DISPATCH_SIGNING_KEY=delivery-rank-proof-signing-key"
 
 type rankBuilds struct {
 	root, work string
@@ -61,10 +57,6 @@ func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
 	return *b.daemon
 }
 
-func (p *deliveryRankProof) stampedBoard(binary string, env ...string) *rankBoardRig {
-	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{root: p.root, binary: binary, natsURL: p.broker, log: p.dispatchLog, env: env}))
-}
-
 type rankDecisionWire struct {
 	Project string  `json:"project"`
 	Setting *string `json:"rank_order"`
@@ -102,8 +94,4 @@ func rankDecodeDecision(t *testing.T, e rankExchange) rankDecisionWire {
 
 func (p *deliveryRankProof) startEarlierDaemon(r *rankProject) func() {
 	return p.startLegion(r, p.earlierDaemon())
-}
-
-func (p *deliveryRankProof) unstampedBranch() string {
-	return testbuild.EnvoyBinary(p.t, "./cmd/dispatch")
 }
