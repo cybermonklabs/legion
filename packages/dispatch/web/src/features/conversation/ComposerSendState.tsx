@@ -66,9 +66,7 @@ export function ComposerRefusalRow({
   readonly palette: keyof typeof TONES;
 }): ReactNode {
   return (
-    <div
-      className={`flex flex-wrap items-center gap-3 ${outline === undefined ? "" : "any-pointer-coarse:mt-2"}`}
-    >
+    <div className="flex flex-wrap items-center gap-3">
       {children}
       {discardLabel === undefined ? null : (
         <PaletteScope name={palette === "page" ? "page" : null}>
