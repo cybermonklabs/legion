@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -45,7 +45,7 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 	past := published(now.Add(-window - margin))
 	inside := published(now.Add(-window + margin))
 
-	api.DeleteUnlistedRecipientsForTest(ctx, database.Pool)
+	usecases.DeleteUnlistedRecipientsForTest(ctx, database.Pool)
 
 	for _, event := range []struct {
 		what string

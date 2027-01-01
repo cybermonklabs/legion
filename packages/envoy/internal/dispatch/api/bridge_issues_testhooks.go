@@ -17,18 +17,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var ControllerRuleFaultsForTest = controllerRuleFaults
-
-const ConversationViewForTest = conversationView
 
 type IssueStreamFieldsForTest struct {
 	Reader *apiissues.IssueBlock
@@ -45,7 +44,7 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
-var ServerAskUsesForTest = (*server).AskUses
+var ServerAskUsesForTest = func(s *server) *asking.Asks { return conversationkit.Of(s.Server).AskUses() }
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
 	return apiissues.ServerConfiguredNewIssueForTest(&apiissues.Server{Server: v.Server}, r)
@@ -65,7 +64,9 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 	return (&apiissues.Server{Server: v.Server}).GetNewIssueSettings
 }
 
-var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
+var ServerInPlainReadSnapshotForTest = func(s *server, ctx context.Context, read func(apiMovePgx.Tx) error) error {
+	return apiissues.Of(s.Server).InPlainReadSnapshot(ctx, read)
+}
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
 	return &v.Hooks.IssueStreamBeforeFetch
@@ -83,7 +84,9 @@ func ServerIssueStreamStatementTimeoutForTest(v *server) *time.Duration {
 
 var ServerListRouteRosterForTest = (*server).ListRouteRoster
 
-var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
+var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q core.Queryer, key string) (model.Issue, model.IssueProgress, error) {
+	return issuekit.Of(s.Server).LoadIssueWithProgress(ctx, q, key)
+}
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
 
@@ -99,7 +102,7 @@ var ServerQueryListingAtCutForTest = func(apiMoveServer *server, arg0 apiMoveCon
 	return (&apiissues.Server{Server: apiMoveServer.Server}).QueryListingAtCut(arg0, arg1, arg2, arg3)
 }
 
-var ServerReadIssueForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Actor, arg2 string, arg3 bool, arg4 apiissues.IssueReadParts) (apiMoveCore.IssueDetail, error) {
+var ServerReadIssueForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Actor, arg2 string, arg3 bool, arg4 apiissues.IssueReadParts) (apiissues.IssueDetail, error) {
 	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadIssue(arg0, arg1, arg2, arg3, arg4)
 }
 
@@ -135,4 +138,6 @@ var ServerShapeComponentsReasonsForTest = func(apiMoveServer *server, arg0 *apiM
 	(&apiissues.Server{Server: apiMoveServer.Server}).ShapeComponentsReasons(arg0, arg1)
 }
 
-var ServerWriteIssueForTest = (*server).WriteIssue
+var ServerWriteIssueForTest = func(s *server, ctx context.Context, call core.IssueWriteCall) (issuekit.IssueWriteResult, error) {
+	return issuekit.Of(s.Server).WriteIssue(ctx, call)
+}
