@@ -33,15 +33,15 @@ type IssueRunTask struct {
 	Planned  []model.PlannedStep     `json:"planned" nullable:"false"`
 }
 
-// IssueRuns is every run of the steps of an issue with the tasks of its newest plan, its
+// IssueRuns is every run of the steps of an issue with the tasks of its newest plan and, for a full member, its
 // attestations and the sessions that hold its roles.
 type IssueRuns struct {
 	Issue                string                               `json:"issue"`
 	Tasks                []IssueRunTask                       `json:"tasks" nullable:"false"`
 	Runs                 []model.StepRecord                   `json:"runs" nullable:"false"`
-	Attestations         []model.AttestationRecord            `json:"attestations" nullable:"false"`
-	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders" nullable:"false"`
-	HoldersRevision      int64                                `json:"holders_revision"`
+	Attestations         []model.AttestationRecord            `json:"attestations,omitzero" nullable:"false"`
+	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders,omitzero" nullable:"false"`
+	HoldersRevision      *int64                               `json:"holders_revision,omitempty"`
 	ConversationSessions *[]string                            `json:"conversation_sessions,omitempty"`
 	Next                 *string                              `json:"next" description:"Always null: an answer holds every run of the issue, and no run is left out."`
 }
@@ -167,15 +167,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	if err != nil {
 		return IssueRuns{}, err
 	}
-	attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
-	if err != nil {
-		return IssueRuns{}, err
-	}
-	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}, Attestations: make([]model.AttestationRecord, len(attestations)),
-		Holders: []legionkit.IssueRoleHolderSetRecord{}}
-	for index, attestation := range attestations {
-		read.Attestations[index] = shownAttestation(ctx, attestation)
-	}
+	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
 	steps, carried := workflowstore.WithNativeEnds(steps, nativeRecordsOf(native))
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
@@ -190,15 +182,29 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 		}
 	}
 	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), undated, native)
+	viewer, _ := core.ViewerFrom(ctx)
+	if !viewer.Restricted {
+		attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
+		if err != nil {
+			return IssueRuns{}, err
+		}
+		read.Attestations = make([]model.AttestationRecord, len(attestations))
+		for index, attestation := range attestations {
+			read.Attestations[index] = shownAttestation(ctx, attestation)
+		}
+	}
 	if at != nil {
 		asof.LeaveOut(ctx, "/holders", "/holders_revision")
+		return read, nil
+	}
+	if viewer.Restricted {
 		return read, nil
 	}
 	holders, revision, _, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, tx, key)
 	if err != nil {
 		return IssueRuns{}, err
 	}
-	read.Holders, read.HoldersRevision = holders.Holders, revision
+	read.Holders, read.HoldersRevision = holders.Holders, &revision
 	return read, nil
 }
 
