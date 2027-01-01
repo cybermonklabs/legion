@@ -33,6 +33,7 @@ import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
+import { useDocumentQuoteReply } from "../doc/document-quote";
 import { liveTextQueryOptions } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
@@ -59,10 +60,10 @@ import { isDecisionAsk } from "./ask-decision";
 import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
+import { askPagePath, type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
+import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { APPROVAL_REQUEST_WORDS } from "./request-approval-write";
 import { isUnassigned } from "./sections";
@@ -125,7 +126,7 @@ function ApprovalFoot({
   onAnswered: AskAnswered;
   textRead: QueryKey | undefined;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -157,7 +158,7 @@ function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
+  return <PaneFrame>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -414,7 +415,7 @@ function ApprovalBody({
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
   const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
   const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
   if (opensOn !== undefined) setAsked({ artifactId: opensOn, askId: ask.id });
   const pickedId = askedHere?.artifactId ?? artifactId;
@@ -488,6 +489,8 @@ function ApprovalBody({
     enabled: readsAsks,
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(shownId), enabled: readsAsks });
+  const [quoteRefusal, setQuoteRefusal] = useState<string>();
+  const quoteReply = useDocumentQuoteReply(shownArtifact, false, shownVersion, setQuoteRefusal);
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = versionRead.data === undefined ? undefined : ask.id;
@@ -584,7 +587,7 @@ function ApprovalBody({
   const head = columnHead({ ask, viewer });
 
   return (
-    <PaneFrame content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} scroller={scroller}>
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
@@ -702,6 +705,7 @@ function ApprovalBody({
                     onNextChange={offersNextChange ? nextChange : undefined}
                     version={shown.version}
                   />
+                  {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
                   <VersionView
                     artifactId={shown.artifact.id}
                     asks={[]}
@@ -716,6 +720,7 @@ function ApprovalBody({
                     issueKey={shown.artifact.issue_key}
                     key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
+                    onQuoteReply={quoteReply}
                     onText={noteText}
                     owner={
                       shown.artifact.issue_key === null

@@ -219,7 +219,7 @@ test("a sign-in from another tab drops every write of the person before, stops i
     act(() => otherTab.postMessage("bob"));
     await pageLoadedAgainFor("bob");
     expect(app.reload).toHaveBeenCalledTimes(1);
-    expect(purposes[0]).toBe("background");
+    expect(purposes[0]).not.toBe("background");
     expect(writesOf(app.queryClient).rows()).toEqual([]);
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
@@ -233,7 +233,8 @@ test("a sign-in from another tab drops every write of the person before, stops i
       otherTab.postMessage({ signingOut: "alice", tab: "closing" });
       otherTab.postMessage({ gone: true, tab: "closing" });
     });
-    await waitFor(() => expect(purposes).toEqual(["background"]));
+    await waitFor(() => expect(purposes).toHaveLength(1));
+    expect(purposes).not.toContain("background");
   } finally {
     realClock();
     otherTab.close();

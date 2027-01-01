@@ -468,6 +468,7 @@ test("a count that stays at one still closes the ask that stopped waiting", asyn
     });
     await waitFor(() => expect(closeFirst).toHaveBeenCalledTimes(1));
     expect(closeSecond).not.toHaveBeenCalled();
+    expect(inbox.mock.calls.map(([signal]) => signal?.aborted)).toEqual([true, false]);
   } finally {
     view.unmount();
     inbox.mockRestore();

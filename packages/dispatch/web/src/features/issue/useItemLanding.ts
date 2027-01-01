@@ -12,7 +12,12 @@ import {
   referenceNodeQuery,
   useWholeRouteRead,
 } from "../refs/reference-target";
-import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
+import {
+  askInDocument,
+  commentInDocument,
+  type DispatchReferenceRoute,
+  documentAddress,
+} from "../refs/routes";
 
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
@@ -89,25 +94,13 @@ export function useItemLanding(
   const resolved =
     route.kind === "comment"
       ? {
-          artifactID: comment.data?.comment.anchor?.artifact_id,
-          blockID: undefined,
+          inDocument: commentInDocument(comment.data?.comment),
           item: comment.data?.comment,
         }
       : route.kind === "ask"
-        ? {
-            artifactID:
-              ask.data?.ask.anchor?.artifact_id ??
-              ask.data?.ask.block_artifact?.id ??
-              ask.data?.ask.approval?.artifact_id,
-            blockID: ask.data?.ask.block_id ?? undefined,
-            item: ask.data?.ask,
-          }
-        : {
-            artifactID: undefined,
-            blockID: undefined,
-            item: message.data?.message,
-          };
-  const { artifactID, blockID, item } = resolved;
+        ? { inDocument: askInDocument(ask.data?.ask), item: ask.data?.ask }
+        : { inDocument: undefined, item: message.data?.message };
+  const { inDocument, item } = resolved;
   if (itemRead.kind === "loading") {
     return { kind: "pending" };
   }
@@ -127,22 +120,12 @@ export function useItemLanding(
           to: buildIssuePath({ ...route, key: item.issue_key }),
         };
   }
-  if (route.kind === "message") {
-    return { kind: "turn", read: itemRead };
-  }
-
-  if (artifactID === undefined) {
+  if (inDocument === undefined) {
     return { kind: "turn", read: itemRead };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
-  const artifact = (issue.artifacts ?? []).find((candidate) => candidate.id === artifactID);
-  if (artifact === undefined || artifact.kind !== "doc") {
-    return { kind: "turn", read: itemRead };
-  }
-  return {
-    kind: "redirect",
-    to: documentItemPath(artifact, { blockID, id: route.id, kind: route.kind }),
-  };
+  const to = documentAddress(inDocument, issue.artifacts);
+  return to === undefined ? { kind: "turn", read: itemRead } : { kind: "redirect", to };
 }

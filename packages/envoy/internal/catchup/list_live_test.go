@@ -285,6 +285,7 @@ func theLogRefuses(t *testing.T) {
 	full := h.session("ses_d")
 	base = &full.signIn(ownTopic).SessionListBase
 	h.fanoutReads("ses_d")
+	waiting := h.holds("ses_d")
 	limit := func(messages int64) {
 		t.Helper()
 		h.changes(bus.Stream, func(config *jetstream.StreamConfig) {
@@ -295,6 +296,8 @@ func theLogRefuses(t *testing.T) {
 	full.waits(follows(base, otherTopic))
 	require.Equal(t, base.ListSeq, *full.stands().ListSeq, "the list before stays in force")
 	h.requireNamesTheLast("ses_d")
+	require.Equal(t, []uint64{waiting.Seq}, numbersOf(full.mail(nil)), "waiting mail still comes")
+	require.Equal(t, waiting, full.confirms(full.upTo(waiting))["ses_d"], "and its receipt counts")
 	held := network.Withhold(native.SessionListPrefix+"ses_d", "")
 	late := full.send(follows(base, otherTopic), fullScope)
 	testwait.Receive(t, "the first writer to stand still", held.Held())

@@ -1017,6 +1017,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 			p.mu.Unlock()
 		}()
 		if ready {
+			request.Header.Del("Accept-Encoding")
 			forward.ServeHTTP(answer, request)
 		} else {
 			http.Error(answer, "the rig's proxy has no Dispatch yet", http.StatusServiceUnavailable)
@@ -2247,7 +2248,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			return err
 		})
 		call("EndTaskWait", false, func() error {
-			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, waitProof)
+			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitEnd{TaskWaitProof: waitProof})
 			return err
 		})
 	}

@@ -11,7 +11,7 @@ import { versionTextQuery } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { type PageRead, usePageReads, useReadStates } from "../../api/page-error";
 import { artifactQueryOptions } from "../../api/queries";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -63,6 +63,7 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
+import { useDrawnThroughOwnAnswer } from "./own-send-landing";
 import { ownerReadKeys } from "./owner-reads";
 import {
   APPROVAL_REQUEST_WORDS,
@@ -83,10 +84,10 @@ export type RequestDocument = {
 );
 
 export function useRequestDocuments(
-  approval: AskApproval | undefined,
+  ask: Pick<Ask, "approval" | "id">,
   enabled: boolean
 ): readonly RequestDocument[] {
-  const documents = approvalDocuments(approval);
+  const documents = approvalDocuments(ask.approval);
   const queries = documents.map((document) => ({
     ...artifactQueryOptions(document.artifact_id),
     enabled,
@@ -102,7 +103,7 @@ export function useRequestDocuments(
   }));
   useQueries({ queries: named });
   const texts = useReadStates(named.map(({ queryKey }) => queryKey));
-  return documents.map((document, index): RequestDocument => {
+  const drawn = documents.map((document, index): RequestDocument => {
     const read = reads[index] as PageRead;
     const asked = { document, read, textRefused: texts[index]?.kind === "refused" };
     const artifact = results[index]?.data;
@@ -112,6 +113,7 @@ export function useRequestDocuments(
     const approved = approval?.state === "approved" && approval.version === document.version;
     return { ...asked, artifact, state: approved ? "approved" : "awaiting" };
   });
+  return useDrawnThroughOwnAnswer(ask.id, drawn);
 }
 
 export function useReadOfNewer(asked: RequestDocument | undefined): void {

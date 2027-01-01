@@ -46,7 +46,7 @@ const WAYS: Record<string, (client: QueryClient) => () => unknown> = {
     const sends = inApp(client, () =>
       useComposerSend(agentKey, { landed: () => undefined, refused: () => undefined })
     );
-    return () => sends.send(() => request, request.draft, never);
+    return () => sends.send(() => never);
   },
   "a new issue from the search": (client) => () => {
     press(writesOf(client), "New issue", "POST", never).catch(() => undefined);

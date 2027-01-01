@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { createContext, type ReactNode, type Ref, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -14,7 +15,6 @@ import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
-import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice, KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { RowsLeftContext } from "./rows-left";
@@ -214,36 +214,36 @@ export function SnoozeControl({
     );
 
   if (unsnoozeHeld || (snoozedUntil !== null && !pickHeld)) {
+    const unsnooze = {
+      "aria-label": `${pendingLabel ?? "Un-snooze"} ${label}`,
+      "data-inbox-unsnooze": "",
+      ...heldPress(held, () => submit(null)),
+      ref: controlLeft,
+    };
     return (
       <>
         {status}
         {returnTime}
-        <button
-          aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
-          className={
-            look === "design"
-              ? `${dsGhostControlOn} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`
-              : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
-          }
-          data-inbox-unsnooze=""
-          {...heldPress(held, () => submit(null))}
-          ref={controlLeft}
-          title={look === "design" && tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
-          type="button"
-        >
-          {look === "design" ? (
-            <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
-          ) : null}
-          <span
-            className={
-              look === "design"
-                ? "max-md:sr-only @max-card-head-snooze-word/askhead:sr-only"
-                : undefined
-            }
+        {look === "design" ? (
+          // biome-ignore lint/plugin/native-control: the word gives way to the room in the card's head, and the clock has a second form for a snooze without an end; the design Button always draws its words and has no such clock
+          <button
+            {...unsnooze}
+            className={`${dsGhostControlOn} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`}
+            title={tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
+            type="button"
           >
-            {pendingLabel ?? "Un-snooze"}
+            <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
+            <span className="max-md:sr-only @max-card-head-snooze-word/askhead:sr-only">
+              {pendingLabel ?? "Un-snooze"}
+            </span>
+          </button>
+        ) : (
+          <span className="inline-flex xl:any-pointer-coarse:my-2">
+            <Button {...unsnooze} pending={held} variant="secondary-compact">
+              {pendingLabel ?? "Un-snooze"}
+            </Button>
           </span>
-        </button>
+        )}
         {failure}
       </>
     );

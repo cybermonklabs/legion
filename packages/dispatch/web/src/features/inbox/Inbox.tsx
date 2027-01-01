@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -204,6 +204,7 @@ import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
+  askPagePath,
   type InboxListRow,
   rowApprovalGate,
   rowId,
@@ -224,10 +225,10 @@ import {
 } from "./outstanding-answers";
 import { useInboxOwnSend } from "./own-send-landing";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
+import { PhoneBackButton } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
+import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import {
   type InboxNarrowing,
   narrowingOf,
@@ -567,7 +568,7 @@ const InboxCardRow = memo(function InboxCardRow({
 }): ReactNode {
   const gate = rowApprovalGate(row);
   const [near, nearRef] = useNearScreen();
-  const requestDocuments = useRequestDocuments(ask.approval, near && ask.state === "open");
+  const requestDocuments = useRequestDocuments(ask, near && ask.state === "open");
   const author = ask.last_reply?.author;
   const agentText = useAgentText(author, ask.waiting_on);
   return (
@@ -3381,14 +3382,7 @@ function InboxBody({
         </button>
       )}
       {phonePage ? (
-        <button
-          aria-label="Clear selection"
-          className={phoneControl}
-          onClick={clearSelection}
-          type="button"
-        >
-          <PhoneShape shape="close" />
-        </button>
+        <IconButton icon="close" label="Clear selection" onClick={clearSelection} />
       ) : (
         <button className={BAR_CONTROL_CLASS} onClick={clearSelection} type="button">
           Clear selection

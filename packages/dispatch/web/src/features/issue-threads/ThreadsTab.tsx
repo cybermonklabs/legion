@@ -19,8 +19,9 @@ import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { userStateQuery, whoAmIQuery } from "../../api/queries";
+import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
+import { JumpToLatest } from "../../components/JumpToLatest";
 import {
   compactInboxRowAge,
   HostedRowContext,
@@ -63,7 +64,7 @@ import { inboxEntryState } from "../inbox/entry-state";
 import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { ROW_SELECTOR } from "../inbox/inbox-row";
-import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
+import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
 import {
   ASK_OPTION_KEYS,
   type AskOptionDigit,
@@ -732,6 +733,7 @@ export default function ThreadsTab({
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;
+  const artifacts = useQuery({ ...issueQuery(issueKey), enabled: false }).data?.artifacts;
   const list = useIssueThreads(issue, view.section, viewer, record);
   const listed =
     record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
@@ -1085,15 +1087,24 @@ export default function ThreadsTab({
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => !reading && rowInFocus()?.kind === "ask",
+    documentAddress: () => {
+      const focused = focusedRow()?.dataset.inboxRow;
+      if (focused !== undefined) {
+        const entry = entryOf.get(focused);
+        return entry === undefined || isHandoffEntry(entry)
+          ? undefined
+          : rowDocumentAddress(entry.facts ?? entry.row, artifacts);
+      }
+      return reading && opened?.kind === "row"
+        ? rowDocumentAddress(opened.facts, artifacts)
+        : undefined;
+    },
     focusInList,
     focusedRow,
     hand: () => (reading ? openPane() : focusedRow()),
     hasRows: () => shown.length > 0,
+    navigate: (address) => navigate(address),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
-    openHere: () => {
-      const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
-      if (threadId !== undefined) open(threadId);
-    },
     openRow: (_event, target) => {
       const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
       if (threadId === undefined) return;
@@ -1343,25 +1354,20 @@ export default function ThreadsTab({
           ref={jumpRef}
           style={jumpShown ? undefined : { visibility: "hidden" }}
         >
-          <div className="pointer-events-auto rounded-md shadow-lg">
-            <Button
-              data-issue-threads-jump=""
-              key={jumpShown ? "shown" : "hidden"}
-              onClick={() => {
+          <div key={jumpShown ? "shown" : "hidden"} ref={jumpLeft}>
+            <JumpToLatest
+              fresh={fresh}
+              jump={() => {
                 const drawn = drawnRows(box);
                 const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
                 if (newest === undefined || newest === drawn[0]) {
                   box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
-                  drawn[0]?.focus({ preventScroll: true });
-                  return;
+                  return drawn[0] ?? null;
                 }
                 newest.focus();
+                return newest;
               }}
-              ref={jumpLeft}
-              variant="primary"
-            >
-              {`Jump to latest${fresh === 0 ? "" : ` · ${fresh} new`}`}
-            </Button>
+            />
           </div>
         </div>
       ) : null}

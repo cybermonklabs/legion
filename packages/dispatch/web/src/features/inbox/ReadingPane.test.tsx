@@ -486,7 +486,7 @@ function FootApprove({
   ask: InboxRow;
   onAnswered: (id: string) => void;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, true);
+  const documents = useRequestDocuments(ask, true);
   return (
     <ApprovalRequestReview
       artifact={artifact}
