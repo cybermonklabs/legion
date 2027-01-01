@@ -1,3 +1,4 @@
+import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import type {
   Actor,
   Artifact,
@@ -12,6 +13,7 @@ import type {
   IssueSteps,
   MessageRead,
 } from "../../api/types";
+
 import { compareTimestamps } from "../../lib/timestamps";
 import { dateKey, dayLabel, type EventLine, eventLines } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
@@ -434,6 +436,8 @@ function historyLine(
   line: SentencePart[],
   blocks: ReadonlyMap<string, HistoryBlock> | undefined
 ): HistoryLine {
+  const type: string = event.type;
+  if (!isEventType(type)) return { description: line };
   switch (event.type) {
     case "block.repaired":
       return withBlock(line, "block", event.payload.block_id, blocks);
@@ -467,6 +471,8 @@ function historyLine(
     case "ask.rewrite_failed":
     case "ask.rewriting":
     case "check.state_changed":
+    case "check_in.changed":
+    case "check_in.reminded":
     case "child.added":
     case "child.removed":
     case "child.status":
