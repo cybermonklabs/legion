@@ -63,6 +63,7 @@ func (m *newsModel) owesOpening(rec *newsModelRecord, opens map[int]bool) bool {
 func (m *newsModel) drain() {
 	m.t.Helper()
 	for _, w := range m.claims.drain() {
+		m.diagf("write %s: %s", w.token, diagDelivery(w.delivery))
 		m.endInherited(w)
 		a := m.agentOf(w.token)
 		if a == nil {

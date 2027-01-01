@@ -39,7 +39,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			t.Fatalf("LEGION_NEWS_MODEL_SEED=%q is no seed: %v", named, err)
 		}
 		seeds = []int64{seed}
-	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); count > 0 {
+	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 40); count > 0 {
 		seeds = seeds[:0]
 		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
@@ -658,7 +658,7 @@ func (m *newsModel) workUnchanged(from, to int) bool {
 
 func (m *newsModel) fail(format string, args ...any) {
 	m.t.Helper()
-	m.t.Fatalf("seed %d, step %d: %s\nsteps:\n  %s", m.seed, m.step, fmt.Sprintf(format, args...), strings.Join(m.trace, "\n  "))
+	m.t.Fatalf("seed %d, step %d: %s\nsteps:\n  %s%s", m.seed, m.step, fmt.Sprintf(format, args...), strings.Join(m.trace, "\n  "), m.diagDump())
 }
 
 func (m *newsModel) drive(steps int) {
@@ -691,6 +691,7 @@ func (m *newsModel) take(name string) {
 	m.observe()
 	m.check()
 	m.trace[len(m.trace)-1] += " → " + m.state()
+	m.diagFlush()
 }
 
 func (m *newsModel) state() string {
@@ -750,6 +751,8 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 			told.opening = rec.openSeq
 		}
 		row.prompts[prompt.DeliveryID] = told
+		m.diagf("prompt %s to %s: run %d record %q opening %d pairs %v; claim pending %s; text %q", prompt.DeliveryID, a.name,
+			told.run, told.record, told.opening, told.pairs, diagDelivery(a.machine.Claim().Pending), diagExcerpt(prompt.Message))
 		a.next = prompt.DeliveryID
 		if told.tells() {
 			m.ran["prompts that told news"]++
@@ -868,6 +871,7 @@ func (m *newsModel) quiesce() {
 		m.observe()
 		m.check()
 		m.trace = append(m.trace, "quiesce round → "+m.state()+"; outbox "+m.outboxRows())
+		m.diagFlush()
 		told := m.r.toldOf(pathChild, record.AudienceHolder)
 		took, _ := told.Took(record.DesignStepSpec)
 		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && took == m.latest && !told.OpeningOwed {
