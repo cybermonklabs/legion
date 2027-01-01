@@ -29,10 +29,6 @@ func DocumentOwner(artifactID string) Owner {
 	return Owner{ArtifactID: new(artifactID)}
 }
 
-func ProjectOwner(key string) Owner {
-	return Owner{ProjectKey: new(key)}
-}
-
 func OwnerOf(issueKey, artifactID *string) Owner {
 	return Owner{IssueKey: issueKey, ArtifactID: artifactID}
 }
@@ -130,22 +126,22 @@ func ErrProjectNotFound() error {
 }
 
 func (s *Server) RequireOpenOwner(ctx context.Context, tx pgx.Tx, owner Owner) error {
-	_, err := s.requireOpenOwnerStatus(ctx, tx, owner)
+	_, err := s.RequireOpenOwnerStatus(ctx, tx, owner)
 	return err
 }
 
-func (s *Server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Owner) (*string, error) {
+func (s *Server) RequireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Owner) (*string, error) {
 	return s.LockOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
 }
 
 func (s *Server) LockOwnerForWrite(
-	ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite,
+	ctx context.Context, tx pgx.Tx, owner Owner, write ClosedWrite,
 ) (*string, error) {
 	_, status, err := HoldOwnerForWrite(ctx, tx, owner, write)
 	return status, err
 }
 
-func HoldOwnerForWrite(ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite) (store.OwnerLock, *string, error) {
+func HoldOwnerForWrite(ctx context.Context, tx pgx.Tx, owner Owner, write ClosedWrite) (store.OwnerLock, *string, error) {
 	lock, status, open, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
 	if err != nil {
 		return store.OwnerLock{}, nil, err
@@ -227,7 +223,7 @@ func refuseMissingArtifact(err error) error {
 // refuseOwnerBeforeLocking answers, from the pool and locking nothing, the refusal that the locked
 // check would give, before a comment's mentions are resolved or an upload's file is stored. The
 // locked check still decides, since the owner can close in between.
-func (s *Server) refuseOwnerBeforeLocking(ctx context.Context, owner Owner, write closedWrite) error {
+func (s *Server) RefuseOwnerBeforeLocking(ctx context.Context, owner Owner, write ClosedWrite) error {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -235,7 +231,7 @@ func (s *Server) refuseOwnerBeforeLocking(ctx context.Context, owner Owner, writ
 	return OpenOwnerRefusal(ctx, pool, owner, write)
 }
 
-func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write closedWrite) error {
+func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write ClosedWrite) error {
 	_, open, err := OwnerStatus(ctx, owner, PooledOwnerRead(q), RefusesDeleted)
 	if err != nil {
 		return err

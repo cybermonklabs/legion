@@ -16,6 +16,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -32,7 +33,7 @@ import (
 
 func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	t.Parallel()
-	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
+	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: pgerrcode.LockNotAvailable}}
 	isLockTimeout := func(err error) bool {
 		var timedOut *LockTimeoutError
 		return errors.As(err, &timedOut) && timedOut == lockTimeout
@@ -43,8 +44,8 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 			return errors.As(err, &pgErr) && pgErr == want
 		}
 	}
-	pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
-	deadlock := &pgconn.PgError{Code: deadlockDetected}
+	pgTimeout := &pgconn.PgError{Code: pgerrcode.LockNotAvailable}
+	deadlock := &pgconn.PgError{Code: pgerrcode.DeadlockDetected}
 	production := append([]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}, slices.Repeat([]time.Duration{10 * time.Second}, 16)...)
 	for _, row := range []struct {
 		name     string
@@ -128,10 +129,10 @@ func TestARetrysLinesNameLockTimeoutOnlyWhereALockWaitEndedTheAttempt(t *testing
 		ended *pgconn.PgError
 		bound bool
 	}{
-		{"gave up waiting for a lock", &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}, true},
-		{"was refused a lock", &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}, false},
-		{"lost a deadlock", &pgconn.PgError{Code: deadlockDetected}, false},
-		{"could not serialize", &pgconn.PgError{Code: serializationFailure}, false},
+		{"gave up waiting for a lock", &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: "canceling statement due to lock timeout"}, true},
+		{"was refused a lock", &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: `could not obtain lock on relation "held"`}, false},
+		{"lost a deadlock", &pgconn.PgError{Code: pgerrcode.DeadlockDetected}, false},
+		{"could not serialize", &pgconn.PgError{Code: pgerrcode.SerializationFailure}, false},
 	} {
 		t.Run(row.lost, func(t *testing.T) {
 			records := &logtest.Recorder{}
@@ -183,7 +184,7 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				run.Deadline = giveUp(t)
 				run = run.ForRun()
 			}
-			pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
+			pgTimeout := &pgconn.PgError{Code: pgerrcode.LockNotAvailable}
 			lockTimeout := &LockTimeoutError{Migration: "0002_held.up.sql", Timeout: LockTimeout, Err: pgTimeout}
 
 			var step1Attempts atomic.Int32
@@ -281,7 +282,7 @@ func TestATimedOutAttemptsDiagnosisSpendsTheRunsBudget(t *testing.T) {
 	go func() {
 		done <- run.RetryLockTimeouts(context.Background(), "0001_held.up.sql", func(context.Context) error {
 			attempts.Add(1)
-			return &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable},
+			return &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: pgerrcode.LockNotAvailable},
 				diagnose: func(context.Context) []string {
 					fake.Advance(diagnosis)
 					return []string{"diagnosis of the holder"}
@@ -378,8 +379,8 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 		})
 		var timedOut *LockTimeoutError
 		var pgErr *pgconn.PgError
-		if !errors.As(err, &timedOut) || timedOut.FirstLock || !errors.As(err, &pgErr) || pgErr.Code != lockNotAvailable {
-			t.Errorf("migration with its own lock_timeout returned %v, want a statement lock timeout with SQLSTATE %s", err, lockNotAvailable)
+		if !errors.As(err, &timedOut) || timedOut.FirstLock || !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable {
+			t.Errorf("migration with its own lock_timeout returned %v, want a statement lock timeout with SQLSTATE %s", err, pgerrcode.LockNotAvailable)
 		}
 	})
 	t.Run("concurrent build", func(t *testing.T) {
@@ -444,8 +445,8 @@ func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
 	}
 	const message = "canceling statement due to statement timeout"
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled || pgErr.Message != message {
-		t.Fatalf("RetryLockTimeouts = %v, want SQLSTATE %s with the message %q", err, queryCanceled, message)
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled || pgErr.Message != message {
+		t.Fatalf("RetryLockTimeouts = %v, want SQLSTATE %s with the message %q", err, pgerrcode.QueryCanceled, message)
 	}
 	if !strings.Contains(err.Error(), migration.Name) {
 		t.Errorf("RetryLockTimeouts = %v, want it to name %s", err, migration.Name)
@@ -1278,10 +1279,10 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 
 func TestARefusedLockIsTriedAgainSoonAndAWaitThatRanOutLater(t *testing.T) {
 	t.Parallel()
-	refused := &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}
-	waited := &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}
+	refused := &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: `could not obtain lock on relation "held"`}
+	waited := &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: "canceling statement due to lock timeout"}
 	refusedAfterAWait := &LockTimeoutError{Err: refused, Wait: &LockWait{}}
-	ends := []error{refused, refused, waited, &LockTimeoutError{Err: refused}, &pgconn.PgError{Code: deadlockDetected}, refused, refusedAfterAWait, refused, nil}
+	ends := []error{refused, refused, waited, &LockTimeoutError{Err: refused}, &pgconn.PgError{Code: pgerrcode.DeadlockDetected}, refused, refusedAfterAWait, refused, nil}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	done := make(chan error, 1)
 	go func() {
@@ -2805,8 +2806,8 @@ func TestACuttingReadingsDialSlowerThanItsBoundStillCancelsTheWait(t *testing.T)
 		return "the statement still waits", false
 	})
 	var pgErr *pgconn.PgError
-	if !errors.As(ended, &pgErr) || pgErr.Code != queryCanceled {
-		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s from the watch", ended, queryCanceled)
+	if !errors.As(ended, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s from the watch", ended, pgerrcode.QueryCanceled)
 	}
 	wait, cancelled, watchErr := w.stop(ended)
 	if !cancelled {

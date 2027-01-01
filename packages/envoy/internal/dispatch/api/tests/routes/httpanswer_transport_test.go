@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -46,9 +47,9 @@ func TestHTTPAnswerRecoverySeesBufferedTransportCommitment(t *testing.T) {
 					_, _ = io.WriteString(w, `{"secret":"not committed"}`)
 					panic("do not return this panic")
 				}
-				served := api.CompressAnswersForTest(panicking)
+				served := requestkit.CompressAnswersForTest(panicking)
 				if layer == "conditional" {
-					served = api.TagAnswersForTest(served)
+					served = requestkit.TagAnswersForTest(served)
 				}
 				mux := http.NewServeMux()
 				mux.Handle("/api/v2/answer", accesslog.HandlerOn("/api/v2/answer", served, nil, logger, nil))
@@ -104,18 +105,18 @@ func TestHTTPAnswerFlushErrorsCrossEveryAPIWrapper(t *testing.T) {
 				wrapped := w
 				switch name {
 				case "plain":
-					wrapped = &api.TypedWriterForTest{ResponseWriter: w}
+					wrapped = &requestkit.TypedWriterForTest{ResponseWriter: w}
 				case "gzip":
-					wrapped = &api.CompressingWriterForTest{ResponseWriter: w}
+					wrapped = &requestkit.CompressingWriterForTest{ResponseWriter: w}
 					wrapped.Header().Set("Content-Type", "application/json")
 				case "tagging":
-					wrapped = &api.TaggingWriterForTest{ResponseWriter: w}
+					wrapped = &requestkit.TaggingWriterForTest{ResponseWriter: w}
 				case "successor":
-					wrapped = api.NewSuccessorWriterForTest(api.SuccessorWriterFieldsForTest{ResponseWriter: w, Linked: true})
+					wrapped = requestkit.NewSuccessorWriterForTest(requestkit.SuccessorWriterFieldsForTest{ResponseWriter: w, Linked: true})
 				case "past":
 					wrapped = core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: w, Decided: true})
 				case "draining":
-					wrapped = api.NewDrainingWriterForTest(api.DrainingWriterFieldsForTest{ResponseWriter: w, Begun: true})
+					wrapped = requestkit.NewDrainingWriterForTest(requestkit.DrainingWriterFieldsForTest{ResponseWriter: w, Begun: true})
 				}
 				wrapped.WriteHeader(202)
 				if err := http.NewResponseController(wrapped).Flush(); err != nil {
@@ -168,7 +169,7 @@ func TestHTTPAnswerFlushErrorsCrossEveryAPIWrapper(t *testing.T) {
 func TestHTTPAnswerFinishesCompressionAndConditionalResponses(t *testing.T) {
 	t.Parallel()
 	payload := bytes.Repeat([]byte("a compressed body. "), 1000)
-	handler := api.TagAnswersForTest(api.CompressAnswersForTest(func(w http.ResponseWriter, _ *http.Request) {
+	handler := requestkit.TagAnswersForTest(requestkit.CompressAnswersForTest(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(payload)
 	}))

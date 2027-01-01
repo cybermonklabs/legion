@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -322,7 +323,7 @@ func TestAHubBehindTheLogGoesOnFromItsPosition(t *testing.T) {
 	start := rig.Mark()
 	point := pause.At(testserver.NoteIs("event"))
 	testcleanup.Add(t, point.proceed)
-	unread := core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{})
+	unread := core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{})
 	first := testserver.AppendHubEvent(t, rig, unread)
 	point.Wait(t, "event")
 	patchHubIssue(t, rig.Handler, key, map[string]any{"title": "Ship the widgets"})
@@ -367,7 +368,7 @@ func TestAHubReadsOnPastTheLargestFourByteEventID(t *testing.T) {
 	if _, err := rig.Database.Pool.Exec(t.Context(), `select setval('events_id_seq', $1)`, int64(math.MaxInt32)); err != nil {
 		t.Fatalf("move the event ids on: %v", err)
 	}
-	event := core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{})
+	event := core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{})
 	for _, which := range []string{"first", "second"} {
 		appended := testserver.AppendHubEvent(t, rig, event)
 		if appended.ID <= math.MaxInt32 {
@@ -439,11 +440,12 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	t.Parallel()
 	clock := testserver.NewStillHubClock()
 	inbox := core.NewHubInboxForTest(core.HubInboxFieldsForTest{Filled: make(chan struct{}, 1)})
-	events := func(heard *core.HubHeardForTest) { *core.HubHeardEventsForTest(heard) = true }
-	if !core.HubInboxRetryForTest(inbox, clock, "events", events) || core.HubInboxRetryForTest(inbox, clock, "events", events) {
+	asked := core.HubInboxHeardForTest(inbox)
+	events, changes := core.HubHeardEventsForTest(asked), core.HubHeardChangesForTest(asked)
+	if !core.HubInboxRetryForTest(inbox, clock, events) || core.HubInboxRetryForTest(inbox, clock, events) {
 		t.Fatal("two failed reads of the events must leave one retry waiting")
 	}
-	if !core.HubInboxRetryForTest(inbox, clock, "changes", func(heard *core.HubHeardForTest) { *core.HubHeardChangesForTest(heard) = true }) {
+	if !core.HubInboxRetryForTest(inbox, clock, changes) {
 		t.Fatal("a failed read of the changes has no retry, because one of the events waits")
 	}
 	clock.Advance(time.Second)
@@ -451,7 +453,7 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	if !*core.HubHeardEventsForTest(&heard) || !*core.HubHeardChangesForTest(&heard) {
 		t.Fatalf("a second after both reads failed the inbox asks for %+v, want a read of the events and one of the changes", heard)
 	}
-	if !core.HubInboxRetryForTest(inbox, clock, "events", events) {
+	if !core.HubInboxRetryForTest(inbox, clock, events) {
 		t.Fatal("a read that fails after its retry ran must have another")
 	}
 }

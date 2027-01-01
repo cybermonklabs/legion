@@ -61,7 +61,7 @@ func (f *closingTreeLaunch) queuedInOwnTree(t *testing.T) (claim.Token, *supervi
 		t.Fatal(err)
 	}
 	q, _, err := createPinnedForTest(t, f.r.sup, f.ctx, supervise.Claim{Token: queued, Project: f.r.project, Issue: custodyTestIssue,
-		Tree: custodyTestIssue, TreeEpoch: f.m.Claim().TreeEpoch, Role: claim.RoleTester, State: supervise.StateQueued})
+		Tree: custodyTestIssue, Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

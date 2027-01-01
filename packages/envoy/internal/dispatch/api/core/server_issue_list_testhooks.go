@@ -20,7 +20,7 @@ func (h *issueListTestHooks) RunBeforeIssueStreamFetch(ctx context.Context, fetc
 	return h.IssueStreamBeforeFetch(ctx, fetch, tx)
 }
 
-func (h *issueListTestHooks) beforeRouteStatusSummaries() {
+func (h *issueListTestHooks) BeforeRouteStatusSummaries() {
 	if h.RouteStatusBeforeSummaries != nil {
 		h.RouteStatusBeforeSummaries()
 	}

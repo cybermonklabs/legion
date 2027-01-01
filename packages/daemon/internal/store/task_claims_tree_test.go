@@ -33,10 +33,11 @@ func TestTheBootPutsAChildsTaskWorkerIntoItsIssuesTree(t *testing.T) {
 				('LEGION-209', 'LEGION', 'LEGION-200', 'LEGION-200', 'Child', 'implementing', 1, 'in_progress', 'B', 1) on conflict (key) do update
 				set tree = excluded.tree, parent = excluded.parent`)
 			working := supervise.Claim{Token: "legion-legion-legion-209-implementer", Project: "legion", Issue: child, Tree: child,
-				Role: claim.RoleImplementer, State: supervise.StateWorking, Generation: 3, TreeEpoch: 4, Session: "ses-working"}
+				Role: claim.RoleImplementer, State: supervise.StateWorking, Generation: 3, Session: "ses-working"}
 			if _, err := st.PutClaim(ctx, working); err != nil {
 				t.Fatal(err)
 			}
+			execAll(t, st, `update claims set tree_epoch = 4`)
 			if tc.launch {
 				take, err := st.ReserveTaskTake(ctx, child, "build", 1)
 				if err != nil {
