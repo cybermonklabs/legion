@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { type RecordMetric, recordMetrics } from "../../../shared/experiment-record";
+import { pushMarks, recordMetrics, type StoredMetric } from "../../../shared/experiment-record";
 import {
   type Migration,
   type RefreshStep,
@@ -23,16 +23,16 @@ import { experimentIdOf, generationMembers } from "./merges";
  * The model's copy of the record each experiment keeps of itself in MLflow, read whole for every
  * experiment of the read model that has one (`recordExperimentOf`). Times are Unix milliseconds.
  * The tool shows these values as they are recorded. The delivered proofs are the change of the
- * grader's own counts between two readings (`graderCountsOf`), and nothing else is computed.
+ * grader's own counts between two pushes (`graderCountsOf`), and nothing else is computed.
  *
  * `experiment_record_runs` holds the run of each such experiment: the read model's `experiment`,
  * the `record_experiment` the record is kept under, and the run's `run_id`, `run_name` and
  * `repository`, each null where MLflow names no single run. The repository is the run's own tag,
  * kept for audit: it selects no merge, no grade and nothing else.
  *
- * `experiment_record_readings` holds one row for each metric of each reading of that run: its
- * `at`, its `step` and the `value` as MLflow gives it. A metric with no point at a reading has no
- * row, which is not the same as a recorded 0.
+ * `experiment_record_readings` holds one row for each metric and each push mark (`pushMarks`) of
+ * each reading of that run: its `at`, its `step` and the `value` as MLflow gives it. A metric with
+ * no point at a reading has no row, which is not the same as a recorded 0.
  *
  * `experiment_record_status` holds `observed_at`, the time of the last good read, which the run
  * and its readings come from (the readings at or before that time); `answer_reason`, why that
@@ -87,8 +87,9 @@ export const recordMigrations: readonly Migration[] = [
 
 export const recordSurface = "experiment-record";
 /**
- * Experiments read at the same time. One experiment's record takes eight requests, and each
- * refresh one or two more for its credential.
+ * Experiments read at the same time. One experiment's record takes one request for each metric and
+ * push mark it reads and one for the run's search, and each refresh one or two more for its
+ * credential.
  */
 const readsAtOnce = 4;
 /** The time the reads leave the step for its write. */
@@ -339,6 +340,8 @@ export function recordRefresh(
 type ExperimentRecord = Experiment["record"];
 type RecordRun = ExperimentRecord["runs"][number];
 type ReadingValues = RecordRun["readings"][number]["values"];
+/** A reading's values as stored: the metrics it shows and the push marks. */
+type StoredValues = Partial<Record<StoredMetric, number>>;
 
 interface RunRow {
   recordExperiment: string;
@@ -356,7 +359,17 @@ interface StatusRow {
 }
 
 const neverRead = "its record is not read yet";
-const metrics: ReadonlySet<string> = new Set(recordMetrics);
+const stored: ReadonlySet<string> = new Set<string>([...recordMetrics, ...pushMarks]);
+
+/** The metrics of a stored reading that the record shows: every value but the push marks. */
+function shownValues(values: StoredValues): ReadingValues {
+  const shown: ReadingValues = {};
+  for (const metric of recordMetrics) {
+    const value = values[metric];
+    if (value !== undefined) shown[metric] = value;
+  }
+  return shown;
+}
 
 /**
  * The stored record of each selected experiment over `[from, to)`, with the source that feeds it
@@ -530,7 +543,7 @@ export function readExperimentRecord(
       readings: shown.readings.map((reading) => ({
         at: iso(reading.at),
         step: reading.step,
-        values: reading.values,
+        values: shownValues(reading.values),
       })),
       reason,
       version: shown.version === null ? null : iso(shown.version),
@@ -562,7 +575,7 @@ export function readExperimentRecord(
         : unknownCounts(
             counted.length === 0
               ? "no experiment is selected, so no record holds the grader's counts"
-              : `the selected experiments keep ${counted.length} records, and the tool adds no grader counts across records`
+              : `the selected experiments (${[...chosen.values()].map(({ recordExperiment }) => recordExperiment).join(", ")}) do not share one record, and the tool adds no grader counts across experiments`
           ),
   };
 }
@@ -571,19 +584,20 @@ export function readExperimentRecord(
 function storedReadings(
   rows: ReadonlyArray<{ at: number; step: number; metric: string; value: number }>
 ) {
-  const readings = new Map<string, { at: number; step: number; values: ReadingValues }>();
+  const readings = new Map<string, Reading>();
   for (const row of rows) {
-    if (!metrics.has(row.metric)) continue;
+    if (!stored.has(row.metric)) continue;
     const slot = `${row.at}/${row.step}`;
     const reading = readings.get(slot) ?? { at: row.at, step: row.step, values: {} };
-    reading.values[row.metric as RecordMetric] = row.value;
+    reading.values[row.metric as StoredMetric] = row.value;
     readings.set(slot, reading);
   }
   return [...readings.values()];
 }
 
 type Kind = keyof Experiment["proofs"];
-type Reading = { at: number; step: number; values: ReadingValues };
+/** One push's reading: the recorder writes every value of a push at the push's time and step. */
+type Reading = { at: number; step: number; values: StoredValues };
 
 /** What each grader count is, as its reasons name it. */
 const countWords: Record<Kind, string> = {
@@ -602,7 +616,7 @@ const whole = (value: number | undefined) =>
  * recorder writes every level beside `functions.judged`, so a judged reading that lacks
  * `functions.unmeasured`, which the count shows beside it, holds no verdicts the tool can show.
  */
-function gradedValue(kind: Kind, values: ReadingValues): number | null {
+function gradedValue(kind: Kind, values: StoredValues): number | null {
   if (kind === "points") return whole(values["checked.points"]);
   if (values["functions.judged"] !== 1 || whole(values["functions.unmeasured"]) === null)
     return null;
@@ -631,14 +645,20 @@ function unknownCounts(reason: string): Experiment["proofs"] {
   };
 }
 
+/** Whether CI graded a reading's push: the recorder marks a push it did not grade `ci.not_graded` 1. */
+const graded = (reading: Reading) => reading.values["ci.not_graded"] !== 1;
+
 /**
- * One grader count over `[from, to)` from one run's readings, by the standing-value rule of the CI
- * grades (`readMeasure` in graded.ts): `start` is the newest reading that holds the count in the
- * seven days before the window; only where those days hold none does the window's oldest reading
- * that holds it start the change, and then only while the window holds two or more. `end` is the
- * window's newest reading that holds it. Either one missing leaves `added` unknown with the reason,
- * never 0. `readAt` is the record's last read where the window runs past it: a known count then
- * says that grades after that read are not in it.
+ * One grader count over `[from, to)` from one run's readings, by the endpoint rule of the CI grades
+ * (`readMeasure` in graded.ts). Each reading is one push, whatever it holds. `start` is the newest
+ * push in the seven days before the window; only where those days hold none does the window's
+ * oldest graded push start the change, and then only while the window holds two or more graded
+ * pushes. `end` is the window's newest push. An endpoint push that does not hold the count leaves
+ * `added` unknown with the reason, and no older push stands in for it, so a push the grader did
+ * not count is never read as no change. A missing endpoint leaves it unknown too, never 0. A push
+ * that CI has not graded yet has no reading until the recorder writes its grade at the push's
+ * time, so a read can miss it. `readAt` is the record's last read where the window runs past it:
+ * the reason then says that grades after that read are not in the count.
  */
 function graderCountOf(
   kind: Kind,
@@ -647,47 +667,51 @@ function graderCountOf(
   to: number,
   readAt: number | null
 ): { count: GraderCount; last: Reading | undefined } {
-  const holding = [...readings]
-    .filter((reading) => gradedValue(kind, reading.values) !== null)
-    .sort((a, b) => a.at - b.at || a.step - b.step);
-  const prior = holding.filter(({ at }) => at >= from - gradeBaselineMs && at < from).at(-1);
-  const inWindow = holding.filter(({ at }) => at >= from && at < to);
-  const last = inWindow.at(-1);
-  const first = prior ?? (inWindow.length > 1 ? inWindow[0] : undefined);
+  const pushes = [...readings].sort((a, b) => a.at - b.at || a.step - b.step);
+  const prior = pushes.filter(({ at }) => at >= from - gradeBaselineMs && at < from).at(-1);
+  const inWindow = pushes.filter(({ at }) => at >= from && at < to);
+  const newest = inWindow.at(-1);
+  const gradedInWindow = inWindow.filter(graded);
+  const first = prior ?? (gradedInWindow.length > 1 ? gradedInWindow[0] : undefined);
   const what = countWords[kind];
-  const value = (reading: Reading | undefined) =>
-    reading === undefined ? null : gradedValue(kind, reading.values);
-  const start = value(first);
-  const end = value(last);
+  const start = first === undefined ? null : gradedValue(kind, first.values);
+  const end = newest === undefined ? null : gradedValue(kind, newest.values);
   const added = start === null || end === null ? null : end - start;
-  const reason =
-    last === undefined
+  const missing =
+    newest === undefined
       ? `no reading of the record in the window holds ${what}`
-      : first === undefined
-        ? `no reading of the record in the seven days before the window holds ${what}, and the window holds only one, so the change over the window is not known`
-        : readAt === null
-          ? null
-          : `the record was last read at ${iso(readAt)}, so a grade after that read is not counted`;
+      : end === null
+        ? `the window's newest reading of the record, at ${iso(newest.at)}, does not hold ${what}, and no older reading stands in for it`
+        : first === undefined
+          ? `no reading of the record is in the seven days before the window, and the window holds fewer than two graded readings that could start the change, so the change over the window is not known`
+          : start !== null
+            ? null
+            : first === prior
+              ? `the newest reading of the record in the seven days before the window, at ${iso(first.at)}, does not hold ${what}, and no older reading stands in for it`
+              : `the window's oldest graded reading of the record, at ${iso(first.at)}, does not hold ${what}`;
+  const last = end === null ? undefined : newest;
   const total = last?.values[kind === "points" ? "total.points" : "total.functions"];
   const count: GraderCount = {
     start,
     end,
     added,
-    from: first === undefined ? null : iso(first.at),
+    from: start === null || first === undefined ? null : iso(first.at),
     through: last === undefined ? null : iso(last.at),
     coversWindow: added === null ? null : prior !== undefined,
     total: whole(total),
     reason:
-      reason !== null && last === undefined && readAt !== null
-        ? `${reason}; the record was last read at ${iso(readAt)}`
-        : reason,
+      readAt === null
+        ? missing
+        : missing === null
+          ? `the record was last read at ${iso(readAt)}, so a grade after that read is not counted`
+          : `${missing}; the record was last read at ${iso(readAt)}`,
   };
   return { count, last };
 }
 
 /**
  * Both grader counts of one run over `[from, to)` (`graderCountOf`), with `functions.linked` and
- * `functions.unmeasured` of the reading that ends the function count beside it.
+ * `functions.unmeasured` of the reading that ends a known function count beside it.
  */
 export function graderCountsOf(
   readings: readonly Reading[],

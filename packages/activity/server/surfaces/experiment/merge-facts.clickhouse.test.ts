@@ -105,6 +105,8 @@ interface StandinMerge {
   sha: string;
   pr: number | null;
   mergedAt: string | null;
+  /** A direct push: the view gives it as a `commit` row at this commit time, not as a merge. */
+  pushedAt?: string;
 }
 
 interface Publication {
@@ -179,8 +181,10 @@ async function standUp(
     // statement reads neither, so every merge carries the same ones.
     for (const merge of publication.merges ?? [])
       await statement(`INSERT INTO ${objects.facts} VALUES ('${key}', ${repositoryId},
-        '${repo}', '1', '${merge.sha}', '${merge.sha}^', 'matched', ${merge.pr ?? "NULL"},
-        ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)}, NULL,
+        '${repo}', '1', '${merge.sha}', '${merge.sha}^',
+        '${merge.pushedAt === undefined ? "matched" : "direct"}', ${merge.pr ?? "NULL"},
+        ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)},
+        ${merge.pushedAt === undefined ? "NULL" : sqlTime(merge.pushedAt)},
         'declarations_complete',
         [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', 1, 0, 1,
           [('before', 'theorem', 'Sample.proof', 1), ('after', 'theorem', 'Sample.proof', 0)], '')],
@@ -351,6 +355,44 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       1,
       "the facts do not settle the pull request of 1 merge",
     ]);
+  });
+
+  test("a direct push in the window is the view's commit row, which the read leaves out: the merge count does not change", async () => {
+    const merge = { sha: "m1", pr: 7, mergedAt: "2026-12-25T10:00:00Z" };
+    const push = { sha: "p1", pr: null, mergedAt: null, pushedAt: "2026-12-25T12:00:00Z" };
+    const withPush = await published([
+      { version: "v1", committed: true, runAt: "2026-12-27T01:00:00Z", merges: [merge, push] },
+    ]);
+    const merged = await viaStore(withPush);
+    expect([merged.merges, merged.reason, merged.pulls.map((pull) => pull.sha)]).toEqual([
+      1,
+      null,
+      ["m1"],
+    ]);
+    // Control: the view gives the push as a commit row, which the statement without its filter reads.
+    const filter = " WHERE kind IN ('coverage', 'merge')";
+    expect(mergeFactsSql.endsWith(filter)).toBe(true);
+    const unfiltered = mergeFactsSql
+      .slice(0, -filter.length)
+      .replace(productionView, `${withPush.view}(`);
+    const kindOf = (raw: unknown) =>
+      typeof raw === "object" && raw !== null && "kind" in raw ? String(raw.kind) : "";
+    const kinds: string[] = [];
+    for await (const kind of createReader({ TRANSCRIPT_STORE_URL: clickhouse })(
+      unfiltered,
+      {
+        project,
+        experiment_id: experiment,
+        since: "2026-12-19 00:00:00.000",
+        until: "2026-12-27 06:00:00.000",
+      },
+      kindOf,
+      new AbortController().signal,
+      30,
+      `merge-facts-standin-${crypto.randomUUID()}`
+    ))
+      kinds.push(kind);
+    expect(kinds.sort()).toEqual(["commit", "coverage", "merge"]);
   });
 
   test("one launch whose experiment ID and run key differ: its merges count under the experiment, with the run key for audit", async () => {

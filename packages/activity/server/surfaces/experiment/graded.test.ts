@@ -450,6 +450,91 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     }
   );
 
+  // Where CI did not grade a push, the grade facts give it with collector evidence that is not ok,
+  // and the recorder writes its build counts and its not-graded mark but no point count. Neither
+  // store lets an older push stand in for it.
+  test.each([
+    ["the window's newest push", "last-in", null],
+    ["the newest push in the seven days before the window", "standing", null],
+    ["no push (control)", "", 7],
+  ])(
+    "where CI did not grade %s, the grades and the record agree on the points",
+    async (_, ungraded, expected) => {
+      const pushes: [string, number, number][] = [
+        ["older", day.from - 30 * hour, 8],
+        ["standing", day.from - 6 * hour, 10],
+        ["first-in", day.from + 2 * hour, 12],
+        ["last-in", day.from + 9 * hour, 17],
+      ];
+      using model = provedRouteModel();
+      await publish(
+        model.db,
+        standIn(
+          listed(
+            pushes.map(([commit, at, points]) => ({
+              ...grade(commit, at, 100, points),
+              ...(commit === ungraded ? { evidence: { build: "ok", collector: "missing" } } : {}),
+            }))
+          )
+        )
+      );
+      recordStored(model, {
+        experiment: `${project}/experiment:${launch}`,
+        recordExperiment: launch,
+        readings: pushes.map(([commit, at, points], index) => ({
+          at,
+          step: index + 1,
+          values: Object.fromEntries(
+            commit === ungraded
+              ? [
+                  ["checked.built.functions", 100],
+                  ["ci.not_graded", 1],
+                ]
+              : [
+                  ["checked.points", points],
+                  ["checked.built.functions", 100],
+                ]
+          ),
+        })),
+        observedAt: observe,
+      });
+      const { status, item } = await served(model);
+      expect(status).toBe(200);
+      const graded = item?.grades.measures[0]?.added?.points ?? null;
+      expect([graded, item?.proofs.points.added]).toEqual([expected, expected]);
+      if (expected === null) expect(item?.proofs.points.reason).toContain("does not hold");
+    }
+  );
+
+  test("a push a millisecond older than the seven days before the window starts neither store's count", async () => {
+    const pushes: [string, number, number][] = [
+      ["ancient", day.from - week - 1, 3],
+      ["first-in", day.from + 2 * hour, 12],
+      ["last-in", day.from + 9 * hour, 17],
+    ];
+    using model = provedRouteModel();
+    await publish(
+      model.db,
+      standIn(listed(pushes.map(([commit, at, points]) => grade(commit, at, 100, points))))
+    );
+    recordStored(model, {
+      experiment: `${project}/experiment:${launch}`,
+      recordExperiment: launch,
+      readings: pushes.map(([, at, points], index) => ({
+        at,
+        step: index + 1,
+        values: { "checked.points": points },
+      })),
+      observedAt: observe,
+    });
+    const { status, item } = await served(model);
+    expect(status).toBe(200);
+    const graded = item?.grades.measures[0]?.added;
+    const recorded = item?.proofs.points;
+    expect([graded?.points, recorded?.added]).toEqual([5, 5]);
+    expect([graded?.covers_window, recorded?.covers_window]).toEqual([false, false]);
+  });
+
   test("passes each grade reason the projection sends through verbatim", async () => {
     using model = provedRouteModel();
     await publish(

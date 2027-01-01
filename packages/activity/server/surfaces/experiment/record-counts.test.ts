@@ -58,7 +58,7 @@ test("the standing reading may be exactly seven days old, and one a millisecond 
   const older = reading(from - gradeBaselineMs - 1, { "checked.points": 10 });
   const one = graderCountsOf([older, inWindow], from, to, null).points;
   expect(one).toMatchObject({ start: null, end: 15, added: null, coversWindow: null });
-  expect(one.reason).toContain("the window holds only one");
+  expect(one.reason).toContain("fewer than two graded readings");
 });
 
 test("a window with one reading and no standing reading, or with none, has an unknown change with its reason, never 0", () => {
@@ -97,9 +97,6 @@ test("proved functions are functions.proved plus functions.linked at judged read
   const readings = [
     reading(from - hour, judged(30, 10, 100)),
     reading(from + hour, judged(40, 12, 95)),
-    // Not judged: the grader gave no verdicts at this reading, so it is not a count, though it is
-    // the window's newest.
-    reading(from + 2 * hour, judged(90, 90, 0, 0)),
   ];
   expect(graderCountsOf(readings, from, to, null).functions).toEqual({
     start: 40,
@@ -113,8 +110,18 @@ test("proved functions are functions.proved plus functions.linked at judged read
     linked: 12,
     unmeasured: 95,
   });
-  // Control: judged, the newest reading would end the count.
-  const all = readings.map((r) => ({ ...r, values: { ...r.values, "functions.judged": 1 } }));
+  // Not judged: the grader gave no verdicts at the window's newest reading, so the count is not
+  // known, and the judged reading before it does not stand in.
+  const unjudged = [...readings, reading(from + 2 * hour, judged(90, 90, 0, 0))];
+  expect(graderCountsOf(unjudged, from, to, null).functions).toMatchObject({
+    end: null,
+    added: null,
+    through: null,
+    linked: null,
+    unmeasured: null,
+  });
+  // Control: judged, the newest reading ends the count.
+  const all = unjudged.map((r) => ({ ...r, values: { ...r.values, "functions.judged": 1 } }));
   expect(graderCountsOf(all, from, to, null).functions.end).toBe(180);
 });
 
@@ -133,11 +140,90 @@ test("a count of files that build is never a count of proved functions or point 
   );
   for (const count of [counts.points, counts.functions]) {
     expect(count).toMatchObject({ start: null, end: null, added: null });
-    expect(count.reason).toContain("no reading of the record in the window");
+    expect(count.reason).toContain(`newest reading of the record, at ${iso(from + hour)}`);
   }
   // A judged reading that lacks functions.unmeasured holds no verdicts the tool can show.
   const { "functions.unmeasured": _left, ...partial } = judged(40, 12, 95);
   expect(graderCountsOf([reading(from + hour, partial)], from, to, null).functions.end).toBeNull();
+});
+
+test("each count the tool reads is a whole number of 0 or more, or the reading does not hold it", () => {
+  const counted = (values: Values) =>
+    graderCountsOf([reading(from - hour, values), reading(from + hour, values)], from, to, null);
+  for (const unmeasured of [2.5, -1])
+    expect([unmeasured, counted(judged(40, 12, unmeasured)).functions.end]).toEqual([
+      unmeasured,
+      null,
+    ]);
+  for (const [proved, linked] of [
+    [40.5, 12],
+    [40, -12],
+  ] as const)
+    expect([proved, linked, counted(judged(proved, linked, 95)).functions.end]).toEqual([
+      proved,
+      linked,
+      null,
+    ]);
+  for (const points of [12.5, -3])
+    expect([points, counted({ "checked.points": points }).points.end]).toEqual([points, null]);
+  // Control: whole counts of 0 or more are counts.
+  expect(counted(judged(40, 12, 0)).functions.end).toBe(52);
+  expect(counted({ "checked.points": 0 }).points.end).toBe(0);
+});
+
+test("the window's newest push ends each count: one whose reading does not hold it leaves the count unknown, and no older push stands in", () => {
+  const standing = reading(from - hour, { "checked.points": 5 });
+  const graded = reading(from + hour, { "checked.points": 7 });
+  // The recorder writes a push that CI did not grade with its build counts, when the build is ok,
+  // and the not-graded mark, but no point count.
+  const notGraded = reading(from + 2 * hour, { "checked.built.proofs": 9, "ci.not_graded": 1 });
+  const count = graderCountsOf([standing, graded, notGraded], from, to, null).points;
+  expect(count).toMatchObject({ start: 5, end: null, added: null, through: null });
+  expect(count.reason).toBe(
+    `the window's newest reading of the record, at ${iso(from + 2 * hour)}, does not hold the grader's point theorems (checked.points), and no older reading stands in for it`
+  );
+  // A push with only the mark, because no source of its result was ok, ends the count too.
+  const markOnly = reading(from + 2 * hour, { "ci.not_graded": 1 });
+  expect(graderCountsOf([standing, graded, markOnly], from, to, null).points.added).toBeNull();
+  // Control: without the ungraded push, the graded one ends the count.
+  expect(graderCountsOf([standing, graded], from, to, null).points.added).toBe(2);
+});
+
+test("the newest push in the seven days before the window starts each count: one that does not hold it leaves the count unknown", () => {
+  const older = reading(from - 3 * hour, { "checked.points": 5 });
+  const notGraded = reading(from - hour, { "ci.not_graded": 1 });
+  const graded = reading(from + hour, { "checked.points": 14 });
+  const count = graderCountsOf([older, notGraded, graded], from, to, null).points;
+  expect(count).toMatchObject({ start: null, end: 14, added: null, from: null });
+  expect(count.reason).toContain(
+    `the newest reading of the record in the seven days before the window, at ${iso(from - hour)}, does not hold`
+  );
+  // Control: without the ungraded push, the older standing push starts the count.
+  expect(graderCountsOf([older, graded], from, to, null).points.added).toBe(9);
+});
+
+test("with no push in the seven days before the window, the window's oldest graded push starts each count", () => {
+  const notGraded = reading(from + hour, { "ci.not_graded": 1 });
+  const first = reading(from + 2 * hour, { "checked.points": 10 });
+  const last = reading(from + 3 * hour, { "checked.points": 15 });
+  // A push that CI did not grade is not the oldest graded push, so it starts nothing.
+  expect(graderCountsOf([notGraded, first, last], from, to, null).points).toMatchObject({
+    start: 10,
+    end: 15,
+    added: 5,
+    coversWindow: false,
+  });
+  // One graded push is not enough to start and end a change.
+  const one = graderCountsOf([notGraded, last], from, to, null).points;
+  expect(one).toMatchObject({ start: null, end: 15, added: null });
+  expect(one.reason).toContain("fewer than two graded readings");
+  // The oldest graded push that does not hold the count leaves the change unknown.
+  const unheld = reading(from + hour, { "checked.built.proofs": 3 });
+  const count = graderCountsOf([unheld, first, last], from, to, null).points;
+  expect(count).toMatchObject({ start: null, added: null });
+  expect(count.reason).toContain(
+    `the window's oldest graded reading of the record, at ${iso(from + hour)}`
+  );
 });
 
 test("a window past the record's last read says so beside a known count and beside an unknown one", () => {

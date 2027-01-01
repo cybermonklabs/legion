@@ -212,6 +212,57 @@ test("per_proof is null with the count's reason before a total's, and with the t
   });
 });
 
+test("per_proof keeps a known count's own reason beside its numbers, and after why it divides nothing", () => {
+  const missed =
+    "the record was last read at 2026-12-26T12:00:00.000Z, so a grade after that read is not counted";
+  expect(perCount(known(10), known(1), { value: 5, reason: missed })).toEqual({
+    work_ms: 2,
+    work_ms_reason: missed,
+    usd: 0.2,
+    usd_reason: missed,
+    added: 5,
+  });
+  expect(perCount(known(10), known(1), { value: 0, reason: missed })).toMatchObject({
+    work_ms: null,
+    work_ms_reason: `the grader counts none added in the window; ${missed}`,
+  });
+  expect(perCount(unknown("work not read"), known(1), { value: 5, reason: missed })).toMatchObject({
+    work_ms: null,
+    work_ms_reason: `work not read; ${missed}`,
+    usd_reason: missed,
+  });
+});
+
+test("the item's per_proof says what its count may miss, such as grades after the record's last read", async () => {
+  for (const [observedAt, inWindow, past] of [
+    [day.from + 12 * hour, 9, true],
+    [day.from + 12 * hour, 4, true],
+    // Control: read after the window's end, the count and its per_proof numbers have no reason.
+    [day.to + hour, 9, false],
+  ] as const) {
+    using model = provedMeasuredDay();
+    recordStored(model, {
+      experiment: "forest-exp-a",
+      recordExperiment: "forest-exp-a",
+      observedAt,
+      readings: [
+        { at: day.from - 2 * hour, step: 1, values: { "checked.points": 4 } },
+        { at: day.from + 2 * hour, step: 2, values: { "checked.points": inWindow } },
+      ],
+    });
+    const served = await get(model, idItem, window);
+    expect(served.status).toBe(200);
+    expect(experimentItemSchema.safeParse(served.body).success).toBe(true);
+    const { reason, added } = served.body.proofs.points;
+    const per = served.body.per_proof.points;
+    expect([reason === null, added]).toEqual([!past, inWindow - 4]);
+    if (added > 0) {
+      expect(per.work_ms).toEqual(expect.any(Number));
+      expect(per.work_ms_reason).toBe(reason);
+    } else expect(per.work_ms_reason).toBe(`the grader counts none added in the window; ${reason}`);
+  }
+});
+
 test("the collection refuses the session query key, and answers the same request without it", async () => {
   using model = experimentModel();
   withProject(model);
@@ -432,7 +483,7 @@ test("the collection answers a window wholly outside the read model at 200, with
   expect(schema.safeParse(served.body).success).toBe(true);
 });
 
-test("an item answers a window wholly outside the read model at 200, every count null with the reader's words; an unknown ID stays NOT_FOUND", async () => {
+test("an item answers a window wholly outside the read model at 200, each number of the read model null with the reader's words and the record's counts as stored; an unknown ID stays NOT_FOUND", async () => {
   using model = experimentModel();
   withProject(model);
   // The record is not of the read model, so a window outside it still reads the record. Each member
@@ -472,7 +523,7 @@ test("an item answers a window wholly outside the read model at 200, every count
         points: {
           end: points,
           added: null,
-          reason: expect.stringContaining("the window holds only one"),
+          reason: expect.stringContaining("fewer than two graded readings"),
         },
         functions: { end: null, added: null, reason: expect.any(String) },
       },

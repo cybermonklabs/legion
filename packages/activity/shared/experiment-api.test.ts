@@ -1283,9 +1283,24 @@ describe("the item's answer", () => {
     });
 
     test("covers_window is null exactly when added is", () => {
-      expect(refused({ covers_window: false })).toBe(false);
+      const inside = { from: "2026-12-26T20:00:00Z", covers_window: false };
+      expect(refused(inside)).toBe(false);
       expect(refused({ covers_window: null })).toBe(true);
       expect(refused({ ...noStart, covers_window: false })).toBe(true);
+    });
+
+    test("the count's endpoints are readings of the window, or of the seven days before it", () => {
+      // The window is 2026-12-26T19:00Z to 2026-12-27T01:00Z, and `from` is 01:00Z before it.
+      expect(refused({ from: "2026-12-19T19:00:00Z" })).toBe(false);
+      for (const members of [
+        { covers_window: false },
+        { from: "2026-12-26T20:00:00Z" },
+        { through: "2026-12-27T01:00:00Z" },
+        { through: "2026-12-26T18:59:59.999Z" },
+        { from: "2026-12-26T23:30:00Z", covers_window: false },
+        { from: "2026-12-19T18:59:59.999Z" },
+      ])
+        expect([members, refused(members)]).toEqual([members, true]);
     });
 
     test("a null added has its reason, and a known count may keep one", () => {
@@ -1293,6 +1308,16 @@ describe("the item's answer", () => {
       const missed =
         "The record was last read at 2026-12-26T23:05:00Z, so a later grade is not counted.";
       expect(refused({ reason: missed })).toBe(false);
+    });
+
+    test("a reason beside a known per_proof number is the count's own reason", () => {
+      const missed =
+        "The record was last read at 2026-12-26T23:05:00Z, so a later grade is not counted.";
+      const divided = (why: string | null) => ({ work_ms_reason: why, usd_reason: why });
+      expect(refused({ reason: missed }, divided(missed))).toBe(false);
+      expect(refused({ reason: missed }, divided(null))).toBe(false);
+      expect(refused({ reason: missed }, divided("Another reason."))).toBe(true);
+      expect(refused({}, divided(missed))).toBe(true);
     });
 
     test("start and end are whole counts", () => {

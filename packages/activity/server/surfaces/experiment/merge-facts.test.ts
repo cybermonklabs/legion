@@ -12,7 +12,7 @@ import {
 import type { Experiment } from "./contract";
 import { readGraded } from "./graded";
 import { migrations } from "./index";
-import { mergeFactsRefresh } from "./merge-facts";
+import { mergeFactsRefresh, mergeFactsSql } from "./merge-facts";
 import {
   answering,
   at,
@@ -862,6 +862,25 @@ describe("the merge facts step, through a recording store", () => {
     const merged = await refreshed(model(), store);
     expect(merged.merges).toBeNull();
     expect(merged.reason).toContain("27 Dec, 06:00 UTC");
+  });
+
+  test("the statement reads only coverage and merge rows: a commit row, as the view gives a direct push, fails the step", async () => {
+    // The filter is what keeps a direct push out. Where ACTIVITY_TEST_CLICKHOUSE_URL is set, the
+    // stand-in test reads a direct push through it.
+    expect(mergeFactsSql).toMatch(/\n\s*WHERE kind IN \('coverage', 'merge'\)$/);
+    const push = { ...mergeRow("p1", null, null), kind: "commit" };
+    const merge = mergeRow("m1", 7, "2026-12-25 10:00:00.000");
+    const withPush = await refreshed(
+      model(),
+      answering({ [experiment]: [coverage(), merge, push] }).store
+    );
+    expect([withPush.merges, withPush.reason]).toEqual([
+      null,
+      expect.stringContaining("27 Dec, 06:00 UTC"),
+    ]);
+    // Control: the same answer without the commit row counts its merge.
+    const merged = await refreshed(model(), answering({ [experiment]: [coverage(), merge] }).store);
+    expect([merged.merges, merged.reason]).toEqual([1, null]);
   });
 
   test("a refused store answer through the real reader keeps the last good merge facts", async () => {

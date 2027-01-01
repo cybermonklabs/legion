@@ -51,29 +51,39 @@ export function publishedHours(rows: readonly number[] | null, window: ExactWind
 
 /** A number the route sends, or null and why. */
 export type Known<V = number> = { value: V; reason: null } | { value: null; reason: string };
+/** A grader count's change: null and why, or known, with the count's reason where it may miss some. */
+export type Added = { value: number; reason: string | null } | { value: null; reason: string };
 
 /**
- * Work and cost per delivered proof of one grader count, from the numbers the answer sends:
+ * Work and cost per point theorem or per proved function, from the numbers the answer sends:
  * `total.parts.work`, the sent `cost.usd` and the count's `added` (API design, `per_proof`). An
- * unknown count, or one that is not positive, names its reason before an unknown total does. The
- * work is divided in whole nanoseconds, since the double of a large exact work can round up to the
- * next millisecond before it is rounded down. The cost is divided in whole micro-dollars, since a
- * binary quotient such as 0.123457 / 2 can fall just under the half that rounds up.
+ * unknown count, or one that is not positive, names its reason before an unknown total does. A
+ * known count's own reason, such as a window past the record's last read, stands beside each
+ * number divided by it, and after the reason of a count that is not positive. The work is divided
+ * in whole nanoseconds, since the double of a large exact work can round up to the next
+ * millisecond before it is rounded down. The cost is divided in whole micro-dollars, since a binary
+ * quotient such as 0.123457 / 2 can fall just under the half that rounds up.
  */
-export function perCount(work: Known<Ms>, usd: Known, added: Known) {
-  const per = <V>(total: Known<V>, quotient: (value: V, by: number) => number): Known => {
+export function perCount(work: Known<Ms>, usd: Known, added: Added) {
+  const per = <V>(
+    total: Known<V>,
+    quotient: (value: V, by: number) => number
+  ): { value: number | null; reason: string | null } => {
     if (added.value === null) return { value: null, reason: added.reason };
+    const beside = (reason: string) =>
+      added.reason === null ? reason : `${reason}; ${added.reason}`;
     if (added.value <= 0)
       return {
         value: null,
-        reason:
+        reason: beside(
           added.value === 0
             ? "the grader counts none added in the window"
-            : "the grader counts fewer at the window's end than at its start",
+            : "the grader counts fewer at the window's end than at its start"
+        ),
       };
     return total.reason === null
-      ? { value: quotient(total.value, added.value), reason: null }
-      : { value: null, reason: total.reason };
+      ? { value: quotient(total.value, added.value), reason: added.reason }
+      : { value: null, reason: beside(total.reason) };
   };
   const workMs = per(work, (ms, by) =>
     ms instanceof ExactMs ? Number(ms.ns / (BigInt(by) * nanosPerMs)) : Math.floor(ms / by)
@@ -425,11 +435,11 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
             "agent work is not known",
         }
       : { value: total.parts.work, reason: null };
-  const added = (kind: keyof Item["proofs"]): Known => {
+  const added = (kind: keyof Item["proofs"]): Added => {
     const { added: value, reason } = proofs[kind];
     return value === null
       ? { value: null, reason: reason ?? `the grader's ${kind} count is not known` }
-      : { value, reason: null };
+      : { value, reason };
   };
   // API design: "If an authorized read returns no eligible tie, the item gives null total
   // sessions, hours and calls, with reasons." Once membership is proved a count of none is known,

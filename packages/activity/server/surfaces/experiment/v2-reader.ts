@@ -1051,8 +1051,9 @@ function windowRecord(db: Database, member: string, window: ExactWindow) {
 
 /**
  * The item of a window wholly outside the read model: every number null, with the reader's own
- * coverage text as its reason. Nothing of the window is admitted, so it names the window the
- * caller asked for.
+ * coverage text as its reason, but the grader counts and the record, which come from the record's
+ * last MLflow read and not from the read model. Nothing of the window is admitted, so it names the
+ * window the caller asked for.
  */
 function uncoveredItem(
   selection: { experiment: string; label: string | null; window: ExactWindow },

@@ -295,15 +295,16 @@ const roleSchema = withReasons(
 
 /**
  * One count of the experiment's grader over the window, read from the experiment's own MLflow
- * record (the recorder's copy of the grade store), never counted by this tool. `start` is the
- * standing reading of the count: the newest in the seven days before the window, or, when those
- * days hold none, the window's oldest while the window holds two or more. `end` is the window's
- * newest reading. `from` and `through` are their times. `added` is `end` minus `start`, and is
- * negative when the grader counts fewer at the end. `covers_window` is true exactly when `start`
- * comes from before the window. `total` is the release's denominator at `end`, null where the
- * record holds none. A count with no reading to start or end from is null with its reason, never
- * 0. A reason beside a known count says what the count may miss, such as grades after the
- * record's last read.
+ * record (the recorder's copy of the grade store), never counted by this tool. Each reading of the
+ * record is one push. `start` is the count at the newest reading in the seven days before the
+ * window, or, when those days hold none, at the window's oldest graded reading while the window
+ * holds two or more. `end` is the count at the window's newest reading. An endpoint reading that
+ * does not hold the count leaves it null, and no older reading stands in for it. `from` and
+ * `through` are the times of known endpoints. `added` is `end` minus `start`, and is negative when
+ * the grader counts fewer at the end. `covers_window` is true exactly when `start` comes from
+ * before the window. `total` is the release's denominator at `end`, null where the record holds
+ * none. A count with no reading to start or end from is null with its reason, never 0. A reason
+ * beside a known count says what the count may miss, such as grades after the record's last read.
  */
 const graderCountMembers = {
   start: count.nullable(),
@@ -359,7 +360,9 @@ const functionCountSchema = withReasons(
 /**
  * Agent work and model cost over the window, each divided by one grader count's `added`. Each
  * number is null, with its reason, when `added` is not known or is not positive, and when its
- * total is not known (checked on the item).
+ * total is not known (checked on the item). A reason beside a known number is the count's own
+ * reason, such as a window past the record's last read, so the number may miss what the count
+ * misses (checked on the item).
  */
 const perCountSchema = withReasons(
   z.strictObject({
@@ -371,8 +374,8 @@ const perCountSchema = withReasons(
     added: z.int().nullable(),
   }),
   [
-    { reason: "work_ms_reason", numbers: ["work_ms"], exactly: true },
-    { reason: "usd_reason", numbers: ["usd"], exactly: true },
+    { reason: "work_ms_reason", numbers: ["work_ms"] },
+    { reason: "usd_reason", numbers: ["usd"] },
   ]
 ).superRefine((perCount, ctx) => {
   if (perCount.added !== null && perCount.added > 0) return;
@@ -531,6 +534,9 @@ function instantOf(time: string): bigint | null {
   return typeof ns === "bigint" ? ns : null;
 }
 
+/** The seven days before a window in which a grader count's standing reading can be, in ns. */
+const standingNs = 7n * 24n * 3_600_000n * 1_000_000n;
+
 /**
  * Each source but the merge facts names its publication by a time, and `published_at` is that
  * instant; the merge facts' version is the store's opaque name, beside the publication's run time.
@@ -671,7 +677,7 @@ const itemMembers = z.strictObject({
    * its proved functions (`functionCountSchema`).
    */
   proofs: z.strictObject({ points: pointCountSchema, functions: functionCountSchema }),
-  /** Work and cost per delivered proof, one figure for each grader count of `proofs`. */
+  /** Work and cost per point theorem and per proved function: one figure for each count of `proofs`. */
   per_proof: z.strictObject({ points: perCountSchema, functions: perCountSchema }),
   /** From the experiment's scoped grade read; `measures` has one item for each measure. */
   grades: z.strictObject({
@@ -754,9 +760,12 @@ export const experimentItemSchema = itemMembers
       if (role.hours !== null && rows.some((row) => row.hours === null))
         refuse(["roles", index, "hours"], `a session of ${role.role} has no published hour`);
     }
+    const windowFrom = instantOf(item.window.from);
+    const windowTo = instantOf(item.window.to);
     for (const kind of ["points", "functions"] as const) {
       const perCount = item.per_proof[kind];
-      if (perCount.added !== item.proofs[kind].added)
+      const count = item.proofs[kind];
+      if (perCount.added !== count.added)
         refuse(["per_proof", kind, "added"], `per_proof.${kind}.added is proofs.${kind}.added`);
       if (item.total.parts.work === null && perCount.work_ms !== null)
         refuse(
@@ -765,6 +774,35 @@ export const experimentItemSchema = itemMembers
         );
       if (item.cost.usd === null && perCount.usd !== null)
         refuse(["per_proof", kind, "usd"], `per_proof.${kind}.usd is null while cost.usd is`);
+      for (const [number, why] of [
+        ["work_ms", "work_ms_reason"],
+        ["usd", "usd_reason"],
+      ] as const)
+        if (perCount[number] !== null && perCount[why] !== null && perCount[why] !== count.reason)
+          refuse(
+            ["per_proof", kind, why],
+            `a reason beside a known per_proof.${kind}.${number} is proofs.${kind}.reason`
+          );
+      // The count's endpoints are readings of the record: `through` in the window, `from` in it or
+      // in the seven days before it, and never after `through`.
+      const from = count.from === null ? null : instantOf(count.from);
+      const through = count.through === null ? null : instantOf(count.through);
+      if (windowFrom === null || windowTo === null) continue;
+      if (through !== null && (through < windowFrom || through >= windowTo))
+        refuse(["proofs", kind, "through"], "through is the time of a reading in the window");
+      if (from !== null && from < windowFrom - standingNs)
+        refuse(["proofs", kind, "from"], "from is at most seven days before the window");
+      if (from !== null && through !== null && from > through)
+        refuse(["proofs", kind, "from"], "from is not after through");
+      if (
+        from !== null &&
+        count.covers_window !== null &&
+        count.covers_window !== from < windowFrom
+      )
+        refuse(
+          ["proofs", kind, "covers_window"],
+          "covers_window is true exactly when from is before the window"
+        );
     }
     // The record's version is the time of its newest reading, and null while it is unknown.
     const { record } = item;

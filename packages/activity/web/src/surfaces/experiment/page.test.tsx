@@ -1081,7 +1081,8 @@ const summaryOf = (root: Element) => root.querySelector("section[aria-label='Sum
 test("an experiment ID is read from the v2 item route with the exact window, and the page shows the window the answer admits", async () => {
   const asked = { from: "2026-12-21T19:09:00.123Z", to: "2026-12-22T01:09:00.456Z" };
   const admitted = { from: "2026-12-21T19:19:00.123456789Z", to: "2026-12-22T01:09:00.456Z" };
-  const answer = { ...fixture(), window: admitted };
+  // The fixture's grader counts end before the admitted window, so this answer sends them unknown.
+  const answer = { ...fixture({ proofs: "unknown" }), window: admitted };
   using served = serve(() => Response.json(answer));
   const read: { from: string; to: string }[] = [];
   const view = showSurface(
