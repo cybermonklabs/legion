@@ -266,33 +266,25 @@ func createIssueDocument(t testing.TB, database *store.Store, number int, markdo
 
 func createIssueDocumentAs(t testing.TB, database *store.Store, number int, id, markdown string) string {
 	t.Helper()
-	artifactID, err := writeIssueDocument(context.Background(), database, number, id, markdown, "document-"+genRandomSuffix(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return artifactID
-}
-
-// writeIssueDocument writes issue DOC-number's document at version 1 and returns the document's id.
-func writeIssueDocument(ctx context.Context, database *store.Store, number int, id, markdown, slug string) (string, error) {
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
-		return "", fmt.Errorf("parse test document: %w", err)
+		t.Fatalf("parse test document: %v", err)
 	}
 	markdown, err = pmdoc.Render(pmdoc.StripAnchorMarks(tree))
 	if err != nil {
-		return "", fmt.Errorf("render test document: %w", err)
+		t.Fatalf("render test document: %v", err)
 	}
+	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		return "", fmt.Errorf("begin create document: %w", err)
+		t.Fatalf("begin create document: %v", err)
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
 		on conflict (key) do nothing
 	`); err != nil {
-		return "", fmt.Errorf("create test project: %w", err)
+		t.Fatalf("create test project: %v", err)
 	}
 	issueKey := fmt.Sprintf("DOC-%d", number)
 	if _, err := tx.Exec(ctx, `
@@ -300,26 +292,26 @@ func writeIssueDocument(ctx context.Context, database *store.Store, number int, 
 		values ($1, 'DOC', $2, 'Document', '{"kind":"user","id":"alice"}', 'U')
 		on conflict (key) do nothing
 	`, issueKey, number); err != nil {
-		return "", fmt.Errorf("create test issue: %w", err)
+		t.Fatalf("create test issue: %v", err)
 	}
 	var artifactID string
 	if err := tx.QueryRow(ctx, `
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
 		values (coalesce(nullif($3, '')::uuid, gen_random_uuid()), $1, 'DOC', $2, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, issueKey, slug, id).Scan(&artifactID); err != nil {
-		return "", fmt.Errorf("create test artifact: %w", err)
+	`, issueKey, "document-"+genRandomSuffix(t), id).Scan(&artifactID); err != nil {
+		t.Fatalf("create test artifact: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
 	`, artifactID, markdown); err != nil {
-		return "", fmt.Errorf("create initial document version: %w", err)
+		t.Fatalf("create initial document version: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("commit create document: %w", err)
+		t.Fatalf("commit create document: %v", err)
 	}
-	return artifactID, nil
+	return artifactID
 }
 
 func createProjectDocument(t *testing.T, database *store.Store, markdown string) string {

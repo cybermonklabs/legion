@@ -646,7 +646,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	var done sync.WaitGroup
-	stoppedTyping := registerTypist(service, artifactID)
+	stoppedTyping := registerTypist(artifactID)
 	done.Go(func() {
 		for {
 			var paragraph *crdt.YXmlElement

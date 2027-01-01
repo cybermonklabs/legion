@@ -35,7 +35,6 @@ go_test(
         "faults_test.go",
         "rig_test.go",
     ],
-    # TestASnapshotReadsTheQueueBesideTheSends fails a Snapshot that reads outside the bus's lock only under -race.
     race = "on",  # keep
     deps = select({
         "@rules_go//go/platform:aix": [

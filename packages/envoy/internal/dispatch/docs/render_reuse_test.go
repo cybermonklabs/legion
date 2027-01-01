@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -137,13 +136,6 @@ type shadowOp struct {
 
 func watchRenders(t *testing.T, service *Service, artifactID string) *renderShadow {
 	t.Helper()
-	sh := watchRendersOn(service, artifactID)
-	testcleanup.Add(t, sh.close)
-	return sh
-}
-
-// watchRendersOn is watchRenders for a caller that closes the shadow itself.
-func watchRendersOn(service *Service, artifactID string) *renderShadow {
 	sh := &renderShadow{service: service, artifactID: artifactID, byDoc: make(map[weak.Pointer[crdt.Doc]]*shadowRoom)}
 	load := service.srv.OnLoadDocument
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
@@ -176,13 +168,12 @@ func watchRendersOn(service *Service, artifactID string) *renderShadow {
 		}
 		sh.forkRead()
 	}
+	testcleanup.Add(t, func() {
+		sh.mu.Lock()
+		sh.closed = true
+		sh.mu.Unlock()
+	})
 	return sh
-}
-
-func (sh *renderShadow) close() {
-	sh.mu.Lock()
-	sh.closed = true
-	sh.mu.Unlock()
 }
 
 func (sh *renderShadow) failf(format string, args ...any) {
@@ -624,32 +615,14 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
-	deps.Logger = logger
-	deps.Metrics = metrics.New()
-	service := newTestServiceWithDeps(t, deps)
-	sh := prepareRenderReuseService(t, service, artifactID)
-	seedServiceText(t, service, artifactID, renderReuseDocument())
-	return service, artifactID, sh
-}
-
-// prepareRenderReuseService readies service for a test of artifactID's room before the room
-// loads (readyRenderReuseService) and watches the room's renders; once t ends, the shadow closes,
-// then the test waits for the room's appends to land.
-func prepareRenderReuseService(t *testing.T, service *Service, artifactID string) *renderShadow {
-	t.Helper()
-	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
-	readyRenderReuseService(t, service)
-	return watchRenders(t, service, artifactID)
-}
-
-func readyRenderReuseService(t *testing.T, service *Service) {
-	t.Helper()
+	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
+	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
+	sh := watchRenders(t, service, artifactID)
+	seedServiceText(t, service, artifactID, renderReuseDocument())
+	return service, artifactID, sh
 }
 
 func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
@@ -660,14 +633,6 @@ func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
 func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID, sh := newRenderReuseServiceTo(t, logger)
-	warmRenderReuseRoom(t, service, artifactID, sh)
-	return service, artifactID, sh
-}
-
-// warmRenderReuseRoom loads artifactID's room and lands a peer's edit in it, so the room holds a
-// rendering state at its first commit, then checks the room against its shadow.
-func warmRenderReuseRoom(t *testing.T, service *Service, artifactID string, sh *renderShadow) {
-	t.Helper()
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
@@ -676,6 +641,7 @@ func warmRenderReuseRoom(t *testing.T, service *Service, artifactID string, sh *
 		t.Fatal("the warm-up edit left no rendering state at the room's first commit")
 	}
 	sh.check(t)
+	return service, artifactID, sh
 }
 
 // If this test fails because it is brittle, delete it.

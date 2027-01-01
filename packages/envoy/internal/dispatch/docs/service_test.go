@@ -119,11 +119,6 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger = logger
-	return newTestServiceWithDeps(t, deps)
-}
-
-func newTestServiceWithDeps(t *testing.T, deps Deps) *Service {
-	t.Helper()
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
@@ -5778,7 +5773,7 @@ func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *
 	return named
 }
 
-func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) Stored {
+func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
@@ -5787,14 +5782,12 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 	defer tx.Rollback(context.Background())
 	seedCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	stored, err := service.SeedText(seedCtx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"})
-	if err != nil {
+	if _, err := service.SeedText(seedCtx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"}); err != nil {
 		t.Fatalf("seed service text: %v", err)
 	}
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatalf("commit seed text: %v", err)
 	}
-	return stored
 }
 
 func joinedWrite(service *Service, write func(ctx context.Context) error) error {

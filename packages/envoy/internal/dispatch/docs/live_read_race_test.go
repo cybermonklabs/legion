@@ -201,38 +201,16 @@ func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 
 var typists sync.Map
 
-func registerTypist(service *Service, artifactID string) func() bool {
-	room := struct {
-		service    *Service
-		artifactID string
-	}{service: service, artifactID: artifactID}
-	value, _ := typists.LoadOrStore(room, new(atomic.Int64))
+func registerTypist(artifactID string) func() bool {
+	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
 	typing := value.(*atomic.Int64)
 	typing.Add(1)
 	return func() bool {
 		if typing.Add(-1) > 0 {
 			return false
 		}
-		typists.Delete(room)
+		typists.Delete(artifactID)
 		return true
-	}
-}
-
-func TestEachServiceDrainsItsOwnTypingPeers(t *testing.T) {
-	t.Parallel()
-	first, second := new(Service), new(Service)
-	const document = "cloned document"
-	stopFirst := registerTypist(first, document)
-	stopSecond := registerTypist(first, document)
-	stopOtherService := registerTypist(second, document)
-	if stopFirst() {
-		t.Error("the first service started draining while one of its peers was still typing")
-	}
-	if !stopSecond() {
-		t.Error("the first service did not drain after its last peer stopped")
-	}
-	if !stopOtherService() {
-		t.Error("the second service did not drain after its last peer stopped")
 	}
 }
 
@@ -269,7 +247,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 	first, ended := make(chan struct{}), make(chan struct{})
 	var wrote sync.Once
 	var done sync.WaitGroup
-	stoppedTyping := registerTypist(service, artifactID)
+	stoppedTyping := registerTypist(artifactID)
 	done.Go(func() {
 		defer close(ended)
 		for {
