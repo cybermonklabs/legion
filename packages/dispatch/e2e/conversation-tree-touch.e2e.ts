@@ -11,6 +11,7 @@ import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from 
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { arrivalsAboveMoveNothing } from "./tree-arrivals";
+import { markStep, stepFaults, stillFaults, takeFrames, watchRow } from "./tree-still";
 
 const PROJECT = "TOUCH";
 
@@ -29,7 +30,6 @@ interface Written {
 interface Frame {
   readonly at: number;
   readonly answer: boolean;
-  readonly below: number;
   readonly options: number;
   readonly pressed: boolean;
 }
@@ -114,17 +114,15 @@ async function questionAbovePost(page: Page, title: string): Promise<{ id: strin
   return { id, post };
 }
 
-async function recordFrames(page: Page, id: string, post: string): Promise<void> {
+async function recordFrames(page: Page, id: string): Promise<void> {
   await page.evaluate(
-    ({ id, post }) => {
+    ({ id }) => {
       const frames: Frame[] = [];
       const read = () => {
         const question = document.querySelector(`[data-tree-row="ask/${id}"]`);
-        const below = document.querySelector(`[data-tree-row="comment/${post}"]`);
         frames.push({
           answer: document.querySelector(`[data-tree-row="ask/${id}/answer"]`) !== null,
           at: performance.now(),
-          below: below?.getBoundingClientRect().top ?? Number.NaN,
           options: question?.querySelectorAll("[data-ask-option], li[data-selected]").length ?? 0,
           pressed:
             question?.querySelector("[data-ask-action]")?.textContent?.startsWith("Answering") ??
@@ -135,7 +133,7 @@ async function recordFrames(page: Page, id: string, post: string): Promise<void>
       requestAnimationFrame(read);
       Object.assign(window, { treeFrames: frames });
     },
-    { id, post }
+    { id }
   );
 }
 
@@ -210,8 +208,8 @@ test("tree-touch-map: the Contents pane cuts each long entry with an ellipsis an
 test("tree-touch-answer-drawn: after Answer the button shows the press within 200 ms, the question keeps its options drawn until the read-only list replaces them, and the answer row is drawn once the answer is stored", async ({
   page,
 }) => {
-  const { id, post } = await questionAbovePost(page, "An answer that blanks nothing");
-  await recordFrames(page, id, post);
+  const { id } = await questionAbovePost(page, "An answer that blanks nothing");
+  await recordFrames(page, id);
   const stored = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -237,40 +235,78 @@ test("tree-touch-answer-still: on a touch screen an answer moves no row below th
   page,
 }) => {
   const { id, post } = await questionAbovePost(page, "An answer that moves nothing on touch");
-  const below = rowOf(page, `comment/${post}`);
-  const before = await below.evaluate((element) => element.getBoundingClientRect().top);
-  await recordFrames(page, id, post);
+  const below = `[data-tree-row="comment/${post}"]`;
+  const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+  await watchRow(page, below);
   await pressAnswer(page, id);
   await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
   await expect(rowOf(page, `ask/${id}`).locator("[data-ask-answer]")).toHaveCount(0);
   await page.waitForTimeout(500);
-  const moved = (await framesSince(page))
-    .filter((frame) => Math.abs(frame.below - before) >= 1)
-    .map((frame) => Math.round(frame.below - before));
-  expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
+  expect(
+    stillFaults(await takeFrames(page), before),
+    "the row below stood still in every frame from the press until the answer row stood"
+  ).toEqual([]);
 });
 
-// SLOW(>=2s): one page load; one answer sent by touch and refused by the server.
-test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal", async ({
+// SLOW(>=2s): one page load; one answer sent by touch and refused by the server, then sent again.
+test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal, and the row below moves once, by the refusal's own line, in the frame that draws it; sent again and stored, the refusal goes and the row moves once back to where it stood", async ({
   page,
 }) => {
-  await page.route("**/api/v1/asks/*/answer", (route) =>
+  const answers = "**/api/v1/asks/*/answer";
+  await page.route(answers, (route) =>
     route.fulfill({
       body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
       contentType: "application/json",
       status: 400,
     })
   );
-  const { id } = await questionAbovePost(page, "An answer the server refuses");
+  const { id, post } = await questionAbovePost(page, "An answer the server refuses");
   const question = rowOf(page, `ask/${id}`);
   await question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" }).tap();
   const field = question.locator("[data-ask-answer]");
   await field.fill("Only after lunch.");
+  const below = `[data-tree-row="comment/${post}"]`;
+  const refusal = `[data-tree-row="ask/${id}"] [role="alert"]`;
+  const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+  await watchRow(page, below, { mark: refusal });
   await question.locator("[data-ask-action]").tap();
   await expect(question.getByRole("alert"), "the refusal stands in the question").toBeVisible();
   await expect(rowOf(page, `ask/${id}/answer`), "no answer row stands").toHaveCount(0);
   await expect(question.getByRole("radio", { name: "After noon" })).toBeChecked();
   await expect(field, "the typed words come back").toHaveValue("Only after lunch.");
+  await expect(
+    question.locator("[data-tree-answer-actions] [data-ask-action]"),
+    "after the refusal the focus stays on Answer, so the reader can send again"
+  ).toBeFocused();
+  await page.waitForTimeout(300);
+  const refused = await takeFrames(page);
+  const drawn = markStep(refused, "drawn");
+  expect(drawn, "a frame draws the refusal").toBeDefined();
+  expect(
+    stepFaults(refused, before, drawn ?? { at: -1, size: 0 }),
+    "from the press the row below stands still, moves once by the refusal's line in the frame that draws it, and stands still after"
+  ).toEqual([]);
+
+  await page.unroute(answers);
+  await watchRow(page, below, { mark: refusal });
+  await question.locator("[data-ask-action]").tap();
+  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await expect(question.getByRole("alert"), "the refusal goes with the stored answer").toHaveCount(
+    0
+  );
+  await page.waitForTimeout(500);
+  const stored = await takeFrames(page);
+  const gone = markStep(stored, "gone");
+  expect(gone, "a frame draws the question without the refusal").toBeDefined();
+  expect(
+    stepFaults(stored, before + (drawn?.size ?? 0), gone ?? { at: -1, size: 0 }),
+    "the row below moves once, back by the refusal's line, in the frame without it, and stands still after"
+  ).toEqual([]);
+  expect(
+    Math.abs((stored.at(-1)?.place ?? Number.NaN) - before),
+    "the row below ends where it stood before the first press"
+  ).toBeLessThan(1);
 });
 
 // SLOW(>=2s): two page loads and two reloads; one answer tapped at 390 px, one clicked at 1440 px.
