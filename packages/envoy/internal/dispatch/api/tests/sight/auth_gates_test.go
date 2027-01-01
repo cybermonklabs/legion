@@ -74,7 +74,7 @@ var whatIsNoGate = map[string][]string{
 //
 // A gate that only another route reaches, whose words are not here, or that another service answers
 // (TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime) can still be missed. TestV2RouteTour sends
-// a request to every /api/v2 route but those marked OfINFRA979, and finds the untimed gates whose
+// a request to every /api/v2 route but those marked Undecoded, and finds the untimed gates whose
 // statement answers only yes or no.
 //
 // A row fails too where its answer starts while the request's timer is open, since an answer can wait
