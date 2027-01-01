@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -73,7 +74,6 @@ const DocumentDeletedSinceReadMessage = "This document has been deleted since th
 const maxSettleFailures = 3
 
 const (
-	maxLiveRooms       = 1_000
 	maxRoomConnections = 1_000
 	roomIdleTimeout    = time.Minute
 )
@@ -90,7 +90,6 @@ type Deps struct {
 	Settle                 time.Duration
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
-	MaxLiveRooms           int
 	MaxDocConnections      int
 	DeferBlockIndexBlocks  int
 	TestHooks              TestHooks
@@ -205,11 +204,14 @@ type Service struct {
 	commitHooks         commitHooks
 	forkTrees           forkTreeCounts
 	instances           sync.Map
+	clients             sync.Map
 	roomLoads           sync.Map
 	reads               *documentReads
-	roomCap             int
 	connectionCap       int
 	roomSlots           roomSlots
+	limitTurn           chan struct{}
+	limitCloses         atomic.Int64
+	busy                busyRefusals
 	residentRooms       atomic.Int64
 	connections         atomic.Int64
 	documentSockets     sync.Map
@@ -551,10 +553,7 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
-	roomCap := deps.MaxLiveRooms
-	if roomCap <= 0 {
-		roomCap = maxLiveRooms
-	}
+	roomLimit := roomLimitFor(memorybudget.Limit())
 	connectionCap := deps.MaxDocConnections
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
@@ -603,7 +602,8 @@ func New(deps Deps) *Service {
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
 		readsBehind:       make(chan struct{}, readsBehind),
-		roomCap:           roomCap,
+		roomSlots:         roomSlots{limit: roomLimit},
+		limitTurn:         make(chan struct{}, 1),
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		roomItemLimit:     maxUpdateItems,
@@ -614,7 +614,7 @@ func New(deps Deps) *Service {
 		historySizeLimit:  historySizeLimit,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
-		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
+		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	transport := deps.Rooms
 	if transport == nil {
@@ -684,6 +684,7 @@ func New(deps Deps) *Service {
 	service.srv = newRoomServer(srv)
 	service.srv.beforeClose = service.removeLocalAwareness
 	service.srv.afterClose = func(room string) { service.hooks.countRoomClose(room) }
+	service.srv.afterUse = service.closeOverLimit
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
 		panic(fmt.Sprintf("dispatch: attach the document awareness relay: %v", err))
 	}
@@ -735,6 +736,10 @@ type RoomFigures struct {
 	ReadCache          ReadCacheFigures             `json:"read_cache"`
 	Preloads           int                          `json:"preloads"`
 	ResidentBytes      int64                        `json:"resident_bytes"`
+	ChargedBytes       int64                        `json:"charged_bytes"`
+	LimitBytes         int64                        `json:"limit_bytes"`
+	LimitCloses        int64                        `json:"limit_closes"`
+	RefusedPages       int64                        `json:"refused_pages"`
 	SettlementWakeups  uint64                       `json:"settlement_wakeups"`
 	HoldMs             map[string]map[string]uint64 `json:"hold_ms"`
 }
@@ -767,9 +772,16 @@ func (s *Service) RoomFigures() RoomFigures {
 		BatchSizes:        make(map[string]uint64, len(roomAppendBatchSizes)),
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
+		LimitCloses:       s.limitCloses.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
 		HoldMs:            s.holdTimings.figures(),
 	}
+	s.roomSlots.mu.Lock()
+	figures.ChargedBytes, figures.LimitBytes = s.roomSlots.charged, s.roomSlots.limit
+	s.roomSlots.mu.Unlock()
+	s.busy.mu.Lock()
+	figures.RefusedPages = s.busy.total
+	s.busy.mu.Unlock()
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {
 		label := strconv.Itoa(upper)
@@ -1567,33 +1579,33 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("open the savepoint of the document cursor lock's wait during shutdown: %w", err)
+	}
 	var previous string
 	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	var locks advisorystore.Batch
 	locks.Queue(wait, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
-	err := locks.Send(ctx, tx, wait).Close()
+	err = locks.Send(ctx, savepoint, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
-			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if _, err := savepoint.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return fmt.Errorf("release the savepoint of the document cursor lock's wait during shutdown: %w", err)
 	}
 	return nil
 }
@@ -1646,6 +1658,15 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	}
 	if s.stopping.Load() {
 		report.Skipped = "service stopping"
+		return report
+	}
+	held := s.holdForAdmission(artifactID)
+	defer func() {
+		s.releaseAdmission(artifactID, held)
+		s.closeOverLimit()
+	}()
+	if err := s.awaitRoomRetirement(ctx, artifactID); err != nil {
+		report.Err = fmt.Errorf("wait for the document to close: %w", err)
 		return report
 	}
 
@@ -1751,6 +1772,7 @@ func (s *Service) stopAccepting() {
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
+	s.busy.stop()
 }
 
 func (s *Service) admit(group *duty.Work) bool {

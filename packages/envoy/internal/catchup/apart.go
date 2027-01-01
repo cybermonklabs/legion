@@ -18,9 +18,14 @@ import (
 // A connection that is replaced and may be in the queue is such a loss too, unless the server confirms within
 // confirmTimeout that it has left. That time begins before the UNSUB is written: nats.go drops one whose write
 // takes no byte for writeLimit, and a flush after that can succeed.
+//
+// The calls have no such time: what a dead connection takes of their queue costs a repeat.
 const ApartFor = 91 * time.Second
 
 func (s *Service) begin(p *logins) error {
+	if err := s.subscribeCalls(p); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.logins == nil {
 		s.apartUntil = s.clock.Now().Add(ApartFor)
@@ -86,6 +91,7 @@ func (s *Service) leaveQueue(ctx context.Context, p *logins, connection uint64) 
 	defer cancel()
 	s.end(p, &p.own)
 	s.end(p, &p.shared)
+	s.end(p, &p.calls)
 	if !p.joined || s.standing() == p {
 		return
 	}
