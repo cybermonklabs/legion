@@ -497,23 +497,26 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 
 // pullRequestComments is GitHub's side of the comments that the teller writes on pull requests. It
 // keeps each comment that it takes, as the App's. err refuses each comment; lose takes that many
-// comments and then loses GitHub's answer to each, as a broken connection does.
+// comments and then loses GitHub's answer to each, as a broken connection does. calls counts the
+// comments asked for, and asked each other call.
 type pullRequestComments struct {
-	err      error
-	lose     int
-	calls    int
-	sent     []string
-	comments []githubapp.IssueComment
-	on       func()
+	err          error
+	lose         int
+	calls, asked int
+	sent         []string
+	comments     []githubapp.IssueComment
+	on           func()
 }
 
 const tellerAppID, tellerAppSlug = 41, "dispatch-test"
 
 func (p *pullRequestComments) RepositoryPullRequestsToken(context.Context, string, string) (string, time.Time, error) {
+	p.asked++
 	return "token", time.Time{}, nil
 }
 
 func (p *pullRequestComments) AppIdentity(context.Context) (int64, string, error) {
+	p.asked++
 	return tellerAppID, tellerAppSlug, nil
 }
 
@@ -522,6 +525,7 @@ func pullRequestCommentURL(owner, repo string, number int) string {
 }
 
 func (p *pullRequestComments) ListIssueCommentsSince(_ context.Context, token, owner, repo string, number int, since time.Time) ([]githubapp.IssueComment, error) {
+	p.asked++
 	if token != "token" {
 		return nil, errors.New("a read with no token")
 	}
@@ -779,6 +783,57 @@ func TestMergeBotTellerTellsAForkWithNoIssueOnce(t *testing.T) {
 	}
 	if told, err := teller.Tell(t.Context(), again); !told || err != nil || len(pulls.sent) != 1 {
 		t.Fatalf("Tell of the staging's departure = %t %v, comments %q; want it told with no second comment", told, err, pulls.sent)
+	}
+}
+
+// In stage mode GitHub's merge queue lands pull requests, and the merge bot only tests them, so it
+// writes no comment on them. A pull request with no Dispatch issue that leaves a stage-mode staging,
+// or that a stage-mode group leaves out as a fork, is told nothing on GitHub, as before the bot could
+// land, and its notice is owed no more. In land mode the same two departures are told on their pull
+// requests.
+func TestMergeBotTellerCommentsOnNoPullRequestInStageMode(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newTellerCaseLeaving(t, mode, 0, 0, func(l *mergebot.StagingLeft) {
+				l.IssueKey, l.Reason, l.Run, l.Test = "", mergebot.LeftOwnFailure, 402, "//pkg:x_test"
+			})
+			ctx := t.Context()
+			var group uuid.UUID
+			if err := database.Pool.QueryRow(ctx, `select group_id from merge_bot_stagings where repo=$1 and id=$2`, left.Repo, left.Staging).Scan(&group); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test) values($1,$2,3,$3,'',$4,0,'')`,
+				left.Repo, group, strings.Repeat("c", 40), mergebot.LeftFromFork); err != nil {
+				t.Fatal(err)
+			}
+			records := mergebotstore.New(database.Pool)
+			owed, err := records.UntoldLeft(ctx, left.Repo, 10)
+			if err != nil || len(owed) != 2 {
+				t.Fatalf("setup: owed notices %+v (%v); want the staging's departure and the group's fork", owed, err)
+			}
+			pulls := &pullRequestComments{}
+			teller = teller.OnPullRequests(pulls)
+			for _, l := range owed {
+				if told, err := teller.Tell(ctx, l); !told || err != nil {
+					t.Fatalf("Tell #%d (%s) = %t %v; want it told", l.Number, l.Reason, told, err)
+				}
+			}
+			if owed, err := records.UntoldLeft(ctx, left.Repo, 10); err != nil || len(owed) != 0 {
+				t.Fatalf("still owed %+v (%v)", owed, err)
+			}
+			var told int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_tells where repo=$1 and refused is null`, left.Repo).Scan(&told); err != nil || told != 2 {
+				t.Fatalf("%d notices told (%v); want 2", told, err)
+			}
+			if mode == mergebot.ModeStage && (pulls.calls != 0 || pulls.asked != 0) {
+				t.Fatalf("stage mode asked GitHub %d times and sent the comments %q; want no GitHub call", pulls.asked+pulls.calls, pulls.sent)
+			}
+			if mode == mergebot.ModeLand && len(pulls.sent) != 2 {
+				t.Fatalf("land mode sent the comments %q; want one on each pull request", pulls.sent)
+			}
+		})
 	}
 }
 
