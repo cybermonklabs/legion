@@ -212,11 +212,12 @@ func (c *ComparisonReader) mergesFrom(ctx context.Context, issueKey, repo string
 // renamed is the name the read asks GitHub about the issue's own repository under where it is not
 // the issue's name (mergeRepository.renamed).
 type afterMergeSelection struct {
-	renamed string
-	branch  string
-	merge   mergeAnswer
-	unread  string
-	failed  bool
+	renamed  string
+	branch   string
+	merge    mergeAnswer
+	recorded []recordedBase
+	unread   string
+	failed   bool
 }
 
 func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
@@ -227,6 +228,19 @@ func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo stri
 	selection := c.selectAfterMerge(ctx, issueKey, repo, linked)
 	c.afterMerges[key] = selection
 	return selection
+}
+
+// defaultBranchMerge is the merge a default_branch check compares with in target: the newest of the
+// issue's merges that target's walk takes where it landed on target's default branch itself, and
+// else the after_merge selection's merge, which target's read decided too (mergeTargetOf).
+func (c *ComparisonReader) defaultBranchMerge(ctx context.Context, issueKey, repo string, linked bool, target mergeTarget) mergeAnswer {
+	branch := target.branch
+	if newest, state := c.selectMergeCandidate(ctx, target.at, target.pulls); state == mergeHeld && newest.BaseRef == branch {
+		if landed, learned := c.mergeCommitOf(ctx, target.at, newest); learned && landed.BaseRef == branch {
+			return mergeAnswer{state: mergeHeld, commit: landed.MergeCommitSHA}
+		}
+	}
+	return c.afterMergeIn(ctx, issueKey, repo, linked).merge
 }
 
 func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
@@ -240,7 +254,12 @@ func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	if target.branch == noDefaultBranchNamed {
 		return afterMergeSelection{renamed: target.at.renamed(), merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(target.read)}
 	}
-	return afterMergeSelection{renamed: target.at.renamed(), branch: target.branch, merge: c.newestAfterMerge(ctx, target.at, target.branch, target.pulls)}
+	selection := c.newestAfterMerge(ctx, target.at, target.branch, target.pulls)
+	selection.renamed = target.at.renamed()
+	if c.resultBases && selection.merge.state == mergeUnknown {
+		selection.recorded = exactRecordedBases(target.at, target.branch, target.pulls)
+	}
+	return selection
 }
 
 // mergeRepositoryID is GitHub's id of the repository a read takes an issue's merges in, for
@@ -340,7 +359,12 @@ func (c *ComparisonReader) readMergeTarget(ctx context.Context, issueKey, repo s
 	}
 	if id > 0 {
 		crossing := mergeRepository{name: repo, walked: repo, id: id, crossed: true}
-		sources, unread := c.sourcesOf(ctx, issueKey, repo, linked, children, true)
+		// The crossed read takes the parent's merges only where the issue has no merge of its own as
+		// the read that does not cross names takes them, as that read does, so a read with the
+		// parent's merges and one without decide alike wherever the issue has a merge
+		// (defaultBranchMerge).
+		withChildren := children && len(c.mergesIn(ctx, issueKey, repo, linked).pulls) == 0
+		sources, unread := c.sourcesOf(ctx, issueKey, repo, linked, withChildren, true)
 		if unread != "" {
 			return target, unread
 		}
@@ -534,8 +558,8 @@ type afterMergeStep struct {
 	depth int
 }
 
-func (c *ComparisonReader) newestAfterMerge(ctx context.Context, at mergeRepository, branch string, pulls []delivery.MergedPullRequest) mergeAnswer {
-	unknown := mergeAnswer{state: mergeUnknown}
+func (c *ComparisonReader) newestAfterMerge(ctx context.Context, at mergeRepository, branch string, pulls []delivery.MergedPullRequest) afterMergeSelection {
+	unknown := afterMergeSelection{branch: branch, merge: mergeAnswer{state: mergeUnknown}}
 	var first [1]delivery.MergedPullRequest
 	candidates := first[:0]
 	var sideMerges []afterMergeStep
@@ -553,22 +577,43 @@ func (c *ComparisonReader) newestAfterMerge(ctx context.Context, at mergeReposit
 		}
 		sideMerges = append(sideMerges, afterMergeStep{pull: pull})
 	}
+	var visits map[int]landingVisit
 	if len(sideMerges) != 0 {
-		var complete bool
-		candidates, complete = c.afterMergeLandings(ctx, at, branch, sideMerges, candidates)
-		if !complete {
+		candidates, visits = c.afterMergeLandings(ctx, at, branch, sideMerges, candidates)
+		if visits == nil {
 			return unknown
 		}
 	}
 	pull, state := c.selectMergeCandidate(ctx, at, candidates)
-	if state != mergeHeld {
-		return mergeAnswer{state: state}
+	if state == mergeUnknown {
+		return unknown
+	}
+	if state == mergeAbsent {
+		selection := afterMergeSelection{branch: branch, merge: mergeAnswer{state: mergeAbsent}}
+		if c.resultBases && len(sideMerges) != 0 {
+			side := make([]delivery.MergedPullRequest, 0, len(sideMerges))
+			for _, step := range sideMerges {
+				side = append(side, step.pull)
+			}
+			newest, state := c.selectMergeCandidate(ctx, at, side)
+			if state != mergeHeld {
+				selection.recorded = exactRecordedBases(at, branch, side)
+			} else {
+				landed, _ := c.mergeCommitOf(ctx, at, newest)
+				selection.recorded = []recordedBase{{branch: newest.BaseRef, commit: landed.MergeCommitSHA}}
+			}
+		}
+		return selection
 	}
 	pull, learned := c.mergeCommitOf(ctx, at, pull)
 	if !learned || pull.BaseRef != branch {
 		return unknown
 	}
-	return mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}
+	selection := afterMergeSelection{branch: branch, merge: mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}}
+	if c.resultBases {
+		selection.recorded = sourcesOfLanding(visits, pull, candidates, sideMerges)
+	}
+	return selection
 }
 
 func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, at mergeRepository, pulls []delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
@@ -612,26 +657,28 @@ func (c *ComparisonReader) afterMergePullBase(ctx context.Context, at mergeRepos
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
 }
 
-func (c *ComparisonReader) afterMergeLandings(ctx context.Context, at mergeRepository, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, bool) {
-	states := make(map[int]mergeState, len(queue)+len(candidates))
+func (c *ComparisonReader) afterMergeLandings(ctx context.Context, at mergeRepository, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, map[int]landingVisit) {
+	visits := make(map[int]landingVisit, len(queue)+len(candidates))
 	for _, step := range queue {
-		states[step.pull.Number] = mergeHeld
+		visits[step.pull.Number] = landingVisit{state: mergeHeld, commit: step.pull.MergeCommitSHA}
 	}
 	for _, pull := range candidates {
-		states[pull.Number] = mergeHeld
+		visits[pull.Number] = landingVisit{state: mergeHeld, commit: pull.MergeCommitSHA}
 	}
 	for index := 0; index < len(queue); index++ {
 		step := &queue[index]
-		// The landings the read's walk takes, as landingOf reads them.
+		// The landings the read's walk takes (landingsFrom); whether a head holds the merge is asked
+		// under at's walked name (walkedRepository).
 		set := c.landingsFrom(ctx, at, step.pull.BaseRef)
 		if !set.read {
-			return nil, false
+			return nil, nil
 		}
 		depth := step.depth + 1
 		var source string
 		var sourceRead bool
 		for _, landing := range set.pulls {
-			if states[landing.Number] == mergeHeld ||
+			visit := visits[landing.Number]
+			if landing.Number == step.pull.Number || visit.state == mergeHeld && !c.resultBases ||
 				depth == mergeLandings && landing.BaseRef != branch && landing.BaseRef != noMergedBranch {
 				continue
 			}
@@ -641,24 +688,41 @@ func (c *ComparisonReader) afterMergeLandings(ctx context.Context, at mergeRepos
 			if !sourceRead {
 				landed, _ := c.mergeCommitOf(ctx, at, step.pull)
 				source = landed.MergeCommitSHA
+				original := visits[step.pull.Number]
+				original.commit = source
+				visits[step.pull.Number] = original
 				sourceRead = true
 			}
-			if source == "" {
-				states[landing.Number] = mergeUnknown
-				continue
+			held := delivery.HoldUnknown
+			if source != "" {
+				held = c.holds(ctx, at.walked, landing.HeadSHA, source)
 			}
-			switch c.holds(ctx, at.walked, landing.HeadSHA, source) {
+			switch held {
 			case delivery.DoesNotHold:
 				continue
 			case delivery.HoldUnknown:
-				states[landing.Number] = mergeUnknown
+				if c.resultBases {
+					visit.unreadParents = append(visit.unreadParents, step.pull.Number)
+				}
+				if visit.state != mergeHeld {
+					visit.state = mergeUnknown
+				}
+				visits[landing.Number] = visit
+				continue
+			}
+			if c.resultBases {
+				visit.parents = append(visit.parents, step.pull.Number)
+			}
+			if visit.state == mergeHeld {
+				visits[landing.Number] = visit
 				continue
 			}
 			landing, known := c.afterMergePullBase(ctx, at, landing)
 			if !known {
-				return nil, false
+				return nil, nil
 			}
-			states[landing.Number] = mergeHeld
+			visit.state = mergeHeld
+			visits[landing.Number] = visit
 			if landing.BaseRef == branch {
 				candidates = append(candidates, landing)
 			} else if depth < mergeLandings {
@@ -666,76 +730,12 @@ func (c *ComparisonReader) afterMergeLandings(ctx context.Context, at mergeRepos
 			}
 		}
 	}
-	for _, state := range states {
-		if state == mergeUnknown {
-			return nil, false
+	for _, visit := range visits {
+		if visit.state == mergeUnknown {
+			return nil, nil
 		}
 	}
-	return candidates, true
-}
-
-func (c *ComparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
-	key := [3]string{issueKey, mergeRepoKey(repo, linked), branch}
-	if answer, memoized := c.merges[key]; memoized {
-		return answer
-	}
-	answer := c.readMergeOn(ctx, issueKey, repo, branch, linked)
-	c.merges[key] = answer
-	return answer
-}
-
-func (c *ComparisonReader) readMergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
-	target, unread := c.mergeTargetOf(ctx, issueKey, repo, linked, false)
-	if unread != "" {
-		return mergeAnswer{state: mergeUnknown}
-	}
-	pull, state := c.selectMergeCandidate(ctx, target.at, target.pulls)
-	if state != mergeHeld {
-		return mergeAnswer{state: state}
-	}
-	pull, state = c.followMerge(ctx, target.at, branch, pull)
-	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
-}
-
-func (c *ComparisonReader) followMerge(ctx context.Context, at mergeRepository, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
-	for landed := 0; ; landed++ {
-		var learned bool
-		pull, learned = c.mergeCommitOf(ctx, at, pull)
-		switch {
-		case !learned || pull.BaseRef == noMergedBranch:
-			return delivery.MergedPullRequest{}, mergeUnknown
-		case pull.BaseRef == branch:
-			return pull, mergeHeld
-		case landed == mergeLandings:
-			return delivery.MergedPullRequest{}, mergeAbsent
-		}
-		var state mergeState
-		if pull, state = c.landingOf(ctx, at, pull); state != mergeHeld {
-			return delivery.MergedPullRequest{}, state
-		}
-	}
-}
-
-// landingOf is the newest pull request that landed pull's base branch with a head that holds pull's
-// merge, in at: a merge and its landing are in one repository. The landings are the ones the read's
-// walk takes (landingsFrom), so in a read that crosses names one stored under either name of a
-// repository that GitHub renamed counts by its id, and one that carries another id or none does not;
-// whether a head holds the merge is asked under at's walked name (walkedRepository).
-func (c *ComparisonReader) landingOf(ctx context.Context, at mergeRepository, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
-	set := c.landingsFrom(ctx, at, pull.BaseRef)
-	pulls := set.pulls
-	if !set.read || !c.inMergeOrder(ctx, at, pulls) {
-		return delivery.MergedPullRequest{}, mergeUnknown
-	}
-	for _, landing := range pulls {
-		switch c.holds(ctx, at.walked, landing.HeadSHA, pull.MergeCommitSHA) {
-		case delivery.Holds:
-			return landing, mergeHeld
-		case delivery.HoldUnknown:
-			return delivery.MergedPullRequest{}, mergeUnknown
-		}
-	}
-	return delivery.MergedPullRequest{}, mergeAbsent
+	return candidates, visits
 }
 
 type landingKey struct {

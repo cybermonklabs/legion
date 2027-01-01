@@ -21,6 +21,15 @@ func SeenDeliveryError(missesProject bool, lastError *string) *string {
 	return new(unseenDeliveryError)
 }
 
+// SeenDeliveryEventAt is the time of the last GitHub event as a reader is shown it. The event can be of any
+// project's repository, so a reader who does not see every project is told no time.
+func SeenDeliveryEventAt(missesProject bool, lastEventAt *time.Time) *time.Time {
+	if missesProject {
+		return nil
+	}
+	return lastEventAt
+}
+
 type deliveryFreshnessRow struct {
 	LastEventAt     *time.Time `json:"last_event_at"`
 	LastReconcileAt *time.Time `json:"last_reconcile_at"`
@@ -111,7 +120,7 @@ func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked boo
 	owed := map[*deliverySub]bool{}
 	for _, subs := range g.conns {
 		for _, sub := range subs {
-			if verdict.lastError != nil && sub.checksSight() && sub.epoch != epoch {
+			if (verdict.lastError != nil || g.fresh.lastEventAt != nil) && sub.checksSight() && sub.epoch != epoch {
 				owed[sub] = true
 			}
 		}
@@ -145,7 +154,7 @@ func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict, m
 	return DeliveryLiveFreshness{
 		Type: "freshness",
 		Freshness: delivery.DeliveryFreshnessView{
-			LastEventAt: g.fresh.lastEventAt, LastReconcileAt: g.fresh.lastReconcileAt,
+			LastEventAt: SeenDeliveryEventAt(missesProject, g.fresh.lastEventAt), LastReconcileAt: g.fresh.lastReconcileAt,
 			LastError: SeenDeliveryError(missesProject, verdict.lastError), UnfetchableCount: verdict.unfetchable,
 		},
 		Stale: verdict.stale,

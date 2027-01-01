@@ -371,7 +371,7 @@ func attributionKeysHeld(c attributionColumns) string {
 // attributionHeld holds an issue's key for a pull request by GitHub's repository id alone: the
 // pull's held id (pullIdentity.heldID: its own repository's, or for a parent's pull request held to
 // the fork its head is in, the head repository's) must be the one the issue's project recorded
-// from GitHub's repository read for the repository the issue resolves to (project_repository_ids,
+// from a GitHub answer naming the repository the issue resolves to (project_repository_ids,
 // recordProjectRepositoryIDs). A rename keeps the id, so it keeps the hold; a repository that
 // reuses the name has another. A missing id on either side holds nothing, and the primary key
 // leaves the project one id for the name.

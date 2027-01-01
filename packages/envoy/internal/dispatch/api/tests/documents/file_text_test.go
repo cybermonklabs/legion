@@ -559,9 +559,9 @@ func TestAnIdleFileTextExtractorSendsNoStatement(t *testing.T) {
 }
 
 // TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor: the insert of each version of the release
-// before this one notifies the extractor's wake at its commit, a second version of a file whose
-// first still owes its text too, whose row stays pending with no text; and a claim notifies
-// nothing.
+// before this one notifies events.EventsChannel at its commit, on which that release wakes its
+// extractor, a second version of a file whose first still owes its text too, whose row stays pending
+// with no text; and a claim notifies nothing.
 func TestASecondVersionBeforeTheFirstIsReadWakesTheExtractor(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

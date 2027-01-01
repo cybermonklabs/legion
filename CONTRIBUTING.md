@@ -14,24 +14,30 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
+  For a change to a file of `//packages/contracts:api_documents`, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   It also selects the write-fence model, `formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
+  A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
+  A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
+  A change in a package that `DISPATCH_TEST_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, or in a package below it, also selects the tests of `packages/dispatch` that the table gives for it.
   A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
-  The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
-  When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
-  GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck among them.
-  The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
-  `//docs/site:build` carries `no-remote`: it runs on the runner, reads its inputs from the cache and stores no result there.
-  The merge bot's staging pushes add none of these checks.
+  See [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) for how to rename the Gazelle or architecture notes test.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
 
-- `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal: the write-fence model, the two broker checks, and the others it lists.
+- The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
+  When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
+  GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck among them.
+  The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
+  `//docs/site:build` runs on an executor, as the other tests do, so its result is cached: a run whose change and base leave the build's inputs as an earlier run had them reuses that result.
+  The merge bot's staging pushes add none of these checks.
+
+- `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
   A change that removes or renames one that the selector compares fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
 
@@ -107,7 +113,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.
   A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
   To get it for a later head, add the `full-ci` label; the run removes the label, so the next add starts another run, and if the label stays (the run's log warns), remove it and add it again.
-  A run starts no tests when an earlier `Full CI` run of the same merge commit of the head and base is still running or has a result, and its log names that run.
+  On a draft, and when a label other than `full-ci` is added, neither job of `Full CI` runs, even if the pull request has the label.
+  On the events above, when the pull request carries the label, a first job removes it, and the run starts no tests when an earlier `Full CI` run of the same merge commit of the head and base is still running or has a result; its log names that run.
+  Without the label, the larger tests start at once and wait for one GitHub-hosted runner, not two.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
@@ -125,11 +133,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
-  If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
-  For comparisons from `2121ea967` that include `face9e6d2`, both replays use the latter commit's verified `bazel/slow_tests.py` for moved shards.
-  That rule charges each extra shard to a removed or shortened test.
+  If committed checker files other than `bazel/check-inventory.sh` change, the comparison base's checker runs on both committed trees concurrently.
+  In `Main cache`, whose base can be many merges old, the checker of the commit before the push takes its place.
   Neither replay reads the candidate's checker.
-  Before the candidate's checker starts, the comparison saves new findings from the base checker.
+  Before the candidate's checker starts, the comparison saves new findings from the other checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
@@ -153,10 +160,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
-  A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the trigger and foreign-key refusals it lists for the one migration it names,
-  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read,
-  and for a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
-  Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
@@ -165,6 +168,57 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
+
+- A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
+  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
+  Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
+  A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
+  For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
+  Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
+  A record must not accept a statement that changes the search path or any role, database or system setting, also through dynamic SQL or a function body, where an ordinary `SET` lasts after the function returns.
+  Nor may it accept a statement that adds an inheritance child or a partition, or that changes `pg_catalog`'s operators, casts or types or the functions that implement them.
+  Nor may it accept a statement after which a row whose insert leaves a column out fails a constraint of that column, its type, a domain's constraints, `NOT NULL` or a CHECK, as a change of the column's default, type, identity or generated expression, or of a domain, can do, or a column of a domain type with a default the domain refuses.
+  The check refuses some of these with no finding a record can list, as the next items say, but it cannot read a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, a write through a view, rule or trigger, what an event trigger does, the constraints of a domain, or such a change of a column that an earlier release has.
+  So a record that accepts such a statement states in its reason what the reviewer checked: that the statement does none of the things above, or that each value PostgreSQL then fills in passes the column's constraints, also for a CHECK on an identity or generated column and for a column whose type can be a domain.
+  The check of each later release assumes it, and reads no migration that its previous release has.
+
+- The static check accepts a CHECK on a column a new migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
+  It decides comparisons, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT` of that column with literals, for `smallint`, `integer` and `bigint` columns with decimal integer literals within `bigint`, and `text` columns with text literals compared for equality alone, and refuses any other CHECK on an added column, `= NULL`, a number PostgreSQL reads as `numeric` and a comparison of two literals among them.
+  It tracks the results each part can give, so an `AND` with a part that is false for the default, an `OR` whose parts are each false or failing, and a `BETWEEN` with a bound the default fails are false for it also where the text cannot decide a part: PostgreSQL then finds the CHECK false or fails, and rejects the row either way.
+  An `IN` or `NOT IN` with a value the text cannot decide stays undecided, since PostgreSQL resolves one operator for the whole list from a common type of its values.
+  It does not evaluate a CHECK on an identity or generated column, which PostgreSQL fills itself: the statement that adds the column refuses, and a record's audit of the values PostgreSQL fills in can accept it, unless the CHECK reads another column.
+  A required identity column needs no default, but a required generated column refuses as one without a non-null default, since its expression can give NULL.
+
+- Each pair the static check decides for a CHECK on an added column has an operator for exactly those types in `pg_catalog`, which PostgreSQL searches first unless the search path names it later, so an operator defined elsewhere is not chosen instead.
+  So the check refuses, with no finding a record can list, a statement that sets or resets `search_path`, for its session or for sessions that start later: `SET`, `RESET`, `set_config` on `search_path` or on a setting it cannot read, `ALTER ROLE`, `ALTER DATABASE` or `ALTER SYSTEM` `SET`, and a `DO` block or function body that names `search_path`.
+  It refuses the same way a statement that names a system catalog as the target of a write, such as an `UPDATE` of `pg_catalog.pg_db_role_setting` or `pg_settings`, which hold the settings sessions start with, or of `pg_operator`, and a write to a name without a schema that starts with `pg_`, which PostgreSQL finds in `pg_catalog` where a catalog has that name and no temporary table does: write the schema of a table that is not a catalog.
+  A function's own `SET search_path` clause applies only while the function runs, and stays a refusal a record can accept.
+  The check cannot read the search path a migration's session starts with, from its connection and its role and database defaults, and assumes that it does not name `pg_catalog` after another schema.
+  It refuses a CHECK on an added column whose type, written without a schema, has the name of a relation or type that the migration creates without a schema or in `pg_temp`, renames one to, or moves to `pg_temp`, since PostgreSQL searches the session's temporary schema, `pg_temp` or `pg_temp_N`, for types before `pg_catalog`.
+  Such a relation is a table, also from `CREATE TABLE AS` or `SELECT INTO`, or from `EXPLAIN` with `ANALYZE` on, a view, a materialized view or a foreign table, and such a type is a composite, enum, range, multirange, base or shell type or a domain; after `IMPORT FOREIGN SCHEMA` into `pg_temp`, whose table names the text does not show, it refuses a CHECK on any column whose type has no schema.
+  It also refuses a CHECK on an added column that comes after a refused statement other than a CREATE TRIGGER, earlier in the same migration or, unless that statement is a `SET`, in an earlier new migration in version order: once a record accepts that statement, it can change how PostgreSQL reads the CHECK.
+  That refusal replaces the evaluator's refusal of a CHECK it cannot decide, and its finding is the `ALTER TABLE` statement's, so a record can accept it after an audit of the CHECK.
+  A CHECK the evaluator decides is false for its default stays refused, with no finding a record can list, whatever comes before it; so does a refusal for what the CHECK reads or for its type.
+
+- The static check refuses, with no finding a record can list, two more kinds of statement that its rule for a CHECK on an added column assumes no new migration has.
+  One sets or drops the default, changes the type, adds or drops an identity or changes its sequence options, or sets or drops a generated expression, of a column that a new migration adds with a CHECK, in the same statement or later, since the CHECK was read for how PostgreSQL filled the column when it was added; a `SET GENERATED` alone keeps the sequence, and stays a refusal a record can accept.
+  It finds the column by its table and column names, in any schema and also after a rename of either, since a name without a schema resolves by the search path and a table keeps its name when it moves to another schema.
+  An `ALTER SEQUENCE` in such a candidate refuses the same way, since PostgreSQL picks an identity column's sequence name, which the text does not show, and a sequence change is the same change as the `ALTER TABLE` form.
+  The other creates an inheritance child or a partition, or makes a table one: `CREATE TABLE … INHERITS` or `CREATE TABLE … PARTITION OF`, also inside `CREATE FOREIGN TABLE` or `CREATE SCHEMA`, `ALTER TABLE … INHERIT` or `ALTER FOREIGN TABLE … INHERIT`, and `ALTER TABLE … ATTACH PARTITION`.
+  The rule reads the default of the table a column is added to, but PostgreSQL also adds the CHECK to each child of that table, and a child that already has a column of that name keeps its own default.
+  No table of the daemon's schema has a child or a partition, so the rule holds while no new migration adds one.
+  `ALTER INDEX … ATTACH PARTITION` adds no table, and stays a refusal a record can accept.
+
+- The static check refuses an `ALTER TABLE … ADD COLUMN` whose type it cannot show is free of domain constraints, with the statement's finding, which a record can accept after an audit of the type.
+  When PostgreSQL adds a column, it checks the column's default, or NULL, against the column's type, but it checks a domain's `CHECK` and `NOT NULL` constraints only against the rows the table holds, and an empty table holds none: a previous daemon's insert that leaves the column out then fails them.
+  A type is free of them when it is an array, a type in `pg_catalog`, a serial type, or a built-in type written without a schema.
+  A built-in type's name, written without a schema, holds although a domain of that name in `pg_temp` comes first: when the migration's session ends with `DISCARD ALL`, PostgreSQL drops that domain with each column of its type, so no previous daemon inserts into the column.
+  A composite or enum type that the migration creates is not free of them, since a statement the check accepts can run code, such as a domain's `CHECK` or the support function of an index's operator class, that renames the type and creates a domain under its name.
+  The rule reads a literal default as PostgreSQL's own casts read it: a cast that a migration creates, such as one from `boolean` to an array of a domain whose function runs on each insert, changes `pg_catalog`'s casts, which no record may accept, and no release has one.
+  A statement that refuses for another reason, or whose CHECK takes its finding after a refused statement, names these columns in that refusal, so a record takes the finding once.
+  Such a statement counts as a refused statement for a later CHECK on an added column, since a domain's `CHECK` runs when the column is added.
+  `ALTER TYPE … ADD`, `DROP` or `ALTER ATTRIBUTE` refuses with its statement's finding, since a previous release can cast a row to the composite type.
+  A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.

@@ -66,10 +66,23 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, searchCountsItsMatchesUpToAThousandOnBothVersions)
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, contracts.SearchKindDepth)
+	})
 }
 
-func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options testserver.TestServerOptions) {
+// TestSearchCountsItsMatchesUpToAThousandOnBothVersionsOnTheOneKeywordList counts the same matches with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where a search of every project reaches the depth of the one list.
+func TestSearchCountsItsMatchesUpToAThousandOnBothVersionsOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		options.SearchOneKeywordList = true
+		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, core.SearchKeywordListRows)
+	})
+}
+
+func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options testserver.TestServerOptions, wideDepth int) {
+	t.Helper()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
 	options.Embedder = embedder
 	handler, database, _ := testserver.NewTestServer(t, options)
@@ -80,13 +93,15 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
 
 	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}
+	everyProject := capped
+	everyProject.reachable = wideDepth
 	rows := []struct {
 		name   string
 		query  url.Values
 		v2Only bool
 		want   searchTotalsReading
 	}{
-		{"every project, 1,001 matches", url.Values{"q": {"sextant"}}, false, capped},
+		{"every project, 1,001 matches", url.Values{"q": {"sextant"}}, false, everyProject},
 		{"CAPA, 1,000 matches", url.Values{"q": {"sextant"}, "project": {"CAPA"}}, false,
 			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth}},
 		{"CAPB, 1 match", url.Values{"q": {"sextant"}, "project": {"CAPB"}}, false, searchTotalsReading{total: 1, reachable: 1}},

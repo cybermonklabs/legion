@@ -29,8 +29,9 @@ func (s *Server) ResultsNow() time.Time {
 	return time.Now()
 }
 
-// branchWrite is what a writer's results read records a repository's default branch through. The
-// server holds the pool and the broker for the process; its Branches cache holds neither.
+// branchWrite is what a writer's results read records a repository's default branch and GitHub id
+// through. The server holds the pool and the broker for the process; its Branches cache holds
+// neither.
 func (s *Server) BranchWrite() *delivery.BranchWrite {
 	if s.Deps.Store == nil {
 		return nil
@@ -95,6 +96,7 @@ type ComparisonReader struct {
 	server            *Server
 	words             CheckWordsMemo
 	readOnly          bool
+	resultBases       bool
 	at                string
 	repos             map[string]RepositoryAnswer
 	repositoryIDs     map[string]repositoryIDAnswer
@@ -111,8 +113,8 @@ type ComparisonReader struct {
 	afterMerges       map[[2]string]afterMergeSelection
 	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[landingKey]mergeSet
-	merges            map[[3]string]mergeAnswer
 	readThroughs      map[[3]string]struct{}
+	recordedBranches  map[[2]string]recordedBranchHead
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	wholeReads        []delivery.CIWholeRead
@@ -218,7 +220,6 @@ func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]R
 		mergeTargets:   map[mergeTargetKey]mergeTargetRead{},
 		afterMerges:    map[[2]string]afterMergeSelection{},
 		landingSets:    map[landingKey]mergeSet{},
-		merges:         map[[3]string]mergeAnswer{},
 		readThroughs:   map[[3]string]struct{}{},
 		spellings:      map[string]string{},
 		completionMark: s.CommitPulls.Completions(),
@@ -238,7 +239,7 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) (comparison, error) {
 	if repo, answered := c.RepositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
@@ -249,7 +250,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live, cmp.Or(compared.renamed, check.Repo))
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
-		return err
+		return comparison{}, err
 	}
 	for index := range check.Results {
 		result := &check.Results[index]
@@ -259,7 +260,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
-	return nil
+	return compared, nil
 }
 
 func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
@@ -368,7 +369,6 @@ func (c *ComparisonReader) clearHeadComparisons() {
 	clear(c.mergeTargets)
 	clear(c.afterMerges)
 	clear(c.landingSets)
-	clear(c.merges)
 	c.headGeneration = c.fills.generation
 }
 
@@ -505,15 +505,16 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	if !set.read {
 		return noBases(model.ReasonReadFailed)
 	}
-	var at mergeRepository
+	var target mergeTarget
 	defaultBranch, idRead := noDefaultBranchNamed, false
 	if len(set.pulls) > 0 {
-		target, unread := c.mergeTargetOf(ctx, check.IssueKey, repo, linked, false)
-		at, defaultBranch, idRead = target.at, target.branch, unread == ""
+		var unread string
+		target, unread = c.mergeTargetOf(ctx, check.IssueKey, repo, linked, false)
+		defaultBranch, idRead = target.branch, unread == ""
 	}
 	if !idRead {
-		// No merge, or a store that did not answer the id, which leaves the issue's name; mergeOn then
-		// answers unknown.
+		// No merge, or a read that could not be decided, which leaves the issue's name; the merge
+		// is then unknown.
 		defaultBranch, _ = c.defaultBranchIn(ctx, repo)
 	}
 	if defaultBranch == noDefaultBranchNamed {
@@ -525,11 +526,13 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	case !merged:
 		merge.state = mergeNotAsked
 	case len(set.pulls) == 0:
+	case !idRead:
+		merge.state = mergeUnknown
 	default:
-		merge = c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
+		merge = c.defaultBranchMerge(ctx, check.IssueKey, repo, linked, target)
 	}
 	compared := branchComparison(defaultBranch, merge)
-	compared.renamed = at.renamed()
+	compared.renamed = target.at.renamed()
 	if linked {
 		compared.bases[0].Repo = repo
 	}
@@ -588,9 +591,7 @@ func (c *ComparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	}
 	c.learnDocs(checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
-	if c.server.ResultsPrefetched != nil {
-		c.server.ResultsPrefetched()
-	}
+	c.server.Hooks.afterResultsPrefetch()
 	if len(reads) > 0 {
 		c.clearHeadComparisons()
 	}
@@ -722,7 +723,7 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 			if c.server.CommitPulls.Refuses(repo, result.CommitSHA, c.server.ResultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
 				continue
 			}
-			stored, unattributed, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
+			stored, unattributed, err := delivery.HeadStoredAt(c.server.Hooks.beforeStoredHeadsRead(ctx, repo, result.CommitSHA),
 				c.server.Deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answers)
 			if err == nil && (!stored || unattributed) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
@@ -734,8 +735,7 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	}
 	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
-		read.pulls, read.err = c.server.Deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, read.repo, read.sha, c.server.ResultsNow())
+		read.pulls, read.err = c.readCommitPulls(fetchCtx, read.repo, read.sha, c.server.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	fetched := make(map[[2]string]commitPullRead, len(reads))
@@ -862,18 +862,23 @@ func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis
 	return nil
 }
 
-func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
-	for _, basis := range bases {
-		if basis.Commit == sha {
-			found := basis
-			return &found
+func basisAt(bases []model.CheckBasis, stands func(model.CheckBasis) bool) *model.CheckBasis {
+	at := -1
+	for index, basis := range bases {
+		if stands(basis) && (at < 0 || bases[at].Merged && !basis.Merged) {
+			at = index
 		}
 	}
-	return nil
+	if at < 0 {
+		return nil
+	}
+	found := bases[at]
+	return &found
 }
 
 func (c *ComparisonReader) resultBasisAt(ctx context.Context, issueKey string, bases []model.CheckBasis, result displaymodel.CheckResult) *model.CheckBasis {
-	found := basisAt(bases, result.CommitSHA)
+	atCommit := func(basis model.CheckBasis) bool { return basis.Commit == result.CommitSHA }
+	found := basisAt(bases, atCommit)
 	if found == nil || found.Kind == model.CheckBasisNamed {
 		return found
 	}
@@ -881,16 +886,13 @@ func (c *ComparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 		return found
 	}
 	repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
-	for _, basis := range bases {
+	return basisAt(bases, func(basis model.CheckBasis) bool {
 		against := basis.Repo
 		if basis.HeadRepo != "" {
 			against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
 		}
-		if basis.Commit == result.CommitSHA && strings.EqualFold(against, repo) {
-			return &basis
-		}
-	}
-	return nil
+		return atCommit(basis) && strings.EqualFold(against, repo)
+	})
 }
 
 func (c *ComparisonReader) onNamedBranch(
@@ -978,9 +980,7 @@ func (c *ComparisonReader) readThroughHead(ctx context.Context, result displaymo
 	case delivery.RepositoryUnseen, delivery.RepositoryNoReader:
 		return false
 	}
-	if c.server.ResultsReadingThrough != nil {
-		c.server.ResultsReadingThrough(ctx, repo, sha)
-	}
+	c.server.Hooks.beforeResultsReadThrough(ctx, repo, sha)
 	stored, unattributed, err := c.headStoredAt(ctx, repo, sha, issue)
 	switch {
 	case err != nil:
@@ -997,9 +997,7 @@ func (c *ComparisonReader) readThroughHead(ctx context.Context, result displaymo
 		}
 		return false
 	}
-	if c.server.ResultsClaiming != nil {
-		c.server.ResultsClaiming(ctx, repo, sha)
-	}
+	c.server.Hooks.beforeResultsClaim(ctx, repo, sha)
 	discovered := c.discover(ctx, repo, sha, issue, reads[pair])
 	if discovered.cancelled {
 		return false
@@ -1026,9 +1024,7 @@ func (c *ComparisonReader) discover(ctx context.Context, repo, sha, issue string
 	}
 	now := c.server.ResultsNow()
 	if !c.readOnly && c.server.CommitPulls.Claim(repo, sha, now) {
-		if c.server.ResultsClaimed != nil {
-			c.server.ResultsClaimed(ctx, repo, sha)
-		}
+		c.server.Hooks.afterResultsClaim(ctx, repo, sha)
 		return c.storeClaimed(ctx, nil, repo, sha, issue, now, read)
 	}
 	switch c.server.CommitPulls.Held(repo, sha, now) {
@@ -1045,10 +1041,17 @@ func (c *ComparisonReader) discover(ctx context.Context, repo, sha, issue string
 
 func (c *ComparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
-		return c.server.Deps.Attributor.ReadCommitPulls(
-			ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
+		return c.readCommitPulls(ctx, repo, sha, now)
 	}
 	return read.pulls, read.err
+}
+
+func (c *ComparisonReader) readCommitPulls(ctx context.Context, repo, sha string, now time.Time) (delivery.CommitPulls, error) {
+	read := c.server.Deps.Attributor.ReadCommitPullsForWrite
+	if c.readOnly {
+		read = c.server.Deps.Attributor.ReadCommitPulls
+	}
+	return read(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.messages, repo, sha, now)
 }
 
 func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
@@ -1063,9 +1066,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
-	if storeErr == nil && c.server.ResultsStored != nil {
-		c.server.ResultsStored(ctx, repo, sha)
-	}
+	c.server.Hooks.afterResultsStore(ctx, repo, sha, storeErr)
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
 	}
@@ -1203,7 +1204,7 @@ func (c *ComparisonReader) readThroughRepository(ctx context.Context, result dis
 }
 
 func (c *ComparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
-	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.answers)
+	stored, unattributed, err = delivery.HeadStoredAt(c.server.Hooks.beforeStoredHeadsRead(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
 			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)

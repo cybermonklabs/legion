@@ -163,3 +163,26 @@ func TestAPersonWhoBecomesLimitedComesBackLimited(t *testing.T) {
 		})
 	}
 }
+
+func TestWithoutDispatchTheAddressSaysWhoIsLimited(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, person, member string }{
+		{"colleague", person, native.TokenMemberFull},
+		{"outsider", "eve@outside.example", native.TokenMemberLimited},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newPathStand(t)
+			s.start(t, []string{offersNative, "BROKER_EXCHANGE_ACCOUNTS=" + podAccount + "=" + project + "=" + row.person})
+			p := s.session(t, "ses_without_dispatch")
+			client := p.clientAt(t, p.brokerFront(t, s.brokers[0]).url)
+			member, sends := p.rights(t, client)
+			if member != row.member {
+				t.Fatalf("the rights of %s say %q, want %s", row.person, member, row.member)
+			}
+			if in, err := maySend(p.program(t, client), sends); !in {
+				t.Errorf("the hub refuses the send %s, which the token's rights name (%v)", sends, err)
+			}
+		})
+	}
+}
