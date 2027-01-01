@@ -10,6 +10,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "docs",
     srcs = [
+        "planted_control.go",
         "accept.go",
         "anchor_blocks.go",
         "anchor_refresh.go",
