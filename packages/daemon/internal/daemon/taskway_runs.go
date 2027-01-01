@@ -69,6 +69,7 @@ type taskwayRuns struct {
 	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
 	opening       agentOpening
 	quiet         *quiet.Decider
+	quietOwe      quietOwe
 }
 
 // agentOpening is what follows when the daemon registers the conversation of an agent and says that it is

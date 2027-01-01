@@ -210,7 +210,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
 	if quietCfg, ok := quietConfig(rt, p.ownJobPods, log); ok {
-		startQuiet(supervising, quietCfg, p.ownJobPods, p.agentRuns)
+		startQuiet(supervising, quietCfg, p.ownJobPods, p.agentRuns, actorOwners{st: st, project: cfg.Project}.OweResume)
 	}
 	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
