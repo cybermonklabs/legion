@@ -25,10 +25,11 @@ const (
 
 var storeAccounts = []string{"MAILBOXES", "ROLELEASES", "ROLESUCCESSION", "STORE"}
 
-func storesInTheirOwnAccounts(t *testing.T) *testnats.Cluster {
+func storesInTheirOwnAccounts(t *testing.T, publish ...string) *testnats.Cluster {
 	t.Helper()
 	var stores, reports []string
-	calls := []string{fmt.Sprintf(`{ service: { account: %s, subject: "$JS.API.INFO" }, share: true }`, storeAccounts[0])}
+	info := fmt.Sprintf(`{ service: { account: %s, subject: "$JS.API.INFO" }, share: true }`, "STORE")
+	calls := []string{info}
 	for i, account := range storeAccounts {
 		users := ""
 		if i == 0 {
@@ -54,12 +55,13 @@ func storesInTheirOwnAccounts(t *testing.T) *testnats.Cluster {
     imports: [ %s ]
   }
   CLIENTS {
-    users: [ { user: %q, password: %q, permissions: { publish: %q, subscribe: [ %q, "envoy.audit.*" ] } } ]
+    users: [ { user: %q, password: %q, permissions: { publish: [ "%s" ], subscribe: [ %q, "envoy.audit.*" ] } } ]
     imports: [ %s ]
   }
 }
 `, strings.Join(stores, "\n  "), audithub.StaticPublic(job), audithub.StaticPublic(forbidden), strings.Join(calls, ", "),
-		natscred.ServiceUser, readerToken, natsgrant.AuditReadInbox+".>", natsgrant.AuditSubject, strings.Join(reports, ", ")), string(seed))
+		natscred.ServiceUser, readerToken, strings.Join(append(publish, natsgrant.AuditReadInbox+".>"), `", "`), natsgrant.AuditSubject,
+		strings.Join(append(reports, info), ", ")), string(seed))
 }
 
 func TestAReaderHearsTheReportsOfEachAccountUnderTheGivenSubject(t *testing.T) {
@@ -129,6 +131,50 @@ func TestAReaderHearsTheReportsOfEachAccountUnderTheGivenSubject(t *testing.T) {
 	r.stop()
 	require.Len(t, r.out.lines(t, "write"), len(want), "%s", &r.out)
 	require.Empty(t, unchanged.out.lines(t, "write"), "a reader of %s alone heard a report of another account", natsgrant.AuditSubject)
+}
+
+func TestAReaderThatAsksForItselfIsReadyOnAHubThatNobodyElseAsks(t *testing.T) {
+	t.Parallel()
+	const complaint = "could not ask the hub"
+	for _, c := range []struct {
+		name         string
+		right, flags []string
+		ready, tells bool
+	}{
+		{name: "asking", right: []string{"$JS.API.INFO"}, flags: []string{"--ask-account-info"}, ready: true},
+		{name: "not asking", right: []string{"$JS.API.INFO"}},
+		{name: "asking without the right", flags: []string{"--ask-account-info"}, tells: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cluster := storesInTheirOwnAccounts(t, c.right...)
+			token := func(path string) error { return os.WriteFile(path, []byte(readerToken), 0o600) }
+			r := hub{ctx: testwait.Context(t)}.start(t, "reader-0", quick, cluster.URLs(), token, append(c.flags, "--audit-subject", "envoy.audit.*")...)
+			testwait.Until(t, "the reader's connection", func() (string, bool) {
+				return r.log.String(), strings.Contains(r.log.String(), "connected to the hub")
+			})
+			if c.ready {
+				r.awaitReady(t)
+			}
+			before, from := len(r.out.lines(t, "heartbeat")), time.Now()
+			testwait.Until(t, "six minutes of the reader", func() (string, bool) {
+				if why := r.ready(); (why == "") != c.ready {
+					t.Fatalf("the reader answers %q, want it ready: %t\n%s%s", why, c.ready, &r.out, &r.log)
+				}
+				return r.out.String(), time.Since(from) > 6*quick.Minute
+			})
+			beats := r.out.lines(t, "heartbeat")[before:]
+			if c.ready {
+				require.GreaterOrEqual(t, len(beats), 5, "%s", &r.out)
+			}
+			for _, beat := range beats {
+				require.Equal(t, c.ready, beat.EventsRead > 0, "%+v", beat)
+			}
+			require.Equal(t, c.tells, strings.Contains(r.log.String(), complaint), "%s", &r.log)
+			require.Empty(t, r.out.lines(t, "write"))
+			require.Empty(t, r.out.lines(t, "gap"))
+		})
+	}
 }
 
 func TestAReaderRefusesASubjectThatNoClientCanSubscribeTo(t *testing.T) {

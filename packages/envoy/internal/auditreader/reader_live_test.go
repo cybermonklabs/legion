@@ -46,6 +46,7 @@ const (
 var quick = Timing{
 	Minute: time.Second, UserLife: 15 * time.Minute, RenewBefore: 3 * time.Second,
 	Retry: 500 * time.Millisecond, Settle: 300 * time.Millisecond, Ping: 500 * time.Millisecond,
+	Ask: 400 * time.Millisecond,
 }
 
 type hub struct {

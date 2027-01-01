@@ -39,6 +39,7 @@ type arguments struct {
 	servers   []string
 	tokenFile string
 	subject   string
+	askInfo   bool
 	replica   string
 	listen    string
 	makers    Makers
@@ -61,6 +62,7 @@ func (c Command) parse(args []string) (arguments, error) {
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma separated")
 	flags.StringVar(&given.tokenFile, "service-token-file", "", "the file of the platform token the hub admits the reader by")
 	flags.StringVar(&given.subject, "audit-subject", natsgrant.AuditSubject, "the subject the reader hears the audit events on; a wildcard takes those of several accounts")
+	flags.BoolVar(&given.askInfo, "ask-account-info", false, "ask the hub for its account's JetStream usage every 30 seconds, so that a hub that nobody else asks publishes an audit event too")
 	flags.StringVar(&given.replica, "replica", "", "the name each line gives this reader")
 	flags.StringVar(&given.listen, "listen", ":8080", "the address that serves /readyz")
 	flags.BoolVar(&given.digest, "digest", false, "print the digest of the set of makers and exit")
@@ -153,7 +155,7 @@ func (c Command) Run(ctx context.Context, args []string) int {
 	}
 	reader := New(Config{
 		Servers: given.servers, Token: natscred.ServiceFile(given.tokenFile, "--service-token-file"), Subject: given.subject,
-		Replica: given.replica, Makers: given.makers, Out: c.Stdout, Log: log, Timing: c.Timing,
+		AskAccountInfo: given.askInfo, Replica: given.replica, Makers: given.makers, Out: c.Stdout, Log: log, Timing: c.Timing,
 	})
 	server := &http.Server{Handler: readyz(reader), ReadHeaderTimeout: readyTimeout}
 	defer func() { _ = server.Close() }()

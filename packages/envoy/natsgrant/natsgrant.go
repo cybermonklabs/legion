@@ -1123,12 +1123,16 @@ const AuditSubject = "$JS.EVENT.ADVISORY.API"
 
 const AuditReadInbox = ReplyRoot + "._audit_read"
 
+// AccountInfo is the subject of the request for an account's JetStream usage. It changes nothing, and
+// nats-server publishes an audit event for it, with or without a reply subject.
+const AccountInfo = jsAPI + "INFO"
+
 // AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
 // caller's user, host and connection name, so the grant reads other clients' requests in every
-// project. The reader publishes nothing: the publish entry is there because nats-server reads an
-// empty allow list as every subject.
+// project. The one request that it may make is AccountInfo, which has a hub that nobody else asks
+// publish an audit event. The reader names no reply subject with it, and may subscribe to none.
 func AuditRead() Permissions {
-	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+	return Permissions{Publish: []string{AccountInfo, AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
 }
 
 // AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create

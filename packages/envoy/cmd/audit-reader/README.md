@@ -43,6 +43,12 @@ envoy-audit-reader \
   Such a hub has to set `share: true` on each import of a `$JS.API.` call.
   Without it, an event names the account that asked and not the login, and the line's `client.user` is empty.
 
+- `--ask-account-info`: the reader itself asks the hub for its account's JetStream usage (`$JS.API.INFO`) every 30 seconds; off by default.
+  The hub publishes an audit event for each of these requests, so the reader becomes ready, and its heartbeats count, on a hub that nobody else asks for anything.
+  The request changes nothing and names no reply subject.
+  If the hub refuses it, the reader's log says so, and the reader hears no event of its own: the minute does not count.
+  On a hub with streams in several accounts, the event comes from the one account that serves the request.
+
 - `--replica`: the name that each line gives this reader.
   It must fit within 512 bytes of JSON, including quotes, or the reader does not start.
 
@@ -57,6 +63,7 @@ envoy-audit-reader \
   The digest is `sha256:` and the SHA-256 of the makers, each once, sorted by their bytes, each followed by a line feed.
 
 `/readyz` answers 200 while the reader reads, has read an event in the last minute, and its latest heartbeat counts a whole minute since its start or its latest gap, and 503 with the reason otherwise.
+So on a hub that nobody asks for anything, a reader without `--ask-account-info` stays at 503.
 A reader whose output takes no line answers 503 too.
 The readiness reply checks for a connection close again after writing any heartbeat, since output can block while the connection ends.
 
