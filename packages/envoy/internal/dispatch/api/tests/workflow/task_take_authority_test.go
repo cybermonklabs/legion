@@ -893,7 +893,7 @@ func TestRepositoryImplementationLaunchRequiresAnAssignedChecker(t *testing.T) {
 			}
 			testserver.RelaySeededIntents(t, source.Served, source.Database, notices[0].ID)
 			delivery, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), source.Database.Pool, notices[0].ID, notices[0].Target, 1)
-			if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
+			if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID == nil || *delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
 				t.Fatalf("the plan holder did not receive the notice: %+v (%v)", delivery, err)
 			}
 		})
