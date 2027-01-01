@@ -195,6 +195,7 @@ type callerWorld struct {
 	database                       *store.Store
 	deps                           core.Deps
 	served                         *api.ServerForTest
+	beside                         []core.ApiRouteForTest
 	broker                         *ciphertokentest.StubBroker
 	key                            *testserver.BrokerCaller
 	cookies                        map[string]*http.Cookie
@@ -515,11 +516,8 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 		selected = &copy
 		w.signIns[name] = selected
 	}
-	for _, route := range testserver.ServedRoutes(selected.served) {
-		if route.Method == mount.method && route.Pattern == mount.pattern {
-			mount.route = route
-			return selected, mount
-		}
+	if served, ok := mount.servedBy(testserver.ServedRoutes(selected.served)); ok {
+		return selected, served
 	}
 	t.Fatalf("the concrete %s server mounts no %s", name, mount.Name())
 	return nil, callerMount{}
@@ -805,6 +803,7 @@ func (w *callerWorld) personalToken(t *testing.T, scopes ...string) string {
 
 func (w *callerWorld) brokered(t *testing.T, send callerSend, token string) *http.Request {
 	t.Helper()
+	send = send.atItsCase(t)
 	signed := w.key.Caller.Signed(t, send.method, apitest.TestServerURL+send.target, token)
 	return send.Request(t, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"))
 }
