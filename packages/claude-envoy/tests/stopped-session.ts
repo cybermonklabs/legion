@@ -1,5 +1,7 @@
 import { afterEach, jest } from "bun:test"
 import { once } from "node:events"
+import { writeSync } from "node:fs"
+import process from "node:process"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
@@ -85,6 +87,10 @@ export type Harness =
   | "wrote it as a step began"
   | "wrote it as a step began and has not named its row"
   | "wrote it behind a busy reply"
+
+export const hangMark = (text: string): void => {
+  writeSync(2, `MARK ${performance.now().toFixed(0)} ${text}\n`)
+}
 
 const running = new Map<{ readonly kill: () => Promise<void> }, ReturnType<typeof storeCalls>>()
 afterEach(async () => {
@@ -1092,6 +1098,22 @@ export async function claudeProcess(
       claude.end(part)
       await service.stop(true)
       jest.useFakeTimers()
+      hangMark("kill: fake timers on")
+      const realSet = globalThis.setTimeout
+      const armed = new Map<string, number>()
+      let total = 0
+      globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) => {
+        total += 1
+        if (total > 50_000) {
+          const key = `${ms} ${new Error("armed").stack}`
+          armed.set(key, (armed.get(key) ?? 0) + 1)
+          if (total > 50_050) {
+            for (const [stack, count] of armed) hangMark(`TIMER ${count}x ${stack}`)
+            process.kill(process.pid, "SIGKILL")
+          }
+        }
+        return realSet(run, ms, ...(rest as []))
+      }) as typeof setTimeout
       try {
         let hasEnded = false
         const ending = session.shutdown().finally(() => {
@@ -1103,7 +1125,9 @@ export async function claudeProcess(
           { each: store.passTime(100) },
         )
         await ending
+        hangMark("kill: ended")
       } finally {
+        globalThis.setTimeout = realSet
         jest.useRealTimers()
       }
     },
