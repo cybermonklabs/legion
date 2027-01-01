@@ -526,7 +526,9 @@ test("on a touch screen 1280 px wide, a tap on the lower edge of Show 1 earlier 
     if (above === null || below === null) throw new Error("a control of the record is not drawn");
     const x = below.x + below.width / 2;
     await page.touchscreen.tap(x, above.y + above.height - 1);
-    await expect(turn.locator("details[open]")).toContainText("Ship");
+    const history = turn.locator('[data-ask-history="answers"]');
+    await expect(history).toBeVisible();
+    await expect(history).toContainText("Ship");
     await expect(change).toBeVisible();
 
     const moved = await change.boundingBox();
