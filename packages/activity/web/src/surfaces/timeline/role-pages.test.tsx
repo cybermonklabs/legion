@@ -101,16 +101,20 @@ test("an opened row shows its first page of roles, how many there are, and loads
     );
     const page = within(container);
     fireEvent.click(await page.findByRole("button", { name: "Expand big" }));
-    await page.findByText(`Showing ${firstPage.length} of ${roles.length} roles`);
+    const shown = await page.findByText(`Showing ${firstPage.length} of ${roles.length} roles`);
     expect(roleReads.map((params) => params.get("cursor"))).toEqual([null]);
     expect(roleReads[0]?.get("experimentId")).toBe("big");
     expect(page.getByText("Role 49")).toBeDefined();
     expect(page.queryByText("Role 50")).toBeNull();
 
-    fireEvent.click(page.getByRole("button", { name: "Load more roles" }));
+    // A role query over the whole page computes the name and style of every row's buttons, so
+    // the button is looked up beside the count it belongs to.
+    const message = shown.parentElement;
+    if (!message) throw new Error("The role count has no enclosing message.");
+    fireEvent.click(within(message).getByRole("button", { name: "Load more roles" }));
     await page.findByText("Role 52");
     expect(roleReads.map((params) => params.get("cursor"))).toEqual([null, "second-page"]);
-    await waitFor(() => expect(page.queryByRole("button", { name: "Load more roles" })).toBeNull());
+    await waitFor(() => expect(page.queryByText("Load more roles")).toBeNull());
     expect(page.queryByText(/^Showing /)).toBeNull();
   } finally {
     Object.defineProperty(globalThis, "innerHeight", { value: viewport, configurable: true });
