@@ -108,7 +108,9 @@ export function AskMoreMenu({
     },
     onShowInDocument && { label: "Show in the document", onPress: onShowInDocument },
     onNextChange && { label: "Next change", onPress: onNextChange },
-    openPage === undefined ? undefined : { label: "Open page", onPress: () => {}, to: openPage },
+    openPage === undefined
+      ? undefined
+      : { label: "Open page", link: <WorkspaceLink to={openPage} />, onPress: () => {} },
     reviews && {
       label: "Reviews",
       onPress: () => setReviewsOpen(true),

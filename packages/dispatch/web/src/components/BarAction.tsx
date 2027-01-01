@@ -1,5 +1,5 @@
 import { ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
-import { type ReactNode, useState } from "react";
+import { type ReactElement, type ReactNode, useState } from "react";
 
 import type { CopyStatus } from "../hooks/useCopyFeedback";
 import { CONTROL, type ControlSize } from "./control-names";
@@ -27,10 +27,10 @@ export interface MoreRowProps extends BarActionProps {
   readonly copied?: CopyStatus;
   readonly held?: boolean;
   readonly id?: string;
+  readonly link?: ReactElement;
   readonly name?: string;
   readonly opens?: "dialog";
   readonly stays?: boolean;
-  readonly to?: string;
 }
 
 export function PanelAction({
