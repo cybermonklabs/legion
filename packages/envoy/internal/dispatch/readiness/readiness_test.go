@@ -20,8 +20,8 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	middleVersion = 136
-	middleMissing = "migration 0136_dashboard_assets"
+	middleVersion = 20261223213700
+	middleMissing = "migration 20261223213700_issues_project_status"
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 )
@@ -31,7 +31,7 @@ var readinessCases = []struct {
 	configure             func(*readiness.Build)
 }{
 	{name: "every prerequisite met"},
-	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
+	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 20261223213700`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
 	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
@@ -61,6 +61,12 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
 		requireMissing(t, database, build, "pass parent-status-repair")
+	})
+	t.Run("migration that the baseline covers unrecorded", func(t *testing.T) {
+		t.Parallel()
+		database, build := readyBuild(t)
+		exec(t, database, `delete from schema_migrations where version = 20261211125128`)
+		requireMissing(t, database, build, "migration 20261211125128")
 	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {

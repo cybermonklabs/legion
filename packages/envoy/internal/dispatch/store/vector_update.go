@@ -2,29 +2,49 @@ package store
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const vectorUpdateVersion = 20261220063613
 
-const (
-	vectorUpdate             = "\n  alter extension vector update to '0.8.7';\n"
-	vectorUpdateWhereAllowed = "\n  begin" + vectorUpdate + "  exception when insufficient_privilege then null;\n  end;\n"
-)
+const vectorUpdate = `
+do $$
+declare
+  installed text;
+  parts int[];
+begin
+  select extversion into installed from pg_extension where extname = 'vector';
+  if installed is null then
+    return;
+  end if;
+  parts := (regexp_match(installed, '^([0-9]+)\.([0-9]+)\.([0-9]+)$'))::int[];
+  if parts is null or parts >= array[0, 8, 7] then
+    return;
+  end if;
+  if not exists (select from pg_available_extensions where name = 'vector') then
+    return;
+  end if;
+  if not exists (
+    select from pg_extension_update_paths('vector')
+     where source = installed and target = '0.8.7' and path is not null
+  ) then
+    return;
+  end if;
+  begin
+  alter extension vector update to '0.8.7';
+  exception when insufficient_privilege then null;
+  end;
+end
+$$;
+`
 
-func withVectorUpdateWhereAllowed(migrations []pgmigrate.Migration) []pgmigrate.Migration {
-	at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == vectorUpdateVersion })
-	if at < 0 {
-		return migrations
-	}
-	allowed := slices.Clone(migrations)
-	allowed[at].SQL = strings.Replace(allowed[at].SQL, vectorUpdate, vectorUpdateWhereAllowed, 1)
-	for i, migration := range allowed {
+func withVectorUpdate(migrations []pgmigrate.Migration) []pgmigrate.Migration {
+	updated := slices.Clone(migrations)
+	for i, migration := range updated {
 		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Version == vectorUpdateVersion }) {
-			allowed[i].SQL += "\n" + allowed[at].SQL
+			updated[i].SQL += vectorUpdate
 		}
 	}
-	return allowed
+	return updated
 }

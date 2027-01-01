@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -674,7 +675,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
-			core.WriteSignInRefusal(w, req, routeRefusalForm(req), err)
+			core.WriteSignInRefusal(w, req, routing.FormOfPath(req), err)
 			return
 		}
 		if verified {
@@ -710,11 +711,11 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read what its caller sees", apirefusal.LogFields(err)...)
 			}
-			apirefusal.Write(w, req, routeRefusalForm(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
+			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
 			return
 		}
 		if reader.Restricted() {
-			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RestrictedMember, "the GitHub proxy is served to no restricted member")
+			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.RestrictedMember, "the GitHub proxy is served to no restricted member")
 			return
 		}
 		if !reader.SeesEverything() {
@@ -728,7 +729,7 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 	login, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		core.ForgetEndedCaller(req.Context(), w.Header(), err)
-		core.WriteSignInRefusal(w, req, routeRefusalForm(req), err)
+		core.WriteSignInRefusal(w, req, routing.FormOfPath(req), err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
@@ -767,7 +768,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
-	if underAPIV1(req) || underAPI(req, problemRoots) || isReservedPath(normalized, serverRoots) {
+	if underAPIV1(req) || routing.UnderV2(routing.CleanedPath(req)) || isReservedPath(normalized, serverRoots) {
 		accesslog.Unserved(unmatchedRoute, addressWords(), r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
@@ -1108,7 +1109,7 @@ func contentType(path string) string {
 }
 
 func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
-	form := routeRefusalForm(req)
+	form := routing.FormOfPath(req)
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	successor, endedV2 := r.ctx.endedV2.successorOf(req)
@@ -1117,7 +1118,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	case endedV2:
 		code = apicode.APIRouteEnded
 		message, hint = endedV2Refusal(call, successor)
-	case underAPI(req, internalRoots):
+	case underAPI(req, core.InternalPrefix):
 		code, hint = apicode.NoRoute, "GET "+requestkit.OpenAPIInternalPath+" describes every call"
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
@@ -1168,7 +1169,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			return
 		}
 		if r.ctx.hosts.atFormer(req) {
-			apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
+			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
 			return
 		}
 		if docSocket {
@@ -1183,7 +1184,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
+		apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
 	})
 }
 
@@ -1231,43 +1232,19 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-var (
-	problemRoots  = []string{"/api/v2", core.InternalPrefix}
-	internalRoots = []string{core.InternalPrefix}
-)
-
-func routeRefusalForm(req *http.Request) apirefusal.Form {
-	if underAPI(req, problemRoots) {
-		return apirefusal.V2Problem
-	}
-	return apirefusal.V1
-}
-
-func underAPI(req *http.Request, roots []string) bool {
-	return namesRoot(filepath.Clean("/"+req.URL.EscapedPath()), roots)
-}
-
-func namesRoot(escapedPath string, roots []string) bool {
-	segments := strings.SplitN(escapedPath, "/", 4)
-	if len(segments) < 3 {
-		return false
-	}
-	first, firstErr := url.PathUnescape(segments[1])
-	second, secondErr := url.PathUnescape(segments[2])
-	return firstErr == nil && secondErr == nil && slices.Contains(roots, "/"+first+"/"+second)
+func underAPI(req *http.Request, root string) bool {
+	return routing.UnderRoot(routing.CleanedPath(req), root)
 }
 
 // RefuseWhileStarting answers an application request before the server opens its routes, and after
 // a stop has closed them.
 func RefuseWhileStarting(w http.ResponseWriter, req *http.Request) {
-	apirefusal.Write(w, req, routeRefusalForm(req), apicode.NotReady, "Dispatch is not ready to serve requests")
+	apirefusal.Write(w, req, routing.FormOfPath(req), apicode.NotReady, "Dispatch is not ready to serve requests")
 }
 
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
 
 var apiV1Deprecation = "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
-
-var apiV1Roots = []string{"/api/v1"}
 
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
@@ -1322,7 +1299,7 @@ func awaitsAPIV1Route(req *http.Request) bool {
 }
 
 func underAPIV1(req *http.Request) bool {
-	return strings.HasPrefix(req.URL.Path, "/api/v1") && underAPI(req, apiV1Roots)
+	return strings.HasPrefix(req.URL.Path, "/api/v1") && underAPI(req, "/api/v1")
 }
 
 func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, reason error) {

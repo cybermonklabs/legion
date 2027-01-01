@@ -9,7 +9,8 @@ them), which the test's copy of its declared files must hold for the host go to 
 compiles nothing: only the source files are its outputs. The test also holds //:go_work, the
 workspace and module files the host go reads.
 
-A wrapped go_test is named by its public label, whose data directly holds the inner Go test.
+A wrapped go_test is named by its public label, one with shards by that of its first shard, whose
+data directly holds the inner Go test.
 bazel/go/inner_archive.bzl's aspect takes that test's GoArchive, as for a direct Go test
 dependency.
 

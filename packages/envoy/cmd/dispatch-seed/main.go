@@ -31,7 +31,7 @@
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
 // figures are production's own, per issue Legion worked: they are sized so that the admission page
-// of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
+// of the project at --scale 1 is at least production INFRA's (legionPlan.page).
 //
 // The seed opens every connection with statement_timeout=0: openSeedStore puts that setting in the
 // configuration of its store, so each connection sends it at its start in place of the role's
@@ -99,7 +99,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as legion-envoy-v69.0.0 or a later release migrated it")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	answered := flags.Int("answered-questions", 0, "with --answered-in-largest, how many answered questions the default corpus holds in all; more than it answers by itself")
 	answeredInLargest := flags.Int("answered-in-largest", 0, "with --answered-questions, how many of them are in the largest project")
@@ -203,8 +203,9 @@ type Options struct {
 // data set it is building, and then builds the search indexes and drops the retired indexes as a
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
+// this tool, and that release's schema may hold none of the indexes this release builds
+// (TestSeedWithoutMigratingBuildsNoSearchIndex). It must hold what the newest baseline covers, as
+// the schema of legion-envoy-v69.0.0 is the first to do. What this release's writers
 // need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
 // migration it runs that function's own statements alone, since the rest can refuse an older schema.
 //
@@ -240,7 +241,7 @@ func Seed(ctx context.Context, options Options) error {
 		return err
 	} else if !held {
 		return errors.New("the database has no table embedding_queue, in which the seed writes each text that waits for its vector; " +
-			"migrate it to legion-envoy-v65.6.0 or later, or seed it without --no-migrate")
+			"migrate it to legion-envoy-v69.0.0 or later, or seed it without --no-migrate")
 	}
 	return withLaterObjects(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)
@@ -249,21 +250,16 @@ func Seed(ctx context.Context, options Options) error {
 }
 
 type laterObject struct {
-	kind, name, arguments string
-	migration             int
+	name, arguments string
+	migration       int
 }
 
 var laterObjects = []laterObject{
-	{"view", "public.document_block_history", "", 20261228084004},
-	{"view", "public.document_block_text_store", "", 20261229010500},
-	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
-	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
+	{"public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
+	{"public.embedding_queue_windows", "(text, text)", 20261230225300},
 }
 
 func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
-	if o.kind == "view" {
-		return schemaCarriesTable(ctx, database, o.name)
-	}
 	var held bool
 	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
 		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
@@ -273,8 +269,8 @@ func (o laterObject) held(ctx context.Context, database *store.Store) (bool, err
 
 func (o laterObject) statements() (string, error) {
 	text, err := store.MigrationText(o.migration)
-	if err != nil || o.kind == "view" {
-		return text, err
+	if err != nil {
+		return "", err
 	}
 	var own []string
 	for _, statement := range pgmigrate.Statements(text) {
@@ -294,8 +290,8 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		for _, object := range made {
-			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
+			if _, dropErr := database.Pool.Exec(dropping, `drop function `+object.name+object.arguments); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's function %s: %w", object.name, dropErr))
 			}
 		}
 	}()
@@ -315,7 +311,7 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 			_, err := conn.Exec(ctx, statements)
 			return err
 		}); err != nil {
-			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
+			return fmt.Errorf("make the function %s for the seed: %w", object.name, err)
 		}
 		made = append(made, object)
 	}

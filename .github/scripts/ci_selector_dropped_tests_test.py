@@ -1,3 +1,4 @@
+"""The tests that a rule of the selector names for a change, and a change that removes, renames or shrinks one of them."""
 import json
 import unittest
 
@@ -75,7 +76,7 @@ class DroppedRequiredTest(RequiredFixture):
             ('D', merged, readers),
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
-            ('M', f'{store}/testdata/older_migrations.txt', []),
+            ('M', f'{store}/testdata/lock_form_migrations.txt', []),
         )
         for package in rules:
             self.write(package + '/BUILD.bazel')

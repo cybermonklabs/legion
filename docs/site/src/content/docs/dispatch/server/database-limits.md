@@ -81,7 +81,7 @@ After a change of the password, its open connections go on, and Postgres refuses
 ## Default statement timeout
 
 A session that the server's database role opens in Dispatch's database starts with a `statement_timeout` of 30 seconds.
-Migration `20261224031500_role_statement_timeout` sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
+A migration sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
 A statement that runs or waits past it ends with SQLSTATE `57014`, and its caller fails.
 
 A statement that is known to need longer sets a bound of its own; any other ends at 30 seconds.
@@ -91,9 +91,8 @@ Most [lock waits](#lock-waits) of the server pass the default.
 The setting reaches only the sessions that start after it.
 A connection that a server opened before the migration ran keeps no default until it closes at the end of its [lifetime](#connection-lifetime).
 
-To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database.
-It also deletes the migration's version row, so the next migration run sets the default again.
-Every release that the [rollback floor](/legion/dispatch/server/processes/) permits carries the migration, so no image that you can run leaves the default out.
+To remove the default, run `alter role <role> in database <database> reset statement_timeout` as that role.
+Leave the migration's row in `schema_migrations`: no later run sets the default again while it stands, and a release without the migration's file refuses a database without it.
 A session that is open when you run it keeps the 30 seconds until it ends.
 A rollback of the image alone keeps the default.
 
@@ -179,7 +178,6 @@ A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
-The move of the delivery changes (`delivery.DrainPending`) queues its lock wait itself: it sends the lift of the default, the lock, the restore of the bound that was in force and the move together.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch

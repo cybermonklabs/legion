@@ -27,6 +27,8 @@ type stackStandIn struct {
 	t  *testing.T
 	mu sync.Mutex
 
+	target        githubStackTarget
+	productionID  int64
 	fullName      string
 	repoID        int64
 	defaultBranch string
@@ -113,7 +115,7 @@ func newStackStandIn(t *testing.T) *stackStandIn {
 		t: t, commits: map[string]standCommit{"base": {tree: "tree()"}}, trees: map[string][]string{"tree()": nil},
 		branches: map[string]string{}, prs: map[int]*standPR{}, stacks: map[int][]int{}, checks: map[string][]standCheck{},
 		checkApps: map[int]int64{}, asyncs: map[string]*standAsync{}, reviews: map[int][]standReview{}, main: "base",
-		reviewToken: standReviewToken, authorToken: standAuthorToken,
+		reviewToken: standReviewToken, authorToken: standAuthorToken, target: standTarget, productionID: standProductionID,
 	}
 }
 
@@ -149,7 +151,7 @@ func (s *stackStandIn) land(n int, squash bool) {
 func (s *stackStandIn) appPassed(head string) bool {
 	last := ""
 	for _, check := range s.checks[head] {
-		if check.app == legionAppID {
+		if check.app == s.target.AppID {
 			last = check.conclusion
 		}
 	}
@@ -185,7 +187,7 @@ func (s *stackStandIn) resolve(a *standAsync) {
 	}
 	for _, n := range a.layers {
 		if !s.appPassed(s.prs[n].head) && !s.takeUnchecked {
-			a.status, a.message = "failed", probeRefusal
+			a.status, a.message = "failed", s.probeRefusal()
 			return
 		}
 		if !s.approved(n) {
@@ -199,23 +201,64 @@ func (s *stackStandIn) resolve(a *standAsync) {
 	a.status, a.message = "merged", "Pull request was merged."
 }
 
+// standTarget is the operator the stand-in serves unless a test names another: legion's own
+// settings, which the recorded fixtures under testdata/github-stack were read under.
+var standTarget = githubStackTarget{AppID: 5341240, CheckName: "merge-bot", MainRef: "main", ProductionRepo: "cybermonklabs/legion"}
+
+// standProductionID is the GitHub id the stand-in gives the production repository.
+const standProductionID = 1146927990
+
+func (t githubStackTarget) flags() []string {
+	return []string{"--merge-bot-app-id", strconv.FormatInt(t.AppID, 10), "--merge-bot-check", t.CheckName, "--main-ref", t.MainRef, "--production-repo", t.ProductionRepo}
+}
+
+// probeRefusal is GitHub's refusal of a merge whose required check the configured App has not
+// posted, as the probe read it, under the stand-in's check name.
+func (s *stackStandIn) probeRefusal() string {
+	return strings.Replace(probeRefusal, `"merge-bot"`, strconv.Quote(s.target.CheckName), 1)
+}
+
+// renamed rewrites legion's recorded rules for the stand-in's operator: its check, App and branch.
+func (s *stackStandIn) renamed(rules any) any {
+	b, err := json.Marshal(rules)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	text := strings.NewReplacer(`"merge-bot"`, strconv.Quote(s.target.CheckName), "5341240", strconv.FormatInt(s.target.AppID, 10)).Replace(string(b))
+	var out any
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		s.t.Fatal(err)
+	}
+	return out
+}
+
 func (s *stackStandIn) handler() http.HandlerFunc {
 	t := s.t
 	rules := s.rules
 	if rules == nil {
-		rules = readFixture[map[string]any](t, "github-stack", "pass")["main_rules"]
+		rules = s.renamed(readFixture[map[string]any](t, "github-stack", "pass")["main_rules"])
 	}
+	main := s.target.MainRef
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.requests = append(s.requests, r.Method+" "+r.URL.Path)
-		if strings.HasPrefix(r.URL.Path, "/repos/"+productionRepo) {
+		if production := "/repos/" + s.target.ProductionRepo; strings.HasPrefix(r.URL.Path, production) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == production && s.productionID == 0:
+				http.NotFound(w, r)
+				return
+			case r.Method == http.MethodGet && r.URL.Path == production:
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": s.productionID, "full_name": s.target.ProductionRepo, "default_branch": main})
+				return
+			}
 			s.legionHits++
 			http.NotFound(w, r)
 			return
 		}
 		if s.redirectWrite && r.Method != http.MethodGet {
-			w.Header().Set("Location", "/repos/"+productionRepo+strings.TrimPrefix(r.URL.Path, "/repos/acme/spike"))
+			w.Header().Set("Location", "/repos/"+s.target.ProductionRepo+strings.TrimPrefix(r.URL.Path, "/repos/acme/spike"))
 			w.WriteHeader(http.StatusTemporaryRedirect)
 			return
 		}
@@ -242,14 +285,14 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 		}
 		switch {
 		case path == "":
-			answer(http.StatusOK, map[string]any{"id": cmp.Or(s.repoID, 4242), "full_name": cmp.Or(s.fullName, "acme/spike"), "default_branch": cmp.Or(s.defaultBranch, "main")})
-		case path == "/rules/branches/main" && s.enforcement != "":
+			answer(http.StatusOK, map[string]any{"id": cmp.Or(s.repoID, 4242), "full_name": cmp.Or(s.fullName, "acme/spike"), "default_branch": cmp.Or(s.defaultBranch, main)})
+		case path == "/rules/branches/"+main && s.enforcement != "":
 			answer(http.StatusOK, []any{})
-		case path == "/rules/branches/main":
+		case path == "/rules/branches/"+main:
 			answer(http.StatusOK, rules)
-		case path == "/branches/main/protection" && s.protection != nil:
+		case path == "/branches/"+main+"/protection" && s.protection != nil:
 			answer(s.protection.status, s.protection.body)
-		case path == "/branches/main/protection":
+		case path == "/branches/"+main+"/protection":
 			answer(http.StatusNotFound, map[string]string{"message": "Branch not protected", "status": "404"})
 		case strings.HasPrefix(path, "/rulesets/") && r.Method == http.MethodGet:
 			id, _ := strconv.ParseInt(parts[1], 10, 64)
@@ -261,8 +304,8 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				return
 			}
 			answer(http.StatusOK, map[string]any{"id": id, "enforcement": "active", "current_user_can_bypass": cmp.Or(s.bypass[id], "never")})
-		case path == "/git/ref/heads/main":
-			answer(http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": s.main, "type": "commit"}})
+		case path == "/git/ref/heads/"+main:
+			answer(http.StatusOK, map[string]any{"ref": "refs/heads/" + main, "object": map[string]string{"sha": s.main, "type": "commit"}})
 		case path == "/git/trees":
 			paths := slices.Clone(s.trees[body["base_tree"].(string)])
 			for _, entry := range body["tree"].([]any) {
@@ -352,7 +395,7 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				layers = append(layers, int(n.(float64)))
 			}
 			for i, n := range layers {
-				want := "main"
+				want := main
 				if i > 0 {
 					want = s.prs[layers[i-1]].branch
 				}
@@ -363,11 +406,11 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			}
 			id := 42 + len(s.stacks)
 			s.stacks[id] = layers
-			answer(http.StatusCreated, map[string]any{"number": id, "base": map[string]string{"ref": "main"}, "open": true})
+			answer(http.StatusCreated, map[string]any{"number": id, "base": map[string]string{"ref": main}, "open": true})
 		case len(parts) == 2 && parts[0] == "stacks" && r.Method == http.MethodGet:
 			layers := s.stacks[number()]
 			open := slices.ContainsFunc(layers, func(n int) bool { return s.prs[n].merged == nil })
-			answer(http.StatusOK, map[string]any{"number": number(), "base": map[string]string{"ref": "main"}, "open": open})
+			answer(http.StatusOK, map[string]any{"number": number(), "base": map[string]string{"ref": main}, "open": open})
 		case len(parts) == 2 && parts[0] == "pulls" && r.Method == http.MethodGet:
 			n := number()
 			pr := s.prs[n]
@@ -387,25 +430,25 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				delete(read, "merge_commit_sha")
 			}
 			if id, layers, i := s.stackOf(n); i >= 0 && n != s.noStack {
-				read["stack"] = map[string]any{"id": 5414000 + id, "number": id, "position": i + 1, "size": len(layers), "base": map[string]string{"ref": "main"}}
+				read["stack"] = map[string]any{"id": 5414000 + id, "number": id, "position": i + 1, "size": len(layers), "base": map[string]string{"ref": main}}
 			}
 			answer(http.StatusOK, read)
 		case path == "/check-runs" && r.Method == http.MethodPost:
 			sha := body["head_sha"].(string)
 			id := len(s.checkApps) + 1
-			s.checkApps[id] = legionAppID
-			if body["name"] == "merge-bot" {
-				s.checks[sha] = append(s.checks[sha], standCheck{app: legionAppID, conclusion: body["conclusion"].(string), at: len(s.requests)})
+			s.checkApps[id] = s.target.AppID
+			if body["name"] == s.target.CheckName {
+				s.checks[sha] = append(s.checks[sha], standCheck{app: s.target.AppID, conclusion: body["conclusion"].(string), at: len(s.requests)})
 			}
 			at, _ := time.Parse(time.RFC3339Nano, body["completed_at"].(string))
-			answer(http.StatusCreated, map[string]any{"id": id, "name": body["name"], "head_sha": sha, "status": "completed", "conclusion": body["conclusion"], "completed_at": at.Truncate(time.Second), "app": map[string]any{"id": legionAppID, "slug": "legion-implementer"}})
+			answer(http.StatusCreated, map[string]any{"id": id, "name": body["name"], "head_sha": sha, "status": "completed", "conclusion": body["conclusion"], "completed_at": at.Truncate(time.Second), "app": map[string]any{"id": s.target.AppID, "slug": "legion-implementer"}})
 		case len(parts) == 2 && parts[0] == "check-runs" && r.Method == http.MethodGet:
 			app, ok := s.checkApps[number()]
 			if !ok {
 				answer(http.StatusNotFound, map[string]string{"message": "Not Found"})
 				return
 			}
-			answer(http.StatusOK, map[string]any{"id": number(), "name": "merge-bot", "app": map[string]any{"id": app, "slug": "legion-implementer"}})
+			answer(http.StatusOK, map[string]any{"id": number(), "name": s.target.CheckName, "app": map[string]any{"id": app, "slug": "legion-implementer"}})
 		case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "merge-async" && r.Method == http.MethodPut:
 			n := number()
 			body["number"] = n
@@ -446,13 +489,13 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			pr := s.prs[n]
 			switch {
 			case n == 1 && s.refusePlain:
-				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + probeRefusal + "\n\n", "status": "405"})
+				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + s.probeRefusal() + "\n\n", "status": "405"})
 			case body["sha"] != pr.head:
 				answer(http.StatusConflict, map[string]string{"message": headModified})
 			case body["merge_method"] != "squash":
 				answer(http.StatusMethodNotAllowed, map[string]string{"message": mergeCommitRefusal})
 			case !s.appPassed(pr.head):
-				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + probeRefusal + "\n\n", "status": "405"})
+				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + s.probeRefusal() + "\n\n", "status": "405"})
 			case !s.approved(n):
 				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + approvalRefusal + "\n\n", "status": "405"})
 			default:
@@ -486,7 +529,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Setenv("GH_AUTHOR_TOKEN", s.authorToken)
 	record := filepath.Join(t.TempDir(), "stack.json")
 	s.record = record
-	args := []string{"github-stack", "--repo", "acme/spike", "--profile", "cutover", "--github-api", server.URL, "--record", record}
+	args := append([]string{"github-stack", "--repo", "acme/spike", "--profile", "cutover", "--github-api", server.URL, "--record", record}, s.target.flags()...)
 	if s.fault != "" {
 		args = append(args, "--"+s.fault)
 	}
