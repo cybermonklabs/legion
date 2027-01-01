@@ -21,6 +21,11 @@ esac
 for tool in docker go git kubectl curl jq bun openssl zstd tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+[ -d "$root/node_modules" ] ||
+  fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the proof's live rig packs the panes' plugins from this checkout, after the cluster and the image load"
+kubectl_bin=$(readlink -f "$(command -v kubectl)") || fail "kubectl is not on PATH"
+docker run --rm --network none --cpus 1 --memory 256m -v "$kubectl_bin:/kubectl:ro" "$kind_busybox" /kubectl version --client=true >/dev/null ||
+  fail "the host's kubectl, $kubectl_bin, does not run in a container: the proof mounts it into its driver's container, so put a static kubectl binary first in PATH, not a version manager's shim"
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
   head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
@@ -93,13 +98,16 @@ else
   mkdir "$work/control"
   (set -o pipefail; git -C "$root" archive "$control_commit" | tar -x -C "$work/control") ||
     fail "cannot archive the control's commit $control_commit"
+  control_patch="$root/scripts/e2e/controls/issue-create/pre-scope-issue-list-continuation.patch"
+  patch --batch --forward --fuzz=0 -p1 -d "$work/control" <"$control_patch" ||
+    fail "the control's patch $control_patch did not apply to $control_commit"
   CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
     fail "the control's Dispatch did not build"
   ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
     fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
   grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_issues.go" ||
     fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
-  note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
+  note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit with $control_patch, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
 fi
 
 kind_sandbox_install_kind "$work"
@@ -168,7 +176,6 @@ note "broker controller grants: $pods"
   umask 077
   printf 'LEGION_TEST_PG_DSN=postgres://postgres:%s@127.0.0.1:5432/postgres?sslmode=disable\n' "$pg_password" >"$work/driver.env"
 )
-kubectl_bin=$(command -v kubectl)
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" --env-file "$work/driver.env" \
