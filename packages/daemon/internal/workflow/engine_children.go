@@ -173,7 +173,6 @@ func (e *Engine) ReenterReopenedChild(ctx context.Context, tx pgx.Tx, child reco
 		return false, err
 	}
 	entered := childRecord(*root, fact, &child, next, true, recordedResolution(child))
-	entered.ReadmittedSeq = fact.AncestorReopenSeq
 	if err := e.WriteIssue(ctx, tx, entered); err != nil {
 		return false, err
 	}
