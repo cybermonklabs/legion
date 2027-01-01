@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
 import { issueTimelineQuery } from "../../../api/queries";
@@ -785,7 +786,9 @@ function TimelineChart({
     if (pressed.current !== undefined || placing.current) return;
     const row =
       event.target instanceof Element ? event.target.closest<HTMLElement>(TIMELINE_ROW) : null;
-    setDetailed(keyed.current ? row?.dataset.timelineTask : undefined);
+    const key = keyed.current ? row?.dataset.timelineTask : undefined;
+    if (key === undefined) setDetailed(undefined);
+    else flushSync(() => setDetailed(key));
   };
   const focusOut = (event: FocusEvent<HTMLDivElement>) => {
     if (pressed.current !== undefined) return;

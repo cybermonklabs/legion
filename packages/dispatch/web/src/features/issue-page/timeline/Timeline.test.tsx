@@ -1149,6 +1149,32 @@ test("each key that moves the focus brings its row on screen below the page's fi
   }
 });
 
+test("a key that opens a row's detail brings the opened row on screen, not the shut one", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(timelineRead([timelineTask("t0"), timelineTask("t1")]));
+  const head = document.documentElement.style;
+  head.setProperty("--issue-identity-height", "120px");
+  const top = window.innerHeight - 100;
+  const placed = spyOn(rowOf(view, "t1"), "getBoundingClientRect").mockImplementation(() =>
+    DOMRect.fromRect({ height: shutOf(view, "t1") ? 40 : 400, width: 1000, x: 0, y: top })
+  );
+  const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
+  try {
+    await user.tab();
+    expect(focusedRow()).toBe("t0");
+    scrolls.mockClear();
+    await user.keyboard("j");
+    expect(focusedRow()).toBe("t1");
+    expect(shutOf(view, "t1")).toBe(false);
+    expect(scrolls.mock.calls.map(([, down]) => (down as number) > 300)).toEqual([true]);
+  } finally {
+    placed.mockRestore();
+    scrolls.mockRestore();
+    head.removeProperty("--issue-identity-height");
+    view.unmount();
+  }
+});
+
 test("a pull request with no time at all keeps its link at now, and draws no wait", () => {
   const view = renderTimeline(
     timelineRead([
