@@ -2363,7 +2363,9 @@ func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument,
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
 	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
-		return validatedBatchTree(current), nil
+		start := validatedBatchTree(current)
+		start.distinctIDs = true
+		return start, nil
 	}
 	tree, err := read()
 	if err != nil {
