@@ -174,6 +174,7 @@ func heldSnapshot(key string, end time.Time, bounded bool) (name, digest string,
 func findSnapshotFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 	entry := templateEntry(filled.Key)
 	entry.once.Do(func() {
+		defer entry.ended.Store(true)
 		entry.kept = true
 		began := time.Now()
 		if filled.From != nil {

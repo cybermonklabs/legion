@@ -162,7 +162,7 @@ async function awaitCommitStands(
 }
 
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
-  return (await asSession("POST", issuePath(key, "/results"), {
+  return (await asSession("POST", `/api/v2/issues/${encodeURIComponent(key)}/results`, {
     negative_control: "Broke what the check proves and the run failed.",
     role: "tester",
     verdict: "pass",
@@ -456,7 +456,7 @@ for (const [key, name, defaultRepo] of [
   ["VRH", "Verification results, unreadable repository", hiddenRepo],
   ["VRS", "Verification results, separate repository", sweepRepo],
 ] as const) {
-  await asPerson("POST", "/api/v1/projects", { key, name }).catch((error: unknown) =>
+  await asPerson("POST", "/api/v2/projects", { key, name }).catch((error: unknown) =>
     setupFailed(`project ${key}`, error)
   );
   await asPerson("PATCH", `/api/v2/projects/${key}`, {
@@ -999,7 +999,10 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   const comparison = await fetch(
     new URL(`/repos/${repo}/compare/main...${liveHead.base_sha}`, githubUrl)
   );
-  requireProof(comparison.ok, `${repo} did not compare the stored base to main: ${comparison.status}`);
+  requireProof(
+    comparison.ok,
+    `${repo} did not compare the stored base to main: ${comparison.status}`
+  );
   const { status } = (await comparison.json()) as { status?: string };
   requireProof(
     status === "identical" || status === "behind",

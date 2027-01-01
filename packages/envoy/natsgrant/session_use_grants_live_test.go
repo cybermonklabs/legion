@@ -19,10 +19,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
-	t.Parallel()
-	grants, err := natsgrant.Grants("waiting-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, storeWords, tableDaemonAccount, tableGeneration)
-	require.NoError(t, err)
+func serverOfGrants(t *testing.T, grants map[string]natsgrant.Permissions) (*testnats.Granted, map[string]string) {
+	t.Helper()
 	seeds := map[string]string{}
 	var users []testnats.GrantedUser
 	for name, grant := range grants {
@@ -30,13 +28,19 @@ func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
 		seeds[name] = seed
 		users = append(users, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(grant)})
 	}
-	server := testnats.StartGranted(t, users...)
+	return testnats.StartGranted(t, users...), seeds
+}
+
+func TestTheSessionUseFloorIsDispatchsAlone(t *testing.T) {
+	t.Parallel()
+	grants, err := natsgrant.Grants("floor-session", []string{"edge-a"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
+	require.NoError(t, err)
+	server, seeds := serverOfGrants(t, grants)
 	for name := range grants {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			conn, refusals := streamNamesConnection(t, server.URL(), seeds[name], name)
 			dispatch := strings.HasPrefix(name, "Dispatch(")
-			cluster := slices.ContainsFunc([]string{"Listener(", "ListenerHost(", "WebhookListener(", "WebhookListenerHost("}, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
 			publishes := map[string]bool{
 				"$KV.envoy_privacy_answer.session_use_floor":       dispatch,
 				"$KV.envoy_privacy_answer.session_use_floor.extra": false,
@@ -45,18 +49,7 @@ func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
 			}
 			subscribes := map[string]bool{
 				"_INBOX_envoy._session_use_floor.>": dispatch,
-				"envoy.waiting.edge.*.v1":           false,
-				"_INBOX_envoy._waiting_edge.>":      false,
 			}
-			for _, machine := range []struct{ id, token string }{{"edge-a", "edge-a"}, {"edge-b.example", "edge-b%2Eexample"}} {
-				own := name == "Edge("+machine.id+", PRIV)"
-				request := "envoy.waiting.edge." + machine.token + ".v1"
-				replies := "_INBOX_envoy._waiting_edge." + machine.token + ".>"
-				publishes[request] = own
-				publishes[strings.TrimSuffix(replies, ">")+"answer"] = cluster
-				subscribes[replies] = own
-			}
-			publishes["envoy.waiting.edge.edge-b.example.v1"] = false
 			for subject, admitted := range publishes {
 				t.Run("publish "+subject, func(t *testing.T) {
 					before := conn.LastError()
@@ -79,19 +72,6 @@ func TestSessionUseFloorAndEdgeWaitingGrants(t *testing.T) {
 						require.Equal(t, before, conn.LastError())
 					} else {
 						require.ErrorContains(t, testwait.Receive(t, "the refused subscription", refusals), fmt.Sprintf("Subscription to %q", subject))
-					}
-				})
-			}
-			for _, queue := range []string{"envoy-waiting-edge", "another-queue"} {
-				t.Run("queue "+queue, func(t *testing.T) {
-					before := conn.LastError()
-					_, err := conn.QueueSubscribeSync("envoy.waiting.edge.*.v1", queue)
-					require.NoError(t, err)
-					require.NoError(t, conn.Flush())
-					if cluster && queue == "envoy-waiting-edge" {
-						require.Equal(t, before, conn.LastError())
-					} else {
-						require.ErrorContains(t, testwait.Receive(t, "the refused queue subscription", refusals), "Subscription to")
 					}
 				})
 			}
@@ -163,45 +143,35 @@ func TestAnotherUserWritesTheSessionUseFloorOnlyWithTheFloorsGrants(t *testing.T
 			PublishDeny: own.PublishDeny, SubscribeDeny: own.SubscribeDeny,
 		}
 	}
-	hub := newWaitingHub(t, grants)
-	_, err = hub.admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: natsgo.MemoryStorage})
+	server, seeds := serverOfGrants(t, grants)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err)
 	for name := range outsiders {
 		t.Run(name, func(t *testing.T) {
-			conn := hub.connect(t, name)
-			requireAdmitted(t, conn, false, fmt.Sprintf("Subscription to %q", answers), func() error { _, err := conn.SubscribeSync(answers); return err })
-			requireAdmitted(t, conn, false, fmt.Sprintf("Publish to %q", floor), func() error { return conn.PublishRequest(floor, answers, []byte(name)) })
+			conn, refusals := streamNamesConnection(t, server.URL(), seeds[name], name)
+			_, err := conn.SubscribeSync(answers)
+			require.NoError(t, err)
+			require.NoError(t, conn.Flush())
+			require.ErrorContains(t, testwait.Receive(t, "the refused subscription", refusals), fmt.Sprintf("Subscription to %q", answers))
+			require.NoError(t, conn.PublishRequest(floor, answers, []byte(name)))
+			require.NoError(t, conn.Flush())
+			require.ErrorContains(t, testwait.Receive(t, "the refused publication", refusals), fmt.Sprintf("Publish to %q", floor))
 		})
 		t.Run("control: "+name+" with the floor's grants", func(t *testing.T) {
-			conn := hub.connect(t, name+" with the floor's grants")
+			conn, _ := streamNamesConnection(t, server.URL(), seeds[name+" with the floor's grants"], name)
 			replies, err := conn.SubscribeSync(answers)
 			require.NoError(t, err)
 			require.NoError(t, conn.PublishRequest(floor, answers, []byte(name)))
 			answer, err := replies.NextMsgWithContext(testnats.Context(t))
 			require.NoError(t, err)
 			require.Contains(t, string(answer.Data), `"stream":"KV_`+bus.PrivacyAnswerBucket+`"`)
-			held, err := hub.admin.GetLastMsg("KV_"+bus.PrivacyAnswerBucket, floor)
+			held, err := js.GetLastMsg("KV_"+bus.PrivacyAnswerBucket, floor)
 			require.NoError(t, err)
 			require.Equal(t, name, string(held.Data))
 		})
-	}
-}
-
-func TestAnEdgeMachineIDNeverWidensItsWaitingHandoffSubjects(t *testing.T) {
-	t.Parallel()
-	dotted := edge(t, "a.b", "PRIV")
-	require.Contains(t, dotted.Publish, "envoy.waiting.edge.a%2Eb.v1")
-	require.Contains(t, dotted.Subscribe, "_INBOX_envoy._waiting_edge.a%2Eb.>")
-	for _, machine := range []string{"*", ">", "a.*", "a.>"} {
-		grant, err := natsgrant.Edge(machine, []string{"PRIV"})
-		require.Error(t, err, "Edge(%q)", machine)
-		require.Equal(t, natsgrant.Permissions{}, grant)
-		for _, name := range []struct {
-			spelled string
-			tokens  int
-		}{{bus.EdgeWaitingMachineReplyPrefix(machine), 4}, {bus.EdgeWaitingSubject(machine), 5}} {
-			require.Len(t, strings.Split(name.spelled, "."), name.tokens, "%q spells one token in %q", machine, name.spelled)
-			require.False(t, strings.ContainsAny(name.spelled, "*>"), "%q leaves a wildcard in %q", machine, name.spelled)
-		}
 	}
 }

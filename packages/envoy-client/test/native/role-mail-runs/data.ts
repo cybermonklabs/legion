@@ -2,17 +2,20 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 export type Letter = "a" | "b";
-export type Rights = "full" | "other" | "narrow";
-export type MessageKind =
-  | "plain"
-  | "long"
-  | "put_off"
-  | "off_late"
-  | "fails"
-  | "refused"
-  | "broken"
-  | "newer"
-  | "hidden";
+export const RIGHTS = ["full", "other", "narrow"] as const;
+export type Rights = (typeof RIGHTS)[number];
+export const MESSAGE_KINDS = [
+  "plain",
+  "long",
+  "put_off",
+  "off_late",
+  "fails",
+  "refused",
+  "broken",
+  "newer",
+  "hidden",
+] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 export interface Step {
   readonly at: number;
@@ -36,7 +39,7 @@ export interface Script {
   readonly seen?: readonly string[];
 }
 
-export interface Fault {
+interface Fault {
   readonly name: string;
   readonly on: readonly string[];
   readonly after?: number;

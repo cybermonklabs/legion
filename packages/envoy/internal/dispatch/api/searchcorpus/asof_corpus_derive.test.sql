@@ -19,7 +19,6 @@
 -- functions those triggers call, and the tables two of them keep (artifact_version_counts, which
 -- the triggers of artifact_versions write, 20261203071001, and issue_sessions, which the insert
 -- trigger of events writes, 20261204124951).
-begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
 
@@ -226,8 +225,11 @@ select r.id,
 -- issue, where no event holds it. A document version's markdown is empty, and its vector the empty
 -- vector: no event holds a document's text. document_search holds each document's newest version,
 -- as its trigger keeps it.
-insert into public.artifact_versions (artifact_id, number, markdown, mime, size, sha256, authors, named, summary, created_at, search)
-select x.artifact_id,
+-- The events fix each version's identity so independently derived snapshots can compare every column.
+insert into public.artifact_versions (id, artifact_id, number, markdown, mime, size, sha256, authors, named, summary, created_at, search)
+select md5('search corpus version:' || x.artifact_id::text || ':' ||
+           ((x.version->>'number')::integer)::text || ':' || x.event_id::text)::uuid,
+       x.artifact_id,
        (x.version->>'number')::integer,
        case when a.kind = 'doc' then '' end,
        x.version->>'mime',
@@ -478,4 +480,3 @@ alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
         public.issue_sessions, public.asks, public.comments, public.messages;
-commit;

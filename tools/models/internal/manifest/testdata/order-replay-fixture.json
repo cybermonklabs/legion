@@ -1,0 +1,187 @@
+{
+  "id": "order-replay-fixture",
+  "kind": "quint",
+  "protocol": "A fixed scheduler and partition fixture.",
+  "owner": "DEMO-1",
+  "dir": "testdata/order-replay-fixture",
+  "code": [],
+  "quint": {
+    "main": "fixture.qnt",
+    "module": "fixture",
+    "tests": ["fixture.qnt"]
+  },
+  "properties": [
+    {
+      "name": "deliveredOrGap",
+      "kind": "hold"
+    },
+    {
+      "name": "othersUndelayed",
+      "kind": "hold"
+    },
+    {
+      "name": "windowNoLoss",
+      "kind": "hold"
+    },
+    {
+      "name": "quietFollowApplies",
+      "kind": "hold"
+    },
+    {
+      "name": "formerOwnerRefused",
+      "kind": "hold"
+    },
+    {
+      "name": "ackAfterDurable",
+      "kind": "hold"
+    },
+    {
+      "name": "sourceOrder",
+      "kind": "hold"
+    },
+    {
+      "name": "copiesOnce",
+      "kind": "hold"
+    },
+    {
+      "name": "rolledBackOwnerStoresNothing",
+      "kind": "hold"
+    },
+    {
+      "name": "deliveredSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "retentionGapSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "contextRetiredGapSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "repositoryWithheldGapSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "quietFollowAfterTakeoverSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "mergedViewSeen",
+      "kind": "witness"
+    },
+    {
+      "name": "tracesDecode",
+      "kind": "hold",
+      "go_test": "traces"
+    }
+  ],
+  "go_tests": [
+    {
+      "name": "traces",
+      "module": "packages/envoy",
+      "package": "./fixture",
+      "run": "^TestEachOutcomeTraceDecodes$",
+      "tags": ["testhooks"]
+    }
+  ],
+  "faults": [
+    {
+      "name": "full-window-loses-work",
+      "patch": "testdata/order-replay-fixture/faults/full-window-loses-work.patch",
+      "violates": "windowNoLoss"
+    },
+    {
+      "name": "ack-before-copy",
+      "patch": "testdata/order-replay-fixture/faults/ack-before-copy.patch",
+      "violates": "ackAfterDurable"
+    },
+    {
+      "name": "quiet-follow-on-later-traffic",
+      "patch": "testdata/order-replay-fixture/faults/quiet-follow-on-later-traffic.patch",
+      "violates": "quietFollowApplies"
+    },
+    {
+      "name": "stale-owner-commit",
+      "patch": "testdata/order-replay-fixture/faults/stale-owner-commit.patch",
+      "violates": "formerOwnerRefused"
+    },
+    {
+      "name": "tail-without-heartbeat",
+      "patch": "testdata/order-replay-fixture/faults/tail-without-heartbeat.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "withheld-without-gap",
+      "patch": "testdata/order-replay-fixture/faults/withheld-without-gap.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "inherited-source-seq-skip",
+      "patch": "testdata/order-replay-fixture/faults/inherited-source-seq-skip.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "live-before-activation",
+      "patch": "testdata/order-replay-fixture/faults/live-before-activation.patch",
+      "violates": "deliveredOrGap"
+    },
+    {
+      "name": "watermark-of-registration-alone",
+      "patch": "testdata/order-replay-fixture/faults/watermark-of-registration-alone.patch",
+      "violates": "deliveredOrGap"
+    }
+  ],
+  "depths": {
+    "ci": {
+      "limit": "5m",
+      "simulate": {
+        "seed": "0x51a7",
+        "samples": 10000,
+        "steps": 40
+      },
+      "exhaustive": {
+        "workers": 2,
+        "heap": "2G"
+      }
+    },
+    "deep": {
+      "legs": [
+        {
+          "name": "delivery-outcomes",
+          "stages": ["simulate", "exhaustive"],
+          "properties": ["deliveredOrGap", "deliveredSeen", "retentionGapSeen"]
+        },
+        {
+          "name": "ordering-and-replay",
+          "stages": ["typecheck", "test", "simulate", "exhaustive", "go-tests"],
+          "properties": [
+            "othersUndelayed",
+            "windowNoLoss",
+            "quietFollowApplies",
+            "formerOwnerRefused",
+            "ackAfterDurable",
+            "sourceOrder",
+            "copiesOnce",
+            "rolledBackOwnerStoresNothing",
+            "contextRetiredGapSeen",
+            "repositoryWithheldGapSeen",
+            "quietFollowAfterTakeoverSeen",
+            "mergedViewSeen",
+            "tracesDecode"
+          ]
+        }
+      ],
+      "simulate": {
+        "samples": 200000,
+        "steps": 40
+      },
+      "exhaustive": {
+        "workers": 2,
+        "heap": "4G"
+      }
+    }
+  },
+  "inputs": []
+}

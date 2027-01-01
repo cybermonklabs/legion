@@ -11,10 +11,12 @@ The `dispatch` command with token files that calls a Kubernetes Service name sig
 The broker's proxy signs `https://` and the bound host, with no port, also where it sends the request to `BROKER_PROXY_PRIVATE_UPSTREAM`.
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
-An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
-A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and writes nothing.
+A broker token's socket closes at that check once the broker's answer gives the token other rights than the socket was opened with, a lost project among them, because the socket would keep the old ones.
+An open document's socket also reads every 6 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
+A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and nothing of the caller's change is written.
 The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
-The broker gets one second to answer there, and without an answer the write is refused with `503 BROKER_UNAVAILABLE` and writes nothing.
+The broker gets one second to answer there, and without an answer the write is refused with `503 BROKER_UNAVAILABLE`, and nothing of the caller's change is written.
+After either refusal, answers that Dispatch fetched from GitHub on the way can stay stored, such as those for the checks of a close.
 An event stream whose caller no longer resolves ends with no `end` event.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
 Compare the session that a path names with the one that the credential proves, whatever actor the body names, unless the route lets a credential that holds `person` act for another session: else a body that names the path's session could authorize another session, or replay its kept answer.
@@ -50,9 +52,14 @@ A poll every N seconds of an issue whose read makes R charged reads costs R × 3
 Use the measured per-poll request count when caches or issue state change it.
 Repeated results reads can exhaust that budget and hold its other callers off GitHub.
 The undo is to end the poll, or to end the read-only token, by its kind.
-The person whose token, sign-in or login it is has to send each of the first three revokes:
+The person whose token, sign-in or login it is has to send each of the first three revokes, but an administrator can revoke any personal token:
 
-- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`.
+- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`, or, as a person `DISPATCH_ADMINS` names, anyone's with `DELETE /api/v2/agent-tokens/{id}`.
+  That second route refuses a credential that lists projects, an administrator's own included.
+  The token's owner then sees in Settings who revoked it and when.
+  The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
+  A personal token that lists projects cannot make itself one that the second route takes: it makes no writing token without `projects`, and gives a token that lists none no new scope.
+  Both answer `400 PROJECTS_REQUIRED`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 
@@ -117,7 +124,15 @@ The parent-status rule also covers child status and root backlog moves in listed
 ## Project scope
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
+A token that acts for a person is refused the same way where its target is in a private project that the person does not see, although the token names that project.
+A results token and a Legion daemon's own token write for the project, so this check does not ask what the person of their entry sees.
+A daemon's token is still refused where the write goes by the id of an ask, a comment, a message, a result or a document of a private project that its person does not see, and the only issue it creates there is its project's outage issue.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
+A `named` token that lost its one project stays held to that rule: it is refused each write of the whole deployment, and it reaches public projects at most.
+A lost project is one that the broker's answer names in `issued_projects` and leaves out of `projects`.
+A results token that lost its project writes no result.
+A restricted member's token that lost every project that it listed reaches no project, whatever its project scope.
+Judge such a token by the lost list and never by its empty one, because an empty list also belongs to an account that never had a project and writes the whole deployment as its service.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that the body adds gets one answer, private or missing, whatever else the body holds.

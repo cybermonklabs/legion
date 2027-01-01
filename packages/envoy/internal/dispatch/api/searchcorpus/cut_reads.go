@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -168,7 +169,7 @@ func BuildCutReadsCorpus(ctx context.Context, database *store.Store, counts Synt
 	if retiredGraphPresent {
 		return fmt.Errorf("the historical corpus rebuilt the retired embeddings_cosine index")
 	}
-	if _, err := database.Pool.Exec(ctx, `do $$
+	if err := storetest.RunScript(ctx, database.Pool, `do $$
 		declare
 			r record;
 		begin

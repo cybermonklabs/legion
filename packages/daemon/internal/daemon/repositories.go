@@ -841,9 +841,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		return
 	}
 	names := slices.Sorted(maps.Keys(repos))
-	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
-	cancel()
+	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	var deferred []dispatch.IssueSummary
 	scopedOn := map[string]string{}
 	var refused []string
@@ -881,7 +879,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		w.log.Info("workflow: the recovery's listing was older than an issue fact the daemon applied for these issues, so they stay in the scope of its next pass",
 			"issues", refused)
 	}
-	attempt, cancel = context.WithTimeout(ctx, w.callBounds().attempt)
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancel()
 	w.deferUnreadIssues(ctx, attempt, deferred)
 	answered, told, dropped := w.settleRecovery(names, waits, marks)
@@ -1425,6 +1423,22 @@ func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string)
 	return w.repositoryOf(ctx, key, true)
 }
 
+// currentRepository is GitHub's name for repo where repo is a configured rename's old name and the rename pass's own
+// reading confirms the move, and the zero Repository otherwise. An issue's record holds the old name while the runtime
+// keeps the issue's checkout under it, and a task's placement holds it while Dispatch still names it; the launch works
+// that name and its telemetry names this one.
+func (w *workflowRuntime) currentRepository(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	to, moved := w.renames().MovedTo(repo)
+	if !moved {
+		return ghrepo.Repository{}
+	}
+	current, left := w.renameTransfer(ctx, ghrepo.Rename{From: repo, To: to})
+	if left != "" {
+		return ghrepo.Repository{}
+	}
+	return current
+}
+
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	read, err := w.repositoryOf(ctx, key, false)
 	if err != nil {
@@ -1457,6 +1471,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 		}
 		w.workLaunched(ctx, repo)
 	}
+	read.Current = w.currentRepository(ctx, repo)
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
 		for _, pull := range left {
@@ -1610,6 +1625,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
+		}
+		if prepared, err = w.withCurrentAncestors(ctx, *recorded, prepared); err != nil {
+			return prepared, err
 		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
@@ -1906,10 +1924,10 @@ func (w *workflowRuntime) followReasons() []string {
 }
 
 func (w *workflowRuntime) followListing(ctx context.Context, only map[string]bool) (left map[string]bool, err error) {
-	reading, cancelReads := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancelReads()
+	stored, cancelStored := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancelStored()
 	var issues []record.Issue
-	if err := store.TransactWith(reading, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(stored, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		issues, err = w.records.Issues(ctx, tx)
 		return err
@@ -1919,10 +1937,12 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	listed, err := w.dispatch.ListIssues(reading, w.dispatchProject, nil)
+	listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list Dispatch issues for the follow of Dispatch's resolution: %w", err)
 	}
+	reading, cancelReads := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancelReads()
 	records := recordsByKey(issues)
 	reads := followReads{}
 	size := len(records)

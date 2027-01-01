@@ -60,9 +60,6 @@
     "asked_of_by": "alice@example.com",
     "asked_of_at": "2026-12-01T10:00:00Z",
     "scope_artifact_id": "44444444-4444-4444-8444-444444444444",
-    "thread_logins": [
-      "alice@example.com",
-      "bob@example.com"
-    ]
+    "thread_logins": ["alice@example.com", "bob@example.com"]
   }
 }
