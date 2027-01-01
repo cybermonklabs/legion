@@ -598,8 +598,9 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			writerRecord := entry.Writer && slices.Contains([]string{"writer_project", "writer_person", "writer_recorded"}, column)
 			recipientDecision := entry.Recipient != "" && slices.Contains([]string{"recipient_project", "recipient_person", "recipient_decided"}, column)
 			copiesNothing := entry.KeysOfParent && strings.HasPrefix(column, "copied_")
-			if !retained && !writerRecord && !recipientDecision && !copiesNothing {
-				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it, nor the copy that such a row never makes", table, column)
+			unnamedHolderMark := entry.NobodyWhen == unnamedHolder && column == entry.TargetColumn()
+			if !retained && !writerRecord && !recipientDecision && !copiesNothing && !unnamedHolderMark {
+				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it, nor the copy that such a row never makes, nor the mark of an unnamed holder", table, column)
 			}
 		}
 	}
