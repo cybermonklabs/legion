@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const editWindowReadTimeout = 5 * time.Minute
+const (
+	editWindowReadTimeout = 5 * time.Minute
+	editWaitShare         = 0.01
+)
 
 type editDocumentsRecord struct {
 	Name       string             `json:"name,omitempty"`
@@ -32,8 +35,31 @@ type editDocumentsRecord struct {
 	Most       *editMostVersions  `json:"most_versions_an_hour,omitempty"`
 	Worst      []editMatch        `json:"worst_stand_ins,omitempty"`
 	Held       []editHeld         `json:"documents_of_the_copy,omitempty"`
+	Waits      *editWaits         `json:"waits_for_an_earlier_save,omitempty"`
 	Unread     string             `json:"unread,omitempty"`
 	Questions  *editQuestionCount `json:"document_scope_questions,omitempty"`
+
+	walks *mixEditWalks
+}
+
+type editWaits struct {
+	Saves      int     `json:"saves"`
+	Waited     int     `json:"waited"`
+	WaitedS    float64 `json:"waited_s"`
+	LongestS   float64 `json:"longest_s"`
+	OverSecond int     `json:"over_a_second"`
+}
+
+func (w *editWaits) text() string {
+	if w == nil || w.Saves == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("The load sends one save of a document at a time, so it never shows two agents who save one document at the same moment. Of %d saves, %d waited in the load for an earlier save of their document: %.1f s in all and at most %.1f s.",
+		w.Saves, w.Waited, w.WaitedS, w.LongestS)
+	if share := float64(w.OverSecond) / float64(w.Saves); share > editWaitShare {
+		text += fmt.Sprintf(" **%.1f%% waited more than a second. The save times of this run do not hold these waits, and the server got its saves later than planned.**", 100*share)
+	}
+	return text + "\n"
 }
 
 type editMatch struct {
@@ -129,7 +155,7 @@ func (s *mixSetup) editDocuments() *editDocumentsRecord {
 	if s.acceptedPerSecond(mixDocumentEditRoute) == 0 {
 		return nil
 	}
-	out := &editDocumentsRecord{}
+	out := &editDocumentsRecord{walks: s.edits}
 	if plan := s.pools.edits; plan != nil {
 		plan.describe(out)
 	}
@@ -147,6 +173,7 @@ func (r *editDocumentsRecord) measure(ctx context.Context, pgURL string, from, t
 	if r == nil {
 		return
 	}
+	r.Waits = r.walks.waits(from, to)
 	made, err := readEditedWindow(ctx, pgURL, from, to)
 	if err != nil {
 		r.Unread = withoutRowText(err).Error()
@@ -229,6 +256,7 @@ func (r *editDocumentsRecord) markdown() string {
 		}
 	}
 	b.WriteString(r.lengthText())
+	b.WriteString(r.Waits.text())
 	b.WriteString(r.Questions.text())
 	return b.String()
 }

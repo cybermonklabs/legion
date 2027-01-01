@@ -699,6 +699,31 @@ func readsTextsOnce(t *testing.T, c targetCopy, mr *mixRun, d *mixDrawer) {
 	}
 }
 
+func TestTheRecordHoldsTheSavesThatWaitedForAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	ws := newMixEditWalks("")
+	ws.slots["a"] = &mixEditSlot{read: true}
+	before := time.Now()
+	earlier := ws.hold(t.Context(), "a")
+	asks, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		close(asks)
+		ws.hold(context.Background(), "a").mu.Unlock()
+		close(done)
+	}()
+	<-asks
+	time.Sleep(1300 * time.Millisecond)
+	earlier.mu.Unlock()
+	<-done
+	after := time.Now()
+	ws.hold(t.Context(), "a").mu.Unlock()
+	record := &editDocumentsRecord{walks: ws}
+	record.measure(t.Context(), "postgres://127.0.0.1:1/none?connect_timeout=1", before, after)
+	if got := record.Waits; got == nil || got.Saves != 2 || got.Waited != 1 || got.OverSecond != 1 || !within(got.WaitedS, 1.3, 0.3) || got.LongestS != got.WaitedS {
+		t.Errorf("two saves of one document in the window, the second while the first held it for 1.3 s, leave %+v, want 2 saves of which 1 waited over a second", got)
+	}
+}
+
 func TestAnEditDocumentsFileOfAnotherHourIsRefused(t *testing.T) {
 	t.Parallel()
 	hour := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
