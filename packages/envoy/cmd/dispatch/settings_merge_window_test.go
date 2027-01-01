@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -66,7 +67,9 @@ func requireRetiredSettingWarning(t *testing.T, name, value, replacement string)
 // beside a refused DISPATCH_MERGE_BOT_MODES, so migrate stops before it connects. Each command
 // must name the refused mode alone, also for a value the setting refused before it was retired. A
 // command that still checks the setting names it too and fails, and so does config check where the
-// name is missing from the retired list, since it then names the setting unknown.
+// name is missing from the retired list, since it then names the setting unknown. Migrate goes on
+// past a setting it does not know with a warning, so its stderr is read whole for that warning
+// too; a setting no build knows shows the warning can be seen.
 func TestConfigCheckAndMigrateTakeAnyValueOfTheRetiredStacksSetting(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -75,6 +78,17 @@ func TestConfigCheckAndMigrateTakeAnyValueOfTheRetiredStacksSetting(t *testing.T
 		modes  = "DISPATCH_MERGE_BOT_MODES"
 		stacks = "DISPATCH_MERGE_BOT_STACKS"
 	)
+	env := func(value string) map[string]string {
+		return map[string]string{
+			"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+			"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+			"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+			"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
+			"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
+			modes:                              configCheckCases[modes].value,
+			stacks:                             value,
+		}
+	}
 	for _, row := range []struct{ name, value string }{
 		{"a window repository", "acme/widgets"},
 		{"a repository outside the window", "acme/other"},
@@ -83,18 +97,33 @@ func TestConfigCheckAndMigrateTakeAnyValueOfTheRetiredStacksSetting(t *testing.T
 		{"an empty entry", "acme/widgets,"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			requireReleaseCommandRefusal(t, map[string]string{
-				"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
-				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
-				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
-				modes:                              configCheckCases[modes].value,
-				stacks:                             row.value,
-			}, modes+": invalid\n")
+			requireReleaseCommandRefusal(t, env(row.value), modes+": invalid\n")
+			if _, _, errOut := runReleaseCommand(t, env(row.value), "migrate"); migrateGoesOnPastSetting(errOut, stacks) {
+				t.Errorf("migrate named %s a setting this build does not know:\n%s", stacks, errOut)
+			}
 		})
 	}
+	t.Run("control: a setting no build knows", func(t *testing.T) {
+		const unknown = "DISPATCH_MERGE_BOT_STACKZ"
+		known := env("acme/widgets")
+		known[unknown] = "acme/widgets"
+		if _, _, errOut := runReleaseCommand(t, known, "migrate"); !migrateGoesOnPastSetting(errOut, unknown) {
+			t.Errorf("migrate gave no warning that it goes on past %s:\n%s", unknown, errOut)
+		}
+	})
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands with a refused merge bot mode made %d connections, want none", n)
 	}
+}
+
+func migrateGoesOnPastSetting(errOut, name string) bool {
+	for line := range strings.Lines(errOut) {
+		if !migrateGoesOnPast.in(line) {
+			continue
+		}
+		if got, _ := dispatchlog.ServerLines(line)[0].Field("setting"); got == name {
+			return true
+		}
+	}
+	return false
 }

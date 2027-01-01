@@ -33,9 +33,10 @@ type LandWrites interface {
 }
 
 // GitHubStack is the open GitHub stack that holds a pull request: its number, 0 where no open
-// stack holds it, and its open layers that have not merged, bottom first.
+// stack holds it, its trunk, and its open layers that have not merged, bottom first.
 type GitHubStack struct {
 	Number int
+	Trunk  string
 	Open   []int
 }
 

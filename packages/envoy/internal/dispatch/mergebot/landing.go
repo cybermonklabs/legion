@@ -609,8 +609,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if readinessErr != nil {
 		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, readinessErr.Error(), unreadyNamed)
 	}
-	if chain := handChainOf(unit, prs); needsGitHubStack(chain, prs) {
-		if wait, err := l.makeStack(ctx, seen.snapshot.DefaultBranch, prs, unit, chain, workflows); err != nil || wait {
+	if chain := handChainOf(unit, prs); needsGitHubStack(chain, len(unit), prs) {
+		wait, err := l.makeStack(ctx, seen.snapshot.DefaultBranch, prs, unit, chain, workflows, guard)
+		if err != nil || wait {
+			if errors.Is(err, errLandingWaits) {
+				err = nil
+			}
 			return false, "", err
 		}
 	}
@@ -883,9 +887,12 @@ func handChainOf(unit []Member, prs map[int]mergewindow.PullRequest) []int {
 	}
 	for {
 		below := prs[chain[len(chain)-1]].HeadRef
+		if below == "" {
+			return chain
+		}
 		next := 0
 		for _, p := range prs {
-			if below == "" || p.Stack != nil || p.HandTrunk == "" || p.BaseRef != below {
+			if p.Stack != nil || p.CrossRepository || p.HandTrunk == "" || p.BaseRef != below {
 				continue
 			}
 			if next != 0 {
@@ -900,109 +907,132 @@ func handChainOf(unit []Member, prs map[int]mergewindow.PullRequest) []int {
 	}
 }
 
-// needsGitHubStack is whether chain is a stack of more than one layer that holds a layer the
-// window read in no GitHub stack: a chain made by hand, which the bot makes a GitHub stack before
-// it merges any of it.
-func needsGitHubStack(chain []int, prs map[int]mergewindow.PullRequest) bool {
-	return len(chain) > 1 && !inGitHubStack(chain, prs)
+func needsGitHubStack(chain []int, unitSize int, prs map[int]mergewindow.PullRequest) bool {
+	if len(chain) < 2 {
+		return false
+	}
+	bottom := prs[chain[0]].Stack
+	return bottom == nil || !windowReadStack(chain[:unitSize], prs, bottom.Number, bottom.Trunk)
 }
 
-// inGitHubStack is whether the window read each of numbers in a GitHub stack.
-func inGitHubStack(numbers []int, prs map[int]mergewindow.PullRequest) bool {
-	return !slices.ContainsFunc(numbers, func(n int) bool { return prs[n].Stack == nil })
+func windowReadStack(numbers []int, prs map[int]mergewindow.PullRequest, number int, trunk string) bool {
+	return !slices.ContainsFunc(numbers, func(n int) bool {
+		p := prs[n]
+		return p.Stack == nil || !p.StackKnown || p.Stack.Number != number || p.Stack.Trunk != trunk ||
+			slices.Contains(p.Unread, mergewindow.UnreadStack)
+	})
 }
 
-// makeStack makes chain, a unit and the layers a chain made by hand holds above it (handChainOf),
-// one GitHub stack, as a landing step of its own (INFRA-7964 t-stack-conversion): the unit merges
-// only once the window reads the stack, through its top layer as a GitHub stack's unit does, with
-// each layer's readiness, review decision, rules and head read again as GitHub judges a stack's
-// layer, under the trunk's rules. It reads each layer first: open, at the head the window read (a
-// member at its tested head), the lowest based on trunk and each other on the head branch of the
-// layer below. A member that is not as read ends the landing; a layer above the unit that is not
-// leaves the chain with the layers above it. It then reads the stack that holds the lowest layer:
-// it makes no call where the stack's open layers start with the chain, as after a restart, makes a
-// stack of the chain where none holds its lowest layer, and adds the layers above where the
-// stack's open layers are the chain's lowest ones. So it never makes a stack on another stack's
-// branch. After a call that fails it reads the stack again, so a lost answer to a call GitHub
-// carried out counts as made. Where the stack's open layers start with the unit alone, as when
-// GitHub refuses to add the layers above, the unit merges as that stack's unit without them.
-// wait is whether the landing waits for the window to read the stack; a stack that holds other
-// layers or GitHub's refusal ends the landing, and a read that fails or an unknown outcome is an
-// error the next step retries.
-func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]mergewindow.PullRequest, unit []Member, chain []int, workflows bool) (wait bool, err error) {
+func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]mergewindow.PullRequest, unit []Member, chain []int, workflows bool, guard func(context.Context) error) (bool, error) {
 	if !leaseLeft(ctx, landUnitBudget) {
 		return true, nil
 	}
-	ctx, cancel := unitContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, landUnitBudget)
 	defer cancel()
-	for i, n := range chain {
-		pull, err := l.reads.PullRequest(ctx, l.s.Repo, n)
-		if err != nil {
-			return true, err
-		}
-		base, head := trunk, prs[n].Head
-		if i > 0 {
-			base = prs[chain[i-1]].HeadRef
-		}
-		if i < len(unit) {
-			head = unit[i].Head
-		}
-		if pull.Closed || pull.Merged || pull.Head != head || pull.Base != base {
-			if i < len(unit) {
-				return true, l.failFor(ctx, unit[i], pull.Head, "member head, state or base changed", []int{})
-			}
-			chain = chain[:i]
-			break
-		}
-	}
-	if !needsGitHubStack(chain, prs) {
-		return false, nil
-	}
-	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
-		return true, err
-	}
 	send := githubrate.WithCaller(ctx, GitHubCaller)
-	numbers := make([]int, len(unit))
-	for i, m := range unit {
-		numbers[i] = m.Number
-	}
+	numbers := chain[:len(unit)]
 	stack, err := l.writes.StackOf(send, l.s.Repo, chain[0])
 	if err != nil {
 		return true, fmt.Errorf("the merge bot could not read the GitHub stack of #%d: %w", chain[0], err)
 	}
-	open := stack.Open
-	switch {
-	case startsWith(open, chain):
-		return true, nil
-	case stack.Number == 0:
-		_, err = l.writes.CreateStack(send, l.s.Repo, chain, workflows)
-	case len(open) > 0 && startsWith(chain, open):
-		err = l.writes.AddToStack(send, l.s.Repo, stack.Number, chain[len(open):], workflows)
-	case startsWith(open, numbers):
-		return !inGitHubStack(numbers, prs), nil
-	default:
-		return true, l.fail(ctx, fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the chain %v from its bottom, so the bot makes no stack and merges none of it", stack.Number, chain[0], open, chain))
+	if err := ctx.Err(); err != nil {
+		return true, err
 	}
-	if err == nil {
-		return true, nil
+	for {
+		if reason := stackOutsideChain(stack, trunk, chain, numbers); reason != "" {
+			return true, l.fail(ctx, reason)
+		}
+		open := stack.Open
+		if len(open) < len(chain) && startsWith(chain, open) && (stack.Number != 0 || len(chain) > 1) {
+			send, err = l.writes.PrepareMerge(send, l.s.Repo, workflows)
+			if err != nil {
+				return true, err
+			}
+			if err := guard(send); err != nil {
+				return true, err
+			}
+		}
+		for i, n := range chain {
+			pull, err := l.reads.PullRequest(ctx, l.s.Repo, n)
+			if err != nil {
+				return true, err
+			}
+			base, head, baseSHA := trunk, prs[n].Head, ""
+			if i > 0 {
+				base, baseSHA = prs[chain[i-1]].HeadRef, prs[chain[i-1]].Head
+				if i <= len(unit) {
+					baseSHA = unit[i-1].Head
+				}
+			}
+			if i < len(unit) {
+				head = unit[i].Head
+			}
+			if pull.Closed || pull.Merged || pull.Head != head || pull.Base != base ||
+				(i > 0 && pull.BaseSHA != baseSHA) {
+				if i < len(unit) {
+					return true, l.failFor(ctx, unit[i], pull.Head, "member head, state or base changed", []int{})
+				}
+				chain = chain[:i]
+				break
+			}
+		}
+		switch {
+		case len(open) >= len(chain) || !startsWith(chain, open):
+			return true, nil
+		case stack.Number == 0 && len(chain) == 1:
+			return prs[chain[0]].Stack != nil, nil
+		}
+		if err := l.store.LeaseStands(ctx); err != nil {
+			return true, err
+		}
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		if stack.Number == 0 {
+			_, err = l.writes.CreateStack(send, l.s.Repo, chain, workflows)
+		} else {
+			err = l.writes.AddToStack(send, l.s.Repo, stack.Number, chain[len(open):], workflows)
+		}
+		if err == nil {
+			return true, nil
+		}
+		again, readErr := l.writes.StackOf(send, l.s.Repo, chain[0])
+		if readErr != nil {
+			return true, fmt.Errorf("the merge bot could not make a GitHub stack of %v (%w), nor read the stack of #%d again: %w", chain, err, chain[0], readErr)
+		}
+		if reason := stackOutsideChain(again, trunk, chain, numbers); reason != "" {
+			return true, l.fail(ctx, reason)
+		}
+		if startsWith(again.Open, chain) {
+			return true, nil
+		}
+		var refusal *MergeRefusal
+		if !errors.As(err, &refusal) {
+			return true, fmt.Errorf("the merge bot could not make a GitHub stack of %v: %w", chain, err)
+		}
+		if startsWith(again.Open, numbers) {
+			return true, nil
+		}
+		if len(chain) == len(numbers) {
+			return true, l.fail(ctx, fmt.Sprintf("GitHub refused to make a stack of %v: %s", chain, refusal.Reason))
+		}
+		chain, stack = numbers, again
 	}
-	again, readErr := l.writes.StackOf(send, l.s.Repo, chain[0])
-	if readErr != nil {
-		return true, fmt.Errorf("the merge bot could not make a GitHub stack of %v (%w), nor read the stack of #%d again: %w", chain, err, chain[0], readErr)
-	}
-	var refusal *MergeRefusal
-	switch {
-	case startsWith(again.Open, chain):
-		return true, nil
-	case !errors.As(err, &refusal):
-		return true, fmt.Errorf("the merge bot could not make a GitHub stack of %v: %w", chain, err)
-	case startsWith(again.Open, numbers):
-		return !inGitHubStack(numbers, prs), nil
-	}
-	return true, l.fail(ctx, fmt.Sprintf("GitHub refused to make a stack of %v: %s", chain, refusal.Reason))
 }
 
-// startsWith is whether s starts with prefix.
+func stackOutsideChain(stack GitHubStack, trunk string, chain, numbers []int) string {
+	if stack.Number == 0 {
+		return ""
+	}
+	if stack.Trunk != trunk {
+		return fmt.Sprintf("the GitHub stack %d of #%d targets %q instead of %q", stack.Number, chain[0], stack.Trunk, trunk)
+	}
+	if len(stack.Open) == 0 || !startsWith(stack.Open, numbers) && !startsWith(chain, stack.Open) {
+		return fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the chain %v from its bottom, so the bot makes no stack and merges none of it", stack.Number, chain[0], stack.Open, chain)
+	}
+	return ""
+}
+
 func startsWith(s, prefix []int) bool {
 	return len(s) >= len(prefix) && slices.Equal(s[:len(prefix)], prefix)
 }

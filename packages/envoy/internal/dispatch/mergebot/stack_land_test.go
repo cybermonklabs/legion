@@ -134,7 +134,12 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.g.unstack(stack)
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && path == repo+"/stacks":
-		number, _ := strconv.Atoi(r.URL.Query().Get("pull_request"))
+		number, err := strconv.Atoi(r.URL.Query().Get("pull_request"))
+		if err != nil || number <= 0 {
+			h.t.Errorf("the stack read %s names no pull request: %v", r.URL, err)
+			answer(http.StatusUnprocessableEntity, map[string]any{"message": "Invalid request"})
+			return
+		}
 		stack, err := h.g.StackOf(r.Context(), stagingRepo, number)
 		if err != nil {
 			answer(http.StatusBadGateway, map[string]any{"message": err.Error()})
@@ -153,19 +158,26 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.stackBodies = append(h.stackBodies, fields)
 		h.mu.Unlock()
-		var layers []int
-		raw, _ := fields["pull_requests"].([]any)
-		for _, n := range raw {
-			f, _ := n.(float64)
-			layers = append(layers, int(f))
+		var request struct {
+			PullRequests []int `json:"pull_requests"`
 		}
+		if err := json.Unmarshal(body, &request); err != nil || len(request.PullRequests) == 0 {
+			h.t.Errorf("the stack body %q names no list of pull request numbers: %v", body, err)
+			answer(http.StatusUnprocessableEntity, map[string]any{"message": "Invalid request"})
+			return
+		}
+		layers := request.PullRequests
 		status, stack := http.StatusCreated, 0
 		var err error
 		if path == repo+"/stacks" {
 			stack, err = h.g.CreateStack(r.Context(), stagingRepo, layers, false)
 		} else {
 			status = http.StatusOK
-			stack, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, repo+"/stacks/"), "/add"))
+			if stack, err = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, repo+"/stacks/"), "/add")); err != nil {
+				h.t.Errorf("the stack addition %s names no stack number: %v", path, err)
+				answer(http.StatusNotFound, map[string]any{"message": "Not Found"})
+				return
+			}
 			err = h.g.AddToStack(r.Context(), stagingRepo, stack, layers, false)
 		}
 		var refusal *mergebot.MergeRefusal
@@ -187,24 +199,20 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 func (g *landingGitHub) stackAnswer(stack int) map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	_, held := g.stackNumbered(stack)
 	var layers []any
-	for _, held := range g.stacks {
-		if stackNumber(held) != stack {
-			continue
+	for _, n := range held {
+		p := g.pulls[n]
+		state, merged := "open", any(nil)
+		if p.merged || p.closed {
+			state = "closed"
 		}
-		for _, n := range held {
-			p := g.pulls[n]
-			state, merged := "open", any(nil)
-			if p.merged || p.closed {
-				state = "closed"
-			}
-			if p.merged {
-				merged = "2027-01-01T00:00:00Z"
-			}
-			layers = append(layers, map[string]any{"number": n, "state": state, "merged_at": merged})
+		if p.merged {
+			merged = "2027-01-01T00:00:00Z"
 		}
+		layers = append(layers, map[string]any{"number": n, "state": state, "merged_at": merged})
 	}
-	return map[string]any{"number": stack, "base": map[string]any{"ref": botBranch}, "open": len(layers) > 0, "pull_requests": layers}
+	return map[string]any{"number": stack, "base": map[string]any{"ref": g.stackTrunk(stack)}, "open": len(layers) > 0, "pull_requests": layers}
 }
 
 func (h *stackGitHub) stackRequests() []map[string]any {

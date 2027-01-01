@@ -358,7 +358,7 @@ func TestLandWritesMakeAndReadAPullRequestsStack(t *testing.T) {
 		{"no stack", `[]`, mergebot.GitHubStack{}},
 		{"an open stack whose lowest layer merged", `[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[` +
 			layer(7, "closed", `"2027-01-01T00:00:00Z"`) + "," + layer(8, "open", "null") + "," + layer(9, "open", "null") + `]}]`,
-			mergebot.GitHubStack{Number: 12, Open: []int{8, 9}}},
+			mergebot.GitHubStack{Number: 12, Trunk: "main", Open: []int{8, 9}}},
 		{"a closed stack", `[{"number":12,"base":{"ref":"main"},"open":false,"pull_requests":[` + layer(8, "open", "null") + `]}]`,
 			mergebot.GitHubStack{}},
 	} {
@@ -367,9 +367,18 @@ func TestLandWritesMakeAndReadAPullRequestsStack(t *testing.T) {
 			t.Fatalf("%s: the stack of #8 = %+v, %v; want %+v", row.name, got, err, row.want)
 		}
 	}
-	answer = `[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[` + layer(9, "open", "null") + `]}]`
-	if got, err := writes.StackOf(t.Context(), repo, 8); err == nil {
-		t.Fatalf("a stack that does not hold #8 = %+v; want an error", got)
+	for _, response := range []string{
+		`null`,
+		`[{"number":12,"base":{"ref":"main"},"pull_requests":[` + layer(8, "open", "null") + `]}]`,
+		`[{"number":12,"open":true,"pull_requests":[` + layer(8, "open", "null") + `]}]`,
+		`[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[{"number":8}]}]`,
+		`[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[` + layer(8, "closed", "null") + "," + layer(8, "open", "null") + `]}]`,
+		`[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[` + layer(9, "open", "null") + `]}]`,
+	} {
+		answer = response
+		if got, err := writes.StackOf(t.Context(), repo, 8); err == nil {
+			t.Errorf("stack lookup with response %s = %+v, want a read error", response, got)
+		}
 	}
 	status = http.StatusCreated
 	if stack, err := writes.CreateStack(t.Context(), repo, []int{7, 8}, false); err != nil || stack != 12 {

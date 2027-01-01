@@ -206,7 +206,7 @@ func (c *Client) PullRequestStackOf(ctx context.Context, token, owner, repo stri
 		Base   struct {
 			Ref string `json:"ref"`
 		} `json:"base"`
-		Open         bool `json:"open"`
+		Open         *bool `json:"open"`
 		PullRequests []struct {
 			Number   int        `json:"number"`
 			State    string     `json:"state"`
@@ -216,17 +216,27 @@ func (c *Client) PullRequestStackOf(ctx context.Context, token, owner, repo stri
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub answered no list of stacks: %w", owner, repo, number, err)
 	}
-	switch len(answer) {
-	case 0:
+	if answer == nil {
+		return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub answered null instead of a list of stacks", owner, repo, number)
+	}
+	if len(answer) == 0 {
 		return PullRequestStack{}, false, nil
-	case 1:
-	default:
+	}
+	if len(answer) > 1 {
 		return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub answered %d stacks, not one", owner, repo, number, len(answer))
 	}
 	a := answer[0]
-	stack = PullRequestStack{Number: a.Number, Base: a.Base.Ref, Open: a.Open}
+	if a.Open == nil || *a.Open && a.Base.Ref == "" {
+		return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub did not answer whether stack %d is open or where it lands", owner, repo, number, a.Number)
+	}
+	stack = PullRequestStack{Number: a.Number, Base: a.Base.Ref, Open: *a.Open}
 	held := false
+	numbers := make(map[int]bool, len(a.PullRequests))
 	for _, p := range a.PullRequests {
+		if p.Number <= 0 || numbers[p.Number] || p.State != "open" && p.State != "closed" {
+			return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub answered an invalid layer #%d of stack %d", owner, repo, number, p.Number, a.Number)
+		}
+		numbers[p.Number] = true
 		stack.Layers = append(stack.Layers, PullRequestStackLayer{Number: p.Number, Open: p.State == "open", Merged: p.MergedAt != nil})
 		held = held || p.Number == number
 	}
@@ -252,8 +262,11 @@ func (c *Client) CreatePullRequestStack(ctx context.Context, token, owner, repo 
 	var answer struct {
 		Number int `json:"number"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.Number <= 0 {
-		return 0, fmt.Errorf("the stack of %s/%s %v: GitHub answered 201 with no stack number (%v)", owner, repo, numbers, err)
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return 0, fmt.Errorf("the stack of %s/%s %v: GitHub answered 201 with no readable stack: %w", owner, repo, numbers, err)
+	}
+	if answer.Number <= 0 {
+		return 0, fmt.Errorf("the stack of %s/%s %v: GitHub answered 201 with no stack number", owner, repo, numbers)
 	}
 	return answer.Number, nil
 }

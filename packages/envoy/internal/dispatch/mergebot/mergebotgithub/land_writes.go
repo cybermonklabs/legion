@@ -142,7 +142,7 @@ func (w LandWrites) StackOf(ctx context.Context, repo string, number int) (merge
 	if !ok || !stack.Open {
 		return mergebot.GitHubStack{}, nil
 	}
-	out := mergebot.GitHubStack{Number: stack.Number}
+	out := mergebot.GitHubStack{Number: stack.Number, Trunk: stack.Base}
 	for _, layer := range stack.Layers {
 		if layer.Open && !layer.Merged {
 			out.Open = append(out.Open, layer.Number)

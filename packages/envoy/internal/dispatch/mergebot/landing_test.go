@@ -32,6 +32,7 @@ type landingGitHub struct {
 	commits       map[string]mergebot.Commit
 	pulls         map[int]*landingPull
 	stacks        map[int][]int
+	stackTrunks   map[int]string
 	checks        map[string]string
 	calls         []string
 	requests      map[string]*stackRequest
@@ -50,8 +51,9 @@ type landingGitHub struct {
 	failStackRead bool
 	// loseCreate makes the next stack creation happen on GitHub and its answer get lost, and
 	// refuseStack makes GitHub refuse each stack creation and addition with its reason.
-	loseCreate  bool
-	refuseStack string
+	loseCreate   bool
+	refuseStack  string
+	onAddToStack func()
 	// stackTouched is whether the bot read, made or grew a stack since the window last read the
 	// stacks (landSteps), and stackReads counts those window reads.
 	stackTouched  bool
@@ -382,6 +384,16 @@ func (g *landingGitHub) stackHolding(number int) (int, []int) {
 	return 0, nil
 }
 
+// stackNumbered is the key and the layers of the stack of g.stacks whose number is stack, if any.
+func (g *landingGitHub) stackNumbered(stack int) (int, []int) {
+	for top, layers := range g.stacks {
+		if stackNumber(layers) == stack {
+			return top, layers
+		}
+	}
+	return 0, nil
+}
+
 // through is the layers of the stack that holds top, from its bottom up to top, that have not
 // merged: what GitHub merges for a merge call on top.
 func (g *landingGitHub) through(top int) []int {
@@ -407,34 +419,30 @@ func (g *landingGitHub) StackOf(_ context.Context, _ string, number int) (mergeb
 	if g.failStackRead {
 		return mergebot.GitHubStack{}, errors.New("stack read outcome unknown: HTTP 502")
 	}
-	for _, layers := range g.stacks {
-		if slices.Contains(layers, number) {
-			stack := mergebot.GitHubStack{Number: stackNumber(layers)}
-			for _, layer := range layers {
-				if p := g.pulls[layer]; !p.merged && !p.closed {
-					stack.Open = append(stack.Open, layer)
-				}
-			}
-			return stack, nil
-		}
+	_, layers := g.stackHolding(number)
+	if layers == nil {
+		return mergebot.GitHubStack{}, nil
 	}
-	return mergebot.GitHubStack{}, nil
+	id := stackNumber(layers)
+	return mergebot.GitHubStack{Number: id, Trunk: g.stackTrunk(id), Open: g.through(layers[len(layers)-1])}, nil
+}
+
+func (g *landingGitHub) stackTrunk(id int) string {
+	return cmp.Or(g.stackTrunks[id], botBranch)
 }
 
 // stackRefusal is why GitHub refuses a stack of layers on top of below: a layer already in a
 // stack, or one whose base is not the head branch of the layer under it.
 func (g *landingGitHub) stackRefusal(below []int, layers []int) string {
 	for _, n := range layers {
-		for _, held := range g.stacks {
-			if slices.Contains(held, n) {
-				return fmt.Sprintf("Pull request #%d is already part of a stack", n)
-			}
+		if _, held := g.stackHolding(n); held != nil {
+			return fmt.Sprintf("Pull request #%d is already part of a stack", n)
 		}
 	}
 	chain := append(slices.Clone(below), layers...)
 	for i, n := range chain {
 		p, ok := g.pulls[n]
-		if !ok || i > 0 && p.base != fmt.Sprintf("branch-%d", chain[i-1]) {
+		if !ok || p.closed || p.merged || i > 0 && p.base != fmt.Sprintf("branch-%d", chain[i-1]) {
 			return "Pull requests must form a stack, where each PR's base ref is the previous PR's head ref"
 		}
 	}
@@ -465,18 +473,19 @@ func (g *landingGitHub) AddToStack(_ context.Context, _ string, stack int, numbe
 	defer g.mu.Unlock()
 	g.record("add to stack %d %v", stack, numbers)
 	g.stackTouched = true
-	for top, layers := range g.stacks {
-		if stackNumber(layers) != stack {
-			continue
-		}
-		if reason := cmp.Or(g.refuseStack, g.stackRefusal(layers, numbers)); reason != "" {
-			return &mergebot.MergeRefusal{Reason: reason}
-		}
-		delete(g.stacks, top)
-		g.stacks[numbers[len(numbers)-1]] = append(slices.Clone(layers), numbers...)
-		return nil
+	if g.onAddToStack != nil {
+		g.onAddToStack()
 	}
-	return &mergebot.MergeRefusal{Reason: "Not Found"}
+	top, layers := g.stackNumbered(stack)
+	if layers == nil {
+		return &mergebot.MergeRefusal{Reason: "Not Found"}
+	}
+	if reason := cmp.Or(g.refuseStack, g.stackRefusal(layers, numbers)); reason != "" {
+		return &mergebot.MergeRefusal{Reason: reason}
+	}
+	delete(g.stacks, top)
+	g.stacks[numbers[len(numbers)-1]] = append(slices.Clone(layers), numbers...)
+	return nil
 }
 
 // stackCalls is the calls that read, made or grew a stack, in order.
@@ -634,7 +643,7 @@ func chainLandingRig(t *testing.T, r *stagingRig, native bool, layers ...int) (*
 			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
 			pr.Stack, pr.StackKnown = nil, true
 			if native {
-				pr.Stack = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}
+				pr.Stack = &mergewindow.StackPlace{Number: stackNumber(layers), Trunk: botBranch}
 			}
 			if i > 0 {
 				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
@@ -730,10 +739,20 @@ func (g *landingGitHub) readStacks(s *mergewindow.Snapshot) bool {
 	changed := false
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
-		if _, layers := g.stackHolding(p.Number); layers != nil && p.Stack == nil {
-			p.Stack = &mergewindow.StackPlace{Number: stackNumber(layers), Trunk: botBranch}
-			changed = true
+		pull := g.pulls[p.Number]
+		if pull == nil || pull.closed || pull.merged || pull.head != p.Head || pull.base != p.BaseRef {
+			continue
 		}
+		var place *mergewindow.StackPlace
+		if _, layers := g.stackHolding(p.Number); layers != nil {
+			id := stackNumber(layers)
+			place = &mergewindow.StackPlace{Number: id, Trunk: g.stackTrunk(id)}
+		}
+		if place == nil && p.Stack == nil || place != nil && p.Stack != nil && *p.Stack == *place && p.StackKnown {
+			continue
+		}
+		p.Stack, p.StackKnown = place, true
+		changed = true
 	}
 	if changed {
 		g.stackReads++
