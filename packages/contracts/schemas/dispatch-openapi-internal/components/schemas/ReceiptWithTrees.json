@@ -71,6 +71,11 @@
     "reason": {
       "type": "string"
     },
+    "received_at": {
+      "description": "When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time.",
+      "format": "date-time",
+      "type": "string"
+    },
     "return_to": {
       "type": "integer"
     },

@@ -322,7 +322,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		if keep.Code != race.status || !strings.Contains(keep.Body.String(), race.code) {
 			t.Fatalf("the Keep that waited behind %s answers status=%d body=%s, want %d %s", race.what, keep.Code, keep.Body.String(), race.status, race.code)
 		}
-		for _, kind := range []string{refs.TupleKeptBy, refs.ValueKeptTextSum} {
+		for _, kind := range []string{graphstore.TupleKeptBy, refs.ValueKeptTextSum} {
 			if held, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, kind); err != nil || len(held) != 0 {
 				t.Fatalf("after the Keep that waited behind %s d1 holds the %s tuples %+v (%v), want none", race.what, kind, held, err)
 			}
