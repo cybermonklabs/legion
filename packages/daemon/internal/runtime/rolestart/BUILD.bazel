@@ -25,6 +25,7 @@ go_test(
     size = "small",
     srcs = [
         "argv_test.go",
+        "env_test.go",
         "reporting_start_test.go",
     ],
     data = [
@@ -33,8 +34,10 @@ go_test(
     embed = [":rolestart"],
     tools = ["node"],  # keep
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testcapture",

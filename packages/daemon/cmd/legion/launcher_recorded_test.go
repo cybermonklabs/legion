@@ -19,7 +19,7 @@ func TestTheLauncherTakesTheRecordedHandOffAtEntry(t *testing.T) {
 		t.Helper()
 		var read *launcher.Config
 		var stdout, stderr bytes.Buffer
-		cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+		cmd := newLauncherCommandRunning(&stdout, &stderr, nil, func(_ context.Context, cfg launcher.Config) error {
 			read = &cfg
 			return nil
 		})

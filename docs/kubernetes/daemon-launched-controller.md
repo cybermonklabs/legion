@@ -23,6 +23,7 @@ the daemon then delivers the start message `legion controller
 start` passes, so every launch runs the skill's start procedure.
 A claim step that fails exits Oh My Pi, and the daemon relaunches it.
 No operator token reaches the pod.
+The controller's own commands (`legion controller cancel-turn`, `compact`, `new-conversation` and `replace-pod`) log in with the same boot token, while its launch is the claim's present one and the controller runs.
 Under `controller: daemon` the claim route registers the controller only from a launch of this claim:
 a token no launch resolves is refused as an invalid boot token, the operator's capability and the token of a launch the claim has since replaced among them, so a replaced pod never registers outside its claim's generation fence.
 `/legion-claim-controller` registers the boot token only in the controller's own session (`LEGION_CONTROLLER=1`);
