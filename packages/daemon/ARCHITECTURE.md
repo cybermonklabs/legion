@@ -193,6 +193,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
+- Before the daemon applies an event that can free a slot or put an issue into the waiting line, it reads the project's order from Dispatch, because the event that carries the order can come later (`internal/daemon/rank_order_read.go`).
+  These events are a close, a move to `todo` or out of the workflow, a removed `legion` label and a change of an issue's blockers.
+  A read that fails or takes too long holds none of them back: the daemon writes a warning and applies the event with the order it has, since a stop must act also while Dispatch cannot give the order.
+
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
   A write of single columns raises that count only where a whole write stores those columns too; a stop is stored outside the whole write, so a pass of admission reads it again under the row's lock.

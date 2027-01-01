@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A freed slot goes to the issue that is first in the project's order at Dispatch, also when the
+  event that carries the order comes after the event that frees the slot. Before the daemon applies
+  a close, a move to `todo` or out of the workflow, a removed `legion` label or a change of an
+  issue's blockers, it now reads the order from Dispatch itself. If that read fails or takes longer
+  than four fifths of the time the daemon has to acknowledge the event, the daemon writes a warning
+  and applies the event with the order it has.
+time: 2027-01-01T11:20:00Z
+custom:
+    Issue: INFRA-10403

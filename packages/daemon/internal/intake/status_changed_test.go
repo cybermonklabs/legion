@@ -413,13 +413,14 @@ func TestTaskIssueHintNamesAParentChange(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
 	for _, row := range []struct {
-		name, kind, status, changed string
-		parentChanged, priority     bool
+		name, kind, status, changed       string
+		parentChanged, priority, blockers bool
 	}{
-		{"parent only", "issue.updated", "todo", `["parent"]`, true, false},
-		{"parent and priority", "issue.updated", "todo", `["parent","priority"]`, true, true},
-		{"close and detach", "issue.closed", "done", `["status","closed_at","parent"]`, true, false},
-		{"parent unchanged", "issue.updated", "todo", `["title"]`, false, false},
+		{"parent only", "issue.updated", "todo", `["parent"]`, true, false, false},
+		{"parent and priority", "issue.updated", "todo", `["parent","priority"]`, true, true, false},
+		{"close and detach", "issue.closed", "done", `["status","closed_at","parent"]`, true, false, false},
+		{"blockers", "issue.updated", "todo", `["blocked_by"]`, false, false, true},
+		{"neither", "issue.updated", "todo", `["title","rank","labels"]`, false, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -434,7 +435,8 @@ func TestTaskIssueHintNamesAParentChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			hint, ours, err := taskIssueHint("LEGION", topic, raw, nil)
-			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, ParentChanged: row.parentChanged, Priority: row.priority}
+			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, ParentChanged: row.parentChanged, Priority: row.priority,
+				Blockers: row.blockers}
 			if !ours || err != nil || hint != want {
 				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)
 			}
