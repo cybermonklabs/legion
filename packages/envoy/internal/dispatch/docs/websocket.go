@@ -375,9 +375,6 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 	if isOwnerVerified(ctx) {
 		return nil
 	}
-	if s.roomClosed(info.Room) {
-		return ErrIssueClosed
-	}
 	if open == nil {
 		read, err := s.issueOpen(ctx, s.queryFrom(ctx), info.Room)
 		if err != nil {
