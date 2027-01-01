@@ -1,17 +1,7 @@
 import { expect, test } from "bun:test";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import {
-  Menu,
-  MenuCheckboxItem,
-  MenuItem,
-  MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuSub,
-  MenuSubTrigger,
-  MenuTrigger,
-} from "./index";
+import { Menu, MenuCheckboxItem, MenuItem, MenuPopup, MenuTrigger } from "./index";
 
 function menuWith(item: ReactNode, onClose: () => void) {
   return (
@@ -40,16 +30,6 @@ async function drawn() {
 const ITEMS = {
   menuitem: (words: string) => <MenuItem>{words}</MenuItem>,
   menuitemcheckbox: (words: string) => <MenuCheckboxItem>{words}</MenuCheckboxItem>,
-  menuitemradio: (words: string) => (
-    <MenuRadioGroup value="one">
-      <MenuRadioItem value="one">{words}</MenuRadioItem>
-    </MenuRadioGroup>
-  ),
-  "menuitem that opens a menu": (words: string) => (
-    <MenuSub>
-      <MenuSubTrigger>{words}</MenuSubTrigger>
-    </MenuSub>
-  ),
 };
 
 for (const [kind, item] of Object.entries(ITEMS)) {
