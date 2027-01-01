@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -29,7 +30,7 @@ func TestClearingADeleteMarkRestoresTheRecordedRoomHead(t *testing.T) {
 			}
 			path := "/api/v1/artifacts/" + document.ID + "/_test/delete-mark"
 			if version == "v2" {
-				path = core.TestHookV2PatternForTest(path)
+				path = issues.TestHookV2PatternForTest(path)
 			}
 			for _, action := range []string{"mark", "clear"} {
 				if action == "clear" {
