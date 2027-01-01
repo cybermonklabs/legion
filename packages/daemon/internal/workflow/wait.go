@@ -239,7 +239,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		if err != nil {
 			return err
 		}
-		if stopped {
+		if stopped && false {
 			continue
 		}
 		ended, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
