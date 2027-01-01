@@ -256,13 +256,24 @@ func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
 }
 
 // TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand proves that the landing sends no new
-// merge call of a head while its earlier direct call, which got no answer, may still land, and that
-// it sends one once that call can no longer land.
+// merge call of a head while its earlier direct call, which got no answer, may still land: until the
+// call's budget of 30 seconds, GitHub's 10 seconds to apply a write and the clock allowance have
+// passed since the success post. It proves that the landing finds a first merge that lands before
+// that cutoff, and that it sends the merge again once the first call can no longer land.
 func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
-	t.Run("the first call lands late", func(t *testing.T) {
+	unanswered := func(t *testing.T) (*stagingRig, *landingGitHub, mergebot.MergeAction, time.Time) {
+		t.Helper()
 		r, g := newLandingRig(t)
 		g.fail[1] = true
 		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(rows) != 1 || rows[0].PostedAt.IsZero() || !rows[0].Layers[0].DirectPending {
+			t.Fatalf("setup: the journal does not hold one unanswered direct call: rows=%+v err=%v", rows, err)
+		}
+		return r, g, rows[0], rows[0].PostedAt.Add(30*time.Second + 10*time.Second + mergewindow.GitHubClockSkew)
+	}
+	t.Run("the first call lands late", func(t *testing.T) {
+		r, g, _, _ := unanswered(t)
 		r.step(t)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) ||
 			!strings.Contains(r.logs.String(), "dispatch: merge bot: waiting until a merge call with no answer can no longer land") {
@@ -275,16 +286,52 @@ func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
 				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
 		}
 	})
+	t.Run("the first call lands just before the cutoff", func(t *testing.T) {
+		r, g, _, cutoff := unanswered(t)
+		var read, merged atomic.Bool
+		g.onPullRead = func(number int) {
+			if number == 1 {
+				read.Store(true)
+			}
+		}
+		r.b.Now = func() time.Time {
+			if !read.Load() {
+				return cutoff.Add(-time.Millisecond)
+			}
+			if merged.CompareAndSwap(false, true) {
+				g.applyLostSquash(1, g.messages[0])
+			}
+			return cutoff
+		}
+		r.landSteps(t, g, 4)
+		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 1 {
+			t.Fatalf("a first merge that landed before the cutoff, after the landing read #1, did not land the group on its own: merges=%v failure=%q journal=\n%s",
+				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+		}
+	})
 	t.Run("the first call can no longer land", func(t *testing.T) {
-		r, g := newLandingRig(t)
-		g.fail[1] = true
+		r, g, _, cutoff := unanswered(t)
+		now := cutoff.Add(-time.Millisecond)
+		r.b.Now = func() time.Time { return now }
 		r.step(t)
-		later := time.Now().Add(time.Minute)
-		r.b.Now = func() time.Time { return later }
+		if got := callsOf(g.merges(), "merge #1 head-1"); got != 1 {
+			t.Fatalf("a millisecond before the cutoff the landing sent %d merge calls of #1, want the first alone", got)
+		}
+		now = cutoff
 		r.landSteps(t, g, 4)
 		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 2 {
 			t.Fatalf("the landing did not send its merge again once the first call could no longer land: merges=%v failure=%q journal=\n%s",
 				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+		}
+	})
+	t.Run("the row of the first call still stands at the success post", func(t *testing.T) {
+		r, g, first, _ := unanswered(t)
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set action='success_posted',failure_posted_at=null where id=$1`, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		r.step(t)
+		if got := callsOf(g.merges(), "merge #1 head-1"); got != 1 {
+			t.Fatalf("the landing sent %d merge calls of #1 while the first, whose row stands at the success post with no answer, may still land", got)
 		}
 	})
 }
