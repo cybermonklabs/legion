@@ -153,13 +153,7 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		}
 		launch := a.LatestLaunch()
 		if a.Report != nil {
-			at := slices.IndexFunc(a.Launches, func(l AttemptLaunch) bool {
-				return uint64(l.Number) == a.Report.Launch && l.Session == a.Report.Session
-			})
-			if at < 0 {
-				continue
-			}
-			launch = &a.Launches[at]
+			launch = reportingTaskLaunch(a)
 		}
 		if launch == nil || launch.Session == "" {
 			continue

@@ -30,6 +30,7 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewClusteredNatsHub),
 			infer.ComponentF(gcp.NewDispatch),
 			infer.ComponentF(gcp.NewEventStore),
+			infer.ComponentF(gcp.NewFanout),
 			infer.ComponentF(gcp.NewSecretsBroker),
 		).
 		WithFunctions(
