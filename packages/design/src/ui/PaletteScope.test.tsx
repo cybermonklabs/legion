@@ -5,6 +5,8 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
+  AlertDialog,
+  AlertDialogTrigger,
   Button,
   Checkbox,
   ChoiceMark,
@@ -21,7 +23,14 @@ import {
   ComboboxStatus,
   ComboboxTextarea,
   ComboboxTrigger,
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogPopup,
+  DialogTitle,
+  DialogTrigger,
   DisclosureButton,
+  EarlyDialogPopup,
   Field,
   GrowingTextarea,
   IconButton,
@@ -224,6 +233,29 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       </PopoverPopup>
     </Popover>,
   ],
+  [
+    "Dialog",
+    <Dialog defaultOpen key="dialog">
+      <DialogTrigger>Rename</DialogTrigger>
+      <DialogPopup aria-label="Rename">
+        <DialogTitle>Rename</DialogTitle>
+        <DialogDescription>One line</DialogDescription>
+        <DialogClose>Close</DialogClose>
+      </DialogPopup>
+    </Dialog>,
+  ],
+  [
+    "AlertDialog",
+    <AlertDialog key="alert">
+      <AlertDialogTrigger>Remove</AlertDialogTrigger>
+    </AlertDialog>,
+  ],
+  [
+    "EarlyDialogPopup",
+    <EarlyDialogPopup aria-label="Rename" key="early" onPressBackdrop={() => {}}>
+      Rename
+    </EarlyDialogPopup>,
+  ],
 ];
 
 test.each(CONTROLS)(
@@ -278,9 +310,20 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Combobox items={["Ada"]}>
         <ComboboxTrigger aria-label="People" render={<button type="button">Ada</button>} />
       </Combobox>
+      <Dialog>
+        <DialogTrigger render={<button type="button">Rename</button>} />
+      </Dialog>
+      <AlertDialog>
+        <AlertDialogTrigger render={<button type="button">Remove</button>} />
+      </AlertDialog>
+      <Dialog defaultOpen>
+        <DialogPopup aria-label="New name">
+          <DialogClose render={<button type="button">Close</button>} />
+        </DialogPopup>
+      </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Order", "People"]) {
+  for (const name of ["Actions", "Edit", "Order", "People", "Rename", "Remove", "Close"]) {
     const trigger =
       document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
     expect(trigger.hasAttribute("data-palette")).toBe(false);
