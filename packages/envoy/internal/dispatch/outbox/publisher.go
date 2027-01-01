@@ -2143,6 +2143,11 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		if ask, _ := model.AskOf(event); !events.Quiet(event) {
 			askID = ask.ID
 		}
+	case "ask.opened":
+		if model.WithdrawnAnswerOf(event) != nil {
+			ask, _ := model.AskOf(event)
+			askID = ask.ID
+		}
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
 		comment, _ := commentOf(event)
 		askID = textOf(comment.AskID)

@@ -49,7 +49,7 @@ func envelopeMetadata(event model.Event, slug string, record *recordIssue) (cont
 	}
 	ask, _ := model.AskOf(event)
 	item.Urgency = ask.Urgency
-	if event.Type == "ask.answered" || event.Type == "ask.resolved" {
+	if event.Type == "ask.answered" || event.Type == "ask.resolved" || model.WithdrawnAnswerOf(event) != nil {
 		item.InReplyTo = ask.ID
 	}
 	if event.Type == "comment.created" || event.Type == "comment.answered" {

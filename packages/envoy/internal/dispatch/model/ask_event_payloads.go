@@ -53,6 +53,18 @@ func AskOf(event Event) (Ask, bool) {
 	}
 }
 
+// WithdrawnAnswerOf gives the answer that an ask.opened event takes back.
+func WithdrawnAnswerOf(event Event) *AskAnswer {
+	if event.Type != AskOpened.Type() {
+		return nil
+	}
+	payload, err := AskOpened.Payload(event)
+	if err != nil {
+		return nil
+	}
+	return payload.WithdrawnAnswer
+}
+
 func readAskEventPayload(raw []byte) (payload AskEventPayload, err error) {
 	stored := struct {
 		*AskEventPayload
