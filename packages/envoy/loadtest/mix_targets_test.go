@@ -1315,8 +1315,8 @@ func TestTheRecordedChecksAreTheSameJudgedOnceForADocumentAsForEachResult(t *tes
 	c := writeTargetCopy(t)
 	writer := map[string]any{"kind": "session", "id": "ses-writer"}
 	editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "PR", "name": "Private"})
-	for _, project := range []string{"ED", "ED", "PR"} {
-		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": project, "title": "Hold the line", "spec": "# Spec\n\nThe service reads the queue.\n"})
+	for _, issue := range [][2]string{{"ED", "Hold the line"}, {"ED", "Count every parcel"}, {"PR", "Paint a fence"}} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": issue[0], "title": issue[1], "spec": "# Spec\n\nThe service reads the queue.\n"})
 	}
 	editTestOK(t, c.handler, http.MethodPatch, "/api/v1/issues/ED-4", "alice", map[string]any{"parent": "ED-1"})
 	twoChecks := resultCheckDocument + "\n" + strings.ReplaceAll(resultCheckDocument, "#c1", "#c2")
