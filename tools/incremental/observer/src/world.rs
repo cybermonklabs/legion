@@ -2083,7 +2083,9 @@ impl World {
     }
 
     /// What is in one of these files of a process of the work can say where a place is: a variable that it was started with can
-    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it.
+    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it. Where the
+    /// root is stands fast from the start. What the text says of another place is asked once the places are known: a plug-in can read
+    /// before it names them.
     fn text_of(&self, tid: i32, who: i32, name: &[u8]) {
         let text = match name {
             b"cmdline" | b"environ" => mem::bytes_of(format!("/proc/{who}/{}", answer::text(name))).ok(),
@@ -2091,12 +2093,11 @@ impl World {
             b"maps" | b"smaps" | b"numa_maps" => mem::mapped(who).map(|files| files.join(&0)),
             _ => return,
         };
-        let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
-        let program = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
+        let root = text.as_ref().is_none_or(|text| self.told_by(text).contains(""));
+        let root = root.then(|| Item::Root(String::from_utf8_lossy(&mem::exe(tid)).into_owned()));
         let mut state = self.state();
         let target = state.spans.target(tid);
-        for name in told {
-            let one = if name.is_empty() { Item::Root(program.clone()) } else { Item::Place(name) };
+        for one in root.into_iter().chain(text.map(Item::Read)) {
             state.spans.note(target, one, UNKNOWN);
         }
     }
@@ -3423,7 +3424,7 @@ impl World {
             })
             .collect();
         let own_names = state.own_names(&dirs.iter().map(Vec::as_slice).collect(), target);
-        let (mut asks_root, mut root_in) = (false, HashSet::new());
+        let (mut asks_place, mut root_in) = (HashSet::new(), HashSet::new());
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -3441,12 +3442,13 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
-                Item::Place(name) => {
-                    debug_assert!(!name.is_empty(), "who learned where the root is has to be named");
-                    facts.push((Ask::Place(name.clone()), Got::Unknown));
+                // The root has its own items, which name the programs.
+                Item::Read(text) => {
+                    let beside = self.told_by(text).into_iter().filter(|place| !place.is_empty());
+                    let new = beside.filter(|place| asks_place.insert(place.clone()));
+                    facts.extend(new.map(|place| (Ask::Place(place), Got::Unknown)));
                     continue;
                 }
-                // The root has its own items, which name the programs.
                 Item::Handed(text) => {
                     let (name, told) = (name_in(text), self.told_by(text));
                     let beside = told.into_iter().filter(|place| !place.is_empty());
@@ -3455,7 +3457,7 @@ impl World {
                 }
                 // Each once, however many programs know it.
                 Item::Root(_) => {
-                    if !std::mem::replace(&mut asks_root, true) {
+                    if asks_place.insert(String::new()) {
                         facts.push((Ask::Place(String::new()), Got::Unknown));
                     }
                     continue;
