@@ -670,6 +670,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A count of the document's items holds for one block schema, because a write also stores the defaults that the served schema fills in; an install after the count makes the server count again before the write, and only a later edit uses up one of its few counts.
 
 - An edit is stored only where the document's Markdown reads back as the document, or differs from it only in blocks that read back otherwise before the edit.
+  The comparison leaves a heading's id out where it judges a block: a page sets it from the heading's words when a person opens the document, and Markdown has no place for it.
+  Where the stored text reads back as another number of blocks, the id counts in which block is paired with which, so that no heading is paired with the same words in front matter.
+  A part that holds nothing but empty paragraphs is judged as one empty paragraph, because that is what its Markdown reads back as.
   The read that proves it also counts what the text makes, so a text that reads back is not parsed a second time for its size.
   The layout of a rendering remembers that its whole text read back and what the text makes (`pmdoc.TextReading`), and the next edit of the same room then reads only the blocks it changes, each with the next block that is written on both sides.
   That decides for the whole text because what the parser knows at the start of a top-level block comes from that block alone, and every block outside the read keeps its text to the byte.
@@ -1848,8 +1851,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So does an answer that shows where an agent works, since its session's title can hold another project's words, and a refused change, which can quote a document that the request names by its id alone (`goingSources`, `internal/dispatch/api/going/going_run_sources.go`).
   The worker in the server decodes no agent's title, so its answers note the keys alone (`changeWork.answer`).
   Public projects are noted as well, since one can turn private later.
-  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then, and what it names and has noted since holds it.
-  Its reply can hold a private project's words all the same, so the token also loses its runs while its own list names a project that its person does not see, and a limited member gets no such run and none that continues one.
+  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then.
+  Its reply can hold a private project's words, so nobody held to this rule gets such a run or one that continues it, and the token also loses its runs while its own list names a project that its person does not see.
   `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function of `goingrun` that reads, locks, stops or follows a run for a caller takes the caller, not a login.
   A repeated approval or undo asks it before its kept answer goes out, a refusal as well, since a refusal can quote a document (`authorizeGoingPlanKey`).
   A start about a project or an issue that its asker does not see is refused then, as one about a name that nobody made is (`requireSeen`), and so is a question of the older bar about such a project.
@@ -4533,6 +4536,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it at the containment cut.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store, the listeners' and Dispatch's two of the records of moves and the listeners' reads of the role service's stores.
   `topology`'s table adds only the stores that have no row of their own.
+  A bucket's keys cross into `CLIENTS` by a wildcard and never by one literal key, since an answer that a client aims at that key would cross too.
 
 - The grants of a listener, a webhook listener, the listener beside Dispatch and Dispatch subscribe `_INBOX_envoy.listener.<machine id>.<word>.>` for the word of each store account that `natslayout` declares, and no grant holds that machine's prefix whole.
   The role service answers a listener under the same prefix, and a listener whose own projects differ from its entry has to be refused those answers.
@@ -4570,6 +4574,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The records of moves sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of them only the listeners' and Dispatch's two leader reads (`natsgrant.TransferReads`).
   `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener`, `DispatchListener` or `Dispatch` and never from `listenerGrant`.
   Those three ask on addresses under a reply prefix that `Host` cannot subscribe to, `bus.TransferReplyPrefix`, since a host hears each answer on the ordinary inbox; an edge listener asks on its own machine's inbox.
+  Each such request has an address of its own and takes only the message that has that address for its subject: nats.go's shared inbox gives whatever arrives there to the request that waits, and the server delivers a stored message on any address that a consumer names, under the subject that it is stored under.
+  Whoever sees such an address can still answer on it, since the answer of a direct get of any stored message has the address for its subject and the server checks no publish right for it.
+  A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
+  A list that names fewer records than the leader counts is refused, since a session without a record counts as one that never moved.
   Catch-up may read them: the declaration refuses every other storage call of its input on them.
   NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
 
@@ -4775,29 +4783,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each read of current tests the switch as a one-time condition of its statement, so PostgreSQL runs only the branch it selects: the list of a repository (`currentDeploysOfRepository`) reads `deploys_current_pair` after the switch and the `distinct on` of today's read before it, where a test of the switch inside a per-row `case` would cost one lookup for each stored row.
   A writer that finds a pair with rows and no current row marks the pair's greatest `(deployed_at, id)` current before it compares its own row; only a server of the release before this one, writing after the switch, leaves a pair so.
   The read from before the switch (`latestDeployOfPair` in `currentDeployOfPair`, and the `distinct on` branch of `currentDeploysOfRepository`) goes in the first release after every deployment of Dispatch has run the switch, since only that read is right on a database whose switch has not run.
-
-## Session access
-
-- `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
-  It goes on a core NATS subject of the listener's kind: every listener in the cluster asks on one, and each edge listener on its own, which its grant alone publishes.
-  Dispatch reads who asks from that subject and never from the request, because an edge server stands at a public address and whoever breaks into it can write any request.
-  NATS checks the connection and the subjects, not the credential that a request names, so Dispatch trusts a listener in the cluster to name the one the session registered with.
-  A broken-in edge can learn whether any person may read an event and report a use of any session, but gets no content.
-  The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
-  The question, and each read and write of the stored privacy answer, goes out with a reply address of its own and takes only the message that has that address for its subject.
-  nats.go's shared inbox gives whatever the server delivers there to the one request that waits, so a host user could answer a listener's read with a message that it stored.
-  Whoever sees such an address can answer on it as well: the server answers a direct get with the message that the asker stored, on whatever address the request names, and checks no publish right for it.
-  So no user of a session or a host sees an address of the stored answer that Dispatch or a listener in the cluster asks on.
-  A listener under a host's user has only the ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
-  An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
-  The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
-  The bucket also reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which no server reads or writes.
-  The grants let Dispatch's user alone write that key and subscribe to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of a request about it.
-  Every listener's user, an edge listener's included, and every host's user can read the key, since the leader read that they hold for `answer` covers the whole bucket.
-  A stored answer that carries the server's own headers, or whose header block has any other form than JetStream's own (`bus.LeaderServerWritten`), is no value.
-  While the hub's clients share one account, a listener or a host user can name a key of this bucket as the reply address of a request, and the server then stores a value of that user's choice, which can look like Dispatch's own.
-  Where the bucket's keys are imported from another account, the import's wildcard keeps such a value out.
-  A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials
 

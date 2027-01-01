@@ -73,7 +73,6 @@ func beforeHeldStateRead(conn *nats.Conn) {
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
-	beforeFailedRelease   func()
 	reconnectWaitTick     func()
 	jetStreamWatchTaken   func()
 	watchRead             func(read func() connWatch) connWatch
@@ -309,12 +308,6 @@ func (c *Client) SubjectsRereadEnded() time.Time {
 func (c *Client) afterInstallForTest(nc *nats.Conn) {
 	if c.afterInstall != nil {
 		c.afterInstall(nc)
-	}
-}
-
-func (c *Client) beforeFailedReleaseForTest() {
-	if c.beforeFailedRelease != nil {
-		c.beforeFailedRelease()
 	}
 }
 
