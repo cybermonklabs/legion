@@ -70,6 +70,7 @@ The probe makes the first of these trades once it has connected its first sessio
 The probe dials the hub for this session only while the broker names the path `native`, since the hub stores the path of a session at its first login for good.
 It then connects as the session, on a connection of its own to one server at a time of `NATIVE_NATS_URLS`, or of `NATS_URLS` where that is empty, through the same proxy and with the same rule on other machines as above.
 Where one server of that list is written with `tls` or `wss`, it asks each of them for TLS, as `bus.Dial` does.
+It dials no address that only a server names, so a server on another machine is dialled only where the list names it.
 A new token brings the session's new rights, and other rights bring a new connection.
 A connection that runs goes on when a token request fails, and the probe writes no line of that.
 The same is true when the broker names the path `native` with the problem `another_list`: the token brings another list of projects than the login that runs, and the hub admits it once the last login with the older list is over (`infra/docs/nats-hub.md`, "One list of projects").
@@ -127,7 +128,8 @@ A probe with a session on the native path serves three more, with no `path`:
 
 A fleet reading adds each of the two counters.
 
-`testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less these three.
+`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves from its start and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less the series of these three.
+The alert rules' check (`packages/envoy/alerts/check`) reads each label matcher of `packages/envoy/alerts/delivery.rules.yaml` against the file.
 
 ## Standard output
 
