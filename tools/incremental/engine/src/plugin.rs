@@ -110,6 +110,13 @@ pub trait Plugin {
     fn leaves(&mut self, _unit: &str) -> Result<bool> {
         Ok(false)
     }
+    /// Whether it gives other units what the run of a unit left at an output, and not what lies there. Then a unit fails whose
+    /// output is something else when the store reads it than what its run left ([`crate::message::Ran::left`]): what a unit that
+    /// needs it says would be of what the run left, and the engine would note it as of what the store read. Without that, such a
+    /// unit has its end, and its record is not complete.
+    fn gives_what_was_left(&self) -> bool {
+        false
+    }
     /// Whether a run of its units replaces an output whose content can't be read, for another reason than that it is not there.
     /// A unit whose result would be kept or put back runs then. Else it fails, and nothing is put over that output. It is one
     /// answer for all units.
