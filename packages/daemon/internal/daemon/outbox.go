@@ -2779,8 +2779,20 @@ func (r *outbox) currentTaskCheckFailure(ctx context.Context, row record.OutboxR
 	at := slices.IndexFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 		return pull.State == "open" && pull.Number == check.Pull && strings.EqualFold(pull.Repository, check.Repository) && pull.Head == check.Head
 	})
-	if !snapshot.Open || at < 0 || !taskCheckStillFails(snapshot, check) {
-		// A later failure of this check needs a fresh notice for whoever holds the work then.
+	if !snapshot.Open || at < 0 {
+		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, discardTaskCheckFailure(row, role, check)
+	}
+	if !taskCheckStillFails(snapshot, check) {
+		if first := row.FirstPublish; first != nil && first.TaskNoticeTarget.Session != "" {
+			if !first.TaskNoticeTarget.WaitingForFailure {
+				if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return record.WaitForTaskNoticeFailure(ctx, tx, row)
+				}); err != nil {
+					return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, err
+				}
+			}
+			return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to fail again at %s", row.Issue, check.Check, check.Head))
+		}
 		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, discardTaskCheckFailure(row, role, check)
 	}
 	return snapshot, snapshot.PullRequests[at], nil
@@ -2806,9 +2818,23 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 		if snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot, pull) {
 			return "", store.SavedTaskLaunch{}, discard
 		}
-		role, launch, err = r.selectTaskCheckFailureDelivery(ctx, snapshot, pull, check.Check)
-		if !legacy && launch.Attempt == "" && err == nil {
-			return "", store.SavedTaskLaunch{}, discard
+		var selected claim.Role
+		selected, launch, err = selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
+		if err == nil && launch.Attempt == "" {
+			if !legacy {
+				if row.FirstPublish == nil && selected == claim.RoleArchitect {
+					forget := discard.settleTaskNotice
+					discard.settleTaskNotice = func(ctx context.Context, tx pgx.Tx) error {
+						if err := forget(ctx, tx); err != nil {
+							return err
+						}
+						_, err := queueTaskCheckFailure(ctx, tx, r.records, row.Issue, pull, check.Check, selected, launch, r.now())
+						return err
+					}
+				}
+				return "", store.SavedTaskLaunch{}, discard
+			}
+			role, err = r.taskCheckFailureRoleDelivery(ctx, row.Issue, selected)
 		}
 	}
 	if err != nil {
@@ -2843,19 +2869,15 @@ func taskCheckAttemptCurrent(snapshot dispatch.WorkflowSnapshot, check record.Ta
 		})
 }
 
-func (r *outbox) selectTaskCheckFailureDelivery(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (string, store.SavedTaskLaunch, error) {
-	role, launch, err := selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check)
-	if err != nil || launch.Attempt != "" {
-		return "", launch, err
-	}
+func (r *outbox) taskCheckFailureRoleDelivery(ctx context.Context, issueKey string, role claim.Role) (string, error) {
 	worker, err := store.ReadOnly(ctx, r.pool, "read the CI notice's role worker", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
-		issue, err := r.records.Issue(ctx, tx, snapshot.Issue)
+		issue, err := r.records.Issue(ctx, tx, issueKey)
 		if err != nil || issue == nil || !record.InWorkflow(*issue) {
 			return "", err
 		}
 		return taskCheckFailureRoleWorker(ctx, tx, r.records, *issue, role)
 	})
-	return string(worker), launch, err
+	return string(worker), err
 }
 
 func discardTaskCheckFailure(row record.OutboxRow, role string, check record.TaskCheckFailure) *finishedWith {

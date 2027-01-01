@@ -291,6 +291,7 @@ type TaskNoticeTarget struct {
 	Session           string `json:"session"`
 	Role              string `json:"role"`
 	ReplayRolePublish bool   `json:"replay_role_publish,omitempty"`
+	WaitingForFailure bool   `json:"waiting_for_failure,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {

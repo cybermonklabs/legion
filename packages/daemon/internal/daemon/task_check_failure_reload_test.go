@@ -1324,8 +1324,6 @@ func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
 		t.Fatalf("found %d unsent notices before closing the attempt, want 1", unsent)
 	}
 	r.restart(func() { closed.Store(true) })
-	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
-	publishCIFailureReceipt(r, issue, reloadFailureHead)
 	summary := ciFailureSummary(reloadFailureHead)
 	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the current CI failure to reach a recipient", func() bool {
 		return architect.framesOf(summary) != 0 || checker.framesOf(summary) != 0
@@ -1333,6 +1331,7 @@ func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 	requireCIFailureReceiptCount(t, r, sessions, checker, 0)
 	requireCIFailureReceiptCount(t, r, sessions, architect, 1)
+	t.Logf("without another failure event, tester=%d architect=%d", checker.framesOf(summary), architect.framesOf(summary))
 }
 
 func TestACIFailureDiscardRequiresTheCurrentLease(t *testing.T) {
@@ -1586,15 +1585,15 @@ func TestACIFailureSettlesAnUnknownSend(t *testing.T) {
 	}
 }
 
+func TestACIFailureAtTheSameRevisionReusesAnAcceptedSendAfterGreen(t *testing.T) {
+	t.Parallel()
+	testCIFailureAfterLostReply(t, ciFailureLostReplyCase{forwarded: true, checkPasses: true, refails: true})
+}
+
 func TestACIFailureCanGoStaleBeforeRetryingAnUnknownSend(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []ciFailureLostReplyCase{
-		{name: "check passes", amend: func(snapshot *dispatch.WorkflowSnapshot) {
-			snapshot.Checks = slices.Clone(snapshot.Checks)
-			snapshot.Checks[0].Checks = slices.Clone(snapshot.Checks[0].Checks)
-			check := &snapshot.Checks[0].Checks[0]
-			check.State, check.Reason, check.CI = "yes", "pass", "success"
-		}},
+		{name: "check passes", checkPasses: true},
 		{name: "pull head moves", nextHead: reloadFailureOtherHead},
 		{name: "pull merges", amend: func(snapshot *dispatch.WorkflowSnapshot) {
 			snapshot.PullRequests = slices.Clone(snapshot.PullRequests)
@@ -1613,6 +1612,7 @@ type ciFailureLostReplyCase struct {
 	launchBrief              bool
 	briefEarly, briefRefused bool
 	lintInBrief              bool
+	checkPasses, refails     bool
 	nextHead                 string
 	amend                    func(*dispatch.WorkflowSnapshot)
 }
@@ -1641,6 +1641,12 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	setHead := serveCIFailureReceiptSnapshot(r, issue, base, func(snapshot *dispatch.WorkflowSnapshot) {
 		if changed.Load() && tc.amend != nil {
 			tc.amend(snapshot)
+		}
+		if changed.Load() && tc.checkPasses {
+			snapshot.Checks = slices.Clone(snapshot.Checks)
+			snapshot.Checks[0].Checks = slices.Clone(snapshot.Checks[0].Checks)
+			check := &snapshot.Checks[0].Checks[0]
+			check.State, check.Reason, check.CI = "yes", "pass", "success"
 		}
 		if changed.Load() && tc.launchBrief {
 			addLint(snapshot)
@@ -1792,6 +1798,48 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 			return ciFailureReceiptRows(t, r, issue, " and attempts > 0 and lease_token = ''") == 1
 		})
 		r.restart(nil)
+	}
+	if tc.checkPasses {
+		testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the outbox to settle its retry against a passing check", func() bool {
+			return ciFailureReceiptRows(t, r, issue, "") == 0 ||
+				ciFailureReceiptRows(t, r, issue, " and attempts >= 2 and lease_token = ''") == 1
+		})
+		want := 0
+		if forwarded {
+			want = 1
+		}
+		requireCIFailureReceiptCount(t, r, sessions, checker, want)
+		requireCIFailureReceiptCount(t, r, sessions, other, 0)
+		if len(sends) != 0 {
+			t.Fatal("the outbox sent a CI notice while the check passed")
+		}
+		if pending := ciFailureReceiptRows(t, r, issue, " and first_publish->'task_notice_target'->>'waiting_for_failure' = 'true'"); pending != 1 {
+			t.Errorf("the passing check left %d saved sends waiting for a failure, want 1", pending)
+		}
+		if !tc.refails {
+			tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record A's process end while the check passes: %v (%v)", tag, err)
+			}
+			waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+			requireCIFailureReceiptCount(t, r, sessions, other, 0)
+			return
+		}
+		const unrelated = "A separate role message while the check passes."
+		row, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(role), Body: unrelated}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().Enqueue(ctx, tx, row)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the separate role message to pass the waiting CI notice", func() bool {
+			return other.framesOf(unrelated) == 1
+		})
+		changed.Store(false)
+		publishCIFailureReceipt(r, issue, reloadFailureHead)
 	}
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 	if tc.launchBrief {

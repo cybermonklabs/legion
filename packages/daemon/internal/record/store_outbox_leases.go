@@ -246,6 +246,19 @@ func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding W
 	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
 }
 
+// WaitForTaskNoticeFailure keeps the attempted send available without holding later role messages.
+func WaitForTaskNoticeFailure(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = jsonb_set(first_publish, '{task_notice_target,waiting_for_failure}', 'true')
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark the CI notice waiting for its check in outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func ClearTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'task_notice_target' - 'notice_recorded'
 		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
