@@ -356,6 +356,7 @@ type Client struct {
 	callDeadline    clock.Deadline
 	logger          *slog.Logger
 	sessionCopyForm subjectnames.SessionCopyForm
+	roles           *RoleReader
 	testHooks       clientTestHooks
 }
 
@@ -504,6 +505,12 @@ func WithGoogleIdentity(audience string) Option {
 // the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
 func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 	return func(c *Client) { c.sessionCopyForm = form }
+}
+
+// WithRoleReader makes Role ask roles who holds a role, in place of the listener. What it answers of the
+// holder itself stays the listener's record of that session.
+func WithRoleReader(roles *RoleReader) Option {
+	return func(c *Client) { c.roles = roles }
 }
 
 // New returns a client for an Envoy listener's HTTP control API. It sends through an HTTP client on
@@ -899,7 +906,12 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 // having no holder: that holder is read through the session route, which answers an unresponsive
 // record like any other, so the delivery still resolves to it and its frame is stored until it
 // answers again (lapsedRoleHolder).
+//
+// A client with WithRoleReader reads who holds the role there, with the errors of RoleReader.Holder.
 func (c *Client) Role(ctx context.Context, role string) (Session, error) {
+	if c.roles != nil {
+		return c.roles.role(ctx, role, c.Session)
+	}
 	call := c.newCall(http.MethodGet, "/v1/roles/"+url.PathEscape(role))
 	answer, err := call.listener().Role(ctx, role)
 	refusal, err := call.outcome(err)

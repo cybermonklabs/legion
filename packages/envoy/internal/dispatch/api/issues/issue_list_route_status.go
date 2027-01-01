@@ -39,20 +39,26 @@ type routeStatusArgument struct {
 	Answered     bool     `json:"answered"`
 	Live         []string `json:"live"`
 	Unresponsive []string `json:"unresponsive"`
+	Unknown      []string `json:"unknown"`
 }
 
 func RouteStatusPredicate(parameter int) string {
 	roster := fmt.Sprintf("$%d::jsonb", parameter)
 	return `(i.route is not null and (case
-			when not (` + roster + `->>'answered')::boolean then '` + model.RouteUnknown + `'
+			when not (` + roster + `->>'answered')::boolean or ` + roster + `->'unknown' ? i.route then '` + model.RouteUnknown + `'
 			when ` + roster + `->'live' ? i.route then '` + model.RouteLive + `'
 			when ` + roster + `->'unresponsive' ? i.route then '` + model.RouteHolderUnresponsive + `'
 			else '` + model.RouteNoHolder + `' end) = ` + roster + `->>'status')`
 }
 
 func RouteStatusArgumentOf(roster core.RouteRoster, routeStatus string) ([]byte, error) {
-	argument := routeStatusArgument{Status: routeStatus, Answered: roster.Answered, Live: []string{}, Unresponsive: []string{}}
+	argument := routeStatusArgument{
+		Status: routeStatus, Answered: roster.Answered, Live: []string{}, Unresponsive: []string{}, Unknown: []string{},
+	}
 	if roster.Answered {
+		for _, role := range roster.Unreadable {
+			argument.Unknown = append(argument.Unknown, "role:"+role)
+		}
 		reachable := make([]string, 0, len(roster.Sessions)+len(roster.Holders))
 		for _, session := range roster.Sessions {
 			reachable = append(reachable, "session:"+session.SessionID)

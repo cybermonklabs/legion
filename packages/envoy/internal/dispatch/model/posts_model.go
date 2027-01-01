@@ -227,12 +227,12 @@ func MentionDeliveredAfterSQL(comment, target, attempt string) string {
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
 // once its first minute passes: one no later attempt stands in the place of
 // (MentionAttemptStandsSQL), inside the limit that the relay sends it by (DeliveryIntent.RetryDeadline):
-// RoleMaxTryAge from the first try of a role's, and otherwise MentionSweepWindow from its creation.
+// RoleTryLimitSQL where a role's first try is recorded, and otherwise MentionSweepWindow from its creation.
 func MentionAttemptIsTheMentionsSQL(row string) string {
 	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce((
-		select tried.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` from delivery_intents tried
+		select ` + RoleTryLimitSQL("tried") + ` from delivery_intents tried
 		where tried.post_kind = '` + IntentPostComment + `' and tried.post_id = ` + row + `.comment_id
-		  and tried.target = ` + row + `.target and tried.attempt = ` + row + `.attempt and tried.target like 'role:%'
+		  and tried.target = ` + row + `.target and tried.attempt = ` + row + `.attempt
 	), ` + row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
 }
 

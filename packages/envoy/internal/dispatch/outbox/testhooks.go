@@ -116,7 +116,9 @@ func (h laneHooks) tookGateBeforeWait(gate *sync.Mutex) bool {
 // ExpiryNoticeRefusal is the outbox's judgement of stored, a message on the listener's expiry
 // notice lane (bus.KeptExpiredSubjectPrefix), made before the outbox's transaction: the notice's
 // decode and its kind, its role and the subject it was stored on, and the kept-lane copy it names,
-// which it reads through reader, in that order. It answers the reason the outbox passes the notice
+// which it reads through reader, in that order. A notice with a final reason names a copy in the
+// store of Envoy's role service: its dedupe key is checked against its event in place of the
+// kept-lane copy, and its sequence never. It answers the reason the outbox passes the notice
 // over at one of those checks, or "" for a notice that passes them all. The transaction can still
 // pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
 // its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was

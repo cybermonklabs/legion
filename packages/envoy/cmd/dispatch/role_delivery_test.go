@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -35,7 +36,9 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 		{"service with an empty id", "service", " ", "ENVOY_MACHINE_ID is required"},
 		{"service with a dot in the id", "service", "example.dispatch", "ENVOY_MACHINE_ID is no id"},
 		{"service with an id", "service", "dispatch", ""},
-		{"service with a slash in the id", "service", "a/b", ""},
+		{"service with a slash in the id", "service", "a/b", "ENVOY_MACHINE_ID is no id"},
+		{"service with a backslash in the id", "service", `a\b`, "ENVOY_MACHINE_ID is no id"},
+		{"listener with an id", "listener", "dispatch", ""},
 		{"listener without an id", "listener", "", ""},
 		{"listener with a dot in the id", "listener", "example.dispatch", ""},
 		{"no setting", "", "", ""},
@@ -53,7 +56,7 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the start was refused: %v", err)
 			}
-			want, id := deliveryListener, ""
+			want, id := deliveryListener, bus.ListenerSpelling(row.machineID)
 			if row.delivery == roleDeliveryService {
 				want, id = roleDeliveryService, row.machineID
 			}
@@ -157,7 +160,10 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			boot := resolveWith(t, map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: id})
+			caller, err := dispatchenvoy.NewRoleCaller(id)
+			if err != nil {
+				t.Fatal(err)
+			}
 			sends, err := natsgrant.RoleDispatch(id)
 			if err != nil {
 				t.Fatal(err)
@@ -181,7 +187,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			admin := testnats.Connect(t, hub.AdminURL)
-			requests, err := admin.SubscribeSync(boot.RoleCaller.Subject)
+			requests, err := admin.SubscribeSync(caller.Subject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -189,12 +195,12 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			client, err := connectRoleService(boot.RoleCaller, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
+			client, err := connectRoleService(caller, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
 			if err != nil {
 				t.Fatalf("connect Dispatch to the role service: %v", err)
 			}
 			t.Cleanup(client.Close)
-			sender := dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clock.Real(), slog.New(slog.DiscardHandler))
+			sender := dispatchenvoy.NewRoleSender(caller, client, clock.Real(), slog.New(slog.DiscardHandler))
 			const role, key = "INFRA.reviewer", "publish.a-post"
 			message := contracts.Message{Source: "dispatch", Text: "look at this"}
 			answer := sender.Send(ctx, rolesend.Request{

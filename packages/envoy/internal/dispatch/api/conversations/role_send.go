@@ -58,20 +58,30 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
 	sentAt := time.Now()
+	number := 1
+	if d.publicationNumber != nil {
+		number = *d.publicationNumber
+	}
 	request := rolesend.Request{
-		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
+		Role: role, Envelope: envelope, PublicationID: postPublicationID(envelope.DedupeKey, role, number),
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	}
 	answer := s.Deps.RoleSender.Send(ctx, request)
+	payloadLeftOut := false
 	if answer.RefusedForSize() {
 		s.Log().Warn("dispatch: a message is too large for the role service, so it goes out again with the payload left out",
 			"role", role, "idempotency_key", d.idempotencyKey)
 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
+		if !answer.NeverLeft {
+			payloadLeftOut, request.PublicationID = true, postPublicationID(envelope.DedupeKey, role, number+1)
+		}
 		sentAt = time.Now()
 		answer = s.Deps.RoleSender.Send(ctx, request)
 	}
 	notSent := answer.Outcome == rolesend.NotSent
-	outcome := SendOutcome{answer: &answer, notSent: notSent, sendMade: !notSent, roundTrip: time.Since(sentAt)}
+	outcome := SendOutcome{
+		answer: &answer, notSent: notSent, sendMade: !notSent, roundTrip: time.Since(sentAt), payloadLeftOut: payloadLeftOut,
+	}
 	switch {
 	case answer.Outcome == rolesend.Delivered:
 		outcome.envelopeID, outcome.reached, outcome.destination = &answer.EventID, answer.Holder, "role_forward"
@@ -83,6 +93,14 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		outcome.failure = rolesend.TellAnswer("", answer).Failure
 	}
 	return outcome
+}
+
+func postPublicationID(dedupeKey, role string, number int) string {
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil || number == 1 {
+		return dedupeKey
+	}
+	return envoybus.KeptAttemptMsgID(dedupeKey, claim.Key, number)
 }
 
 func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
@@ -104,6 +122,17 @@ func (outcome SendOutcome) answerLost() bool {
 
 func (outcome SendOutcome) takenByRoleService() bool {
 	return outcome.answer != nil && outcome.failure == ""
+}
+
+func (outcome SendOutcome) endedByEnvoy() bool {
+	return outcome.answer != nil && (outcome.answer.Outcome == rolesend.Refused || outcome.answer.Outcome == rolesend.EndedByEnvoy)
+}
+
+func (outcome SendOutcome) reachedEpoch() uint64 {
+	if outcome.answer == nil || outcome.reached == "" {
+		return 0
+	}
+	return outcome.answer.HolderEpoch
 }
 
 func (outcome SendOutcome) told(kept string) rolesend.Account {

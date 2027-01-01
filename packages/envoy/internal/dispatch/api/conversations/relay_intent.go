@@ -275,15 +275,17 @@ func (s *Server) tryIntent(
 	}
 	attemptState, failure := deliveryOutcome(intentFailure(intent, answer.outcome), answer.outcome.queued)
 	return settle(RelaySettle{
-		claim:         answer.claim,
-		intentState:   intentStateForOutcome(answer.outcome),
-		attemptState:  attemptState,
-		envelopeID:    answer.outcome.envelopeID,
-		duplicate:     answer.outcome.duplicate,
-		failure:       failure,
-		updateAttempt: true,
-		answered:      &answer.answered,
-		undelivered:   undeliveredOnAnswer(intent, answer.outcome),
+		claim:          answer.claim,
+		intentState:    intentStateForOutcome(answer.outcome),
+		attemptState:   attemptState,
+		envelopeID:     answer.outcome.envelopeID,
+		duplicate:      answer.outcome.duplicate,
+		failure:        failure,
+		updateAttempt:  true,
+		answered:       &answer.answered,
+		undelivered:    undeliveredOnAnswer(intent, answer.outcome),
+		endedByEnvoy:   answer.outcome.endedByEnvoy(),
+		payloadLeftOut: answer.outcome.payloadLeftOut,
 	})
 }
 
@@ -400,21 +402,26 @@ type relayAnswer struct {
 }
 
 type RelaySettle struct {
-	claim         AttemptClaim
-	intentState   string
-	attemptState  string
-	envelopeID    *string
-	duplicate     bool
-	failure       *string
-	updateAttempt bool
-	answeredOnly  bool
-	answered      *listenerAnswered
-	undelivered   *rolesend.Account
+	claim          AttemptClaim
+	intentState    string
+	attemptState   string
+	envelopeID     *string
+	duplicate      bool
+	failure        *string
+	updateAttempt  bool
+	answeredOnly   bool
+	answered       *listenerAnswered
+	undelivered    *rolesend.Account
+	endedAfterSent bool
+	endedByEnvoy   bool
+	payloadLeftOut bool
 }
 
 type listenerAnswered struct {
 	sessionID    *string
 	resolveError *string
+	epoch        uint64
+	raises       bool
 }
 
 type settledAttempt struct {
@@ -503,9 +510,11 @@ func (s *Server) settleRelayIntentAttempt(
 	}
 	var comment model.CommitComment
 	if wrote && in.undelivered != nil {
-		if comment, err = s.QueueUndelivered(ctx, tx, rolesend.End{
-			Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
-		}); err != nil {
+		end := rolesend.End{Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt}}
+		if in.endedAfterSent {
+			end.SentTo = receipt.sessionID
+		}
+		if comment, err = s.QueueUndelivered(ctx, tx, end); err != nil {
 			return model.IntentOutcome{}, err
 		}
 	}
@@ -594,15 +603,20 @@ func keptDeliveryExpired(
 	if role == "" || in.envelopeID == nil || !sent && in.attemptState != model.DeliveryStateQueued {
 		return in, nil
 	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
+	end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
 		store.KeptDeliveryExpiry{EnvelopeID: *in.envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
 	if err != nil || !found {
 		return in, err
 	}
 	in.intentState, in.attemptState, in.envelopeID = model.IntentFailed, model.DeliveryStateFailed, nil
-	kept, end := rolesend.EarlierCause(intent), rolesend.KeptEnd{Sent: sent, ForwardUnconfirmed: forwardUnconfirmed}
-	in.failure = new(cmp.Or(rolesend.LastingCause(kept), end.Failure()))
-	in.undelivered = new(end.Tell(kept))
+	kept := rolesend.EarlierCause(intent)
+	known := rolesend.KeptEnd{Sent: sent, ForwardUnconfirmed: end.ForwardUnconfirmed, FinalReason: end.FinalReason}
+	in.failure, in.undelivered = new(known.Failure()), new(known.Tell(kept))
+	if end.FinalReason != "" {
+		in.endedAfterSent, in.endedByEnvoy = sent, true
+		return in, nil
+	}
+	in.failure = new(cmp.Or(rolesend.LastingCause(kept), *in.failure))
 	return in, nil
 }
 

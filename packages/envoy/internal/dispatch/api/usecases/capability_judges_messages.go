@@ -60,7 +60,7 @@ func (s *Server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
-	attempt, err := conversations.DeliveryAttemptOf(ctx, q, conversations.DeliveryAttemptSelect, message.ID, input.Attempt)
+	attempt, _, err := conversations.DeliveryAttemptOf(ctx, q, conversations.DeliveryAttemptSelect, message.ID, input.Attempt)
 	missing, err := conversations.DeferredRefusal(err)
 	if err != nil {
 		return nil, err

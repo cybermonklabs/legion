@@ -29,7 +29,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 	before := now.Add(-25 * time.Hour)
-	old, inside := now.Add(-48*time.Hour), now.Add(-time.Hour)
+	old, between, inside := now.Add(-RoleRecipientRetention-time.Hour), now.Add(-RoleRecipientRetention+time.Hour), now.Add(-time.Hour)
 	const person, agent = `{"kind":"user","id":"alice"}`, `{"kind":"session","id":"session-writer"}`
 	ids := map[int64]string{}
 	event := func(name, actor string, createdAt time.Time, publishedAt *time.Time) int64 {
@@ -53,6 +53,8 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	const (
 		personsOld  = "a person's event published before the window"
 		agentsOld   = "an agent's event published before the window"
+		notYetOver  = "an agent's event published before the window, and inside the retention of a role's row"
+		keptAgain   = "an agent's event published before the window, and kept again for the role since"
 		unpublished = "an agent's event still unpublished, created before the window"
 		publishing  = "an agent's event created before the window and published while the pass runs"
 		recent      = "an agent's event published inside the window"
@@ -62,9 +64,11 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	events := map[string]int64{
 		personsOld:  event(personsOld, person, old, soon(old)),
 		agentsOld:   event(agentsOld, agent, old, soon(old)),
+		keptAgain:   event(keptAgain, agent, old, soon(old)),
 		unpublished: event(unpublished, agent, old, nil),
 		late:        event(late, agent, old, &inside),
 		publishing:  event(publishing, agent, old, nil),
+		notYetOver:  event(notYetOver, agent, between, soon(between)),
 		recent:      event(recent, agent, inside, soon(inside)),
 	}
 	written := []deletionRow{
@@ -72,6 +76,11 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		{personsOld, "session", "session-reader"},
 		{agentsOld, "role", "reviewer"},
 		{agentsOld, "session", "session-reader"},
+		{notYetOver, "role", "reviewer"},
+		{notYetOver, "session", "session-reader"},
+		{keptAgain, "role", "reviewer"},
+		{keptAgain, "role", "planner"},
+		{keptAgain, "session", "session-reader"},
 		{late, "role", "reviewer"},
 		{late, "session", "session-reader"},
 		{unpublished, "role", "reviewer"},
@@ -96,11 +105,21 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		}
 	}
 
-	if deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return true }); err != nil || deleted != 0 {
+	for role, settled := range map[string]time.Time{"reviewer": inside, "planner": old} {
+		if _, err := store.Pool.Exec(ctx, `
+			insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			values ($1, $2, 1, 1, 'a-key', $3, $3, $3, 'kept')
+		`, events[keptAgain], role, settled); err != nil {
+			t.Fatalf("write when the event was last kept again for %s: %v", role, err)
+		}
+	}
+
+	rolesBefore := now.Add(-RoleRecipientRetention)
+	if deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, rolesBefore, func() bool { return true }); err != nil || deleted != 0 {
 		t.Fatalf("a pass stopped before its first statement deleted %d rows and answered %v; want none and no error", deleted, err)
 	}
 	stops := 0
-	if _, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { stops++; return stops > 1 }); err != nil {
+	if _, err := DeleteUnlistedRecipients(ctx, store.Pool, before, rolesBefore, func() bool { stops++; return stops > 1 }); err != nil {
 		t.Fatalf("run a pass that stops before its second statement: %v", err)
 	}
 	var bare int
@@ -113,7 +132,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		t.Errorf("the pass that stopped before its second statement left %d marks without a row; such an event reads as one that goes to nobody", bare)
 	}
 	statements := 0
-	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool {
+	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, rolesBefore, func() bool {
 		if statements++; statements == 2 {
 			if _, err := store.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, events[publishing]); err != nil {
 				t.Errorf("publish an event between the pass's two statements: %v", err)
@@ -128,6 +147,8 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 
 	want := map[deletionRow]bool{
 		{personsOld, "session", "session-reader"}:  true,
+		{notYetOver, "role", "reviewer"}:           true,
+		{keptAgain, "role", "reviewer"}:            true,
 		{late, "role", "reviewer"}:                 true,
 		{unpublished, "role", "reviewer"}:          true,
 		{unpublished, "session", "session-reader"}: true,

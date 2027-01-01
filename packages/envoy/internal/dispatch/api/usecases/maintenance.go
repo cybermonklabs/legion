@@ -122,9 +122,10 @@ func sweepDPoPProofs(ctx context.Context, pool *store.Pool) error {
 
 func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
 	var deleted int64
+	now := time.Now()
 	if err := core.RunSweep(ctx, "unlisted recipients", func() (err error) {
 		cut := false
-		deleted, err = store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool {
+		deleted, err = store.DeleteUnlistedRecipients(ctx, pool, now.Add(-contracts.IdempotencyKeyTTL-time.Hour), now.Add(-store.RoleRecipientRetention), func() bool {
 			cut = core.SweepStopped(ctx)
 			return cut
 		})

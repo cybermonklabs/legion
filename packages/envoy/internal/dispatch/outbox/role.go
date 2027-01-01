@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -88,9 +87,10 @@ type roleForward struct {
 	// roles.ForwardFenceAge (forward), and the batch's record dates the role's claim by it
 	// (deliveredGraph).
 	resolvedAt time.Time
-	// keepAttempt is the attempt a keep stores its copy for (bus.KeptAttemptMsgID): 0 or 1 for a
-	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
-	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
+	// keepAttempt is the number of the copy's id (bus.KeptAttemptMsgID): 0 or 1 for the first, and the
+	// number after the newest that a copy took for a keep the expiry pass makes again
+	// (keepExpiredCopiesAgain) and for a copy that Envoy's role service refused (takeNewID). A forward
+	// that the listener makes to a holder ignores it.
 	keepAttempt int
 	service     *serviceSend
 }

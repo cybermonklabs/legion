@@ -30,6 +30,7 @@ On the graph writes, whose key keeps no 4xx (see the [keyed-write layer](/legion
 The wait is the reconciliation period, not a promise that the index finishes by then.
 For `REQUEST_BODIES_BUSY`, wait for `Retry-After` and send the same request again, a keyed write under the same key: the refused write did not run.
 For `ID_AMBIGUOUS`, supply more of the ID before retrying.
+After `409 ROLE_HOLDER_SUPERSEDED`, do not send the answer again: another session has taken over the role and acted for it, and the work is that session's.
 After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
 
 ## Document repair

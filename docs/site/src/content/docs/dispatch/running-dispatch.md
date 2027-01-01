@@ -120,13 +120,13 @@ So the hub must hold every store that a running program needs before you turn th
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
 `DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
-At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
-Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
+At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot, slash or backslash in it: the outbox takes such an id, `service` does not.
+Without the id, with one of those characters in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
 Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
-Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
+Update the role service and the listeners first: each replica and each listener needs the release of this Dispatch or a later one.
+An earlier role service does not say who holds a role that a listener serves, so the events for it wait and the replies get 503. An earlier listener can hand a kept message to a role's holder twice.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
 A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, at either value, and the agent reads the item in Dispatch.
-An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
 Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
@@ -139,15 +139,28 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 
 Dispatch writes each of these lines once a minute at most.
 `count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+
+At `service` the role service also says who holds a role, so a process with the `api` role needs it as one with the `worker` role does.
+While it gives no answer, a session's answer to a message for a role gets `503` where Dispatch has to know the holder, and the lists of agents and of routed issues answer as they do without the listener.
+The error `dispatch: Envoy does not let Dispatch read who holds a role` says that somebody has to act, at most once a minute for each `reason`: `right_refused`, as above, or `not_allowed`, when the role service does not let Dispatch's identity read a role.
+
+An answer of a role's former holder does not count as the role's: once a later holder has acted, Dispatch refuses it with 409 `ROLE_HOLDER_SUPERSEDED` ([Messages to a role](/dispatch/envoy/)).
+An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
+
 To go back, set `listener`: the waiting messages then go out that way.
+That works only while the listener still serves every role.
+So at `listener`, a server with `ENVOY_MACHINE_ID` and the `api` or the `worker` role asks the role service before it serves:
+
+- If the role service serves a group of roles already, the server refuses to start and names `DISPATCH_ROLE_DELIVERY`.
+- If the listener serves every role, or no role service that holds roles runs, the server starts.
+- If there is no answer for ten seconds, the server logs the error `dispatch: Envoy did not say who serves roles` and starts.
+  Check the setting then, since the server can be sending to roles that the listener no longer serves.
 
 `DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.
 At `envoy` Dispatch reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.
 By its presence records a session is `live` for 5 minutes and `gone` after 1 hour. `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` do not move those two limits. They still count in what the listener answers about one session, so at other values than their defaults a list and a message can judge the same session differently.
 It needs `ENVOY_MACHINE_ID` by the rule of `DISPATCH_ROLE_DELIVERY=service`, and it stops beside `DISPATCH_NATS_DISABLED=1`. Each of the two settings works at either value of the other.
-At `DISPATCH_ROLE_DELIVERY=listener` a message to a role still goes through the listener's send route, and the listener says who holds a role.
-At `service`, and `DISPATCH_SESSION_DELIVERY=envoy` beside it, the role service says who holds a role.
-Set both before a role moves to the role service: the listener names no holder of such a role, so Dispatch could not say whose mode a refused message lacks, and would refuse that holder's reply.
+At `DISPATCH_ROLE_DELIVERY=listener` a message to a role still goes through the listener's send route, and the listener says who holds a role. At `service` the role service says it, whatever this setting is.
 Keep `ENVOY_URL` set at every value.
 Before you set `envoy`:
 
@@ -706,7 +719,7 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
-At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role, and at `DISPATCH_SESSION_DELIVERY=envoy` of one with the `api` role, also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `api` or the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
 The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
@@ -763,7 +776,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
   when NATS is turned off.
 - `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
 - `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
-  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It is `null` in a process that asks the role service nothing: at `listener`, with neither the `api` nor the `worker` role, or with NATS turned off.
   It never decides `ok` or the status.
 - `session_delivery` is the value of `DISPATCH_SESSION_DELIVERY`, in every role.
 - `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies` and `session_presence`, as [readiness](#the-outboxs-inbox-and-readiness) says.

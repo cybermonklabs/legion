@@ -127,6 +127,11 @@ func collectDeliveries(env settingValues, boot *bootConfig, problems *settingPro
 	var calls bool
 	if boot.RoleDelivery, calls = deliveryValue(env, roleDeliverySetting, roleDeliveryService, *boot, problems); calls {
 		boot.RoleCaller = callerAt(roleDeliverySetting+"="+roleDeliveryService, "the role service", *boot, problems)
+		if boot.RoleCaller.MachineID != "" && bus.ListenerSpelling(boot.MachineID) != boot.MachineID {
+			problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s=%s: the NATS auth service lets an id with a slash or a backslash send to roles, but not read which roles are held", machineIDSetting, roleDeliverySetting, roleDeliveryService))
+		}
+	} else if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(boot.MachineID)); err == nil {
+		boot.RoleCaller = caller
 	}
 	if boot.SessionDelivery, calls = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems); calls {
 		callerAt(sessionDeliverySetting+"="+sessionDeliveryEnvoy, "Envoy's endpoints for sessions", *boot, problems)

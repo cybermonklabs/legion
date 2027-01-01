@@ -3,8 +3,11 @@ package envoy_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -16,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -29,12 +35,96 @@ func (s toldRoleReads) Read(ctx context.Context, _ string, body []byte) (envoybu
 	return s(ctx, body)
 }
 
-func newRoleReader(t *testing.T, service toldRoleReads, clk clock.Clock) (*envoy.RoleReader, *logtest.Recorder) {
+func (toldRoleReads) Holders(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error) {
+	return envoybus.RoleServiceAnswer{}, errors.New("one role is looked up in the list of all")
+}
+
+func newRoleReader(t *testing.T, service envoy.RoleReadClient, clk clock.Clock) (*envoy.RoleReader, *logtest.Recorder) {
 	t.Helper()
 	caller, err := envoy.NewRoleCaller(roleMachine)
 	require.NoError(t, err)
 	logged := &logtest.Recorder{}
 	return envoy.NewRoleReader(caller, service, clk, slog.New(logged)), logged
+}
+
+func TestTheRoleServiceTellsAReaderWhoHoldsARole(t *testing.T) {
+	t.Parallel()
+	const role, session = "INFRA.reviewer", "ses_a"
+	_, url := testnats.Start(t)
+	roleservicetest.Start(t, roleservicetest.At(url), roles.GroupService)
+	caller, err := envoy.NewRoleCaller(roleMachine)
+	require.NoError(t, err)
+	client, err := envoybus.ConnectRoleService(t.Name(), []string{url}, func(string) (string, bool) { return "", false }, caller.ReplyPrefix, caller.Subject)
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	reader, logged := newRoleReader(t, client, clock.Real())
+
+	_, err = reader.Holder(t.Context(), role)
+	require.ErrorIs(t, err, envoy.ErrNoRoleHolder)
+	held, err := reader.Holders(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, held.Holders)
+	require.Empty(t, held.Unreadable)
+
+	first := roleservicetest.NewSession(t, roleservicetest.At(url), session, "process-1", "INFRA").Take(t, role)
+	restarted := roleservicetest.NewSession(t, roleservicetest.At(url), session, "process-2", "INFRA").Take(t, role)
+	require.Greater(t, restarted, first, "the epoch of the session's next process")
+	holder, err := reader.Holder(t.Context(), role)
+	require.NoError(t, err)
+	require.Equal(t, envoy.RoleHolder{SessionID: session, Epoch: restarted}, holder)
+	held, err = reader.Holders(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{role: session}, held.Holders)
+	require.Empty(t, held.Unreadable)
+	all, err := reader.ListenerServesAll(t.Context())
+	require.NoError(t, err)
+	require.False(t, all, "the listener serves every role")
+	require.Empty(t, logged.Records())
+
+	roleservicetest.Give(t, roleservicetest.At(url)(t), roles.GroupListener)
+	testwait.Until(t, "the role service to say that the listener serves every role", func() (error, bool) {
+		all, err := reader.ListenerServesAll(t.Context())
+		return err, all
+	})
+	_, err = reader.Holder(t.Context(), role)
+	require.ErrorIs(t, err, envoy.ErrUnavailable, "the holder of a role that the listener serves")
+}
+
+func TestAClientWithARoleReaderNeverAsksTheListenerWhoHoldsARole(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/registry/ses_a":
+			_, _ = w.Write([]byte(`{"session_id":"ses_a","title":"reviewer","state":"unresponsive","last_seen":7,"roles":["INFRA.other"]}`))
+		case "/v1/registry/ses_gone":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no live session ses_gone"}`))
+		default:
+			t.Errorf("%s %s reached the listener", r.Method, r.URL.Path)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	for name, holder := range map[string]struct {
+		id, state string
+	}{
+		"a holder that does not answer now": {"ses_a", envoy.StateUnresponsive},
+		"a holder that stopped":             {"ses_gone", envoy.StateGone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader, _ := newRoleReader(t, toldRoleReads(func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) {
+				body, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 5,
+					Holder: &native.RoleLeaseHolder{Session: holder.id, HolderState: native.HolderLive}})
+				return envoybus.RoleServiceAnswer{Body: body}, err
+			}), clock.Real())
+			session, err := envoy.New(listener.URL, envoy.WithRoleReader(reader)).Role(t.Context(), "INFRA.reviewer")
+			require.NoError(t, err)
+			require.Equal(t, holder.id, session.SessionID)
+			require.Equal(t, holder.state, session.State, "the state of the session's own record")
+			require.Equal(t, []string{"INFRA.reviewer"}, session.Roles)
+			require.EqualValues(t, 5, session.HolderEpoch)
+		})
+	}
 }
 
 func leaseReadExamples(t *testing.T) (taken, refused map[string][]byte) {

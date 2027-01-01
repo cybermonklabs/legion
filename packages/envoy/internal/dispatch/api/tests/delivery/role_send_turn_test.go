@@ -523,6 +523,10 @@ func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
 
 // At listener an attempt names the session before its send goes to it, so that session may have the post, and
 // an answer of the role's next holder does not take its right to reply.
+func atListenerAlone(input *testserver.TestServerOptions) {
+	input.RoleSender, input.RolesAtService, input.RoleHolders = nil, false, nil
+}
+
 func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 	t.Parallel()
 	const first, next = "s-role-holder", "s-role-next"
@@ -536,7 +540,7 @@ func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 		} {
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
-				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender, input.RolesAtService = nil, false })
+				rig := newRoleSendRig(t, atListenerAlone)
 				post := rig.seed(t, kind)
 				rig.exec(t, `update `+kind+`_deliveries set session_id = $2 where `+kind+`_id = $1`, post.ID, first)
 				rig.reads.set(holds(next, "steer"))
@@ -560,7 +564,7 @@ func TestAtListenerAnAnswerNamesNobodyOnAnAttemptThatNamesNobody(t *testing.T) {
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender, input.RolesAtService = nil, false })
+			rig := newRoleSendRig(t, atListenerAlone)
 			post := rig.seed(t, kind)
 			rig.reads.set(holds(first, "steer"))
 			if answer := rig.answer(t, post, first, "error"); answer.Code != http.StatusOK {

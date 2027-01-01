@@ -23,7 +23,7 @@ var undeliveredCommentQuery = `
 	       ),
 	       exists (
 	           select 1 from comment_deliveries d
-	           where d.comment_id = c.id and d.target = $2 and d.attempt <> all($3::int[]) and ` + saysPossiblyDeliveredSQL("d.error") + `
+	           where d.comment_id = c.id and d.target = $2 and d.attempt <> all($3::int[]) and ` + attemptMayHaveArrivedSQL + `
 	       )
 	from comments c left join artifacts ar on ar.id = c.artifact_id
 	where c.id = $1`
@@ -37,10 +37,12 @@ var undeliveredMessageQuery = `
 	       ),
 	       exists (
 	           select 1 from message_deliveries d
-	           where d.message_id = m.id and d.attempt <> all($3::int[]) and ` + saysPossiblyDeliveredSQL("d.error") + `
+	           where d.message_id = m.id and d.attempt <> all($3::int[]) and ` + attemptMayHaveArrivedSQL + `
 	       )
 	from messages m
 	where m.id = $1 and m.target = $2`
+
+var attemptMayHaveArrivedSQL = `(` + rolesend.MayHaveArrivedSQL("d.error") + ` or coalesce(d.error_author ->> 'kind' = 'session', false))`
 
 const undeliveredSendersQuery = `
 	select distinct sender from (
@@ -63,15 +65,10 @@ const undeliveredSendersQuery = `
 var undeliveredTriesQuery = `
 	select min(first_tried_at) filter (where attempt = any($4::int[])),
 	       coalesce(bool_and(attempt_count = 0 and last_error is null) filter (where attempt = any($4::int[])), false),
-	       coalesce(bool_or(` + saysPossiblyDeliveredSQL("last_error") + `
-	           or state = 'pending' and first_tried_at is not null and last_error is null)
+	       coalesce(bool_or(` + rolesend.MayHaveArrivedSQL("last_error") + ` or ` + rolesend.OpenIntentTrySQL("delivery_intents") + `)
 	           filter (where attempt <> all($4::int[])), false)
 	from delivery_intents
 	where post_kind = $1 and post_id = $2 and target = $3`
-
-func saysPossiblyDeliveredSQL(text string) string {
-	return `coalesce(` + text + ` like '%` + rolesend.PossiblyDeliveredWords + `%', false)`
-}
 
 func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent undeliveredSend, owed bool, err error) {
 	query, target := undeliveredCommentQuery, "role:"+end.Role

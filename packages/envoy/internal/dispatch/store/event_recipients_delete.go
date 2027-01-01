@@ -8,6 +8,11 @@ import (
 
 const unlistedRecipientsBatch = 1000
 
+// RoleRecipientRetention is how long a role's row stays after its event's publication, and after the last
+// time that the event was kept again for the role. The row holds when the copy was first tried, and the
+// newest publication id that a copy took. Envoy's last word on a copy can come 72 hours after it was sent.
+const RoleRecipientRetention = 96 * time.Hour
+
 // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which
 // each statement of DeleteUnlistedRecipients stops, so a pass with nothing to delete reads no row
 // of the events created since. An event created before $1 whose id came later, its transaction
@@ -31,14 +36,17 @@ const newestEventBeforeSQL = `select id from events where created_at < $1 order 
 // issue is in progress: after the pass its answer looks the recipients up, as for an event with no
 // mark.
 // An event still unpublished keeps its rows and its mark, which its publish reads. A role's row also
-// waits until its event was published before before: it holds when the copy was first tried, which the
-// outbox reads when no session took the kept copy, an hour or more after the publish. So after a long
-// outage each pass reads the role rows of the outage's events again until that time is over. Each
+// waits until its event was published, and last kept again for the role, before rolesBefore
+// (RoleRecipientRetention): the outbox reads it when no session took the copy, hours or days after the
+// publish. So each pass reads the role rows of the last days' events again until that time is over. Each
 // statement reads events no newer than newestEventBeforeSQL's, and the pass goes on until a statement
 // deletes fewer than its batch or stop answers true before the next one. The next pass goes on from
 // there.
-func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time, stop func() bool) (deleted int64, err error) {
-	for _, step := range []struct{ what, statement string }{
+func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before, rolesBefore time.Time, stop func() bool) (deleted int64, err error) {
+	for _, step := range []struct {
+		what, statement string
+		args            []any
+	}{
 		{"the marks", `
 			with doomed as (
 				select w.event_id
@@ -48,7 +56,8 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 				   and e.published_at is not null and e.created_at < $1
 				 limit $2
 			)
-			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`},
+			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`,
+			[]any{before, unlistedRecipientsBatch}},
 		{"the rows no answers read lists", `
 			with doomed as (
 				select r.event_id, r.addressee_kind, r.addressee
@@ -57,15 +66,19 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 				 where (r.addressee_kind = 'role' or not r.person_words)
 				   and r.event_id <= (` + newestEventBeforeSQL + `)
 				   and e.created_at < $1
-				   and case when r.addressee_kind = 'role' then e.published_at < $1 else e.published_at is not null end
+				   and case when r.addressee_kind = 'role' then e.published_at < $3 and not exists (
+				         select from outbox_role_copy_expiries x
+				         where x.event_id = r.event_id and x.role = r.addressee and (x.settled_at is null or x.settled_at >= $3)
+				       ) else e.published_at is not null end
 				   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
 				 limit $2
 			)
 			delete from event_recipients r using doomed d
-			 where r.event_id = d.event_id and r.addressee_kind = d.addressee_kind and r.addressee = d.addressee`},
+			 where r.event_id = d.event_id and r.addressee_kind = d.addressee_kind and r.addressee = d.addressee`,
+			[]any{before, unlistedRecipientsBatch, rolesBefore}},
 	} {
 		for !stop() {
-			tag, err := pool.Exec(ctx, step.statement, before, unlistedRecipientsBatch)
+			tag, err := pool.Exec(ctx, step.statement, step.args...)
 			if err != nil {
 				return deleted, fmt.Errorf("delete %s of the events created before %s: %w", step.what, before.Format(time.RFC3339), err)
 			}
