@@ -68,7 +68,7 @@ describe("spawned dispatch command integration", () => {
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -93,7 +93,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_TOKEN: "tok",
         DISPATCH_URL: "http://127.0.0.1:1",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
     expect(good.code).toBe(0);
@@ -118,7 +118,7 @@ describe("spawned dispatch command integration", () => {
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -139,7 +139,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_TOKEN: "tok",
         DISPATCH_URL: "http://127.0.0.1:1",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
     expect(good.code).toBe(0);
@@ -157,7 +157,7 @@ describe("spawned dispatch command integration", () => {
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -229,7 +229,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
         DISPATCH_TOKEN: "tok",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -252,14 +252,14 @@ describe("spawned dispatch command integration", () => {
     const result1 = await spawnDispatch(["report", "--body", JSON.stringify({ outcome: "a" })], {
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
       HOME: dir,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
     });
     expect(result1.code).toBe(0);
 
     const result2 = await spawnDispatch(["report", "--body", JSON.stringify({ outcome: "b" })], {
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
       HOME: dir,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
     });
     expect(result2.code).toBe(0);
 
@@ -315,7 +315,7 @@ describe("spawned dispatch command integration", () => {
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
     expect(dangerous.code).not.toBe(0);
@@ -375,7 +375,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_URL: dispatchUrl,
         DISPATCH_TOKEN: "tok",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
     expect(dangerous.code).not.toBe(0);
@@ -435,7 +435,7 @@ describe("spawned dispatch command integration", () => {
         DISPATCH_TOKEN: "secret-do-not-save",
         DISPATCH_URL: "http://127.0.0.1:1",
         HOME: dir,
-        PATH: process.env.PATH ?? "",
+        PATH: process.env["PATH"] ?? "",
       }
     );
 
@@ -503,7 +503,7 @@ describe("broker credential loopback in task start", () => {
     let receivedAuth = "";
     const { io } = collectIo();
     io.fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
-      receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      receivedAuth = (init?.headers as Record<string, string>)?.["Authorization"] ?? "";
       return new Response(
         JSON.stringify({ ...TASK_IDENTITY, text: "broker task", read_at: "2026-12-29T10:00:00Z" }),
         { status: 200 }
@@ -534,7 +534,7 @@ describe("broker credential loopback in task start", () => {
     const { io } = collectIo();
     io.fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       callCount++;
-      const dpop = (init?.headers as Record<string, string>)?.DPoP ?? "";
+      const dpop = (init?.headers as Record<string, string>)?.["DPoP"] ?? "";
       receivedProofs.push(dpop);
       if (callCount <= 2) {
         return new Response("retry", { status: 503 });
@@ -568,7 +568,7 @@ describe("broker credential loopback in task start", () => {
 
     const { io, stderr: stderrArr } = collectIo();
     io.fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
-      const auth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      const auth = (init?.headers as Record<string, string>)?.["Authorization"] ?? "";
       const secret = auth.replace("DPoP ", "");
       return new Response(JSON.stringify({ error: `forbidden: token ${secret} invalid` }), {
         status: 403,
@@ -599,7 +599,7 @@ describe("broker credential loopback in task start", () => {
     const { io } = collectIo();
     io.fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       callCount++;
-      receivedAuths.push((init?.headers as Record<string, string>)?.Authorization ?? "");
+      receivedAuths.push((init?.headers as Record<string, string>)?.["Authorization"] ?? "");
       if (callCount <= 2) {
         return new Response("retry", { status: 503 });
       }

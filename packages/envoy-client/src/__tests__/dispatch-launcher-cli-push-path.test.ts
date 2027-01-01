@@ -101,15 +101,15 @@ describe("push check PATH-stub integration (no injected lookups)", () => {
       { preconnect(): void {} }
     );
 
-    const origPath = process.env.PATH;
-    const origGhToken = process.env.GH_TOKEN;
-    const origGithubToken = process.env.GITHUB_TOKEN;
-    const origGhConfigDir = process.env.GH_CONFIG_DIR;
-    const origXdgConfigHome = process.env.XDG_CONFIG_HOME;
-    const origLegionGhOwnersDir = process.env.LEGION_GH_OWNERS_DIR;
-    const origLegionGhPath = process.env.LEGION_GH_PATH;
+    const origPath = process.env["PATH"];
+    const origGhToken = process.env["GH_TOKEN"];
+    const origGithubToken = process.env["GITHUB_TOKEN"];
+    const origGhConfigDir = process.env["GH_CONFIG_DIR"];
+    const origXdgConfigHome = process.env["XDG_CONFIG_HOME"];
+    const origLegionGhOwnersDir = process.env["LEGION_GH_OWNERS_DIR"];
+    const origLegionGhPath = process.env["LEGION_GH_PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       if (extraEnv) {
         for (const [k, v] of Object.entries(extraEnv)) {
           process.env[k] = v;
@@ -126,19 +126,19 @@ describe("push check PATH-stub integration (no injected lookups)", () => {
       );
       return { code, stderr, savedDir };
     } finally {
-      process.env.PATH = origPath;
-      if (origGhToken === undefined) delete process.env.GH_TOKEN;
-      else process.env.GH_TOKEN = origGhToken;
-      if (origGithubToken === undefined) delete process.env.GITHUB_TOKEN;
-      else process.env.GITHUB_TOKEN = origGithubToken;
-      if (origGhConfigDir === undefined) delete process.env.GH_CONFIG_DIR;
-      else process.env.GH_CONFIG_DIR = origGhConfigDir;
-      if (origXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = origXdgConfigHome;
-      if (origLegionGhOwnersDir === undefined) delete process.env.LEGION_GH_OWNERS_DIR;
-      else process.env.LEGION_GH_OWNERS_DIR = origLegionGhOwnersDir;
-      if (origLegionGhPath === undefined) delete process.env.LEGION_GH_PATH;
-      else process.env.LEGION_GH_PATH = origLegionGhPath;
+      process.env["PATH"] = origPath;
+      if (origGhToken === undefined) delete process.env["GH_TOKEN"];
+      else process.env["GH_TOKEN"] = origGhToken;
+      if (origGithubToken === undefined) delete process.env["GITHUB_TOKEN"];
+      else process.env["GITHUB_TOKEN"] = origGithubToken;
+      if (origGhConfigDir === undefined) delete process.env["GH_CONFIG_DIR"];
+      else process.env["GH_CONFIG_DIR"] = origGhConfigDir;
+      if (origXdgConfigHome === undefined) delete process.env["XDG_CONFIG_HOME"];
+      else process.env["XDG_CONFIG_HOME"] = origXdgConfigHome;
+      if (origLegionGhOwnersDir === undefined) delete process.env["LEGION_GH_OWNERS_DIR"];
+      else process.env["LEGION_GH_OWNERS_DIR"] = origLegionGhOwnersDir;
+      if (origLegionGhPath === undefined) delete process.env["LEGION_GH_PATH"];
+      else process.env["LEGION_GH_PATH"] = origLegionGhPath;
     }
   }
 

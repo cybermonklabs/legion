@@ -16,7 +16,12 @@ import {
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
-import { askOnceWithin, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import {
+  askOnceWithin,
+  type DispatchToolResult,
+  DRY_RUN_DEADLINE_MS,
+  defined,
+} from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -90,7 +95,7 @@ import { tokenExpiryWarningFetch } from "./dispatch-token-expiry-warning";
 import { DISPATCH_STATUS_PREFIX, DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
-import { printable } from "./runner-log";
+import { printable, visibleControls } from "./runner-log";
 import { sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
@@ -99,6 +104,7 @@ export interface DispatchCliIo {
   stdout(text: string): void;
   stdoutBytes?(bytes: Uint8Array): void;
   stderr(text: string): void;
+  readonly terminal?: boolean;
   readText(path: string): string;
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch;
@@ -225,22 +231,30 @@ export function fitOutput(
   return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
 }
 
+function printedText({ text, stored }: DispatchToolResult, terminal: boolean): string {
+  if (terminal || !stored) return visibleControls(text);
+  return text.split(stored).map(visibleControls).join(stored);
+}
+
 function commandHost(
   env: Readonly<Record<string, string>>,
   nearest: (names: readonly string[]) => string | undefined
 ): string | undefined {
-  if (env.LEGION_CODEX_THREAD_FILE !== undefined || env.LEGION_CODEX_PANE_RECEIPT !== undefined) {
+  if (
+    env["LEGION_CODEX_THREAD_FILE"] !== undefined ||
+    env["LEGION_CODEX_PANE_RECEIPT"] !== undefined
+  ) {
     return "codex";
   }
   const inherited =
-    (env.DISPATCH_HOST !== undefined && env.DISPATCH_HOST !== "codex") ||
-    env.CLAUDE_CODE_CHILD_SESSION === "1";
-  if (env.CODEX_THREAD_ID !== undefined && env.DISPATCH_HOST !== "codex") {
+    (env["DISPATCH_HOST"] !== undefined && env["DISPATCH_HOST"] !== "codex") ||
+    env["CLAUDE_CODE_CHILD_SESSION"] === "1";
+  if (env["CODEX_THREAD_ID"] !== undefined && env["DISPATCH_HOST"] !== "codex") {
     if (!inherited) return "codex";
     if (nearest(["codex", "claude", "omp"]) === "codex") return "codex";
   }
-  if (env.DISPATCH_HOST !== undefined) return env.DISPATCH_HOST;
-  return env.CLAUDE_CODE_CHILD_SESSION === "1" ? "claude" : undefined;
+  if (env["DISPATCH_HOST"] !== undefined) return env["DISPATCH_HOST"];
+  return env["CLAUDE_CODE_CHILD_SESSION"] === "1" ? "claude" : undefined;
 }
 
 async function runProxyCommand(
@@ -270,7 +284,7 @@ async function runProxyCommand(
   const hosted = hostSessionDirectory(hostName(), env);
   if ("problem" in hosted) return cannotStart(hosted.problem);
   const { sessionId, file } = hosted;
-  if ((env.DISPATCH_TOKEN_BROKER ?? "").trim() !== "1") {
+  if ((env["DISPATCH_TOKEN_BROKER"] ?? "").trim() !== "1") {
     return cannotStart(
       "dispatch proxy: DISPATCH_TOKEN_BROKER is not 1, so this session holds no broker token for the proxy to serve with. The proxy runs only where the deployment trades this session's Dispatch credential at the secrets broker, and never with a bearer."
     );
@@ -339,17 +353,22 @@ function answeredStatus(error: unknown): number | undefined {
 export async function runDispatchCli(
   argv: readonly string[],
   rawEnv: Readonly<Record<string, string | undefined>>,
-  io: DispatchCliIo
+  raw: DispatchCliIo
 ): Promise<number> {
+  const io: DispatchCliIo = {
+    ...raw,
+    stdout: (text) => raw.stdout(visibleControls(text)),
+    stderr: (text) => raw.stderr(visibleControls(text)),
+  };
   const held: string[] = [];
-  const print = (text: string): void => {
+  const print = (text: string, stdout = io.stdout): void => {
     for (const line of held.splice(0)) io.stdout(`${line}\n`);
-    io.stdout(text.endsWith("\n") ? text : `${text}\n`);
+    stdout(text.endsWith("\n") ? text : `${text}\n`);
   };
   const writeBody = (bytes: Uint8Array, notes: readonly string[] = []): void => {
     for (const line of [...held.splice(0), ...notes]) io.stderr(`${line}\n`);
-    if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
-    else io.stdoutBytes(bytes);
+    if (raw.stdoutBytes === undefined) raw.stdout(new TextDecoder().decode(bytes));
+    else raw.stdoutBytes(bytes);
   };
   const dispatchFetch = tokenExpiryWarningFetch(io);
   const env: Record<string, string> = {};
@@ -373,7 +392,7 @@ export async function runDispatchCli(
   const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
-        ? (registeredCodexSession(env) ?? env.CODEX_THREAD_ID)
+        ? (registeredCodexSession(env) ?? env["CODEX_THREAD_ID"])
         : SESSION_VARIABLES.map((variable) => env[variable]).find((id) => id !== undefined);
     if (sessionId === undefined) return;
     try {
@@ -477,7 +496,7 @@ export async function runDispatchCli(
     try {
       const identity = await launcherIdentity(rawEnv);
       if (identity !== undefined) {
-        env.DISPATCH_SESSION_ID = identity.session;
+        env["DISPATCH_SESSION_ID"] = identity.session;
       } else {
         return refuse("dispatch: launcher socket set but identity unavailable", REFUSED);
       }
@@ -500,9 +519,9 @@ export async function runDispatchCli(
   }
   const askProblem =
     parsed.tool === "dispatch_ask"
-      ? askInputProblem(parsed.args.question, "question")
+      ? askInputProblem(parsed.args["question"], "question")
       : parsed.tool === "dispatch_request_approval"
-        ? askInputProblem(parsed.args.summary, "summary")
+        ? askInputProblem(parsed.args["summary"], "summary")
         : undefined;
   if (askProblem !== undefined) {
     return refuse(
@@ -521,7 +540,7 @@ export async function runDispatchCli(
     command?.documentPathField === undefined ? undefined : parsed.args[command.documentPathField];
   let pathBytes: Uint8Array<ArrayBuffer> | undefined;
   if (typeof uploadPath === "string") {
-    const uploadName = parsed.args.name;
+    const uploadName = parsed.args["name"];
     const read = await documentFileRead(
       uploadedFile(io.cwd, uploadPath, typeof uploadName === "string" ? uploadName : undefined)
     );
@@ -546,9 +565,9 @@ export async function runDispatchCli(
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
   const privateReservation =
     parsed.tool === "dispatch_api" &&
-    parsed.args.method === "POST" &&
-    typeof parsed.args.path === "string" &&
-    isSessionMoveAPIPath(parsed.args.path);
+    parsed.args["method"] === "POST" &&
+    typeof parsed.args["path"] === "string" &&
+    isSessionMoveAPIPath(parsed.args["path"]);
   const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({
@@ -689,7 +708,7 @@ export async function runDispatchCli(
     host,
     sessionId,
     sessionTitle:
-      env.DISPATCH_SESSION_TITLE ?? (dir === undefined ? undefined : readSessionTitle(dir)),
+      env["DISPATCH_SESSION_TITLE"] ?? (dir === undefined ? undefined : readSessionTitle(dir)),
     config,
     env,
     fetchImpl,
@@ -771,7 +790,7 @@ export async function runDispatchCli(
       onWritten: (line) => {
         if (line.length > outputMax / 2) return;
         print(line);
-        writtenLine = `${line}\n`;
+        writtenLine = `${visibleControls(line)}\n`;
       },
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
@@ -787,7 +806,7 @@ export async function runDispatchCli(
         );
       },
     });
-    text = result.text;
+    text = printedText(result, raw.terminal === true);
     body = result.body;
     for (const warning of result.warnings ?? []) {
       io.stderr(`${warning}\n`);
@@ -813,7 +832,9 @@ export async function runDispatchCli(
     entry = { tool, details: result.details };
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
-    text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
+    text = visibleControls(
+      (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n")
+    );
     // Here, where the status is known, and not at a later return: a refusal leaves this command
     // by more than one path, and a reader needs the number from every one of them.
     stateStatus(error);
@@ -832,7 +853,7 @@ export async function runDispatchCli(
       problems.push(messageFor(error));
     }
   }
-  const kept = [...notes, ...problems.map(stateWriteFailed)];
+  const kept = [...notes, ...problems.map(stateWriteFailed)].map(visibleControls);
   if (body !== undefined) {
     writeBody(body, kept);
     return code;
@@ -847,6 +868,6 @@ export async function runDispatchCli(
   };
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
   const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
-  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output);
+  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output, raw.stdout);
   return code;
 }

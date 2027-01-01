@@ -25,7 +25,7 @@ describe("a launcher status cannot settle a saved wait", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 404, body: '{"code":"NOT_FOUND"}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -56,7 +56,7 @@ describe("a launcher status cannot settle a saved wait", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 409, body: '{"code":"CONFLICT"}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -87,7 +87,7 @@ describe("a launcher status cannot settle a saved wait", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 200, body: '{"ok":true}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -136,7 +136,7 @@ describe("a launcher status cannot settle a saved wait", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 403, body: '{"code":"FORBIDDEN"}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -167,7 +167,7 @@ describe("a launcher status cannot settle a saved wait", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 201, body: '{"created":true}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -423,7 +423,7 @@ describe("declare-wait returns saved key after post-save disconnect", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 403, body: '{"code":"FORBIDDEN"}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };

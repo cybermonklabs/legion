@@ -455,7 +455,7 @@ export function readTaskFile(savedDir: string): TaskFile | undefined {
     const parsed: unknown = JSON.parse(text);
     if (typeof parsed !== "object" || parsed === null) return undefined;
     const obj = parsed as Record<string, unknown>;
-    if (obj.state !== "started" && obj.state !== "failed") return undefined;
+    if (obj["state"] !== "started" && obj["state"] !== "failed") return undefined;
     return parsed as TaskFile;
   } catch {
     return undefined;

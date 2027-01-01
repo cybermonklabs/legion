@@ -117,7 +117,7 @@ describe("lifetime cleanup", () => {
     const answer = await p;
     expect(answer.state).toBe("not-known");
     expect(pendingSize(socket)).toBe(0);
-    env.answerTo(req.id as string, { state: "stopped" });
+    env.answerTo(req["id"] as string, { state: "stopped" });
     expect(pendingSize(socket)).toBe(0);
     socket.destroy();
   });
@@ -147,7 +147,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "t-done", proof: "turn" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-done", proof: "turn" });
     await done;
     expect(delivery.state).toBe("confirmed");
     expect(confirmed).toBe(1);
@@ -180,7 +180,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req["id"] as string, { state: "refused", code: "stopped" });
     await done;
     expect(delivery.state).toBe("stopped");
     delivery.cancel();
@@ -203,7 +203,7 @@ describe("lifetime cleanup", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "open", conversation: "c1", cwd: "/w" });
+    env.answerTo(req["id"] as string, { state: "open", conversation: "c1", cwd: "/w" });
     await got;
     expect(states.length).toBe(1);
     watcher.stop();
@@ -235,7 +235,7 @@ describe("lifetime cleanup", () => {
       });
       void delivery.request();
       const req = await env.received();
-      env.answerTo(req.id as string, { state: "started", turn: `t-${i}`, proof: "turn" });
+      env.answerTo(req["id"] as string, { state: "started", turn: `t-${i}`, proof: "turn" });
       await done.promise;
     }
     const after = getEventListeners(ac.signal, "abort").length;
@@ -336,7 +336,7 @@ describe("lifetime cleanup", () => {
     const req = await env.received();
     const during = getEventListeners(ac.signal, "abort").length;
     expect(during).toBe(before + 1);
-    env.answerTo(req.id as string, { state: "open", conversation: "c1", cwd: "/w" });
+    env.answerTo(req["id"] as string, { state: "open", conversation: "c1", cwd: "/w" });
     watcher.stop();
     const after = getEventListeners(ac.signal, "abort").length;
     expect(after).toBe(before);
@@ -382,7 +382,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "t-busy" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "t-busy" });
     await busy.promise;
     expect(delivery.state).toBe("busy-waiting");
     const afterBusy = getEventListeners(ac.signal, "abort").length;
@@ -423,7 +423,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "t-gap" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "t-gap" });
     await busy.promise;
     expect(delivery.state).toBe("busy-waiting");
     ac.abort();
@@ -461,7 +461,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request().then(() => done.resolve());
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "started", turn: "t-sync", proof: "turn" });
+    env.answerTo(req["id"] as string, { state: "started", turn: "t-sync", proof: "turn" });
     await done.promise;
     expect(confirmedCount).toBe(1);
     expect(abortedCount).toBe(0);
@@ -496,7 +496,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "busy", turn: "t-syncbusy" });
+    env.answerTo(req["id"] as string, { state: "busy", turn: "t-syncbusy" });
     await until("busy callback fired", () => busyCount > 0);
     expect(busyCount).toBe(1);
     expect(abortedCount).toBe(0);
@@ -611,7 +611,7 @@ describe("lifetime cleanup", () => {
       w.stop();
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "not-open" });
+    env.answerTo(req["id"] as string, { state: "not-open" });
     await until("onState fires", () => stateCount > 0);
     expect(stateCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
@@ -692,7 +692,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "busy", turn: "t-reenter" });
+    env.answerTo(req1["id"] as string, { state: "busy", turn: "t-reenter" });
     const _req2 = await env.received();
     expect(busyCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
@@ -729,7 +729,7 @@ describe("lifetime cleanup", () => {
     });
     void delivery.request();
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
+    env.answerTo(req1["id"] as string, { state: "refused", code: "stopped" });
     const _req2 = await env.received();
     expect(refusedCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
@@ -748,7 +748,7 @@ describe("lifetime cleanup", () => {
     for (let i = 0; i < 50; i++) {
       const p = c.deliver("c1", `m-${i}`, [{ type: "text", text: "hi" }]);
       const req = await env.received();
-      env.answerTo(req.id as string, { state: "started", turn: `t-${i}`, proof: "turn" });
+      env.answerTo(req["id"] as string, { state: "started", turn: `t-${i}`, proof: "turn" });
       await p;
     }
     expect(getEventListeners(ac.signal, "abort").length).toBe(clientOnly);

@@ -57,23 +57,25 @@ function gitLsRemoteHasCommit(
     const gitChild = spawn("git", ["ls-remote", "--heads", "--", repository], {
       stdio: ["pipe", "pipe", "ignore"],
       env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
+        PATH: process.env["PATH"],
+        HOME: process.env["HOME"],
         GIT_TERMINAL_PROMPT: "0",
         GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10",
-        ...(process.env.GH_TOKEN !== undefined && { GH_TOKEN: process.env.GH_TOKEN }),
-        ...(process.env.GITHUB_TOKEN !== undefined && { GITHUB_TOKEN: process.env.GITHUB_TOKEN }),
-        ...(process.env.GH_CONFIG_DIR !== undefined && {
-          GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+        ...(process.env["GH_TOKEN"] !== undefined && { GH_TOKEN: process.env["GH_TOKEN"] }),
+        ...(process.env["GITHUB_TOKEN"] !== undefined && {
+          GITHUB_TOKEN: process.env["GITHUB_TOKEN"],
         }),
-        ...(process.env.XDG_CONFIG_HOME !== undefined && {
-          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+        ...(process.env["GH_CONFIG_DIR"] !== undefined && {
+          GH_CONFIG_DIR: process.env["GH_CONFIG_DIR"],
         }),
-        ...(process.env.LEGION_GH_OWNERS_DIR !== undefined && {
-          LEGION_GH_OWNERS_DIR: process.env.LEGION_GH_OWNERS_DIR,
+        ...(process.env["XDG_CONFIG_HOME"] !== undefined && {
+          XDG_CONFIG_HOME: process.env["XDG_CONFIG_HOME"],
         }),
-        ...(process.env.LEGION_GH_PATH !== undefined && {
-          LEGION_GH_PATH: process.env.LEGION_GH_PATH,
+        ...(process.env["LEGION_GH_OWNERS_DIR"] !== undefined && {
+          LEGION_GH_OWNERS_DIR: process.env["LEGION_GH_OWNERS_DIR"],
+        }),
+        ...(process.env["LEGION_GH_PATH"] !== undefined && {
+          LEGION_GH_PATH: process.env["LEGION_GH_PATH"],
         }),
       },
     });
@@ -121,26 +123,26 @@ function ghQueryPull(
         timeout: GH_API_TIMEOUT_MS,
         maxBuffer: 1024 * 1024,
         env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
+          PATH: process.env["PATH"],
+          HOME: process.env["HOME"],
           GH_NO_UPDATE_NOTIFIER: "1",
           GH_PROMPT_DISABLED: "1",
           GH_HOST: "github.com",
-          ...(process.env.GH_TOKEN !== undefined && { GH_TOKEN: process.env.GH_TOKEN }),
-          ...(process.env.GITHUB_TOKEN !== undefined && {
-            GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+          ...(process.env["GH_TOKEN"] !== undefined && { GH_TOKEN: process.env["GH_TOKEN"] }),
+          ...(process.env["GITHUB_TOKEN"] !== undefined && {
+            GITHUB_TOKEN: process.env["GITHUB_TOKEN"],
           }),
-          ...(process.env.GH_CONFIG_DIR !== undefined && {
-            GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+          ...(process.env["GH_CONFIG_DIR"] !== undefined && {
+            GH_CONFIG_DIR: process.env["GH_CONFIG_DIR"],
           }),
-          ...(process.env.XDG_CONFIG_HOME !== undefined && {
-            XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          ...(process.env["XDG_CONFIG_HOME"] !== undefined && {
+            XDG_CONFIG_HOME: process.env["XDG_CONFIG_HOME"],
           }),
-          ...(process.env.LEGION_GH_OWNERS_DIR !== undefined && {
-            LEGION_GH_OWNERS_DIR: process.env.LEGION_GH_OWNERS_DIR,
+          ...(process.env["LEGION_GH_OWNERS_DIR"] !== undefined && {
+            LEGION_GH_OWNERS_DIR: process.env["LEGION_GH_OWNERS_DIR"],
           }),
-          ...(process.env.LEGION_GH_PATH !== undefined && {
-            LEGION_GH_PATH: process.env.LEGION_GH_PATH,
+          ...(process.env["LEGION_GH_PATH"] !== undefined && {
+            LEGION_GH_PATH: process.env["LEGION_GH_PATH"],
           }),
         },
       },
@@ -207,22 +209,22 @@ export async function checkReportCommit(
   resolveGitRemote: ((repository: string) => string) | undefined,
   queryPull: QueryPullRequest | undefined
 ): Promise<"ok" | "not_found" | "skip"> {
-  const bodyCommit = bodyObj.commit;
+  const bodyCommit = bodyObj["commit"];
   if (
-    !isPullRequestBody(bodyObj.pull_request) ||
+    !isPullRequestBody(bodyObj["pull_request"]) ||
     typeof bodyCommit !== "string" ||
     !FULL_SHA_RE.test(bodyCommit)
   ) {
     return "skip";
   }
-  const rawRepo = bodyObj.pull_request.repository;
+  const rawRepo = bodyObj["pull_request"].repository;
   const repo = normalizeRepoPath(rawRepo);
   if (!isValidRepoPath(repo)) return "skip";
   const remoteUrl = resolveGitRemote ? resolveGitRemote(repo) : `https://github.com/${repo}.git`;
   const result = await checkCommitPushed(
     remoteUrl,
     repo,
-    bodyObj.pull_request.number,
+    bodyObj["pull_request"].number,
     bodyCommit,
     queryPull
   );

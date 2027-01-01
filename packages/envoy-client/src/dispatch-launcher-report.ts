@@ -220,15 +220,15 @@ export async function runReportCommand(
       return REFUSED;
     }
 
-    if ("launch" in bodyObj && bodyObj.launch !== launch) {
+    if ("launch" in bodyObj && bodyObj["launch"] !== launch) {
       io.stderr(
-        `dispatch report: body launch ${JSON.stringify(bodyObj.launch)} does not match identity launch ${launch}\n`
+        `dispatch report: body launch ${JSON.stringify(bodyObj["launch"])} does not match identity launch ${launch}\n`
       );
       return REFUSED;
     }
-    if ("binding_id" in bodyObj && bodyObj.binding_id !== bindingId) {
+    if ("binding_id" in bodyObj && bodyObj["binding_id"] !== bindingId) {
       io.stderr(
-        `dispatch report: body binding_id ${JSON.stringify(bodyObj.binding_id)} does not match identity binding_id ${bindingId}\n`
+        `dispatch report: body binding_id ${JSON.stringify(bodyObj["binding_id"])} does not match identity binding_id ${bindingId}\n`
       );
       return REFUSED;
     }
@@ -240,9 +240,9 @@ export async function runReportCommand(
         io.queryPullRequest
       );
       if (commitCheck === "not_found") {
-        const pr = bodyObj.pull_request as { repository: string; number: number };
+        const pr = bodyObj["pull_request"] as { repository: string; number: number };
         io.stderr(
-          `dispatch report: commit ${bodyObj.commit as string} is not pushed to ${pr.repository} and does not match the merged head of #${pr.number}; push first\n`
+          `dispatch report: commit ${bodyObj["commit"] as string} is not pushed to ${pr.repository} and does not match the merged head of #${pr.number}; push first\n`
         );
         return REFUSED;
       }

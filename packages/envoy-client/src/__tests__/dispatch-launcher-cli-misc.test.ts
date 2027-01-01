@@ -139,7 +139,7 @@ describe("--body-file for report and declare-wait", () => {
 
     const bodyContent = JSON.stringify({ outcome: "completed" });
     const { io, stdout } = collectIo();
-    (io as Record<string, unknown>).readText = (_path: string) => bodyContent;
+    (io as Record<string, unknown>)["readText"] = (_path: string) => bodyContent;
     io.fetchImpl = async (_input, init) =>
       echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
 
@@ -211,7 +211,7 @@ describe("--body-file for report and declare-wait", () => {
       own_job: false,
     });
     const { io, stdout } = collectIo();
-    (io as Record<string, unknown>).readText = (_path: string) => bodyContent;
+    (io as Record<string, unknown>)["readText"] = (_path: string) => bodyContent;
 
     const code = await runDeclareWaitCommand(
       ["--body-file", "-"],
@@ -243,7 +243,7 @@ describe("--body-file for report and declare-wait", () => {
 
   test("declare-wait --body-file with --waiting-on is refused", async () => {
     const { io, stderr } = collectIo();
-    (io as Record<string, unknown>).readText = () => "{}";
+    (io as Record<string, unknown>)["readText"] = () => "{}";
     const code = await runDeclareWaitCommand(
       ["--body-file", "-", "--waiting-on", "test"],
       { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
@@ -554,7 +554,7 @@ describe("injectable retry delay for task start", () => {
     const { io, stdout } = collectIo();
     io.fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       callCount++;
-      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+      const auth = (init?.headers as Record<string, string> | undefined)?.["Authorization"] ?? "";
       receivedAuths.push(auth);
       if (callCount <= 3) {
         return new Response("retry", { status: 503 });

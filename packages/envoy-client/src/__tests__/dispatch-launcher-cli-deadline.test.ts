@@ -355,13 +355,13 @@ describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
     const data = syntheticLsRemote(78000, targetSha, 77999);
     expect(Buffer.byteLength(data)).toBeGreaterThan(5_121_698);
     const binDir = makeGitStub({ stdout: data, exit: 0 });
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       const qp = stubPull("not_found");
       expect(await checkCommitPushed("unused", "test/repo", 1, targetSha, qp)).toBe("pushed");
     } finally {
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   });
 
@@ -369,15 +369,15 @@ describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
     const data = syntheticLsRemote(78000);
     expect(Buffer.byteLength(data)).toBeGreaterThan(5_121_698);
     const binDir = makeGitStub({ stdout: data, exit: 0 });
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       const qp = stubPull("not_found");
       expect(await checkCommitPushed("unused", "test/repo", 1, "f".repeat(40), qp)).toBe(
         "not_found"
       );
     } finally {
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   });
 
@@ -385,13 +385,13 @@ describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
     const targetSha = "b".repeat(40);
     const data = `${"0".repeat(40)}\trefs/heads/a\n${targetSha}\trefs/heads/z`;
     const binDir = makeGitStub({ stdout: data, exit: 0 });
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       const qp = stubPull("not_found");
       expect(await checkCommitPushed("unused", "test/repo", 1, targetSha, qp)).toBe("pushed");
     } finally {
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   });
 
@@ -413,13 +413,13 @@ describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
     const targetSha = "c".repeat(40);
     const data = syntheticLsRemote(10, targetSha, 5);
     const binDir = makeGitStub({ stdout: data, exit: 128 });
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       const qp = stubPull("not_found");
       expect(await checkCommitPushed("unused", "test/repo", 1, targetSha, qp)).toBe("unreachable");
     } finally {
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   });
 
@@ -429,9 +429,9 @@ describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
     const script = join(binDir, "git");
     writeFileSync(script, "#!/bin/sh\nexec sleep 300\n");
     chmodSync(script, 0o755);
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       jest.useFakeTimers();
       const qp = stubPull("not_found");
       const result = checkCommitPushed("unused", "test/repo", 1, "d".repeat(40), qp);
@@ -442,22 +442,22 @@ describe("gitLsRemote streaming (PATH-stub synthetic)", () => {
       expect(await result).toBe("unreachable");
     } finally {
       jest.useRealTimers();
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   });
 
   test("unreachable: child spawn error from missing executable", async () => {
     const emptyBinDir = join(tempDir(), "empty-bin");
     mkdirSync(emptyBinDir, { recursive: true });
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = emptyBinDir;
+      process.env["PATH"] = emptyBinDir;
       const qp = stubPull("not_found");
       expect(await checkCommitPushed("unused", "test/repo", 1, "a".repeat(40), qp)).toBe(
         "unreachable"
       );
     } finally {
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   });
 });
@@ -469,7 +469,7 @@ describe("obsolete launcher answers do not settle a saved wait", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return {
           id: "",
           state: "answered",
@@ -510,7 +510,7 @@ describe("obsolete launcher answers do not settle a saved wait", () => {
     let key: unknown;
     const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
       if (kind === "declare-wait") {
-        key = fields.key;
+        key = fields["key"];
         return { id: "", state: "answered", status: 200, body: '{"ok":true}' };
       }
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
@@ -825,8 +825,8 @@ describe("report saved_at is captured after push check", () => {
 
     let lookupDone = "";
     const { io } = collectIo();
-    (io as Record<string, unknown>).resolveGitRemote = () => "unused";
-    (io as Record<string, unknown>).queryPullRequest = async () => {
+    (io as Record<string, unknown>)["resolveGitRemote"] = () => "unused";
+    (io as Record<string, unknown>)["queryPullRequest"] = async () => {
       setSystemTime(new Date(Date.now() + 1_000));
       lookupDone = new Date().toISOString();
       return { merged: true, head_sha: targetSha };
@@ -834,9 +834,9 @@ describe("report saved_at is captured after push check", () => {
     io.fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) =>
       echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
 
-    const origPath = process.env.PATH;
+    const origPath = process.env["PATH"];
     try {
-      process.env.PATH = `${binDir}:${origPath}`;
+      process.env["PATH"] = `${binDir}:${origPath}`;
       const code = await runReportCommand(
         [
           "--body",
@@ -872,7 +872,7 @@ describe("report saved_at is captured after push check", () => {
       expect(savedAt).toBe(lookupDone);
     } finally {
       setSystemTime();
-      process.env.PATH = origPath;
+      process.env["PATH"] = origPath;
     }
   });
 });

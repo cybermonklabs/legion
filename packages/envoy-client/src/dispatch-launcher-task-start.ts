@@ -250,13 +250,20 @@ export async function authenticatedTaskStart(
             };
           }
         }
-        if (typeof obj.launch !== "number" || !Number.isInteger(obj.launch) || obj.launch < 1) {
+        if (
+          typeof obj["launch"] !== "number" ||
+          !Number.isInteger(obj["launch"]) ||
+          obj["launch"] < 1
+        ) {
           return {
             ok: false as const,
             reason: redact("task start: response has invalid launch"),
           };
         }
-        if (typeof obj.read_at !== "string" || Number.isNaN(Date.parse(obj.read_at as string))) {
+        if (
+          typeof obj["read_at"] !== "string" ||
+          Number.isNaN(Date.parse(obj["read_at"] as string))
+        ) {
           return {
             ok: false as const,
             reason: redact("task start: response has invalid read_at"),
@@ -264,16 +271,16 @@ export async function authenticatedTaskStart(
         }
 
         const identity: TaskStartIdentity = {
-          issue: obj.issue as string,
-          task_key: obj.task_key as string,
-          attempt: obj.attempt as string,
-          launch: obj.launch as number,
-          binding_id: obj.binding_id as string,
-          team_run: obj.team_run as string,
-          read_at: obj.read_at as string,
+          issue: obj["issue"] as string,
+          task_key: obj["task_key"] as string,
+          attempt: obj["attempt"] as string,
+          launch: obj["launch"] as number,
+          binding_id: obj["binding_id"] as string,
+          team_run: obj["team_run"] as string,
+          read_at: obj["read_at"] as string,
         };
 
-        return { ok: true, text: obj.text as string, identity };
+        return { ok: true, text: obj["text"] as string, identity };
       }
 
       if (response.status === 401) {

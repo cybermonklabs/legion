@@ -32,8 +32,13 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "not-open" });
-    env.answerTo(req.id as string, { state: "open", conversation: "c-1", cwd: "/w", turn: "t-1" });
+    env.answerTo(req["id"] as string, { state: "not-open" });
+    env.answerTo(req["id"] as string, {
+      state: "open",
+      conversation: "c-1",
+      cwd: "/w",
+      turn: "t-1",
+    });
     await got2.promise;
     expect(states[0]).toEqual({ state: "not-open" });
     w.stop();
@@ -53,7 +58,7 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -84,8 +89,8 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req1 = await env.received();
-    expect(req1.after).toBe("last-ended");
-    env.answerTo(req1.id as string, {
+    expect(req1["after"]).toBe("last-ended");
+    env.answerTo(req1["id"] as string, {
       state: "open",
       conversation: "c1",
       cwd: "/w",
@@ -95,8 +100,8 @@ describe("ConversationWatcher", () => {
     expect(w.lastTurn).toBe("last-ended");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
-    expect(req2.after).toBe("last-ended");
-    env.answerTo(req2.id as string, {
+    expect(req2["after"]).toBe("last-ended");
+    env.answerTo(req2["id"] as string, {
       state: "open",
       conversation: "c1",
       cwd: "/w",
@@ -114,7 +119,7 @@ describe("ConversationWatcher", () => {
     socket.connect();
     const w = new ConversationWatcher({ socket, after: "prev", onState() {}, onError() {} });
     const req = await env.received();
-    expect(req.after).toBe("prev");
+    expect(req["after"]).toBe("prev");
     w.stop();
     socket.destroy();
   });
@@ -132,7 +137,7 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -160,13 +165,13 @@ describe("ConversationWatcher", () => {
       onError() {},
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
       ended: { turn: "t-1", reason: "stopped" },
     });
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -207,7 +212,7 @@ describe("ConversationWatcher", () => {
       },
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -232,7 +237,7 @@ describe("ConversationWatcher", () => {
       },
     });
     const req = await env.received();
-    env.answerTo(req.id as string, { state: "open", cwd: "/w" });
+    env.answerTo(req["id"] as string, { state: "open", cwd: "/w" });
     const e = await error.promise;
     expect(e).toBeInstanceOf(Error);
     w.stop();
@@ -252,7 +257,7 @@ describe("ConversationWatcher", () => {
       },
     });
     const req = await env.received();
-    env.answerTo(req.id as string, {
+    env.answerTo(req["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -289,8 +294,8 @@ describe("reconnect and disconnect", () => {
       onError() {},
     });
     const req1 = await env.received();
-    expect(req1.after).toBeUndefined();
-    env.answerTo(req1.id as string, {
+    expect(req1["after"]).toBeUndefined();
+    env.answerTo(req1["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -300,9 +305,9 @@ describe("reconnect and disconnect", () => {
     expect(w.lastTurn).toBe("turn-1");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
-    expect(req2.after).toBe("turn-1");
-    expect(req2.kind).toBe("conversation");
-    env.answerTo(req2.id as string, {
+    expect(req2["after"]).toBe("turn-1");
+    expect(req2["kind"]).toBe("conversation");
+    env.answerTo(req2["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -329,15 +334,15 @@ describe("reconnect and disconnect", () => {
       onError() {},
     });
     const req1 = await env.received();
-    env.answerTo(req1.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    env.answerTo(req1["id"] as string, { state: "open", conversation: "c-1", cwd: "/w" });
     await until("initial state callback", () => stateCount >= 1);
 
     env.connections[env.connections.length - 1]?.destroy();
 
     const req2 = await env.received();
-    expect(req2.kind).toBe("conversation");
+    expect(req2["kind"]).toBe("conversation");
 
-    env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
+    env.answerTo(req2["id"] as string, { state: "open", conversation: "c-1", cwd: "/w" });
     await until("reconnect state callback", () => stateCount >= 2);
 
     const dup = { arrived: false };
@@ -369,7 +374,7 @@ describe("reconnect and disconnect", () => {
       onError() {},
     });
     const req1 = await env.received();
-    env.answerTo(req1.id as string, {
+    env.answerTo(req1["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -378,7 +383,7 @@ describe("reconnect and disconnect", () => {
     await until("first state callback in gap test", () => count >= 1);
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
-    env.answerTo(req2.id as string, {
+    env.answerTo(req2["id"] as string, {
       state: "open",
       conversation: "c-1",
       cwd: "/w",
@@ -481,10 +486,10 @@ describe("silence retry and stale requests", () => {
     void (async () => {
       while (true) {
         const req = await env.received();
-        ids.push(req.id as string);
+        ids.push(req["id"] as string);
         serverRequests++;
         if (serverRequests === 2) {
-          env.answerTo(req.id as string, { state: "started", turn: "t-retry", proof: "turn" });
+          env.answerTo(req["id"] as string, { state: "started", turn: "t-retry", proof: "turn" });
           serverAnswered.resolve();
           break;
         }
@@ -523,7 +528,7 @@ describe("silence retry and stale requests", () => {
     void (async () => {
       while (true) {
         const req = await env.received();
-        ids.push(req.id as string);
+        ids.push(req["id"] as string);
         serverRequests++;
         if (serverRequests === 2) {
           const first = ids[0];
@@ -572,7 +577,7 @@ describe("silence retry and stale requests", () => {
     void (async () => {
       for (let i = 0; i < 4; i++) {
         const req = await env.received();
-        ids.push(req.id as string);
+        ids.push(req["id"] as string);
       }
       const last = ids[3];
       if (last === undefined) throw new Error("missing id");
