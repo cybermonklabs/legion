@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const ReadDeadline = 500 * time.Millisecond
@@ -25,7 +24,9 @@ func (s Store) selectReading() string {
 }
 
 // PrepareRead prepares the statement of Read on conn, so that a read waits for one answer on it: pgx
-// finds a statement again that was prepared with its text as its name.
+// finds a statement again that was prepared with its text as its name. Only the row of today's servers is
+// worth it: the connections are those of today's sign-ins too, and none would open while a table of another
+// set is not there.
 func (s Store) PrepareRead(ctx context.Context, conn *pgx.Conn) error {
 	statement := s.selectReading()
 	if _, err := conn.Prepare(ctx, statement, statement); err != nil {
@@ -37,10 +38,10 @@ func (s Store) PrepareRead(ctx context.Context, conn *pgx.Conn) error {
 // Read reads the row in one statement of its own, since every login waits for it: a transaction costs
 // three answers more. So it runs under the connection's own search_path, and names the schema of its
 // operator too.
-func Read(ctx context.Context, pool *pgxpool.Pool, schema string) (Reading, bool, error) {
+func (s Store) Read(ctx context.Context) (Reading, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, ReadDeadline)
 	defer cancel()
-	row, err := scanRow(pool.QueryRow(ctx, Store{Schema: schema}.selectReading()))
+	row, err := scanRow(s.Pool.QueryRow(ctx, s.selectReading()))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Reading{}, false, nil

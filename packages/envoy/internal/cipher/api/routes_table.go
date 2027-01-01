@@ -1039,6 +1039,24 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
+		// The same six routes for the stop of the new servers, those of BROKER_NATIVE_NATS_URLS, whether the
+		// broker answers them or not. That stop has its own row, log and records, and its own gens, so what
+		// one stop does changes nothing of the other. What is signed for one is 400 bad_signature at the
+		// other. Read its row as GET /v1/nats-hold does; hold_read on a 404 says whether the auth service
+		// reads it (BROKER_NATIVE_NATS_HOLD_READ).
+		{http.MethodGet, "/v1/nats-hold/native", holdReadAuth((*server).readNATSHold)},
+		// Move the row of the new servers' stop, as PUT /v1/nats-hold does today's. Programs are then refused
+		// on the new servers alone.
+		{http.MethodPut, "/v1/nats-hold/native", operatorAuth((*server).moveNATSHold)},
+		// Write the row of the new servers' stop while there is none, the first one among them, as POST
+		// /v1/nats-hold/restore does today's.
+		{http.MethodPost, "/v1/nats-hold/native/restore", operatorAuth((*server).restoreNATSHold)},
+		// Write one record of the new servers' stop, as PUT /v1/nats-hold/records does of today's.
+		{http.MethodPut, "/v1/nats-hold/native/records", operatorAuth((*server).putNATSHoldRecord)},
+		// List the records of the new servers' stop, as GET /v1/nats-hold/records does today's.
+		{http.MethodGet, "/v1/nats-hold/native/records", operatorAuth((*server).readNATSHoldRecords)},
+		// Delete the cohort record of the new servers' stop, as DELETE /v1/nats-hold/records does today's.
+		{http.MethodDelete, "/v1/nats-hold/native/records", operatorAuth((*server).deleteNATSHoldCohort)},
 		// End one pod of a service, or every token of one Google service account up to now, at the NATS hub.
 		// The end and the row that has the connections cut are stored in one transaction. From then on the auth
 		// service refuses each token of the pod, whatever its age, or each token of the account that was made

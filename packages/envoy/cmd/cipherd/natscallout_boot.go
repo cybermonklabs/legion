@@ -2,12 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
+	"crypto/ed25519"
 	"fmt"
 	"strings"
-	"sync/atomic"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -28,7 +27,14 @@ func operatorEntry(services []config.NATSService) (config.NATSService, bool) {
 }
 
 func refuseHoldReadWithoutOperator(cfg config.Config) error {
-	if !cfg.NATS.HoldRead {
+	var on []string
+	if cfg.NATS.HoldRead {
+		on = append(on, "BROKER_NATS_HOLD_READ")
+	}
+	if cfg.NATS.NativeHoldRead {
+		on = append(on, config.NativeNATSHoldReadVariable)
+	}
+	if len(on) == 0 {
 		return nil
 	}
 	var missing []string
@@ -41,8 +47,8 @@ func refuseHoldReadWithoutOperator(cfg config.Config) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("BROKER_NATS_HOLD_READ is true, and there is no %s: the auth service would refuse every client but the operator until it read a hold row the operator signed, which no one could write; list the operator and its keys, or set BROKER_NATS_HOLD_READ=false",
-		strings.Join(missing, " and no "))
+	return fmt.Errorf("%s is true, and there is no %s: the auth service would refuse every client but the operator until it read a hold row the operator signed, which no one could write; list the operator and its keys, or set %s=false",
+		on[0], strings.Join(missing, " and no "), strings.Join(on, "=false and "))
 }
 
 func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
@@ -56,11 +62,12 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	return schema, nil
 }
 
-func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
+func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor, nativeFloor *signedrecord.Floor) api.NATSHold {
 	hold := api.NATSHold{
 		Store: natshold.Store{Pool: login.Pool, Schema: login.Schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
 		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
 	}
+	hold.Native.HoldRead, hold.Native.RowFloor = cfg.NATS.NativeHoldRead, nativeFloor
 	if len(cfg.NATSHoldReaders) > 0 {
 		hold.ReaderToken = natscallout.PlatformTokens{Verifiers: apiCallers}.Verify
 	}
@@ -70,29 +77,15 @@ func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSS
 	return hold
 }
 
-func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
-	return func(ctx context.Context) (natshold.Reading, bool, error) {
-		return natshold.Read(ctx, pool, schema)
+func preparesAHoldRead(nats config.NATSCallout, schema string) func(context.Context, *pgx.Conn) error {
+	if nats.HoldRead {
+		return natshold.Store{Schema: schema}.PrepareRead
 	}
+	return func(context.Context, *pgx.Conn) error { return nil }
 }
 
-// hubHolds is true while a process that has yet to make its policy generation current must not: until it
-// is healthy, and while the hub refuses a process that an earlier silence of the hub had let pass.
-func hubHolds(callout *atomic.Pointer[natscallout.Service]) func() bool {
-	ready := loginReady(callout)
-	return func() bool { return ready() != nil || callout.Load().LoginState().Refused }
-}
-
-func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {
-	return func() error {
-		service := callout.Load()
-		if service == nil {
-			return natscallout.ErrLoginPending
-		}
-		err := service.LoginReady()
-		if errors.Is(err, natscallout.ErrLoginRefused) {
-			return api.ErrLoginRefused
-		}
-		return err
-	}
+// holdView is the auth service's view of the stop whose record store keeps. floor is the one that the routes of
+// that stop have.
+func holdView(store natshold.Store, keys []ed25519.PublicKey, floor *signedrecord.Floor, metrics *natscallout.Metrics) *natscallout.HoldView {
+	return natscallout.NewHoldView(store.Read, keys, floor, metrics).On(store.Set)
 }

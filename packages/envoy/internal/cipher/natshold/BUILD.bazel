@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/natshold",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/natsgrant",
@@ -25,7 +26,9 @@ go_test(
         "read_bound_test.go",
         "read_test.go",
         "snapshot_test.go",
+        "statements_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":natshold"],
     services = ["postgres"],
     deps = [

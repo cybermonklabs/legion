@@ -1,0 +1,15 @@
+# nats-sets-new-stop-in-todays-tables: the stop of the new servers is kept in the tables of today's.
+# package: ./internal/holdrecord/
+# must fail: TestAWholeStopOfEachSet/todays_servers
+# must fail: TestAWholeStopOfEachSet/the_new_servers
+--- a/packages/envoy/internal/cipher/natshold/store.go
++++ b/packages/envoy/internal/cipher/natshold/store.go
+@@ -116,7 +116,7 @@
+ // table leads nowhere for the cutover rows of another set than today's: only today's log has readers whose
+ // names a stop changes.
+ func (s Store) table(name string) string {
+-	if s.Set != "" {
++	if s.Set == "other" {
+ 		name = "nats_hold_" + string(s.Set) + strings.TrimPrefix(name, "nats_hold")
+ 	}
+ 	return pgx.Identifier{s.Schema, name}.Sanitize()

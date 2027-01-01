@@ -82,7 +82,7 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 					return err
 				}},
 				{"a read of the hub's hold", func(_, _ string) error {
-					_, _, err := natshold.Read(ctx, pool, login.Schema)
+					_, _, err := natshold.Store{Pool: pool, Schema: login.Schema}.Read(ctx)
 					return err
 				}},
 			}
