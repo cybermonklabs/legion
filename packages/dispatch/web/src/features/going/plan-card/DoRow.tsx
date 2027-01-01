@@ -34,7 +34,7 @@ export function StepWords({
       </span>
       {active ? (
         <span className="hidden shrink-0 pointer-fine:inline-flex">
-          <Kbd>Enter</Kbd>
+          <Kbd>↵</Kbd>
         </span>
       ) : null}
     </>

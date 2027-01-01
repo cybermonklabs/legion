@@ -52,7 +52,7 @@ const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const PANEL = "z-[39] flex flex-col overflow-hidden border-l";
 
-const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[26rem] xl:shrink-0 xl:order-3`;
+const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[420px] xl:shrink-0 xl:order-3`;
 
 const WIDE = `fixed inset-0 ${PANEL} xl:left-[var(--panel-left,0px)]`;
 
