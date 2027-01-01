@@ -663,17 +663,102 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 	})
 }
 
+func closeRecords(t *testing.T, known *session.KnownSessions) (serve func()) {
+	t.Helper()
+	release := make(chan struct{})
+	complete := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(complete)
+	replaceWatcher(t, known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
+		return heldScanKV{KeyValue: kv, release: release}
+	})
+	if known.Opened() {
+		t.Fatal("UNKNOWN: the known-session store serves before its first read has completed")
+	}
+	return func() {
+		t.Helper()
+		complete()
+		testwait.Eventually(t, "the known-session store to serve again", known.Opened)
+	}
+}
+
+func copyThatTurns(t *testing.T, known *session.KnownSessions) (turn func(first, then bool)) {
+	t.Helper()
+	const pastBound = time.Second
+	copyClock := &listenerClock{now: time.Now()}
+	var servesFirst, servesThen, looked atomic.Bool
+	replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(func() time.Time {
+		now := copyClock.Now()
+		serves := &servesFirst
+		if looked.Swap(true) {
+			serves = &servesThen
+		}
+		if serves.Load() {
+			return now.Add(-pastBound)
+		}
+		return now
+	}))
+	testwait.Eventually(t, "the known-session copy's first read", known.Opened)
+	known.Disconnected()
+	copyClock.Advance(staleBound + pastBound)
+	if known.Opened() {
+		t.Fatal("control: the known-session copy is served past its stale bound, so nothing refills")
+	}
+	return func(first, then bool) {
+		servesFirst.Store(first)
+		servesThen.Store(then)
+		looked.Store(false)
+	}
+}
+
+func recordsWithNoBucket(t *testing.T, url string) *session.KnownSessions {
+	t.Helper()
+	missing, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, url), session.WithKnownSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(missing.StopWatch)
+	if !missing.BucketMissing() {
+		t.Fatal("UNKNOWN: the store did not find its bucket missing")
+	}
+	return missing
+}
+
+func TestAHiddenSessionAnswersAsAnUnknownOneWhileTheCopyOfTheRecordsTurns(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "PRIV's session's registration")
+	rig.makePrivate(t, "PRIV")
+	turn := copyThatTurns(t, rig.deps.known)
+	token := rig.namedToken(privIntruder, "INFRA")
+	for _, copyOf := range []struct {
+		name        string
+		first, then bool
+	}{
+		{"serves no more after the first look", true, false},
+		{"serves again after the first look", false, true},
+	} {
+		for what, path := range map[string]string{
+			"the list": "/v1/sessions?include=unresponsive&ids=%s",
+			"the read": "/v1/registry/%s?include=unresponsive",
+		} {
+			answer := func(sessionID string) string {
+				turn(copyOf.first, copyOf.then)
+				got := rig.call(t, http.MethodGet, token, fmt.Sprintf(path, sessionID), "")
+				return fmt.Sprintf("%d %s", got.Code, strings.ReplaceAll(got.Body.String(), sessionID, "<id>"))
+			}
+			if hidden, unknown := answer(privOwner), answer("ses_no_such_session"); hidden != unknown {
+				t.Errorf("%s of a hidden session answers %s, and of an unknown one %s, where the copy %s: want one answer", what, hidden, unknown, copyOf.name)
+			}
+		}
+	}
+}
+
 func TestAListWhileTheRecordsRefillTellsNothingOfAHiddenSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "PRIV's session's registration")
 	rig.makePrivate(t, "PRIV")
-	held := make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
-	replaceWatcher(t, rig.deps.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
-		return heldScanKV{KeyValue: kv, release: held}
-	})
+	serve := closeRecords(t, rig.deps.known)
 	token := rig.namedToken(privIntruder, "INFRA")
 	const list = "/v1/sessions?include=unresponsive"
 	questions := map[string]string{
@@ -692,8 +777,7 @@ func TestAListWhileTheRecordsRefillTellsNothingOfAHiddenSession(t *testing.T) {
 	if _, found := shown[privOwner]; !found {
 		t.Errorf("Dispatch's list answers %v while the records refill, want the registered session, which needs none of them", shown)
 	}
-	release()
-	testwait.Eventually(t, "the copy of the records to answer again", rig.deps.known.Opened)
+	serve()
 	for what, path := range questions {
 		if answer := listed(t, rig.call(t, http.MethodGet, token, path, "")); len(answer) != 0 {
 			t.Errorf("%s answers %v once the copy is refilled, want no session", what, answer)

@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -235,7 +235,7 @@ func TestEachLimitedCallerReadsASourceMapOnlyWhereAnAPIReadAdmitsIt(t *testing.T
 			status: http.StatusForbidden, code: "RESULTS_ONLY_TOKEN"},
 		{name: "the Legion publisher's token", request: proved("the-publishers-token", ofService(core.LegionPublisherService)),
 			status: http.StatusForbidden, code: "READ_ONLY_TOKEN"},
-		{name: "the Dispatch judge's token", request: proved("the-judges-token", ofService(oauthwire.DispatchJudge)),
+		{name: "the Dispatch judge's token", request: proved("the-judges-token", ofService(cipheroauth.DispatchJudge)),
 			status: http.StatusUnauthorized, code: "UNAUTHORIZED"},
 	} {
 		before := len(assets.KeysRead())
