@@ -112,7 +112,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 			err = fmt.Errorf("remove %s: %w", at, failed)
 		}
 	}()
-	ended, trouble := batchv1.JobCondition{}, ""
+	ended, seen := batchv1.JobCondition{}, trouble{}
 	err = g.until(bounded, func() (done bool, err error) {
 		now, err := jobs.Get(bounded, JobName, metav1.GetOptions{})
 		if err != nil {
@@ -123,9 +123,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 		}
 		ended, done = kubeclient.EndOf(now)
 		if pods, err := kubeclient.PodsOf(bounded, g.client, job); err == nil && len(pods) > 0 {
-			if found, lost := troubleOf(pods[0]); trouble == "" || !lost {
-				trouble = found
-			}
+			seen = troubleOf(pods[0], seen)
 		}
 		return done, nil
 	})
@@ -134,25 +132,30 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	}
 	output, err := g.logOf(bounded, job)
 	if err != nil {
-		return "", fmt.Errorf("the output of %s, which ended as %s: %w%s", at, ended.Type, err, trouble)
+		return "", fmt.Errorf("the output of %s, which ended as %s: %w%s", at, ended.Type, err, seen.text)
 	}
 	digest, findings := resultOf(output)
 	if ended.Type == batchv1.JobComplete && digest != "" {
 		return digest, nil
 	}
-	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result%s", at, ended.Type, ended.Reason, trouble)))
+	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result%s", at, ended.Type, ended.Reason, seen.text)))
 }
 
-func troubleOf(pod corev1.Pod) (trouble string, lost bool) {
+type trouble struct{ container, text string }
+
+func troubleOf(pod corev1.Pod, earlier trouble) trouble {
 	for _, status := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
-		switch state := status.State; {
+		state, ended := status.State, status.State.Terminated
+		switch {
+		case status.Name == earlier.container && (state.Running != nil || ended != nil && ended.ExitCode == 0):
+			earlier = trouble{}
 		case state.Waiting != nil && !slices.Contains(notYetStarted, state.Waiting.Reason):
-			return fmt.Sprintf(". Its container %s does not start: %s", status.Name, state.Waiting.Reason), false
-		case state.Terminated != nil && state.Terminated.ExitCode != 0:
-			return fmt.Sprintf(". Its container %s ended with the code %d: %s", status.Name, state.Terminated.ExitCode, state.Terminated.Reason), state.Terminated.Reason == statusLost
+			return trouble{status.Name, fmt.Sprintf(". Its container %s does not start: %s", status.Name, state.Waiting.Reason)}
+		case ended != nil && ended.ExitCode != 0 && (ended.Reason != statusLost || earlier.container == ""):
+			return trouble{status.Name, fmt.Sprintf(". Its container %s ended with the code %d: %s", status.Name, ended.ExitCode, ended.Reason)}
 		}
 	}
-	return "", false
+	return earlier
 }
 
 func hasOutput(pod corev1.Pod) bool {

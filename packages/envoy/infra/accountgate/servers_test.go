@@ -918,8 +918,9 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 // names the container and Kubernetes' reason. It leaves out Kubernetes' message, which holds the name of the
 // image. An image that cannot be had keeps the pod waiting until the Job's deadline, and the pod is gone then.
 //
-// The reason is the last one that the pod had. But where the kubelet has lost a container's state, it says so in
-// the place of the reason, and the one from before counts. A container that only has not started yet has none.
+// The reason is the last one that the pod had, until the container that it names runs. After the Job's deadline the
+// kubelet shows a container that never started as not started yet, and then can have lost its state: both say
+// nothing new, and the reason from before counts. A container that only has not started yet has none.
 func TestAccountGateCompareNamesTheContainerThatDoesNotStart(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -941,8 +942,10 @@ func TestAccountGateCompareNamesTheContainerThatDoesNotStart(t *testing.T) {
 			"no image":                      {[]corev1.ContainerState{waits("ImagePullBackOff")}, " does not start: ImagePullBackOff"},
 			"no start":                      {[]corev1.ContainerState{ended(128, "StartError")}, " ended with the code 128: StartError"},
 			"no image, and then lost":       {[]corev1.ContainerState{waits("ImagePullBackOff"), lost}, " does not start: ImagePullBackOff"},
+			"no image, and then deleted":    {[]corev1.ContainerState{waits("ImagePullBackOff"), waits("PodInitializing"), lost}, " does not start: ImagePullBackOff"},
 			"lost alone":                    {[]corev1.ContainerState{lost}, " ended with the code 137: ContainerStatusUnknown"},
 			"an image late, and then wrong": {[]corev1.ContainerState{waits("ErrImagePull"), ended(1, "Error")}, " ended with the code 1: Error"},
+			"an image late, and then run":   {[]corev1.ContainerState{waits("ErrImagePull"), {Running: &corev1.ContainerStateRunning{}}, waits("PodInitializing")}, ""},
 			"not started yet":               {[]corev1.ContainerState{waits("ContainerCreating")}, ""},
 		} {
 			var statuses []corev1.ContainerStatus

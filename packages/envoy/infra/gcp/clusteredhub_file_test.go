@@ -155,7 +155,7 @@ func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 			require.NoError(t, newMocks().Run(func(ctx *pulumi.Context) error {
 				got := transform(context.Background(), &pulumi.ResourceTransformArgs{
 					Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config",
-					Props: pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-config")}, "data": pulumi.Map{
+					Props: pulumi.Map{"data": pulumi.Map{
 						"nats.conf": pulumi.String(natsConf), "auth.conf": pulumi.String(padded("max_closed_clients: 10000\n", row.size-len(natsConf))),
 					}},
 				})

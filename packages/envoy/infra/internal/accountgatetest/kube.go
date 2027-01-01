@@ -307,7 +307,9 @@ func (k *Kube) ended(job *batchv1.Job) bool {
 		return false
 	}
 	if k.shownOf == len(k.stuck) {
-		k.take(job)
+		if k.stuck[k.shownOf-1].State.Waiting != nil {
+			k.take(job)
+		}
 		return true
 	}
 	state := k.stuck[k.shownOf]

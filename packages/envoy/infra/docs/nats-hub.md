@@ -2942,7 +2942,8 @@ Start a planned change only while every server is ready: Kubernetes 1.36 restart
 
 Find the file with `infra/hubfile`, or by hand in the StatefulSet's volume `hub-file`, which is `config` on a hub with no layout step.
 On a hub that started with its layout step under release 22.2.0 or later, `<name>-config` never holds `auth.conf`.
-Where a hub with a layout step still has the text there, the component refuses each deploy of it, and the changelog says how to take the text out with the release before.
+Where a hub with a layout step still has the text there, the component refuses each deploy of it.
+Release 24.21.0 still has the input that takes the text out, and the changelog says how.
 
 **A hub has its accounts from its first start, or never.**
 No deploy gives `accountLayout` to a hub that runs without it, and none takes it from a hub that runs with it.
@@ -2967,17 +2968,20 @@ The error then names that ConfigMap.
 Somebody can have taken `auth.conf` out of it by hand, for example, and a refresh then recorded that.
 Or the ConfigMap was deleted and refreshed, and an update that no preview came before was to give the hub accounts: it makes `<name>-config` again without `auth.conf`, and is refused only after that.
 Do not put the text back by hand, because a refresh takes only the keys that the record already has.
-Do these three steps, one right after the other:
+Do these steps, the last three right after one another:
 
-1. Delete the ConfigMap `<name>-config`.
+1. Look up the URN of that ConfigMap with `pulumi stack --show-urns`.
 
-2. Run `pulumi refresh --target <URN of that ConfigMap>`; `pulumi stack --show-urns` lists it.
+2. Delete the ConfigMap `<name>-config`.
 
-3. Deploy the hub in the form that it has.
+3. Run `pulumi refresh --target '<URN>'`.
+   Without the single quotes, the shell takes a part of the URN for a variable.
+
+4. Deploy the hub in the form that it has.
    The deploy makes the ConfigMap again, with the text.
 
 The servers that run go on meanwhile.
-One that restarts between the first step and the third waits for the ConfigMap, and starts once it is there.
+One that restarts between the second step and the fourth waits for the ConfigMap, and starts once it is there.
 Leave the StatefulSet alone: its servers run from it.
 
 **A slow roll.** Pulumi waits 100 minutes for all servers together, and each server alone may take 90 minutes to load its stores.
@@ -3025,7 +3029,8 @@ So always go back in three steps:
 
 1. Run `pulumi cancel` if the stack is still locked.
    A killed process leaves a state in a bucket locked.
-2. Run `pulumi refresh --target <URN of the StatefulSet>`; `pulumi stack --show-urns` lists it.
+2. Run `pulumi refresh --target '<URN of the StatefulSet>'`; `pulumi stack --show-urns` lists it.
+   Without the single quotes, the shell takes a part of the URN for a variable.
    A refresh of the whole stack also takes in every other difference, in the middle of a repair.
 3. Where a server is not ready and another one has the later file, deploy the earlier file by "Taking a roll back while a server is not ready", above.
    Otherwise deploy the earlier file.

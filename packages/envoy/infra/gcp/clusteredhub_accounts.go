@@ -79,8 +79,14 @@ func statefulSetHasAccounts(recorded property.Map) (accounts, known bool) {
 
 func urnOf(ctx *pulumi.Context, comp pulumi.Resource) (string, error) {
 	known, err := internals.UnsafeAwaitOutput(ctx.Context(), comp.URN())
+	if err != nil {
+		return "", err
+	}
 	urn, _ := known.Value.(pulumi.URN)
-	return string(urn), err
+	if urn == "" {
+		return "", fmt.Errorf("%s: Pulumi gives this component no URN, and its hooks have their names from it", clusteredHubType)
+	}
+	return string(urn), nil
 }
 
 func bindHooks(args *pulumi.ResourceTransformArgs, bind func(*pulumi.ResourceHookBinding)) *pulumi.ResourceTransformResult {

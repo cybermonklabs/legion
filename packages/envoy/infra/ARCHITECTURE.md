@@ -74,7 +74,6 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   It asks in a hook before the write that could do the harm, and ends the deploy there where the API does not answer or refuses.
   The one case is the hook of `gcp/clusteredhub_proofs.go`, on a hub with accounts, which takes the proof of them away, because none may stand while a server changes.
   It writes, so it runs in an update alone, and it needs `get` and `update` on that ConfigMap.
-  Whether `gcp:ClusteredNatsHub` may give a running hub accounts or take them away, Pulumi's record of the old inputs shows, so that hook asks nothing in the cluster and runs in a preview too (`gcp/clusteredhub_accounts.go`).
 
 - A kubeconfig that `gcp:Dispatch` renders, or that `gcp:ClusteredNatsHub` renders from `gkeCluster`, reaches the component's Kubernetes provider plain (`pulumi.Unsecret`), also where the CA certificate came as a secret.
   A preview's event log writes a secret provider input as `[secret]`, so a reader of the log, such as a check that names the cluster that a refused Kubernetes write goes to, can read only a plain kubeconfig.
