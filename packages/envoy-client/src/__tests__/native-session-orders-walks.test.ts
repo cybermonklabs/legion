@@ -285,6 +285,108 @@ const orders = [
     order:
       "a message for a mode comes live → the mailboxes are restored → the host follows the name of its subagent → heartbeat is answered → the host ends the session → mail is answered with a message that is given again → heartbeat is answered late → refuse is answered by another copy of the service → refuse has to wait for a minute",
   },
+  {
+    name: "receipts stand still from the answer to an older one on, where the newer one was called malformed",
+    start: "a refused read whose mail has all come",
+    order:
+      "a message gets a second number → time passes → a message gets a second number → receipt is refused as malformed → receipt is answered → time passes",
+  },
+  {
+    name: "a refusal has its answer under the second number of its message, which comes behind a gap",
+    start: "a remembered list on its way",
+    order:
+      "a message for a mode comes live → list is answered, and its topics have to wait → a message gets a second number → the host refuses the oldest → refuse is answered late",
+  },
+  {
+    name: "a copy of a mailbox that was left asks for a read of its own, also while a read for an older word is out",
+    start: "idle",
+    order:
+      "a copy is stored, and its live copy is late → a copy comes live → mail is answered by another copy of the service → a late live copy comes with a damaged header → mail is answered from behind",
+  },
+  {
+    name: "a gap that the save of a list has told holds no live copy back once the host puts it off",
+    start: "a refused read whose mail has all come",
+    order:
+      "the host changes another topic → the newest list in both are restored → another program follows a topic → list is answered late → an older mail is answered → list gets its late answer → the host puts off the oldest",
+  },
+  {
+    name: "a read asks once more which mailbox stands, where the host puts off a second message while the first such read is out",
+    start: "a refusal beside a mailbox that came and went",
+    order:
+      "a copy comes live → the host puts off the oldest → refuse is answered by another copy of the service → the host puts off the oldest",
+  },
+  {
+    name: "a page of an older read ends the pause that a newer one's answer began, so the read of another mailbox goes at once",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "mail ends below the number that it asked for → an older mail is answered → heartbeat is answered by another copy of the service → the newest list in both are restored",
+  },
+  {
+    name: "a message that the host put off is refused once the host takes its mode no more, also where another program has handled it",
+    start: "idle",
+    order:
+      "a message for a mode comes live → the rights grow → another program has handled a copy → the host puts off the oldest → the host takes other modes",
+  },
+  {
+    name: "a stop sends a place that was answered lower one last time before its pause is over",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "mail finds no list → the log are restored → list is answered → receipt hears of the mailbox that it names → the program stops",
+  },
+  {
+    name: "a late page of a read that has its page ends the pause after another try's answer of no use",
+    start: "a late first page beside a newer try",
+    order:
+      "time passes → an older mail is answered → mail names no mailbox and hears of another one → mail gets its late answer",
+  },
+  {
+    name: "a removal that a stored has left standing waits for its pause, also where that answer ends another of the same save",
+    start: "a list that lacks a project beside new rights",
+    order:
+      "the service takes a topic off → the service takes a topic off → heartbeat is answered → a new connection takes the place of the old one → another program follows a topic → list is stored behind a removal",
+  },
+  {
+    name: "a sign-in that has heard nothing but no_list for two minutes is told as standing mail",
+    start: "a whole list beside an unsaved removal",
+    order:
+      "the old stay ends, and the session moves on its path → time passes → an older list is answered → time passes → the connection breaks → the log and the records are restored → time passes",
+  },
+  {
+    name: "the refusal of an older receipt that comes after two minutes may count for nothing",
+    start: "a handled copy beside two open ones",
+    order:
+      "time passes → receipt is answered → the mailboxes are restored → time passes → the host handles the oldest → time passes",
+  },
+  {
+    name: "a page with a message that the library may have forgotten moves the mail, also where a second number of it came live",
+    start: "a message whose mode the host takes no more",
+    order:
+      "a copy is stored, and its live copy is late → a handled message gets a second number → the rights grow → the newest list in both are restored → time passes → a connection stands → another program follows a topic",
+  },
+  {
+    name: "a late refusal of a receipt for the mailbox before ends no pause of the present one's receipt",
+    start: "a long wait beside a later try",
+    order:
+      "a handled message gets a second number → time passes → the mailboxes are restored → receipt is answered → mail is answered → receipt hears of the mailbox that it names",
+  },
+  {
+    name: "the same with a new copy and a receipt that no answer has shown",
+    start: "a long wait beside a later try",
+    order:
+      "a handled message gets a second number → time passes → the mailboxes are restored → receipt is answered → a copy is stored, and its live copy is lost → mail is answered → the host handles the oldest → receipt hears of the mailbox that it names",
+  },
+  {
+    name: "a gap waits out the pause after another mailbox also behind the receipt that a new connection has let go",
+    start: "a long wait beside a later try",
+    order:
+      "a handled message gets a second number → time passes → a gap is stored → receipt is answered by another copy of the service → a new connection takes the place of the old one → mail is answered from behind → receipt is refused as malformed",
+  },
+  {
+    name: "a put-off message that comes from memory leaves the number where the page from the start has set it",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "the host follows its topic once more → heartbeat is answered → heartbeat is answered by another copy of the service → mail is answered → mail is answered with a wait → a late live copy comes",
+  },
 ];
 
 for (const { name, start, order } of orders) {

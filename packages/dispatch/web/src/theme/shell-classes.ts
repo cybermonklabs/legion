@@ -13,7 +13,6 @@ export const textSecondaryOnCanvas = "text-ink-secondary";
 export const textSecondaryOnSurface = "text-ink-secondary";
 export const textMutedOnSurface = "text-ink-muted";
 export const textMutedOnSurfaceMuted = "text-ink-muted-strong";
-export const dismissButtonText = "text-ink-secondary hover:text-ink-primary";
 export const disclosureButtonText = "text-ink-disabled hover:text-ink-secondary";
 export const textMutedHoverToSecondary = "text-ink-muted hover:text-ink-secondary";
 export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;

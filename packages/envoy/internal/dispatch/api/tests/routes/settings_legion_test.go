@@ -266,31 +266,6 @@ func TestLegionDaemonDeleteChunkedBodyWarningMatchesContent(t *testing.T) {
 	}
 }
 
-func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
-	// Not parallel: captureLog replaces the process-wide logger.
-	logged := apitest.CaptureLog(t)
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
-	for _, body := range []string{
-		`{"actor":"legacy"}`,
-		`{"actor":{"kind":"session","id":"bad\u0000id"}}`,
-	} {
-		before := len(logged.String())
-		request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(body))
-		request.Header.Set("Content-Type", "application/json")
-		request.SetPathValue("key", "bad")
-		request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
-		answer := httptest.NewRecorder()
-		api.ServerDeleteLegionSettingForTest(server, answer, request)
-		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
-			t.Fatalf("legacy actor %s: status=%d body=%s, want it ignored before project validation", body, answer.Code, answer.Body.String())
-		}
-		log := logged.String()[before:]
-		if !strings.Contains(log, "ignored legacy daemon DELETE body") || !strings.Contains(log, "caller=alice") {
-			t.Fatalf("legacy actor warning = %q, want ignored actor and caller=alice", log)
-		}
-	}
-}
-
 type observedDeleteBody struct{ read bool }
 
 func (body *observedDeleteBody) Read([]byte) (int, error) {
@@ -320,25 +295,6 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 				t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())
 			}
 		})
-	}
-}
-
-func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
-	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
-	body := &observedDeleteBody{}
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", nil)
-	request.Body, request.ContentLength = body, 1
-	request.Header.Set("Content-Type", "application/json")
-	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "proved", Credential: apiMoveCore.ScopelessCredentialForTest}})))
-	answer := httptest.NewRecorder()
-	api.ServerDeleteLegionSettingForTest(server, answer, request)
-	if !body.read {
-		t.Fatal("DELETE did not inspect the session-bound caller's body")
-	}
-	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
-		t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())
 	}
 }
 

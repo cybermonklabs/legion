@@ -274,10 +274,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "hover:text=slate-700/slate-300",
     "text=slate-400/slate-600",
   ],
-  "shell-classes.ts › dismissButtonText": [
-    "hover:text=slate-900/slate-100",
-    "text=slate-700/slate-300",
-  ],
   "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=sky-600/sky-400"],
   "shell-classes.ts › inputClasses(true)": [
     "bg=white/slate-950",
@@ -414,7 +410,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › connectionDotFailed": ["bg=rose-500/rose-400"],
   "classes.ts › connectionDotOffline": ["bg=slate-400/slate-500"],
   "classes.ts › controlHoverBorder": ["hover:border=sky-500/sky-400"],
-  "classes.ts › dangerHoverBorder": ["hover:border=rose-300/rose-800"],
   "classes.ts › dangerHoverText": ["hover:text=rose-900/rose-300"],
   "classes.ts › decisionUnsureAccent": ["border-l=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › decisionUnsureBorder": ["border-l=amber-700/amber-400"],
@@ -577,9 +572,9 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageRowBorder": ["border=page-line/slate-800"],
   "classes.ts › pageRowHoverBg": ["hover:bg=page-mark/slate-800"],
   "classes.ts › pageRowOption": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "hover:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:before:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:text=page-ink/slate-100",
+    "hover:before:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],

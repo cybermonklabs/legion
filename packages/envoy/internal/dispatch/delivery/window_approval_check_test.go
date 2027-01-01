@@ -185,7 +185,7 @@ func applyWindowLane(t *testing.T, ctx context.Context, pool *store.Pool, window
 		if err != nil {
 			t.Fatal(err)
 		}
-		raws = append(raws, cievents.Raw{Subject: message.Topic, Data: data, StreamEpoch: windowLaneEpoch, StreamSeq: after + 1 + uint64(i),
+		raws = append(raws, cievents.Raw{Stream: ciStreamOf(message.Topic), Subject: message.Topic, Data: data, StreamEpoch: windowLaneEpoch, StreamSeq: after + 1 + uint64(i),
 			PublishedAt: time.Now().UTC()})
 	}
 	tx, err := pool.Begin(ctx)

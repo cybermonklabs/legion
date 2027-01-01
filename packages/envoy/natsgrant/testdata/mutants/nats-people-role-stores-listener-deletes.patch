@@ -1,9 +1,12 @@
-# nats-people-role-stores-listener-deletes: a listener may delete each of the role service's nine stores too, and not the operator alone.
+# nats-people-role-stores-listener-deletes: a listener may delete each of the role service's nine stores too, and not the operator alone, and the auth service answers it with that right.
 # package: ./natsgrant/
 # must fail: TestOnlyTheOperatorDeletesTheRoleServicesStores
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/released
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/prepare
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -158,6 +158,7 @@
+@@ -157,6 +157,7 @@
  // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
  func Listener(machineID string, storeWords []string) Permissions {
  	grant := listenerGrant(machineID)
@@ -11,3 +14,12 @@
  	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
  	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
  	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
+@@ -1248,7 +1249,7 @@
+ 	}
+ 	deny := slices.Clone(p.PublishDeny)
+ 	for _, entry := range p.Publish {
+-		if entry == auditDrillDelete {
++		if entry == auditDrillDelete || slices.Contains(roleServiceStoreDeletes(), entry) {
+ 			publish = append(publish, entry)
+ 			continue
+ 		}

@@ -51,6 +51,7 @@ go_test(
         "exchange_test.go",
         "export_test.go",
         "issuer_keys_test.go",
+        "legacy_move_handover_test.go",
         "losses_test.go",
         "old_sessions_test.go",
         "pod_session_test.go",

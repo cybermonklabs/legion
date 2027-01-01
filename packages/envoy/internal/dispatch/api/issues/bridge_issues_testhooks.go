@@ -5,8 +5,6 @@ package issues
 import (
 	"net/http"
 
-	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -47,8 +45,6 @@ var IssueChildrenStatementForTest = issueChildrenStatement
 
 type IssueCollaboratorsForTest = issueCollaborators
 
-type IssueCollaboratorsV2ForTest = issueCollaboratorsV2
-
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueFactAdvanceForTest = issueFactAdvance
@@ -71,9 +67,11 @@ const IssueListProjectFilterForTest = issueListProjectFilter
 
 type IssueListQueryForTest = issueListQuery
 
-type IssueListReadFieldsForTest struct {
-	Tx pgx.Tx
-}
+var IssueListReadBeginForTest = (*issueListRead).begin
+
+var IssueListReadReleaseForTest = (*issueListRead).release
+
+var IssueListReadSendForTest = (*issueListRead).send
 
 const IssueListRowColumnsForTest = issueListRowColumns
 
@@ -204,10 +202,6 @@ func NewEntryJSONForTest(f EntryJSONFieldsForTest) *entryJSON {
 
 var NewIssueBlockForTest = newIssueBlock
 
-func NewIssueListReadForTest(f IssueListReadFieldsForTest) *issueListRead {
-	return &issueListRead{tx: f.Tx}
-}
-
 func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
 	return &issueMapCard{issueMapHead: f.IssueMapHead}
 }
@@ -305,6 +299,8 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 }
 
 var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+
+var ServerTakeIssueListReadForTest = (*Server).takeIssueListRead
 
 type StatusChangeRunFieldsForTest struct {
 	CallerName string

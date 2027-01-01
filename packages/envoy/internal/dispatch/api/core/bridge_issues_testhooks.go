@@ -495,8 +495,6 @@ func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) v2IssueFilterSet { 
 
 type V2IssueListTextKeyForTest = v2IssueListTextKey
 
-func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
-
 func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
 type V2OrderForTest = v2Order
