@@ -41,15 +41,16 @@ func TestPushMembershipDistinguishesIssuerOutageFromRevocation(t *testing.T) {
 		SignIn: flow,
 	})
 	issuer.FailToken(http.StatusServiceUnavailable, "")
-	if err := confirm(ctx, login); !errors.Is(err, push.ErrMembershipUnavailable) {
+	if _, err := confirm(ctx, login); !errors.Is(err, push.ErrMembershipUnavailable) {
 		t.Fatalf("issuer outage = %v, want membership unavailable", err)
 	}
 	issuer.FailToken(http.StatusBadRequest, "invalid_grant")
 	refusedAfter := func(before func() error) error {
-		return pushMembership(&identity.Membership{
+		_, err := pushMembership(&identity.Membership{
 			People: people, Rule: identity.GroupRule{Group: "members"},
 			SignIn: refreshAfter{flow, before},
 		})(ctx, login)
+		return err
 	}
 	if err := refusedAfter(func() error { return people.End(ctx, login) }); !errors.Is(err, push.ErrMembershipUnavailable) {
 		t.Fatalf("revoked grant of a sign-in that a sign-out ended = %v, want membership unavailable, which keeps the subscriptions", err)
@@ -62,7 +63,7 @@ func TestPushMembershipDistinguishesIssuerOutageFromRevocation(t *testing.T) {
 		t.Fatalf("revoked grant of a sign-in that a newer one replaced = %v, want the newer sign-in to stand", err)
 	}
 	lapse()
-	if err := confirm(ctx, login); !errors.Is(err, push.ErrMembershipEnded) {
+	if _, err := confirm(ctx, login); !errors.Is(err, push.ErrMembershipEnded) {
 		t.Fatalf("revoked grant = %v, want membership ended", err)
 	}
 }

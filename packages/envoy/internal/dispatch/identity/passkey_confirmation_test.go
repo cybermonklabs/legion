@@ -5,16 +5,19 @@ import (
 	"crypto/sha256"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -320,7 +323,8 @@ func TestPasskeyMembershipAgesItsSeparateConfirmationByTheDatabase(t *testing.T)
 	p := confirmationPasskeys(t, pool)
 	people := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
 	calls := 0
-	membership := &Membership{People: people, Passkeys: passkeyConfirmerFunc(func(ctx context.Context, email string) error {
+	// The membership's own clock stands still, so that its answers are the ages the database gives.
+	membership := &Membership{People: people, Clock: clocktest.New(time.Now()), Passkeys: passkeyConfirmerFunc(func(ctx context.Context, email string) error {
 		calls++
 		return p.Confirm(ctx, email)
 	})}
@@ -500,6 +504,8 @@ func TestMembershipWithAGoogleRefreshTokenKeepsTheGooglePath(t *testing.T) {
 	rig := newDomainMembershipRig(t)
 	rig.now = rig.now.Add(2 * MembershipMaxAge)
 	rig.membership.People = passkeyMembershipPeople{PeopleStore: rig.people}
+	// The membership reads the rig's clock, so that no time passes during the refresh.
+	rig.membership.Clock = clocktest.WithNow(clocktest.TimeoutsAtGiveUp(t, clock.Real()), func() time.Time { return rig.now })
 	checks := 0
 	rig.membership.Passkeys = passkeyConfirmerFunc(func(context.Context, string) error {
 		checks++
@@ -614,7 +620,7 @@ func TestAGoogleConfirmationStandsNoLongerThanTheAddresssPasskey(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			checks := 0
-			membership := &Membership{People: onePersonPeople{membership: row.membership}, Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+			membership := &Membership{People: onePersonPeople{membership: row.membership}, Clock: clocktest.New(time.Now()), Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
 				checks++
 				return row.recheck
 			})}
@@ -622,14 +628,110 @@ func TestAGoogleConfirmationStandsNoLongerThanTheAddresssPasskey(t *testing.T) {
 			if row.refused != nil && (!errors.Is(err, row.refused) || stands != 0) || row.refused == nil && (err != nil || stands != row.stands) || checks != row.checks {
 				t.Fatalf("Confirm: stands %s, error %v, passkey checks %d; want %s, %v and %d", stands, err, checks, row.stands, row.refused, row.checks)
 			}
-			if err := membership.ConfirmUntilCanceled(t.Context(), memberEmail); !errors.Is(err, row.refused) || checks != 2*row.checks {
-				t.Fatalf("ConfirmUntilCanceled: error %v, passkey checks %d; want %v and %d", err, checks, row.refused, 2*row.checks)
+			if stands, err := membership.ConfirmUntilCanceled(t.Context(), memberEmail); !errors.Is(err, row.refused) || row.refused == nil && stands != row.stands || checks != 2*row.checks {
+				t.Fatalf("ConfirmUntilCanceled: stands %s, error %v, passkey checks %d; want %s, %v and %d", stands, err, checks, row.stands, row.refused, 2*row.checks)
 			}
 			read := func(context.Context, string) (auth.PersonMembership, bool, error) { return row.membership, true, nil }
 			if err := membership.ConfirmCurrent(t.Context(), memberEmail, read); !errors.Is(err, row.current) || checks != 2*row.checks {
 				t.Fatalf("ConfirmCurrent: error %v, passkey checks %d; want %v and still %d", err, checks, row.current, 2*row.checks)
 			}
 		})
+	}
+}
+
+// agingPeople answers one address that holds a Google sign-in and a passkey account, and ages both
+// confirmations by its clock. A Google confirmation or passkey recheck it records dates from that
+// clock.
+type agingPeople struct {
+	auth.PeopleStore
+	now func() time.Time
+
+	mu                  sync.Mutex
+	googleAt, passkeyAt time.Time
+}
+
+func (p *agingPeople) Membership(context.Context, string) (auth.PersonMembership, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	return auth.PersonMembership{
+		RefreshToken: "a Google refresh token", Subject: "google-subject", Confirmed: true, ConfirmedAge: now.Sub(p.googleAt),
+		PasskeyConfirmed: true, PasskeyConfirmedAge: now.Sub(p.passkeyAt),
+	}, true, nil
+}
+
+func (p *agingPeople) ConfirmJudged(context.Context, string, auth.PersonMembership, string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.googleAt = p.now()
+	return true, nil
+}
+
+func (p *agingPeople) renewPasskey() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.passkeyAt = p.now()
+}
+
+// A slow recheck of one of an address's confirmations does not carry the other's earlier answer
+// past that answer's end. An answer that comes after the end of the earliest confirmation reads and
+// rechecks again before it admits: a passkey that lapsed during a Google refresh is rechecked, and
+// refuses where its invitation went, and a Google confirmation that lapsed during a passkey recheck
+// is refreshed. Both the command-bar grants (Confirm) and push deliveries (ConfirmUntilCanceled)
+// answer so.
+func TestNoSlowRecheckCarriesTheOtherConfirmationPastItsEnd(t *testing.T) {
+	t.Parallel()
+	const half, late = 500 * time.Millisecond, 750 * time.Millisecond
+	for _, row := range []struct {
+		name                      string
+		googleLeft, passkeyLeft   time.Duration
+		googleTakes, passkeyTakes time.Duration
+		recheck                   error
+		stands                    time.Duration
+		refused                   error
+		refreshes, checks         int
+	}{
+		{name: "a_google_refresh_within_the_passkeys_end", passkeyLeft: half, googleTakes: 250 * time.Millisecond, stands: 250 * time.Millisecond, refreshes: 1},
+		{name: "a_google_refresh_past_the_passkeys_end_rechecks_it", passkeyLeft: half, googleTakes: late, stands: MembershipMaxAge, refreshes: 1, checks: 1},
+		{name: "a_google_refresh_past_the_passkeys_end_refuses_a_gone_invitation", passkeyLeft: half, googleTakes: late, recheck: ErrNoIdentity, refused: ErrNoIdentity, refreshes: 1, checks: 1},
+		{name: "a_passkey_recheck_past_the_googles_end_refreshes_it", googleLeft: half, passkeyTakes: late, stands: MembershipMaxAge, refreshes: 1, checks: 1},
+	} {
+		for _, method := range []struct {
+			name    string
+			confirm func(*Membership) (time.Duration, error)
+		}{
+			{"Confirm", func(m *Membership) (time.Duration, error) { return m.Confirm(t.Context(), memberEmail) }},
+			{"ConfirmUntilCanceled", func(m *Membership) (time.Duration, error) { return m.ConfirmUntilCanceled(t.Context(), memberEmail) }},
+		} {
+			t.Run(row.name+"/"+method.name, func(t *testing.T) {
+				t.Parallel()
+				start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+				fake := clocktest.New(start)
+				people := &agingPeople{now: fake.Now, googleAt: start.Add(row.googleLeft - MembershipMaxAge), passkeyAt: start.Add(row.passkeyLeft - MembershipMaxAge)}
+				refreshes, checks := 0, 0
+				membership := &Membership{People: people, Rule: DomainRule{Domain: memberDomain}, Clock: fake,
+					SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
+						refreshes++
+						fake.Advance(row.googleTakes)
+						claims := oidc.Claims{Subject: "google-subject", Email: memberEmail, EmailVerified: true, HostedDomain: memberDomain}
+						return oidc.Session{Claims: claims, RefreshToken: "a newer Google refresh token"}, nil
+					}),
+					Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+						checks++
+						fake.Advance(row.passkeyTakes)
+						if row.recheck == nil {
+							people.renewPasskey()
+						}
+						return row.recheck
+					}),
+				}
+				stands, err := method.confirm(membership)
+				if row.refused != nil && (!errors.Is(err, row.refused) || stands != 0) || row.refused == nil && (err != nil || stands != row.stands) ||
+					refreshes != row.refreshes || checks != row.checks {
+					t.Fatalf("stands %s, error %v, Google refreshes %d, passkey checks %d; want %s, %v, %d and %d", stands, err, refreshes, checks, row.stands, row.refused, row.refreshes, row.checks)
+				}
+			})
+		}
 	}
 }
 

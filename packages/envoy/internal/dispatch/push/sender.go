@@ -21,7 +21,6 @@ const (
 	compareGap     = 2 * time.Second
 	comparePeriod  = time.Minute
 	deliveryAge    = 24 * time.Hour
-	membershipAge  = time.Hour
 	lastRequestAge = 30 * 24 * time.Hour
 	requestTimeout = 3 * time.Second
 	recordTimeout  = 3 * time.Second
@@ -55,7 +54,7 @@ type Config struct {
 	}
 	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)
-	ConfirmMembership                             func(context.Context, string) error
+	ConfirmMembership                             func(context.Context, string) (time.Duration, error)
 	Key                                           *ecdsa.PrivateKey
 	CanonicalOrigin                               string
 	ServedOrigins, FormerOrigins, EndpointOrigins []string
