@@ -42,9 +42,7 @@ func RefusedOn[T any](ctx context.Context, conn *nats.Conn, subjects []string, s
 // where the connection is lost after it. ctx bounds every wait, RequestTimeout where ctx has no
 // deadline, and DefiniteOn returns when ctx ends even where call or the connection's close has not. The
 // connection closes when call ends. Where the connection answers nothing, or is lost before call's
-// answer, the outcome matches ErrNoDefiniteAnswer. The settings that dial applies last make a refusal of
-// one of the connection's subscriptions fail its NextMsg calls (nats.PermissionErrOnSubscribe), so
-// AskDefinitely and PullDefinitely return a refusal of their reply subject through any dial.
+// answer, the outcome matches ErrNoDefiniteAnswer.
 func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	if err := ctx.Err(); err != nil {
 		var none T
@@ -65,7 +63,9 @@ func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 // the next server. A nats.CustomDialer among options dials each socket, with its dial function where
 // it is or embeds a natsconn.ClientDialer (natsconn.ForAnotherClient), so that no dial closes the
 // socket of another; one with no DialContext method dials beside ctx, and a socket that it gives after
-// ctx ended closes.
+// ctx ended closes. A refusal of one of the connection's subscriptions fails its
+// NextMsg calls (nats.PermissionErrOnSubscribe), so AskDefinitely returns a refusal of its reply
+// subject.
 func DialWith(urls string, options ...nats.Option) DefiniteDial {
 	options = slices.Clip(slices.Clone(options))
 	return func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
@@ -120,6 +120,7 @@ func (s *definiteSockets) use(o *nats.Options) error {
 	}
 	o.CustomDialer = s
 	o.SkipHostLookup = true
+	o.PermissionErrOnSubscribe = true
 	return nil
 }
 
