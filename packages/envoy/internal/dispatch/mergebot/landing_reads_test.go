@@ -242,12 +242,11 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 	}
 }
 
-// The bot reads readiness again just before each merge (INFRA-7964's "Readiness facts", and R16's
-// recheck before each merge, dispatch://INFRA-7964/spec#b-r-timeout-ready). Here #3's issue
-// facts stop passing once the landing's first merge is done, and #3's results rest on no CI. Before
-// each merge the landing reads every member it has left, in order, so before #2's merge it finds #3
-// not ready. #3 leaves, and the others merge. A landing that, after its first merge, reads again only
-// the members whose results rest on CI merges #3 on the answer it read before #1's merge.
+// The bot reads readiness again just before each merge. Here #3's issue facts stop passing once the
+// landing's first merge is done, and #3's results rest on no CI. Before each merge the landing reads
+// every member it has left, in order, so before #2's merge it finds #3 not ready. #3 leaves, and the
+// others merge. A landing that, after its first merge, reads again only the members whose results
+// rest on CI merges #3 on the answer it read before #1's merge.
 func TestMergeBotLandingReadsEachMembersReadinessAgainBeforeItsMerge(t *testing.T) {
 	r, g, _ := newIssueLandingRig(t, 5)
 	var mu sync.Mutex
@@ -291,8 +290,9 @@ func requireThirdLeftNotReady(t *testing.T, r *stagingRig, g *landingGitHub, rea
 	}
 }
 
-// The same rule with R16's own fact: #3's own ci stops passing once the landing's first merge is
-// done. Before #2's merge the landing reads #3 again and finds its own ci not passed, and #3 leaves.
+// The same rule with the own ci of a pull request: #3's own ci stops passing once the landing's first
+// merge is done. Before #2's merge the landing reads #3 again and finds its own ci not passed, and #3
+// leaves.
 func TestMergeBotLandingReadsEachMembersOwnCIAgainBeforeItsMerge(t *testing.T) {
 	r, g, _ := newIssueLandingRig(t, 5)
 	var mu sync.Mutex

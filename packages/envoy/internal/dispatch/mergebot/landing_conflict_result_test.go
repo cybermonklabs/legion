@@ -47,8 +47,8 @@ func (w *waitingLanding) requireMerges(t *testing.T, when string, want ...string
 }
 
 // GitHub can give no conflict result for a pull request for hours. The bot does not use GitHub's
-// own conflict result (dispatch://INFRA-7964/spec#b-r-ready): git's answer decides, so the landing
-// merges each unit in the step in which git merges it cleanly.
+// own conflict result: git's answer decides, so the landing merges each unit in the step in which
+// git merges it cleanly.
 func TestALandingMergesWithoutWaitingForAConflictResultGitHubDoesNotGive(t *testing.T) {
 	w := newWaitingLanding(t, 2)
 	w.noConflictResult(1, 2)
@@ -187,7 +187,7 @@ func TestALandingCallsAgainAfterGitHubRefusesItsMerge(t *testing.T) {
 }
 
 // A member that GitHub refuses twice, a minute apart, leaves alone in GitHub's words. The members
-// before and after it merge, and nothing is staged again (dispatch://INFRA-7964/spec#b-r-land).
+// before and after it merge, and nothing is staged again.
 func TestAMemberThatGitHubRefusesTwiceLeavesAndTheOthersMerge(t *testing.T) {
 	for number := 1; number <= 3; number++ {
 		t.Run(fmt.Sprintf("#%d of 3", number), func(t *testing.T) {
@@ -358,7 +358,7 @@ func TestAMemberThatGitHubAloneFindsInConflictLeavesAtTheSecondRefusal(t *testin
 
 // Just before each merge git merges the tested head into the default branch as it stands. A member
 // that git finds in conflict leaves with the files as its reason, and no merge call goes out for it,
-// also where GitHub finds no conflict (dispatch://INFRA-7964/spec#b-r-land).
+// also where GitHub finds no conflict.
 func TestAMemberThatGitFindsInConflictLeavesBeforeItsMergeCall(t *testing.T) {
 	for number := 1; number <= 3; number++ {
 		t.Run(fmt.Sprintf("#%d of 3", number), func(t *testing.T) {
@@ -834,9 +834,6 @@ func TestAMergeThatShowsDuringTheSecondRefusalCounts(t *testing.T) {
 	}
 }
 
-// mergedAtRefusal refuses the merge call, then merges the pull request for the success that the bot
-// posted (as anyone or auto-merge can), and then does not answer the read of that pull request until
-// answer.
 type mergedAtRefusal struct {
 	*unreadAfterRefusal
 }

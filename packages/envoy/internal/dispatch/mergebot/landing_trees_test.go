@@ -44,10 +44,10 @@ func TestALandingGoesOnWhereAMergeGivesATreeThatNoStagingTested(t *testing.T) {
 	}
 }
 
-// After a merge that gave another tree, each later merge is still compared with its staging commit
-// (plan task t-landing-wait (5)): the bot and GitHub merged on the chain that the staging tested. So a
-// later merge that differs is told too, and a last one that brings the tested tree back is not, also
-// where its own change differs from the tested one.
+// After a merge that gave another tree, each later merge is still compared with its staging commit:
+// the bot and GitHub merged on the chain that the staging tested. So a later merge that differs is
+// told too, and a last one that brings the tested tree back is not, also where its own change differs
+// from the tested one.
 func TestALandingComparesEachMergeWithItsStagingCommitAfterADifference(t *testing.T) {
 	w := newTreeLanding(t, "tested-1", "tested-2", "tree")
 	w.builder.changeTree = "own-change"
@@ -348,8 +348,6 @@ func TestAMergeThatTwoRowsHoldIsToldOnce(t *testing.T) {
 	}
 }
 
-// slowReads cannot read a staging commit until it is ready, and ends the step's time at its first
-// read that fails.
 type slowReads struct {
 	*landingGitHub
 	ready  map[string]bool
