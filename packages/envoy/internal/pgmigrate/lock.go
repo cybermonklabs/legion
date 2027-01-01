@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -31,7 +32,7 @@ const FirstLockTimeout = 2 * time.Second
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
 // Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
-// internal/dispatch/api/core/search.go), and production records statements of up to 165.2 s
+// internal/dispatch/api/search/searchkit/search.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -101,14 +102,6 @@ const indexBuildSettings = `select set_config('maintenance_work_mem',
 var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_maintenance_workers", "statement_timeout", "transaction_timeout", "client_min_messages"}
 
 const diagnosisCleanupTimeout = 1 * time.Second
-
-const (
-	lockNotAvailable     = "55P03"
-	deadlockDetected     = "40P01"
-	serializationFailure = "40001"
-)
-
-const queryCanceled = "57014"
 
 // Locking.GiveWayTo and Locking.GiveWayKeys name the sessions the lock watch cancels: a session of
 // the current database whose application_name is GiveWayTo and that holds a key of GiveWayKeys, an
@@ -392,22 +385,22 @@ func lockTimedOut(err error) bool {
 
 func isLockNotAvailable(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable
 }
 
 func lostDeadlock(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.DeadlockDetected
 }
 
 func lostSerialization(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == serializationFailure
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.SerializationFailure
 }
 
 func refusedAtOnce(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
 }
 
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
@@ -855,7 +848,7 @@ func mayBeTheCutsCancel(err error) bool {
 		return canceled.beforeBound
 	}
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.QueryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
 }
 
 func DiagnoseLockTimeout(ctx context.Context, err error) {
