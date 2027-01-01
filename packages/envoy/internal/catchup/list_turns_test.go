@@ -158,6 +158,53 @@ func TestASignInWaitsSevenSecondsFromItsArrival(t *testing.T) {
 	require.EqualValues(t, 1, b.listed(t, "no_place"))
 }
 
+func TestASignInWhoseFirstStepEndsInNothingGivesItsPlaceBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		hangs       bool
+		least, most time.Duration
+		counted     string
+	}{
+		{"it fails", false, calls.RetryMin, calls.RetryMax, "unavailable"},
+		{"it hangs", true, calls.SignInRetryMin, calls.SignInRetryMax, "no_place"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			with, works := worksByHand()
+			begun, goesOn := make(chan struct{}, 1), make(chan struct{})
+			var turn atomic.Int64
+			with.queue = func(context.Context, string) (func(context.Context) error, error) {
+				if turn.Add(1) > 1 {
+					return nil, nil
+				}
+				begun <- struct{}{}
+				if row.hangs {
+					<-goesOn
+					return nil, nil
+				}
+				return nil, &lists.TryAgain{Why: "a test"}
+			}
+			b := startBench(t, benchWith{calls: with, prepare: func(s *catchup.Service) {
+				s.LimitSignIns(catchup.ListRoom{AtOnce: 1, Calls: 64, Bytes: 1 << 20})
+			}})
+			first := b.asksForAList(t, signsIn(benchSession))
+			testwait.Receive(t, "the first step of the sign-in", begun)
+			if row.hangs {
+				b.clock.Advance(signInWait)
+			}
+			b.hearsToWait(t, first, row.least, row.most)
+			b.awaitMetric(t, calledWith(native.SessionCallVerbList, row.counted), 1)
+			close(goesOn)
+			for range 2 {
+				next := b.asksForAList(t, signsIn(benchSession))
+				testwait.Receive(t, "a later sign-in to take the only place", works).answers <- listNone
+				require.NotNil(t, b.hearsOfAList(t, next).Result)
+			}
+		})
+	}
+}
+
 func TestAnEndOrChangeWithoutAPlaceWithinASecondHearsUnavailable(t *testing.T) {
 	t.Parallel()
 	with, works := worksByHand()

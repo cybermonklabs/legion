@@ -1,0 +1,14 @@
+# nats-catchup-failed-sign-in-keeps-its-place: a sign-in whose first step fails or hangs keeps its place for good.
+# package: ./internal/catchup/
+# must fail: TestASignInWhoseFirstStepEndsInNothingGivesItsPlaceBack/it_fails
+# must fail: TestASignInWhoseFirstStepEndsInNothingGivesItsPlaceBack/it_hangs
+--- a/packages/envoy/internal/catchup/list_turns.go
++++ b/packages/envoy/internal/catchup/list_turns.go
+@@ -121,7 +121,6 @@
+ 		return s.calls.Queue(waiting, p.store.Conn, session)
+ 	}, nil)
+ 	if err != nil {
+-		release()
+ 		if waiting.Err() != nil {
+ 			err = s.signIns.refuses(err)
+ 		}

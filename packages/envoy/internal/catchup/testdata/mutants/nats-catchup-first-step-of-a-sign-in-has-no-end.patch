@@ -1,0 +1,16 @@
+# nats-catchup-first-step-of-a-sign-in-has-no-end: a sign-in waits for its first step without an end, so it hears nothing while the connection hangs.
+# package: ./internal/catchup/
+# must fail: TestASignInWhoseFirstStepEndsInNothingGivesItsPlaceBack/it_hangs
+--- a/packages/envoy/internal/catchup/list_turns.go
++++ b/packages/envoy/internal/catchup/list_turns.go
+@@ -117,9 +117,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	awaitGroup, err := unlessEnded(waiting, func() (func(context.Context) error, error) {
+-		return s.calls.Queue(waiting, p.store.Conn, session)
+-	}, nil)
++	awaitGroup, err := s.calls.Queue(waiting, p.store.Conn, session)
+ 	if err != nil {
+ 		release()
+ 		if waiting.Err() != nil {
