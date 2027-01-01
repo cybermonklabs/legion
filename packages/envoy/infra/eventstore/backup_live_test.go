@@ -167,7 +167,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	clock := time.Now().UTC().Truncate(time.Second)
 	nextSecond := func() time.Time {
 		at := clock
-		clock = clock.Add(time.Second)
+		clock = clock.Add(0)
 		return at
 	}
 	var names []string
