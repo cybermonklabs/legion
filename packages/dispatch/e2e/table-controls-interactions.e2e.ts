@@ -4387,6 +4387,10 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
   for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
+    { height: 664, width: 390 },
+    { height: 664, width: 390 },
+    { height: 664, width: 390 },
+    { height: 664, width: 390 },
   ]) {
     const where = `Inbox at ${size.width}x${size.height}`;
     await page.setViewportSize(size);
@@ -4419,6 +4423,17 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     const before = await readerSight();
     expectDismissMarkCut(await checkboxRect(upper), before.bottom, 0.3, where);
     const placed = await rowRect(page, upper);
+    const heights = () =>
+      page.evaluate(
+        (ids) =>
+          ids.map((id) => {
+            const row = document.querySelector(`[data-inbox-row="${id}"]`);
+            const box = row?.getBoundingClientRect();
+            return `${box?.top.toFixed(2)}+${box?.height.toFixed(2)} ${(row?.textContent ?? "").slice(0, 90)}`;
+          }),
+        [upper, lower, after]
+      );
+    const rowsBefore = await heights();
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
     await page.keyboard.press("Enter");
@@ -4443,6 +4458,9 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     // Read in the same settled moment as the sight above, so it is where the press left it.
     const landed = await rowRect(page, after);
     const scrolled = Math.round(now.scroll - before.scroll);
+    console.log(
+      `LANDING ${where} cut=${cut.toFixed(2)} scroll ${before.scroll} -> ${now.scroll} landed ${landed.top.toFixed(2)}..${landed.bottom.toFixed(2)} sight ${now.top}..${now.bottom} before=${JSON.stringify(rowsBefore)} after=${JSON.stringify(await heights())}`
+    );
     landings.push({
       ok:
         landed.top >= now.top - 1 &&
