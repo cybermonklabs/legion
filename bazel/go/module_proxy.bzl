@@ -322,11 +322,15 @@ def fetch_go_module_proxy(rctx, directory, who):
     environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
     input = root.get_child("input")
     if input.exists:
+        downloader = rctx.path(rctx.attr._downloader)
+        pinned = rctx.path(rctx.attr._pinned)
+        rctx.watch(downloader)
+        rctx.watch(pinned)
         result = rctx.execute([
             "bash",
-            rctx.path(rctx.attr._downloader),
+            downloader,
             go_module_proxy_go(rctx),
-            rctx.path(rctx.attr._pinned),
+            pinned,
             input,
             root.get_child("files"),
             who,
@@ -334,7 +338,9 @@ def fetch_go_module_proxy(rctx, directory, who):
         if result.return_code:
             fail("%s: %s%s" % (who, result.stdout, result.stderr))
         rctx.delete(input)
-    result = rctx.execute(["bash", rctx.path(rctx.attr._archiver), root], environment = environment)
+    archiver = rctx.path(rctx.attr._archiver)
+    rctx.watch(archiver)
+    result = rctx.execute(["bash", archiver, root], environment = environment)
     if result.return_code:
         fail("%s: %s%s" % (who, result.stdout, result.stderr))
 

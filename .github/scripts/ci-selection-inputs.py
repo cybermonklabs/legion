@@ -3,12 +3,12 @@
 
 Usage:
   ci-selection-inputs.py shared BASE HEAD
-  ci-selection-inputs.py run-under HEAD
+  ci-selection-inputs.py launcher-change HEAD AFFECTED_TARGETS
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
-while no target declares it, so a change to it must select every target: any *.bazelrc and the
-files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
-MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
+while no target declares it, so a change to it must select every target: the rc files used by CI,
+.bazelversion, .bazelignore, .bazeliskrc on Bazelisk, tools/bazel, WORKSPACE files, REPO.bazel, platform_mappings,
+module includes, MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
 their steps run in place of a run: block (.github/scripts/ci-steps), and the files their steps read
 outside Bazel: the setup-bazel action, the CI tool pins' reader, the platform identity, the isolated
 test Docker, the staged change base, the selector helpers and the division of main's selection into
@@ -22,33 +22,40 @@ toolchain a test resolves, and a registered toolchain's implementation can read 
 a new definition of one repository can change a test that names no label of it.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
-run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
-under with --run_under. Every test runs under it and no test's graph edge reaches it, so the
-selector selects every target when Bazel-diff finds one of these rules affected: its sources, its
-BUILD file and the Starlark it loads all reach its hash.
+launcher-change prints //... when Bazel-diff already selected the shared test launcher.
+It reads the late-bound edge from the configured graph that the tests use.
 
 Each prints one path or label a line, sorted, and nothing when there is none. If configuration
 cannot be followed, the mode prints //... to select every target.
 """
 
 import ast
+import collections
+import os
 import re
 import shlex
 import subprocess
 import sys
-from pathlib import PurePosixPath
+import tempfile
+from contextlib import contextmanager
+from functools import cache
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 CI_TOOLS = '.github/ci-tools.yaml'
 CI_TOOLS_READER = '.github/scripts/ci-tools.sh'
+CI_RC_FILES = '.github/actions/setup-bazel/ci-rc-files'
+CONFIG_ERRORS = (OSError, subprocess.CalledProcessError, SyntaxError, ValueError, yaml.YAMLError)
 SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
     'tools/bazel',
+    '.bazelignore',
     # MODULE.bazel counts where a statement changes (module_statements), its includes whole.
     'MODULE.bazel.lock',
     'REPO.bazel',
+    'platform_mappings',
     'WORKSPACE',
     'WORKSPACE.bazel',
     'WORKSPACE.bzlmod',
@@ -174,8 +181,10 @@ def module_files(commit):
     while pending:
         path = pending.pop()
         if path not in files:
-            files[path] = read_config(commit, path)
-            pending.extend(module_includes(files[path]))
+            text = read_config(commit, path, optional=(path == 'MODULE.bazel'))
+            if text is not None:
+                files[path] = text
+                pending.extend(module_includes(text))
     return files
 
 
@@ -199,97 +208,186 @@ def module_statements(text):
                          if isinstance(node, ast.Constant)]
 
 
-def rc_lines(text):
-    # Bazel 8.9 removes backslash-newline pairs before it looks for quotes or comments.
-    if '\0' in text:
-        raise ValueError('NUL in Bazel rc')
-    for line in text.replace('\\\r\n', '').replace('\\\n', '').split('\n'):
-        chars = iter(line.strip(' \t\r\v\f'))
-        words, word, quote = [], [], None
-        for char in chars:
-            if char == '\\':
-                char = next(chars, None)
-                if char is None:
-                    raise ValueError('dangling escape in Bazel rc')
-                word.append(char)
-            elif quote:
-                if char == quote:
-                    quote = None
-                else:
-                    word.append(char)
-            elif char == '#':
-                break
-            elif char in "'\"":
-                quote = char
-            elif char in ' \t\r':
-                if word:
-                    words.append(''.join(word))
-                    word.clear()
-            else:
-                word.append(char)
-        if quote:
-            raise ValueError('unterminated quote in Bazel rc')
-        if word:
-            words.append(''.join(word))
-        if words:
-            yield words
+def declared_ci_rcs(commit):
+    manifest = read_config(commit, CI_RC_FILES, optional=True)
+    if manifest is None:
+        # Before the declaration was added, setup used this file by default.
+        default = '.github/actions/setup-bazel/sandbox.bazelrc'
+        return (default,) if tree_entry(commit, default) else ()
+    paths = manifest.splitlines()
+    if not paths:
+        raise ValueError(f'{CI_RC_FILES} is empty')
+    for path in paths:
+        workspace_path(path)
+    return paths
 
 
-def rc_imports(text):
-    """Yield workspace paths and whether the import can be absent."""
-    for command, *args in rc_lines(text):
-        if command == 'try-import-if-bazel-version' and len(args) == 2:
-            _, target = args
-        elif command in ('import', 'try-import') and len(args) == 1:
-            target, = args
-        elif command.startswith(('import', 'try-import')):
-            raise ValueError(f'unsupported Bazel rc import: {command} {args!r}')
+@contextmanager
+def configuration_checkout(commit, scratch):
+    current = Path(os.fsdecode(git('rev-parse', '--show-toplevel').removesuffix(b'\n'))).resolve()
+    head_bazel = os.environ.get('BAZEL') or 'bazel'
+    if git('rev-parse', 'HEAD').decode().strip() == commit:
+        # Match Build and test's heap so the configuration probe can reuse its Bazel server.
+        signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+            os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+        yield current, head_bazel, ['--host_jvm_args=-Xmx8g'] if signs_in else []
+        return
+    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') or head_bazel
+    if workspace := os.environ.get('GITHUB_WORKSPACE'):
+        if git('-C', workspace, 'rev-parse', 'HEAD').decode().strip() == commit:
+            yield Path(workspace).resolve(), base_bazel, []
+            return
+    checkout = scratch / 'checkout'
+    git('worktree', 'add', '--quiet', '--detach', str(checkout), commit)
+    try:
+        yield checkout, base_bazel, ['--batch', f'--output_base={scratch / "output"}']
+    finally:
+        git('worktree', 'remove', '--force', str(checkout))
+
+
+def rc_file_inputs(path):
+    """Yield the file and each symlink Bazel traversed to open it."""
+    directory = Path(path.anchor)
+    remaining = collections.deque(path.parts[1:])
+    while remaining:
+        part = remaining.popleft()
+        if part == '..':
+            directory = directory.parent
+            continue
+        entry = directory / part
+        if entry.is_symlink():
+            yield entry
+            target = entry.readlink()
+            parts = target.parts
+            if target.is_absolute():
+                directory = Path(parts[0])
+                parts = parts[1:]
+            remaining.extendleft(reversed(parts))
         else:
-            continue
-        if not target.startswith('%workspace%/'):
-            raise ValueError(f'not a workspace rc import: {target!r}')
-        yield workspace_path(target.removeprefix('%workspace%/')), command != 'import'
+            directory = entry
+    yield directory
 
 
-def rc_files(commit):
-    """Read the workspace rc and its transitive imports."""
-    files, pending = {}, [('.bazelrc', True)]
+def loaded_rc_paths(trace, workspace, ci_rc, sandbox):
+    loaded = {workspace / line.split('] Parsing the RcFile ', 1)[1]
+              for line in trace.split('\n') if '] Parsing the RcFile ' in line}
+    resolved = {path.resolve() for path in loaded if path.is_file()}
+    if ci_rc.resolve() not in resolved:
+        raise ValueError('Bazel did not report reading the CI rc')
+    # Bazel can canonicalize an rc root before it traces the parse. Setup also
+    # reads the sandbox file itself when it generates the home rc.
+    workspace_rc = workspace / '.bazelrc'
+    if workspace_rc.resolve() in resolved:
+        loaded.add(workspace_rc)
+    loaded.update(workspace / path for path in sandbox)
+    paths = set(sandbox)
+    for path in loaded:
+        if path.is_file():
+            paths.update(name.relative_to(workspace).as_posix() for name in rc_file_inputs(path)
+                         if name.is_relative_to(workspace))
+    return paths
+
+
+def workspace_configuration_aliases(workspace, bazelisk):
+    files = {workspace / path for path in SHARED_FILES}
+    if bazelisk:
+        files.add(workspace / '.bazeliskrc')
+    pending, modules = [workspace / 'MODULE.bazel'], set()
     while pending:
-        path, optional = pending.pop()
-        if path in files:
-            if files[path] is None and not optional:
-                raise ValueError(f'{path} does not exist at {commit}')
-            continue
-        text = files[path] = read_config(commit, path, optional=optional)
-        if text is not None:
-            pending.extend(rc_imports(text))
-    return files
+        module = pending.pop()
+        if module not in modules and module.is_file():
+            modules.add(module)
+            pending.extend(workspace / path for path in module_includes(module.read_text(encoding='utf-8')))
+    return {
+        name.relative_to(workspace).as_posix()
+        for path in files | modules if path.is_file()
+        for name in rc_file_inputs(path)
+        if name != path and name.is_relative_to(workspace)
+    }
 
 
-def rc_run_under(text):
-    """Yield the main-repository label from each --run_under command in an rc."""
-    for _, *args in rc_lines(text):
-        flags = iter(args)
-        for flag in flags:
-            name, separator, value = flag.partition('=')
-            if name != '--run_under':
-                continue
-            # RunUnderConverter tokenizes the flag value a second time, with shell quoting.
-            shell = shlex.shlex(value if separator else next(flags, ''), posix=True)
-            shell.whitespace = ' \t'
-            shell.whitespace_split = True
-            shell.commenters = ''
-            command, *_ = list(shell) or ('',)
-            if command.startswith(('@//', '@@//')):
-                command = command.lstrip('@')
-            package, target = label_parts(command)
-            yield f'//{package}:{target}'
+@cache
+def rc_configuration(revision, bazelisk):
+    commit = git('rev-parse', '--verify', '--end-of-options', f'{revision}^{{commit}}').decode().strip()
+    roots = declared_ci_rcs(commit)
+    with tempfile.TemporaryDirectory(prefix='ci-bazel-rc-') as directory:
+        scratch = Path(directory).resolve()
+        with configuration_checkout(commit, scratch) as (workspace, bazel, startup):
+            if generated := os.environ.get('LEGION_CI_BAZELRC'):
+                ci_rc = Path(generated).resolve()
+            else:
+                # Local callers have no CI-generated home rc. Use CI's declared
+                # imports and supply the common config that setup provides.
+                ci_rc = scratch / 'ci.bazelrc'
+                ci_rc.write_text('common:ci --color=no\n' +
+                                 ''.join(f'import {shlex.quote(f"%workspace%/{path}")}\n' for path in roots))
+            config = ['--config=ci']
+            if os.environ.get('LEGION_BUILD_SERVICE') == 'true' and os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'):
+                config.append('--config=remote')
+            env = dict(os.environ, BAZELISK_SKIP_WRAPPER='1')
+            # Build and test clears the sign-in inputs before starting Bazel.
+            for name in ('BUILD_SERVICE', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'):
+                env.pop(name, None)
+            result = subprocess.run([
+                bazel, '--client_debug', '--nohome_rc', f'--bazelrc={ci_rc}', *startup,
+                'test', *config, '--nobuild', '--noanalyze',
+                '--bes_backend=',
+            ], cwd=workspace, env=env,
+                text=True, encoding='utf-8', errors='surrogateescape', capture_output=True)
+            # With analysis disabled Bazel parses test options and finishes with
+            # this specific failure before it would execute any tests.
+            if result.returncode and not (
+                result.returncode == 1 and '  code: TEST_WITH_NOANALYZE' in result.stderr.splitlines()
+            ):
+                errors = ' '.join(line for line in result.stderr.splitlines() if line.startswith('ERROR:'))
+                raise ValueError(f'Bazel test configuration failed at {commit} ({result.returncode}): {errors}')
+            return (loaded_rc_paths(result.stderr, workspace, ci_rc, roots[:1])
+                    | workspace_configuration_aliases(workspace, bazelisk))
 
 
-def run_under(head):
-    """The labels of the programs HEAD's .bazelrc and its imports name with --run_under."""
-    return sorted({label for text in rc_files(head).values() if text is not None
-                   for label in rc_run_under(text)})
+def test_query_options(mode, *, configured=True):
+    config = ['--config=ci']
+    oidc = ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+    # The remote stanza applies to build and test, and plain query cannot use it.
+    # build-service.sh skips only when the secret or OIDC request is missing.
+    # A failed sign-in exits before Build and test invokes Bazel.
+    if configured and mode != 'medium' and os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+            os.environ.get(name) for name in oidc):
+        config.append('--config=remote')
+    names = ('LEGION_BASE_SHA', 'LEGION_BASE_KIND')
+    if mode == 'medium':
+        names += ('LEGION_BASE_SNAPSHOTS',)
+    else:
+        names += ('REGISTRY_MODE', 'REGISTRY_BASE_SHA', 'REGISTRY_HEAD_SHA')
+    config.extend(f'--repo_env={name}={os.environ[name]}' for name in names if name in os.environ)
+    env = os.environ.copy()
+    for name in ('BUILD_SERVICE', *oidc):
+        env.pop(name, None)
+    return config, env
+
+
+def configured_test_query(bazel, startup, workspace, mode, *arguments):
+    config, env = test_query_options(mode)
+    return subprocess.check_output([
+        bazel, *startup, 'cquery', *config, '--package_path=%workspace%', '--nokeep_going', *arguments,
+    ], cwd=workspace, env=env, text=True)
+
+
+def launcher_change(head, affected_targets):
+    affected = {re.sub(r'^@@?(?=//)', '', label) for label in Path(affected_targets).read_text().splitlines()}
+    if not affected or '//...' in affected:
+        return []
+    commit = git('rev-parse', '--verify', '--end-of-options', f'{head}^{{commit}}').decode().strip()
+    with tempfile.TemporaryDirectory(prefix='ci-launcher-') as directory:
+        with configuration_checkout(commit, Path(directory)) as (workspace, bazel, startup):
+            graph = configured_test_query(bazel, startup, workspace, 'larger',
+                                          '--output=transitions', '--transitions=lite',
+                                          'deps(//:ci_required_guards_test, 1)')
+    for line in graph.splitlines():
+        edge = re.match(r'\s+:run_under_(?:target|exec)_config#(.+)#\(', line)
+        if edge and re.sub(r'^@@?(?=//)', '', edge[1]) in affected:
+            return ['//...']
+    return []
 
 
 def shell_scripts(path, text):
@@ -370,35 +468,42 @@ def ci_tools_step_pins(commit, names):
     return repr((manifest, [row for row in tools if row['name'] in names]))
 
 
-def shared(base, head):
+def shared(base, head, *, proof_mode=None):
     paths = changed(base, head)
     if CI_TOOLS in paths:
         # A change to the files that name the rows selects every target by itself, so HEAD's do.
         names = ci_tools_step_rows(head)
         if ci_tools_step_pins(base, names) == ci_tools_step_pins(head, names):
             paths.remove(CI_TOOLS)
-    before, after = module_files(base), module_files(head)
-    named = SHARED_FILES | rc_files(base).keys() | rc_files(head).keys()
-    if ('MODULE.bazel' in paths and 'MODULE.bazel' not in named
-            and module_statements(before['MODULE.bazel']) == module_statements(after['MODULE.bazel'])):
-        paths.remove('MODULE.bazel')
-    # A module include counts whole: a test that reads one through @registry_head_bazel declares
-    # MODULE.bazel alone (tools/moves/registry/BUILD.bazel).
-    named |= before.keys() | after.keys()
-    return sorted(
-        path for path in paths
-        if path in named or path.endswith('.bazelrc') or path.startswith(SHARED_DIRECTORIES)
-    )
+    named = SHARED_FILES.copy()
+    module = 'MODULE.bazel'
+    if proof_mode:
+        named.add(module)
+    bazelisk = proof_mode != 'medium'
+    if bazelisk:
+        named.add('.bazeliskrc')
+    if not (pending := {path for path in paths if path not in named and not path.startswith(SHARED_DIRECTORIES)}):
+        return sorted(paths)
+    named |= rc_configuration(base, bazelisk) | rc_configuration(head, bazelisk)
+    if any(path == module or path.endswith('.MODULE.bazel') for path in pending):
+        before, after = module_files(base), module_files(head)
+        if (module in pending and module not in named and module in before and module in after
+                and module_statements(before[module]) == module_statements(after[module])):
+            paths.remove(module)
+        # A module include counts whole: a test that reads one through @registry_head_bazel declares
+        # MODULE.bazel alone (tools/moves/registry/BUILD.bazel).
+        named |= before.keys() | after.keys()
+    return sorted(path for path in paths if path in named or path.startswith(SHARED_DIRECTORIES))
 
 
 def main():
-    modes = {'shared': (shared, 2), 'run-under': (run_under, 1)}
+    modes = {'shared': (shared, 2), 'launcher-change': (launcher_change, 2)}
     if len(sys.argv) < 2 or sys.argv[1] not in modes or len(sys.argv) != 2 + modes[sys.argv[1]][1]:
         sys.exit(__doc__.split('\n\n')[1])
     function, _ = modes[sys.argv[1]]
     try:
         lines = function(*sys.argv[2:])
-    except (SyntaxError, ValueError, yaml.YAMLError) as error:
+    except CONFIG_ERRORS as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         lines = ['//...']
     for line in lines:

@@ -110,22 +110,25 @@ else
     --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
   bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
     --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
-  # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
-  # it: when the selection holds that program's rule, every test is affected.
-  run_under=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")
-  runner_match=1
-  if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
-    sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
-    runner_match=0
-    grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
-    if (( runner_match > 1 )); then exit "$runner_match"; fi
-  fi
-  if [[ "$run_under" == '//...' ]]; then
-    echo 'Cannot resolve the --run_under program; select all targets.'
-    printf '//...\n' > "$selected"
-  elif (( runner_match == 0 )); then
-    printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
-    printf '//...\n' > "$selected"
+  # Bazel-diff's unconfigured graph omits the test launcher's late-bound edge.
+  # An older comparison base can still provide the previous selector CLI.
+  inputs="$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py"
+  if launcher_selection=$(python3 "$inputs" launcher-change "$TESTED_SHA" "$selected"); then
+    if [[ $launcher_selection == '//...' ]]; then
+      printf '//...\n' > "$selected"
+    fi
+  else
+    run_under=$(python3 "$inputs" run-under "$TESTED_SHA")
+    if [[ "$run_under" == '//...' ]]; then
+      printf '//...\n' > "$selected"
+    elif [[ -n "$run_under" ]]; then
+      sed -E 's|^@@?//|//|' "$selected" > "$scratch/normalized-targets.txt"
+      if grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under"; then
+        printf '//...\n' > "$selected"
+      elif (( $? > 1 )); then
+        exit 1
+      fi
+    fi
   fi
 fi
 if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi

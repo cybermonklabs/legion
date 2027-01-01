@@ -17,11 +17,14 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 VETS = {
@@ -82,6 +85,13 @@ GAZELLE_INPUTS = (
 )
 
 DEMOTION_EXCEPTIONS = set()
+
+DAEMON_LIVE_PROOFS = {
+    '//scripts:child_adoption_test',
+    '//scripts:composed_workflows_test',
+}
+
+PROOF_NONPACKAGE_FILES = {'README.md', 'AGENTS.md', 'ARCHITECTURE.md', 'STRATEGY.md', 'CONTRIBUTING.md', 'LICENSE'}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
@@ -280,9 +290,16 @@ def tree_files(commit):
         metadata, _, path = entry.partition('\t')
         paths[path] = metadata.split()[0]
         directory, _, name = path.rpartition('/')
-        if name in ('BUILD', 'BUILD.bazel') and paths[path] != '040000':
+        if paths[path] != '040000' and (name == 'BUILD.bazel' or name == 'BUILD' and directory not in definitions):
             definitions[directory] = paths[path]
     return definitions, paths
+
+
+def is_package_build(path, paths):
+    if paths.get(path) in (None, '040000'):
+        return False
+    name = path.rsplit('/', 1)[-1]
+    return name == 'BUILD.bazel' or name == 'BUILD' and paths.get(f'{path}.bazel') in (None, '040000')
 
 
 def is_guide(path, package):
@@ -330,6 +347,14 @@ def is_proof_selection_input(path):
 
 
 def changed_inputs(base, head, *, exclude_docs=False):
+    (before, after, modules, native, paths, old_tree, new_tree, entries, build_packages,
+     notes, documents, _, _, dispatch_inputs, script_tests) = classify_changed_inputs(
+         base, head, exclude_docs=exclude_docs)
+    return (before, after, modules, native, paths, old_tree, new_tree, entries, bool(build_packages),
+            notes, documents, dispatch_inputs, script_tests)
+
+
+def classify_changed_inputs(base, head, *, proof_mode=False, exclude_docs=False):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
     if git('rev-parse', 'HEAD').strip() != head:
@@ -340,18 +365,24 @@ def changed_inputs(base, head, *, exclude_docs=False):
     for package in after:
         if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
-    packages, modules, native = set(), set(), set()
-    script_tests, dispatch_inputs = set(), set()
+    packages, build_packages, modules, native = set(), set(), set(), set()
+    script_tests, dispatch_inputs, shadowed_builds = set(), set(), set()
     entries = False
-    build_changed = False
     notes_changed = False
     documents_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
+        if proof_mode and path.rsplit('/', 1)[-1] == 'BUILD' and all(
+            tree.get(f'{path}.bazel') in ('100644', '100755') for tree in (old_paths, paths)
+        ):
+            package = path.rpartition('/')[0]
+            shadowed_builds.add(f'//{package}:BUILD')
+            continue
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        boundary = ((is_package_build(path, old_paths) or is_package_build(path, paths)) if proof_mode else
+                    PurePosixPath(path).name in ('BUILD', 'BUILD.bazel'))
         if entry and entry[1] in CHANGELOG_PACKAGES and modes <= {'100644', '100755'}:
             entries = True
             continue
@@ -361,7 +392,6 @@ def changed_inputs(base, head, *, exclude_docs=False):
         if boundary and (outer := next((parent for parent in parents if parent in after), None)) is not None:
             dispatch_inputs.add((outer, None))
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
-        build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         documents_changed |= API_DOCUMENT.fullmatch(path) is not None or (
             path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head))
@@ -378,15 +408,18 @@ def changed_inputs(base, head, *, exclude_docs=False):
             script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
+            if package is None and proof_mode:
+                continue
             if package is None or tree[package] not in ('100644', '100755'):
                 sys.exit(f'No regular BUILD file owns {path!r}')
-            if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
-                sys.exit(f'Cannot query package {package!r} safely')
             guide = is_guide(path, package)
             if exclude_docs and (guide or PurePosixPath(path).name == 'README.md' or
                                  (path.startswith('docs/') and path.endswith(('.md', '.mdx')))):
                 continue
             packages.add(package)
+            # A boundary change moves inputs below it, without changing the parent BUILD.
+            if boundary and (not proof_mode or package == parents[0]):
+                build_packages.add(package)
             if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
                 script_tests.add('broker_role_inputs_test')
             if guide:
@@ -404,7 +437,8 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, documents_changed, dispatch_inputs, script_tests)
+            entries, build_packages, notes_changed, documents_changed, old_paths, shadowed_builds, dispatch_inputs,
+            script_tests)
 
 
 def documents_rule(commit):
@@ -598,6 +632,57 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
+def query_word(value):
+    for quote in ('"', "'"):
+        if quote not in value:
+            return f'{quote}{value}{quote}'
+    raise ValueError(f'Cannot use both quote characters in a Bazel query word: {value!r}')
+
+
+def query_scope(label):
+    if not label.startswith('//'):
+        return None
+    package = label[2:].rpartition(':')[0]
+    # A relative pattern lets Bazel distinguish a package directory from label punctuation or a recursive pattern.
+    return package if (':' in package or '...' in package.split('/') or ('"' in package and "'" in package)) else None
+
+
+def scoped_query_targets(patterns):
+    groups = {}
+    for pattern in patterns:
+        groups.setdefault(query_scope(pattern), []).append(pattern)
+    for scope, group in groups.items():
+        yield query_target_expression(group, scope), scope
+
+
+def query_target_expression(patterns, scope):
+    words, expressions = [], []
+    for pattern in patterns:
+        package, separator, target = pattern.rpartition(':')
+        if not (package.startswith(('//', '@@')) and separator):
+            raise ValueError(f'Invalid Bazel query target pattern: {pattern!r}')
+        if scope is not None and package != f'//{scope}':
+            raise ValueError(f'Bazel query pattern {pattern!r} is outside {scope!r}')
+        word = pattern if scope is None else f':{target}'
+        if '"' not in word or "'" not in word:
+            words.append(query_word(word))
+            continue
+        # A target name with both delimiters can be matched inside its own package.
+        pool = f'{package}:*' if scope is None else ':*'
+        literal = query_word(f'^{label_regex((pattern,))}$')
+        expressions.append(f'filter({literal}, {query_word(pool)})')
+    if words:
+        expressions.insert(0, f'set({" ".join(words)})')
+    return ' union '.join(expressions)
+
+
+def query_scope_options(cwd, scope):
+    if scope is None:
+        return []
+    # Let Bazel resolve package-relative query words while its client reads rc files from the workspace root.
+    return [f'--client_cwd={Path(cwd or ".").resolve() / scope}']
+
+
 def names_in(*nodes):
     return [part.id for node in nodes for part in ast.walk(node) if isinstance(part, ast.Name)]
 
@@ -644,29 +729,34 @@ def route_tests(commit, definitions):
     return {entry['rule']['name'] for _, entry in rows}
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), all_packages=False):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
-    patterns = [f'//{package}:*' for package in sorted(packages)]
-    patterns.extend(sorted(extra_tests))
+    patterns = ['//...:*'] if all_packages else [
+        *(f'//{package}:*' for package in sorted(packages)), *sorted(extra_tests),
+    ]
     if not patterns:
         return set()
-    pool = f'set({" ".join(patterns)})'
     if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
-        rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
-    query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
-    query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
+        rules = f'attr("size", {query_word(sizes)}, kind(".*_test rule$", $pool))'
+    config, env = (selection_inputs()['test_query_options'](mode, configured=False) if all_packages else
+                   (['--config=ci'] if mode == 'larger' else [], None))
+    query_flags = ['--lockfile_mode=error'] if mode in ('medium', 'larger') else []
+    pools = [(query_target_expression(patterns, None), None)] if all_packages else scoped_query_targets(patterns)
     loaded, labels, skipped = set(), set(), {}
-    for row, entry in query_rows(query, cwd=cwd, attrs='tags', flags=query_flags):
+    rows = []
+    for pool, scope in pools:
+        query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
+        rows.extend(query_rows(query, cwd=cwd, attrs='tags', config=config, scope=scope, flags=query_flags, env=env))
+    for row, entry in rows:
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
         extra = label in extra_tests
-        if (not label.startswith('//') or (package not in packages and not extra)
-                or not re.fullmatch(r'[^\s:*]+', target)):
+        if not label.startswith('//') or (not all_packages and package not in packages and not extra) or target == '*':
             sys.exit(f'Unexpected Bazel result: {row!r}')
         if entry['type'] == 'SOURCE_FILE' and target in ('BUILD', 'BUILD.bazel'):
             loaded.add(package)
@@ -678,7 +768,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
-            if (package in changed or label in related or extra) and 'manual' not in tags:
+            if (all_packages or package in changed or label in related or extra) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
@@ -686,11 +776,40 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
                     labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
-    if packages != loaded:
+    if not all_packages and packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
     for label, tags in sorted(skipped.items()):
         print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
+
+
+def proof_catalog(packages, mode, extra_tests, moved_loads):
+    packages = set(packages)
+    while True:
+        try:
+            return query_labels(packages, mode, extra_tests=extra_tests), packages
+        except subprocess.CalledProcessError as error:
+            if not moved_loads or error.returncode != 7 or not error.stderr:
+                raise
+            invalid = set()
+            for line in error.stderr.splitlines():
+                if not line.startswith('ERROR:'):
+                    continue
+                failure = re.fullmatch(
+                    r"ERROR: error loading package '(.*)': (?:at .+?: )*Label '(.*)' is invalid because "
+                    r"'(.*)' is a subpackage(?:; .*)?", line,
+                )
+                if not failure:
+                    raise
+                package, label, boundary = failure.groups()
+                if package not in packages or moved_loads.get(label) != boundary:
+                    raise
+                if any(label.startswith(f'//{package}:') for label in extra_tests):
+                    raise
+                invalid.add(package)
+            if not invalid:
+                raise
+            packages -= invalid
 
 
 def comparison_workspace(base):
@@ -713,16 +832,19 @@ def refuse_missing_extra_tests(missing):
                  'while keeping the old one. Remove the old test in a second merge.')
 
 
-def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=()):
+def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=(), config=(), scope=None, env=None):
     """Bazel's rows for a query, each as its text and its object: from the comparison base's Bazel when cwd is the
     base's checkout, else from the tested checkout's Bazel with Build and test's startup options (head_startup)."""
     bazel = (os.environ.get('LEGION_TARGET_BAZEL') if cwd else None) or os.environ.get('BAZEL') or 'bazel'
-    rows = subprocess.check_output([
-        bazel, *([] if cwd else head_startup()), 'query', '--package_path=%workspace%', '--nokeep_going',
+    result = subprocess.run([
+        bazel, *([] if cwd else head_startup()), 'query', *config, *query_scope_options(cwd, scope),
+        '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
         *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, query,
-    ], cwd=cwd, text=True)
-    return [(row, json.loads(row)) for row in rows.splitlines()]
+    ], cwd=cwd, env=env, text=True, capture_output=True)
+    sys.stderr.write(result.stderr)
+    result.check_returncode()
+    return [(row, json.loads(row)) for row in result.stdout.splitlines()]
 
 
 def blob_contents(objects):
@@ -1091,6 +1213,669 @@ def workspace_changed(base, head):
                     ':(glob)**/*Dockerfile'))
 
 
+def proof_input_package(path, definitions):
+    return next((package for parent in path.parents
+                 if (package := parent.as_posix() if parent.parts else '') in definitions), None)
+
+
+def proof_input_label(path, definitions):
+    package = proof_input_package(path, definitions)
+    if package is None:
+        return None
+    name = path.relative_to(package).as_posix()
+    return f'//{package}:{name}'
+
+
+def moved_starlark_loads(base, old_definitions, definitions, old_paths, paths, mode):
+    added = definitions.keys() - old_definitions.keys()
+    workspace = os.environ.get('GITHUB_WORKSPACE')
+    if not added or not workspace:
+        return {}, set()
+    moved = {}
+    for path in paths.keys() & old_paths.keys():
+        if not path.endswith('.bzl') or paths[path] == '040000' or old_paths[path] == '040000':
+            continue
+        candidate = PurePosixPath(path)
+        new_label = proof_input_label(candidate, definitions)
+        if new_label is None:
+            continue
+        package = new_label[2:].partition(':')[0]
+        if package in added and (old_label := proof_input_label(candidate, old_definitions)):
+            moved[old_label] = package
+    if not moved:
+        return {}, set()
+    if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+        sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+    loads, affected = {}, set()
+    for proof in sorted(DAEMON_LIVE_PROOFS):
+        matched = moved.keys() & query_starlark_loads(proof, mode, workspace)
+        if matched:
+            loads.update((label, moved[label]) for label in matched)
+            affected.add(proof)
+    return loads, affected
+
+
+def proof_nonpackage_input(path, mode):
+    return (path in PROOF_NONPACKAGE_FILES or path.startswith('.github/')
+            or (path.startswith('docs/') and path.endswith(('.md', '.mdx')))
+            or (mode == 'medium' and path == '.bazeliskrc'))
+
+
+def proof_packages_loaded(base, changes, old_definitions, definitions, cataloged, mode, moved_loads):
+    current, previous = set(), set()
+    for status, path in changes:
+        if proof_nonpackage_input(path, mode):
+            continue
+        if status == 'A' and '/' not in path:
+            return False
+        tree = old_definitions if status == 'D' else definitions
+        package = proof_input_package(PurePosixPath(path), tree)
+        if package is None or tree[package] not in ('100644', '100755'):
+            return False
+        if status == 'D':
+            previous.add(package)
+        elif package not in cataloged:
+            current.add(package)
+    if current:
+        _, loaded = proof_catalog(current, mode, (), moved_loads)
+        if loaded != current:
+            return False
+    if previous:
+        if not os.environ.get('GITHUB_WORKSPACE'):
+            return False
+        query_labels(previous, mode, cwd=comparison_workspace(base))
+    return True
+
+
+def affected_live_proofs(base, head, old_definitions, definitions, old_paths, paths, build_packages,
+                         mode, catalog_eligible, cataloged, moved):
+    changes = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    fields = iter(changes.split('\0')[:-1])
+    changes = list(zip(fields, fields, strict=True))
+    if not changes:
+        return set()
+    moved_loads, moved_proofs = moved
+    shared_inputs = selection_inputs()
+    try:
+        shared = shared_inputs['shared'](base, head, proof_mode=mode)
+    except shared_inputs['CONFIG_ERRORS'] as error:
+        print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
+        affected = DAEMON_LIVE_PROOFS.copy()
+    else:
+        affected = DAEMON_LIVE_PROOFS.copy()
+        if not shared and proof_packages_loaded(base, changes, old_definitions, definitions, cataloged, mode, moved_loads):
+            affected = proofs_with_changed_graph_inputs(
+                base, changes, old_definitions, definitions, old_paths, paths, build_packages, mode, moved_proofs,
+            )
+    if affected:
+        if catalog_eligible is None:
+            catalog_eligible, cataloged = proof_catalog({'scripts'}, mode, (), moved_loads)
+            if 'scripts' not in cataloged:
+                catalog_eligible = base_moved_proof_eligibility(mode, moved_proofs)
+        affected &= catalog_eligible
+    return affected
+
+
+def base_moved_proof_eligibility(mode, moved_proofs):
+    # The moved load prevents Bazel from reading the head's proof declarations.
+    return query_labels({'scripts'}, mode, cwd=os.environ['GITHUB_WORKSPACE']) & moved_proofs
+
+
+def shadowed_build_tests(base, sources, already_selected, mode):
+    targets = query_labels(set(), mode, all_packages=True) - already_selected - DAEMON_LIVE_PROOFS
+    affected = match_configured_inputs(sources, (), (), mode, None, targets)
+    workspace = os.environ.get('GITHUB_WORKSPACE')
+    if workspace and (pending := targets - affected):
+        if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+            sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+        previous = query_labels(set(), mode, cwd=workspace, all_packages=True) & pending
+        affected |= match_configured_inputs(sources, (), (), mode, workspace, previous)
+    return affected
+
+
+def graph_input_labels(changes, definitions, paths):
+    inputs, loads = set(), set()
+    for path, inspect_source in changes:
+        candidate = PurePosixPath(path)
+        if inspect_source:
+            for directory in candidate.parents:
+                if paths.get(directory.as_posix()) == '040000' and (label := proof_input_label(directory, definitions)):
+                    inputs.add(label)
+        if is_package_build(path, paths):
+            continue
+        if label := proof_input_label(candidate, definitions):
+            if inspect_source:
+                inputs.add(label)
+            if candidate.suffix in ('.bzl', '.bazel'):
+                loads.add(label)
+    return inputs, loads
+
+
+def transferred_source_prefixes(source_definitions, other_definitions, source_paths):
+    prefixes = set()
+    for package in other_definitions.keys() - source_definitions.keys():
+        if source_paths.get(package) != '040000':
+            continue
+        directory = PurePosixPath(package)
+        for parent in directory.parents:
+            owner = parent.as_posix() if parent.parts else ''
+            if owner in source_definitions:
+                # Globs give these files labels relative to the package that owns them on this side.
+                prefixes.add(f'//{owner}:{directory.relative_to(parent).as_posix()}/')
+                break
+    return prefixes
+
+
+def proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions, old_paths, paths, build_packages,
+                                    mode, moved_proofs):
+    workspace = os.environ.get('GITHUB_WORKSPACE')
+    inputs, loads = graph_input_labels(((path, True) for status, path in changes if status != 'D'), definitions, paths)
+    old_inputs, old_loads = graph_input_labels(
+        ((path, bool(workspace) or status in ('D', 'T')) for status, path in changes if status != 'A'),
+        old_definitions, old_paths,
+    )
+    moved_at_base = transferred_source_prefixes(old_definitions, definitions, old_paths)
+    moved_at_head = transferred_source_prefixes(definitions, old_definitions, paths)
+    packages = build_packages & definitions.keys()
+    affected = set(moved_proofs)
+    base_packages = build_packages & old_definitions.keys()
+    changed_paths = {path for _, path in changes}
+    pending = DAEMON_LIVE_PROOFS - affected
+    if pending:
+        affected |= query_live_proofs(inputs, packages, loads, mode, targets=pending, source_prefixes=moved_at_head)
+    if affected != DAEMON_LIVE_PROOFS:
+        # The base already identifies proofs whose load the new package boundary breaks.
+        affected |= proofs_with_changed_symlink_inputs(changed_paths, paths, mode, None,
+                                                      DAEMON_LIVE_PROOFS - moved_proofs)
+        affected |= proofs_with_changed_repository_inputs(changed_paths, paths, old_paths, mode, None,
+                                                         DAEMON_LIVE_PROOFS - affected)
+    if affected != DAEMON_LIVE_PROOFS:
+        if workspace:
+            if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+                sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+            affected |= query_live_proofs(old_inputs, base_packages, old_loads, mode, cwd=workspace,
+                                          targets=DAEMON_LIVE_PROOFS - affected, source_prefixes=moved_at_base)
+            if affected != DAEMON_LIVE_PROOFS:
+                affected |= proofs_with_changed_symlink_inputs(changed_paths, old_paths, mode, workspace,
+                                                              DAEMON_LIVE_PROOFS)
+                affected |= proofs_with_changed_repository_inputs(changed_paths, old_paths, paths, mode, workspace,
+                                                                 DAEMON_LIVE_PROOFS - affected)
+        elif old_inputs or old_loads or moved_at_base or base_packages - definitions.keys():
+            return DAEMON_LIVE_PROOFS.copy()
+    return affected
+
+
+def workspace_symlink_inputs(workspace, path, symlinks):
+    pending = deque(path.parts)
+    parent = PurePosixPath()
+    visited, links = set(), set()
+    while pending:
+        part = pending.popleft()
+        if part == '..':
+            if not parent.parts:
+                return None
+            parent = parent.parent
+            continue
+        current = parent / part
+        name = current.as_posix()
+        if name not in symlinks:
+            parent = current
+            continue
+        state = (current, tuple(pending))
+        if state in visited or len(visited) == 40:
+            return None
+        visited.add(state)
+        links.add(name)
+        target = (workspace / current).readlink()
+        if target.is_absolute():
+            if not target.is_relative_to(workspace):
+                return None
+            target = target.relative_to(workspace)
+            parent = PurePosixPath()
+        pending.extendleft(reversed(target.parts))
+    return links | {parent.as_posix()}
+
+@cache
+def external_workspace_path(path, external, workspace):
+    if path == external or not path.is_relative_to(external):
+        return None
+    parent = external_workspace_path(path.parent, external, workspace)
+    if parent is not None:
+        return parent / path.name
+    if path.is_symlink():
+        target = Path(os.path.normpath(path.parent / path.readlink()))
+        if target.is_relative_to(workspace):
+            return target.relative_to(workspace)
+    return None
+
+
+def proofs_with_changed_symlink_inputs(changes, paths, mode, cwd, targets):
+    symlinks = {path for path, entry_mode in paths.items() if entry_mode == '120000'}
+    affected = set()
+    external = proof_output_base(cwd) / 'external'
+    workspace = Path(cwd or '.').resolve()
+    load_symlinks = any(path.endswith(('.bzl', '.scl')) or (workspace / path).is_dir() for path in symlinks)
+    for proof in sorted(targets):
+        query = f'kind("source file", deps(set({query_word(proof)})))'
+        labels = configured_proof_query(query, mode, cwd, None)
+        if load_symlinks or any(repo.is_dir() for repo in external.glob('*')):
+            labels |= query_starlark_loads(proof, mode, cwd)
+        for label in labels:
+            package, _, target = label.partition(':')
+            if package.startswith('//'):
+                path = PurePosixPath(package[2:], target)
+                if not any(part.as_posix() in symlinks for part in (path, *path.parents)):
+                    continue
+            elif package.startswith('@@'):
+                repository, _, directory = package[2:].partition('//')
+                path = external_workspace_path(external / repository / directory / target, external, workspace)
+                if path is None:
+                    continue
+            else:
+                continue
+            observed = workspace_symlink_inputs(workspace, path, symlinks)
+            if observed is None:
+                return DAEMON_LIVE_PROOFS.copy()
+            if changes & observed or any(
+                paths.get(directory) == '040000' and any(
+                    PurePosixPath(change).is_relative_to(directory) for change in changes
+                )
+                for directory in observed
+            ):
+                affected.add(proof)
+    return affected
+
+
+def label_regex(labels):
+    # The query lexer treats quotes as delimiters even after a backslash.
+    return '|'.join(re.escape(label).replace('"', r'\x22') for label in sorted(labels))
+
+
+def query_live_proofs(inputs, build_packages, loads, mode, *, cwd=None, targets=DAEMON_LIVE_PROOFS, source_prefixes=()):
+    build_prefixes = {f'//{package}:' for package in build_packages}
+    affected = match_configured_inputs(inputs, build_prefixes, source_prefixes, mode, cwd, targets)
+    if affected != targets and (inputs or build_prefixes or loads or source_prefixes):
+        roots = local_repository_roots(cwd)
+        # A local repository's physical paths appear in the diff under its directory in the main tree.
+        external_inputs = repository_labels(inputs, roots)
+        external_builds = repository_labels(build_prefixes, roots)
+        external_prefixes = repository_labels(source_prefixes, roots)
+        affected |= match_configured_inputs(external_inputs, external_builds, external_prefixes,
+                                            mode, cwd, targets - affected)
+        loads = loads | repository_labels(loads, roots)
+        source_prefixes = set(source_prefixes) | external_prefixes
+    if loads or source_prefixes:
+        for proof in sorted(targets - affected):
+            loaded = query_starlark_loads(proof, mode, cwd)
+            if loads & loaded or any(label.startswith(prefix) for label in loaded for prefix in source_prefixes):
+                affected.add(proof)
+    return affected
+
+
+def match_configured_inputs(inputs, build_prefixes, source_prefixes, mode, cwd, targets):
+    seeds = []
+    if inputs:
+        sources = query_word(f'^({label_regex(inputs)})$')
+        seeds.append(f'filter({sources}, kind("source file", $graph))')
+    if source_prefixes:
+        sources = query_word(f'^({label_regex(source_prefixes)})')
+        seeds.append(f'filter({sources}, kind("source file", $graph))')
+    if build_prefixes:
+        prefixes = query_word(f'^({label_regex(build_prefixes)})')
+        seeds.append(f'filter({prefixes}, $graph)')
+    affected = set()
+    if seeds:
+        for proofs, scope in scoped_query_targets(sorted(targets)):
+            query = (
+                f'let proofs = {proofs} in '
+                'let graph = deps($proofs) in '
+                f'$proofs intersect rdeps($graph, {" union ".join(seeds)})'
+            )
+            affected.update(configured_proof_query(query, mode, cwd, scope))
+        if affected - targets:
+            sys.exit(f'Unexpected Bazel dependency query result: {sorted(affected - targets)}')
+    return affected
+
+
+def repository_labels(labels, roots):
+    external = set()
+    for label in labels:
+        package, _, target = label[2:].partition(':')
+        for repo, root, entry in roots:
+            if not root or package == root or package.startswith(root + '/'):
+                local_package, local_target = package[len(root):].lstrip('/'), target
+            elif not package or root.startswith(package + '/'):
+                prefix = root[len(package):].lstrip('/') + '/'
+                if not target.startswith(prefix):
+                    continue
+                local_package, local_target = '', target[len(prefix):]
+            else:
+                continue
+            if not entry or (local_package or local_target).split('/', 1)[0] == entry:
+                external.add(f'@@{repo}//{local_package}:{local_target}')
+    return external
+
+
+@cache
+def proof_output_base(cwd):
+    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
+    bazel = base_bazel or os.environ.get('BAZEL') or 'bazel'
+    output_base = Path(subprocess.check_output([
+        bazel, *([] if cwd else head_startup()), 'info', 'output_base',
+    ], cwd=cwd, text=True).strip())
+    if not output_base.is_absolute():
+        sys.exit(f'Bazel did not report an absolute output base: {str(output_base)!r}')
+    return output_base
+
+
+@cache
+def local_repository_roots(cwd):
+    workspace = Path(cwd or '.').resolve()
+    roots = set()
+    for repo in (proof_output_base(cwd) / 'external').glob('*'):
+        if repo.is_symlink():
+            target = repo.resolve()
+            if target.is_relative_to(workspace) and target.is_dir():
+                relative = target.relative_to(workspace)
+                roots.add((repo.name, relative.as_posix() if relative.parts else '', ''))
+        elif repo.is_dir():
+            # new_local_repository links each child, with a separately supplied BUILD.bazel.
+            for child in repo.iterdir():
+                if child.name == 'BUILD.bazel' or not child.is_symlink():
+                    continue
+                target = repo / child.readlink()
+                root = target.parent.resolve()
+                if target.name == child.name and root.is_relative_to(workspace):
+                    relative = root.relative_to(workspace)
+                    roots.add((repo.name, relative.as_posix() if relative.parts else '', child.name))
+    return roots
+
+
+def marker_inputs(lines):
+    for line in lines:
+        key, separator, _ = line.partition(' ')
+        kind, colon, path = key.partition(':')
+        if separator and colon and kind in ('FILE', 'DIRENTS', 'DIRTREE', 'REPO'):
+            yield kind, re.sub(r'\\(.)', lambda match: {'s': ' ', 'n': '\n'}.get(match[1], match[1]), path)
+
+
+def changed_workspace_input(kind, path, workspace, external, changes, changed_entries, symlinks):
+    repo, separator, relative = path[2:].partition('//') if path.startswith('@@') else ('', '', path)
+    if not separator and not Path(relative).is_absolute():
+        return False
+    anchor = external / repo if repo else workspace
+    observed = anchor / relative if separator else Path(relative)
+    if observed.is_relative_to(workspace):
+        relative_path = observed.relative_to(workspace)
+    else:
+        relative_path = external_workspace_path(observed, external, workspace)
+        if relative_path is None:
+            resolved = observed.resolve()
+            if not resolved.is_relative_to(workspace):
+                return False
+            relative_path = resolved.relative_to(workspace)
+    paths = workspace_symlink_inputs(workspace, relative_path, symlinks)
+    if paths is None:
+        return True
+    if kind == 'FILE':
+        return not paths.isdisjoint(changes)
+    if kind == 'DIRENTS':
+        return not paths.isdisjoint(changed_entries) or not paths.isdisjoint(changes)
+    pending, seen = list(paths), set()
+    while pending:
+        directory = pending.pop()
+        if directory in seen:
+            continue
+        seen.add(directory)
+        if any(PurePosixPath(change).is_relative_to(directory) for change in changes):
+            return True
+        for link in symlinks:
+            if PurePosixPath(link).is_relative_to(directory):
+                linked = workspace_symlink_inputs(workspace, PurePosixPath(link), symlinks)
+                if linked is None:
+                    return True
+                pending.extend(linked - seen)
+    return False
+
+
+def locked_extension_inputs(workspace, output_base):
+    inputs = {}
+    for lockfile in (workspace / 'MODULE.bazel.lock', output_base / 'MODULE.bazel.lock'):
+        if lockfile.is_file():
+            extensions = json.loads(lockfile.read_text()).get('moduleExtensions', {})
+            for extension, factors in extensions.items():
+                records = inputs.setdefault(extension.removeprefix('@@') if extension.startswith('@@//') else extension,
+                                            set())
+                for evaluation in factors.values():
+                    records.update(marker_inputs(evaluation.get('recordedInputs', ())))
+    return inputs
+
+
+def repository_skyframe(cwd):
+    bazel = (os.environ.get('LEGION_TARGET_BAZEL') if cwd else None) or os.environ.get('BAZEL') or 'bazel'
+    kinds = ('BZLMOD_REPO_RULE:', 'SINGLE_EXTENSION_EVAL:', 'BZL_LOAD:')
+    data = subprocess.check_output([
+        bazel, *([] if cwd else head_startup()), 'dump', '--skyframe=deps',
+        '--skykey_filter=^(' + '|'.join(kinds) + ')',
+    ], cwd=cwd, text=True, encoding='utf-8', errors='surrogateescape')
+    graph, current = {}, None
+    for line in data.split('\n'):
+        if line.startswith(kinds):
+            current = graph.setdefault(line, set())
+        elif current is not None and line.startswith('    '):
+            current.add(line[4:])
+    return graph
+
+
+def skyframe_file_input(record):
+    kind, _, location = record.partition(':')
+    if kind == 'BZL_LOAD':
+        if label := re.search(r'\{label=(.*), isBuildPrelude=(?:true|false)\}', location):
+            package, _, target = label[1].rpartition(':')
+            if package.startswith('//'):
+                package = '@@' + package
+            return 'FILE', package + ('/' if not package.endswith('//') else '') + target
+    elif path := re.fullmatch(r'\[([^]]*)\]/\[(.*)\]', location):
+        recorded_kind = {'FILE': 'FILE', 'DIRECTORY_LISTING': 'DIRENTS', 'DIRECTORY_TREE_DIGEST': 'DIRTREE'}
+        if kind in recorded_kind:
+            return recorded_kind[kind], str(Path(path[1], path[2]))
+    return None
+
+
+def skyframe_repo_inputs(graph, root, locked):
+    records, seen = set(), set()
+    pending = list(graph[root])
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        if key.startswith('SINGLE_EXTENSION:'):
+            extension = key.removeprefix('SINGLE_EXTENSION:')
+            evaluated = graph.get('SINGLE_EXTENSION_EVAL:' + extension)
+            normalized = extension.removeprefix('@@') if extension.startswith('@@//') else extension
+            if evaluated is None and normalized not in locked:
+                return None
+            records.update(locked.get(normalized, ()))
+            pending.extend(evaluated or ())
+        elif recorded := skyframe_file_input(key):
+            records.add(recorded)
+        if key.startswith('BZL_LOAD:'):
+            if key not in graph:
+                return None
+            pending.extend(graph[key])
+    return records
+
+
+def repositories_with_changed_inputs(changes, paths, other_paths, cwd, graph, repos):
+    workspace = Path(cwd or '.').resolve()
+    output_base = proof_output_base(cwd)
+    external = output_base / 'external'
+    changed_entries = {PurePosixPath(path).parent.as_posix() for path in paths.keys() ^ other_paths.keys()}
+    symlinks = {path for path, mode in paths.items() if mode == '120000'}
+    recorded, incomplete = {}, set()
+    for marker in external.glob('@*.marker'):
+        if marker.is_file():
+            repo = marker.name[1:-len('.marker')]
+            with marker.open(encoding='utf-8', errors='surrogateescape') as lines:
+                recorded[repo] = set(marker_inputs(lines))
+    for checkout in external.glob('*'):
+        if checkout.is_symlink() and checkout.name not in recorded:
+            target = checkout.parent / checkout.readlink()
+            cache_record = target.with_name(target.name + '.recorded_inputs')
+            if cache_record.is_file():
+                with cache_record.open(encoding='utf-8', errors='surrogateescape') as lines:
+                    recorded[checkout.name] = set(marker_inputs(lines))
+            else:
+                incomplete.add(checkout.name)
+    for build in external.glob('*/BUILD.bazel'):
+        if build.is_symlink():
+            recorded.setdefault(build.parent.name, set()).add(('FILE', str(build)))
+    locked = locked_extension_inputs(workspace, output_base)
+    for key in graph:
+        if key.startswith('BZLMOD_REPO_RULE:@@'):
+            repo = key.removeprefix('BZLMOD_REPO_RULE:@@')
+            inputs = skyframe_repo_inputs(graph, key, locked)
+            if inputs is None:
+                incomplete.add(repo)
+            else:
+                recorded.setdefault(repo, set()).update(inputs)
+    affected, dependencies = set(), {}
+    for repo, records in recorded.items():
+        for kind, path in records:
+            if kind == 'REPO':
+                dependencies.setdefault(repo, set()).add(path)
+                continue
+            if path.startswith('@@'):
+                dependency, _, _ = path[2:].partition('//')
+            elif Path(path).is_relative_to(external):
+                remaining = Path(path).relative_to(external).parts
+                dependency = remaining[0] if remaining else ''
+            else:
+                dependency = ''
+            if dependency:
+                dependencies.setdefault(repo, set()).add(dependency)
+            if changed_workspace_input(kind, path, workspace, external, changes, changed_entries, symlinks):
+                affected.add(repo)
+    while True:
+        added = {repo for repo, inputs in dependencies.items() if repo not in affected and inputs & affected}
+        if not added:
+            break
+        affected.update(added)
+    pending, reached = list(repos), set()
+    while pending:
+        repo = pending.pop()
+        if repo not in reached:
+            reached.add(repo)
+            pending.extend(dependencies.get(repo, ()))
+    if missing := incomplete & reached:
+        print(f'Incomplete recorded Bazel inputs for {sorted(missing)}', file=sys.stderr)
+        return None
+    return affected
+
+
+def proof_server_identity(output_base):
+    server = output_base / 'server'
+    try:
+        identity = tuple((server / name).read_text().strip() for name in ('server.pid.txt', 'server.starttime'))
+    except FileNotFoundError:
+        return None
+    return identity if all(value.isascii() and value.isdecimal() for value in identity) else None
+
+
+@cache
+def configured_proof_snapshot(target, mode, cwd):
+    identity = proof_server_identity(proof_output_base(cwd))
+    labels = configured_proof_query(f'deps(set({query_word(target)}))', mode, cwd, None)
+    if target not in labels:
+        sys.exit(f'Bazel did not enumerate the configured proof: {target}')
+    return identity, labels
+
+
+def configured_proof_dependencies(target, mode, cwd):
+    return configured_proof_snapshot(target, mode, cwd)[1]
+
+
+def external_repositories(labels):
+    return {repo for label in labels if label.startswith('@')
+            and (repo := label.lstrip('@').partition('//')[0])}
+
+
+def proofs_with_changed_repository_inputs(changes, paths, other_paths, mode, cwd, targets):
+    if not targets:
+        return set()
+    output_base = proof_output_base(cwd)
+    external = output_base / 'external'
+    for retry in (False, True):
+        if retry:
+            configured_proof_snapshot.cache_clear()
+            query_starlark_loads.cache_clear()
+        by_proof, identities = {}, set()
+        for proof in sorted(targets):
+            identity, labels = configured_proof_snapshot(proof, mode, cwd)
+            identities.add(identity)
+            repos = external_repositories(labels)
+            if repos or external.is_dir():
+                repos.update(external_repositories(query_starlark_loads(proof, mode, cwd)))
+            by_proof[proof] = repos
+        repos = set().union(*by_proof.values())
+        if not repos:
+            return set()
+        graph = repository_skyframe(cwd)
+        incomplete = repos - {key.removeprefix('BZLMOD_REPO_RULE:@@') for key, dependencies in graph.items()
+                              if key.startswith('BZLMOD_REPO_RULE:@@') and dependencies}
+        server = proof_server_identity(output_base)
+        if not incomplete and server is not None and identities == {server}:
+            changed = repositories_with_changed_inputs(changes, paths, other_paths, cwd, graph, repos)
+            if changed is not None:
+                return {proof for proof, repositories in by_proof.items() if repositories & changed}
+    print(f'Cannot verify the Bazel repository graph for {cwd or "."}; incomplete nodes {sorted(incomplete)}',
+          file=sys.stderr)
+    return DAEMON_LIVE_PROOFS.copy()
+
+
+@cache
+def query_starlark_loads(target, mode, cwd):
+    graph = configured_proof_dependencies(target, mode, cwd)
+    packages = {}
+    for label in sorted(graph, key=lambda label: ('"' in label and "'" in label, label)):
+        packages.setdefault(label.rpartition(':')[0], label)
+    loaded = set()
+    for pattern, scope in scoped_query_targets(packages.values()):
+        loaded.update(proof_bazel_query(f'loadfiles({pattern})', mode, cwd, scope))
+    return loaded
+
+
+def proof_bazel_query(query, mode, cwd, scope):
+    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
+    config, env = selection_inputs()['test_query_options'](mode, configured=False)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8') as expression:
+        expression.write(query)
+        expression.flush()
+        rows = subprocess.check_output([
+            base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query', *config,
+            *query_scope_options(cwd, scope), '--package_path=%workspace%', '--nokeep_going', '--lockfile_mode=error',
+            '--order_output=no', '--consistent_labels', '--output=label', f'--query_file={expression.name}',
+        ], cwd=cwd, env=env, text=True)
+    return {label[2:] if label.startswith('@@//') else label for label in rows.splitlines()}
+
+
+@cache
+def selection_inputs():
+    return runpy.run_path(Path(__file__).with_name('ci-selection-inputs.py'))
+
+
+def configured_proof_query(query, mode, cwd, scope):
+    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
+    bazel = base_bazel or os.environ.get('BAZEL') or 'bazel'
+    startup = [] if cwd else head_startup()
+    rows = selection_inputs()['configured_test_query'](
+        bazel, startup, cwd, mode, *query_scope_options(cwd, scope),
+        '--output=starlark', '--starlark:expr=str(target.label)', query,
+    )
+    return {label[2:] if label.startswith('@@//') else label for label in rows.splitlines()}
+
+
 def macros_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                     ':(glob)**/*.bzl'))
@@ -1125,9 +1910,11 @@ def gazelle_changed(base, head):
 
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
-    (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, documents_changed, dispatch_inputs, script_tests) = changed_inputs(
-         base, head, exclude_docs=mode == 'medium')
+    proof_mode = mode in ('medium', 'larger')
+    (before, packages, modules, native, paths, old_tree, new_tree, entries, build_packages,
+     notes_changed, documents_changed, old_paths, shadowed_builds, dispatch_inputs, script_tests) = (
+        classify_changed_inputs(base, head, proof_mode=proof_mode, exclude_docs=mode == 'medium'))
+    build_changed = bool(build_packages)
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
@@ -1167,8 +1954,12 @@ def select(base, head, mode='required'):
     workspace_tests = ()
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
-                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
+    if proof_mode:
+        moved_loads, moved_proofs = moved_starlark_loads(base, old_tree, new_tree, old_paths, paths, mode)
+        labels, cataloged = proof_catalog(packages, mode, extra_tests.union(workspace_tests), moved_loads)
+    else:
+        labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
+                              related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
@@ -1196,6 +1987,20 @@ def select(base, head, mode='required'):
         if entries:
             print('Changed changelog entries', file=sys.stderr)
             labels.add(CHANGELOG_TEST)
+    if proof_mode:
+        proofs = labels & DAEMON_LIVE_PROOFS
+        if 'scripts' in cataloged:
+            eligible = proofs
+        elif 'scripts' in packages:
+            eligible = base_moved_proof_eligibility(mode, moved_proofs)
+        else:
+            eligible = None
+        labels = (labels - proofs) | affected_live_proofs(
+            base, head, old_tree, new_tree, old_paths, paths, build_packages, mode, eligible, cataloged,
+            (moved_loads, moved_proofs),
+        )
+        if shadowed_builds:
+            labels.update(shadowed_build_tests(base, shadowed_builds, labels, mode))
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):
         print(label)

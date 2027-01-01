@@ -101,6 +101,7 @@ func composedReaders(t *testing.T) {
 	board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	board.dir = filepath.Join(root, "packages", "envoy")
 	board.webDist = filepath.Join(root, "packages", "dispatch", "web", "dist")
+	board.env = append(board.env, createsStaged...)
 	board.start()
 	currentServer := composedReaderProcessDigest(t, board.command)
 	currentDatabase := composedReaderDatabase(t, board.database)
@@ -233,6 +234,8 @@ func composedReaders(t *testing.T) {
 	if _, exists := before.Issues[child.Key]; exists {
 		t.Fatal("writing a document assigned child execution")
 	}
+	nativePlan := ":::plan_task{#child role=\"implementer\" issue=\"" + reference + "\"}\nBuild the parser.\n:::\n"
+	nativeArtifact := r.uploadDocument(parent.Key, "native-binding.md", nativePlan)
 
 	r.addLabel(parent.Key, asSession, "legion")
 	grant := r.admit(parent.Key)
@@ -272,6 +275,23 @@ func composedReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	composedReaderControls(t, status, refused, reference, beforeRefusal.Launches, afterRefusal.Launches, positive.Launches, parent.Key, child.Key)
+
+	status, answer = r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grantID, Issue: parent.Key, ArtifactID: nativeArtifact, Version: 1,
+	}, false)
+	var nativeRefusal api.PlanRefusal
+	want := "task child can bind " + child.Key + " only if it is already a child of " + parent.Key
+	if err := json.Unmarshal(answer, &nativeRefusal); err != nil || status != http.StatusConflict || nativeRefusal.Code != "PLAN_REFUSED" ||
+		len(nativeRefusal.Reasons) != 1 || !strings.Contains(nativeRefusal.Reasons[0].Reason, want) {
+		t.Fatalf("registration did not refuse the task binding an unrelated issue: %d %s", status, answer)
+	}
+	composedCapture(t, "readers-native-registration-refused.json", map[string]any{
+		"status": status, "body": json.RawMessage(answer), "issue": parent.Key, "artifact": nativeArtifact, "version": 1,
+	})
+	afterNativeRefusal := composedReadRefusalObservation(t, r, "after-native", parent.Key, child.Key)
+	if !beforeRefusal.sameState(afterNativeRefusal) {
+		t.Fatal("native refusal changed the parent workflow, child bindings, daemon state or journal; see readers-observation-{before,after-native}.json")
+	}
 
 	served, rendering := map[string]string{}, ""
 	for _, block := range version.Blocks {

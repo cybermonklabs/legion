@@ -14,7 +14,7 @@ fi
 
 work=$(mktemp -d "$RUNNER_TEMP/train-medium.XXXXXXXX")
 mkdir "$work/selector"
-if ! git archive "$base" .github/scripts/ci-required.py .github/changelog-packages |
+if ! git archive "$base" .github/scripts/ci-required.py .github/scripts/ci-selection-inputs.py .github/changelog-packages |
   tar -x -C "$work/selector"; then
   printf 'UNKNOWN: cannot read the selector at %s\n' "$base" >&2
   exit 1
@@ -37,7 +37,17 @@ python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
 export LEGION_BASE_SHA=$base LEGION_BASE_KIND=merged-range LEGION_BASE_SNAPSHOTS=$snapshots
 
 printf 'Train medium: base=%s head=%s\n' "$base" "$head"
-selected=$(BAZEL="$bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" "$base" "$head" medium)
+selected=$(
+  comparison="$work/comparison"
+  git worktree add --quiet --detach "$comparison" "$base"
+  clean_comparison() {
+    (cd "$comparison" && "$bazel" shutdown) || true
+    git worktree remove --force "$comparison"
+  }
+  trap clean_comparison EXIT
+  BAZEL="$bazel" LEGION_TARGET_BAZEL="$bazel" GITHUB_WORKSPACE="$comparison" \
+    python3 -I "$work/selector/.github/scripts/ci-required.py" "$base" "$head" medium
+)
 if [[ -z $selected ]]; then
   printf 'No medium Bazel targets for this join.\n'
   exit 0
