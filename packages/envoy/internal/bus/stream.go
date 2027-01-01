@@ -752,15 +752,14 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject), which
-// the role service's storage identity alone writes, never a listener. It lies under
-// KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
-// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
-// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
-// sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
-// in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
-// the stream itself, filtered to KeptDaemonPrefix + <P> + ".>", which no other project's notice
-// matches.
+// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject). Only the
+// role service's storage identity writes them, never a listener. It lies under KeptTopicPrefix, so
+// the stream carries it as one of the listener's own lanes (listenerOwnStreamLanes): no consumer
+// filter this package computes takes it, no session may register an interest reaching it, the
+// publish route refuses a topic under it, and the kept-role sweep, which reads the whole kept
+// prefix, passes over it: ParseKeptRoleSubject names no role copy in it. The daemon of project <P>
+// reads its own notices through a durable consumer it creates on the stream itself, filtered to
+// KeptDaemonPrefix + <P> + ".>", which no other project's notice matches.
 const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
 
 // KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
@@ -841,13 +840,12 @@ func ListenerOwnLanes() []string {
 // of such a topic, so a lane added to listenerOwnStreamLanes is covered wherever the question is
 // asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
-	return laneOf(listenerOwnStreamLanes, topic)
-}
-
-// StreamFilterLaneOf is the lane of streamFilterLanes that topic lies under, spelled as
-// ListenerOwnLanes spells a lane, and "" for a topic under neither.
-func StreamFilterLaneOf(topic string) string {
-	return laneOf(streamFilterLanes, topic)
+	for _, lane := range listenerOwnStreamLanes {
+		if SubjectContains(lane, topic) {
+			return listenerOwnLanePrefix(lane)
+		}
+	}
+	return ""
 }
 
 func lanePrefixes(lanes []string) []string {
@@ -856,15 +854,6 @@ func lanePrefixes(lanes []string) []string {
 		prefixes[i] = listenerOwnLanePrefix(lane)
 	}
 	return prefixes
-}
-
-func laneOf(lanes []string, topic string) string {
-	for _, lane := range lanes {
-		if SubjectContains(lane, topic) {
-			return listenerOwnLanePrefix(lane)
-		}
-	}
-	return ""
 }
 
 func listenerOwnLanePrefix(lane string) string {
