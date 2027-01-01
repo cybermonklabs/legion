@@ -117,16 +117,19 @@ var PlacementRowsSQL = `
 	where placed.from_kind = 'block' and placed.kind = 'part_of'
 	  and placed.seq = public.dispatch_block_live_placement(placed.from_id) and given.stands`
 
-// StatedValues reads the values that graph_tuples states for the attribute of a node, oldest first: those of its rows, and
-// those that it leaves to a part_of (PlacementRowsSQL).
+// StatedRowsSQL reads every row that graph_tuples states: each stored row with its writer, and each row that it leaves to
+// a part_of, at the seq of that part_of (PlacementRowsSQL). What it stated at a past time are the rows whose at is not later.
+var StatedRowsSQL = `
+	select seq, from_kind, from_id, kind, to_kind, to_id, at, ` + store.TupleWriterSQL("stored") + ` as who, source_event, asserted
+	from graph_tuples stored
+	union all
+	select seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, true from (` + PlacementRowsSQL + `) given`
+
+// StatedValues reads the values that graph_tuples states for the attribute of a node, oldest first (StatedRowsSQL).
 func StatedValues(t testing.TB, database *store.Store, kind, id, attribute string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_id from (
-			select seq, from_kind, from_id, kind, to_kind, to_id from graph_tuples
-			union all
-			select seq, from_kind, from_id, kind, to_kind, to_id from (`+PlacementRowsSQL+`) given
-		) stated
+		select to_id from (`+StatedRowsSQL+`) stated
 		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = 'value'
 		order by seq`, kind, id, attribute)
 	if err != nil {

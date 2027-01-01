@@ -29,8 +29,7 @@ const (
 // block whose first part_of has the same event, time and writer, its first state, live, and the writer of a tuple
 // whose event has the same actor. Every read answers the same, to a reader of the private project and to one who may
 // not see it, over a block that moved, two that came back, one that is gone and a document whose blocks a tick
-// indexed after its version was written. The census finds no difference, and the backfill writes nothing back. At
-// last a version reads the blocks that the store holds, with and without a join.
+// indexed after its version was written. The census finds no difference, and the backfill writes nothing back.
 func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -228,27 +227,44 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 	if after := storedTupleLog(t, database); !reflect.DeepEqual(after, shortened) {
 		t.Errorf("the census and the backfill left %d tuples where %d stood, want the log as it was", len(after), len(shortened))
 	}
+}
 
-	for _, drop := range []struct {
-		document, markdown string
-		blocks             []string
-	}{
-		{document, historyReturner, []string{"holder", "subject"}},
-		{late, historyDropped, []string{"subject"}},
+// A block that left its first join to its placement and one that holds a join lose their document_blocks rows, and
+// their nodes stay. The next version drops both, and makes both gone: it reads which blocks the store still holds in
+// the document, whether or not their joins are stored.
+func TestAVersionEndsTheHeldBlocksThatItDropsWithAndWithoutAStoredJoin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	document := writeDocumentThroughTheRequestPath(t, service, database, "history", historyFirst+historyReturner)
+	settle(t, database, document)
+	for _, step := range []struct{ what, markdown string }{
+		{"version 2, which drops subject", historyDropped + historyReturner},
+		{"version 3, which brings it back", historyFirst + historyReturner},
 	} {
-		if tag, err := database.Pool.Exec(ctx, `delete from document_blocks where artifact_id = $1 and block_id = any($2)`,
-			drop.document, drop.blocks); err != nil || tag.RowsAffected() != int64(len(drop.blocks)) {
-			t.Fatalf("drop the rows of %v and leave their nodes: %d rows, %v", drop.blocks, tag.RowsAffected(), err)
+		if _, err := joinedReplaceText(service, document, step.markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			t.Fatalf("edit the document %s records: %v", step.what, err)
 		}
-		oweTheNewerRule(t, database, drop.document)
-		writeNextVersionAsThisBuild(t, service, drop.document, drop.markdown)
-		for index, block := range blocks {
-			if block.ArtifactID != drop.document || !slices.Contains(drop.blocks, block.BlockID) {
-				continue
-			}
-			if state := nodeState(t, database, addresses[index]); state != graphstore.StateGone {
-				t.Errorf("the node of %s is %q after a version without it, want it gone: the store still held it", addresses[index], state)
-			}
+		writeVersionThroughTheRealPath(t, service, document, step.what)
+	}
+	dropped := []string{"holder", "subject"}
+	addresses := make([]string, len(dropped))
+	for index, block := range dropped {
+		addresses[index] = blockAddress(t, database, document, block)
+		joins, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, addresses[index], refs.TupleInDocument)
+		if err != nil || len(joins) != index {
+			t.Fatalf("%s holds %d joins (%v), want %d: holder leaves its one join to its placement, and subject stores its return", block, len(joins), err, index)
+		}
+	}
+	if tag, err := database.Pool.Exec(ctx, `delete from document_blocks where artifact_id = $1 and block_id = any($2)`,
+		document, dropped); err != nil || tag.RowsAffected() != int64(len(dropped)) {
+		t.Fatalf("drop the rows of %v and leave their nodes: %d rows, %v", dropped, tag.RowsAffected(), err)
+	}
+	oweTheNewerRule(t, database, document)
+	writeNextVersionAsThisBuild(t, service, document, historyReturner)
+	for _, address := range addresses {
+		if state := nodeState(t, database, address); state != graphstore.StateGone {
+			t.Errorf("the node of %s is %q after a version without it, want it gone: the store still held it", address, state)
 		}
 	}
 }
