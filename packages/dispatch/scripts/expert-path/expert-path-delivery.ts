@@ -1,4 +1,4 @@
-import { AGENT_LIVE_PATH } from "../../web/src/app-route-paths";
+import { AGENT_LIVE_PATH } from "../../web/src/lib/app-route-paths";
 import { TIMING_MARK } from "../../web/src/lib/timing-contract";
 import {
   ACCEPT_WINDOW,

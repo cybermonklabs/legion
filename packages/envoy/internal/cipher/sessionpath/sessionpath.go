@@ -123,7 +123,6 @@ func LoginOf(answer oauthwire.Introspection) Login {
 		Session: answer.Session,
 		Holder:  HolderOf(answer.Person, answer.Service),
 		Told:    Told{Path: Path(answer.Path.Path), Problem: Problem(answer.Path.Problem)},
-		Actor:   answer.ActorUID != "",
 	}
 	for _, program := range answer.Path.Programs {
 		login.Programs = append(login.Programs, Path(program))

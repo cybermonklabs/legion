@@ -1,4 +1,4 @@
-import { IconButton, PaletteScope } from "@legion/design/ui";
+import { Icon, IconButton, type IconName, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
@@ -47,7 +47,7 @@ export function IconRail({
       >
         <i aria-hidden="true" className={`block size-3 rounded-full ${iconRailAccentBg}`} />
       </Link>
-      {/* biome-ignore lint/plugin/native-control: the icon rail draws its own controls, as its Open navigation button does; the design Button takes no className, so it cannot draw this control */}
+      {/* biome-ignore lint/plugin/native-control: the rail draws this control as a full-width row, as it draws its links; the design IconButton draws only a square button */}
       <button
         aria-expanded={search.open}
         aria-haspopup="dialog"
@@ -56,7 +56,7 @@ export function IconRail({
         onClick={search.onOpen}
         type="button"
       >
-        <RailIcon name="search" />
+        <Icon name="search" />
       </button>
       <RailLink
         icon="inbox"
@@ -98,7 +98,7 @@ function RailLink({
   to,
 }: {
   current?: boolean;
-  icon: RailIconName;
+  icon: IconName;
   label: string;
   to: string;
 }): ReactNode {
@@ -111,48 +111,7 @@ function RailLink({
       } ${focusVisibleRing}`}
       to={to}
     >
-      <RailIcon name={icon} />
+      <Icon name={icon} />
     </Link>
-  );
-}
-
-const RAIL_ICONS = {
-  agents: {
-    circle: { cx: "10", cy: "7", r: "3" },
-    paths: ["M4 17c1-3.5 3.3-5 6-5s5 1.5 6 5"],
-  },
-  inbox: { circle: undefined, paths: ["M3 11l2-7h10l2 7v5H3z", "M3 11h4l1 2h4l1-2h4"] },
-  priorities: { circle: undefined, paths: ["M5 17V3", "M5 4h10l-2.5 3.5L15 11H5"] },
-  project: { circle: undefined, paths: ["M3 6h5l1.5 2H17v8H3z"] },
-  search: {
-    circle: undefined,
-    paths: ["M8.75 3.5a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5ZM12.6 12.6l3.9 3.9"],
-  },
-  settings: {
-    circle: { cx: "10", cy: "10", r: "2.5" },
-    paths: [
-      "M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4",
-    ],
-  },
-} as const;
-
-type RailIconName = keyof typeof RAIL_ICONS;
-
-function RailIcon({ name }: { name: RailIconName }): ReactNode {
-  const { circle, paths } = RAIL_ICONS[name];
-  return (
-    <svg
-      aria-hidden="true"
-      className="size-5 shrink-0"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      viewBox="0 0 20 20"
-    >
-      {circle === undefined ? null : <circle {...circle} />}
-      {paths.map((path) => (
-        <path d={path} key={path} />
-      ))}
-    </svg>
   );
 }

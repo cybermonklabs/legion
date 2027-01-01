@@ -710,15 +710,19 @@ func (w *seedWriter) writeEvent(_ context.Context, where owner, kind, actor, pay
 }
 
 // writeEvents writes the events the steps before it added, in the order they were added, in one
-// statement.
+// statement, each with its delivery state.
 func (w *seedWriter) writeEvents(ctx context.Context) error {
 	return insertRows(ctx, w.tx, "the events", `
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
-		select issue_key, artifact_id, seq, type, actor, payload, false, at, at
-		from rows from (jsonb_to_recordset($1::jsonb) as (issue_key text, artifact_id uuid, seq integer, type text,
-		     actor jsonb, payload jsonb, at timestamptz))
-		     with ordinality as r(issue_key, artifact_id, seq, type, actor, payload, at, place)
-		order by place
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			select issue_key, artifact_id, seq, type, actor, payload, false, at
+			from rows from (jsonb_to_recordset($1::jsonb) as (issue_key text, artifact_id uuid, seq integer, type text,
+			     actor jsonb, payload jsonb, at timestamptz))
+			     with ordinality as r(issue_key, artifact_id, seq, type, actor, payload, at, place)
+			order by place
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, w.events)
 }
 

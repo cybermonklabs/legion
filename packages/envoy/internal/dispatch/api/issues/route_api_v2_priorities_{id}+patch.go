@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/priorities/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPatch, Pattern: "/priorities/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order, "+
 			"a bearer naming its session in actor: each field named is "+
 			"written and each left out is left alone. rank is the priority this one lands above and "+
@@ -36,13 +37,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"credential scoped to one project is refused. 404 PRIORITY_NOT_FOUND for an id no priority carries, or "+
 			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
 		Handler:  (&Server{Server: s}).patchPriorityV2,
-		Going:    goingapi.Declared{People: []string{"owner"}, Row: "Change", Example: "rename the search priority to fast search"},
-		Resource: "priorities", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchPriorityInput{}},
+		Resource: "priorities", Kind: routing.KindItem, Key: "{id}",
+		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: patchPriorityInput{}},
+		Going:       goingapi.Declared{People: []string{"owner"}, Row: "Change", Example: "rename the search priority to fast search"},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
-		Scope:       core.ScopeDeploymentForAPI,
-		IDs:         &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Scope:       routing.ScopeDeployment,
+		IDs:         &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, RankInvalidRefusal, priorityWrittenRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

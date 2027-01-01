@@ -9,16 +9,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func DocumentOwnerOf(pattern string) core.DocumentOwnerKindForAPI {
+func DocumentOwnerOf(pattern string) routing.DocumentOwnerKind {
 	switch {
 	case core.Addresses(pattern, "/api/v1/issues/{key}/artifacts/{slug}"):
-		return core.DocumentOwnerIssue
+		return routing.DocumentOwnerIssue
 	case core.Addresses(pattern, "/api/v1/projects/{key}/artifacts/{slug}"):
-		return core.DocumentOwnerProject
+		return routing.DocumentOwnerProject
 	}
-	return core.DocumentOwnerNone
+	return routing.DocumentOwnerNone
 }
 
 func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
@@ -53,7 +55,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	}
 	row.RefuseKey = declaration.RefuseKey
 	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
-		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 			return authorize(s, w, r, stored)
 		}
 	}
@@ -72,10 +74,6 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	}
 }
 
-const (
-	PartPath core.RequestPart = "path"
-)
-
 func MountRow(row core.RouteRow) []core.ApiRoute {
 	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
 	routes := make([]core.ApiRoute, 0, 3)
@@ -91,13 +89,13 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 		}
 		routes = append(routes, mounted)
 	}
-	if row.Versions != core.OnlyV2 && row.Versions != core.OnlyInternal {
+	if row.Versions != routing.OnlyV2 && row.Versions != routing.OnlyInternal {
 		mount(core.ApiV1, row.Method, core.VersionPrefix(core.ApiV1)+row.Pattern)
 	}
-	if row.Versions != core.OnlyInternal {
+	if row.Versions != routing.OnlyInternal {
 		mount(core.ApiV2, row.Method, core.VersionPrefix(core.ApiV2)+row.Pattern)
 	}
-	if row.Versions == core.OnlyInternal || row.Internal.Stated() {
+	if row.Versions == routing.OnlyInternal || row.Internal.Stated() {
 		mount(core.ApiV2, cmp.Or(row.Internal.Method, row.Method), core.InternalPrefix+cmp.Or(row.Internal.Pattern, row.Pattern))
 	}
 	return routes
@@ -117,7 +115,7 @@ func InternalAddressFaults(routes []core.ApiRoute) []string {
 		if len(route.Internal.Programs) == 0 {
 			faults = append(faults, address+" names no program that it is for")
 		}
-		if held, want := core.PatternWildcards(route.Pattern), core.PatternWildcards(route.OfRow.Pattern); !slices.Equal(held, want) {
+		if held, want := routing.PatternWildcards(route.Pattern), routing.PatternWildcards(route.OfRow.Pattern); !slices.Equal(held, want) {
 			faults = append(faults, fmt.Sprintf("%s holds the path values %v, and its row %v", address, held, want))
 		}
 	}

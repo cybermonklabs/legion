@@ -29,7 +29,7 @@ const PARAGRAPHS = Array.from(
     `Paragraph ${index}. ${"The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. ".repeat(3)}`
 );
 
-const PANE_JUST_FITS_PX = 1_403;
+const PANE_JUST_FITS_PX = 1_323;
 const LINE_PX = 20;
 const CUT_ENTRY =
   "Write the parser for each of the formats that the old importer reads. Write the…";
@@ -496,7 +496,7 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   try {
-    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.setViewportSize({ height: 900, width: 1_360 });
     await page.goto(liveAddress(left, right));
     await expectPaneWidths(page, 391.5, 391.5);
     const view = sidePane(page, "left");
