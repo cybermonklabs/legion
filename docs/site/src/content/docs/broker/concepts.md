@@ -1436,7 +1436,10 @@ the broker then asks Dispatch again. When that happens while the broker decides,
 and when it happens a second time, it refuses as though Dispatch could not be reached. A live grant of
 a tagged secret is checked again on every release: once the project turns private and the session
 does not name it, or its person leaves the access list, the grant ends for good, and making the
-project public again does not bring it back. The airlock is held to the same rule: each
+project public again does not bring it back. A release can wait for its mint or for the database. One
+that took more than five seconds is checked again before it answers, and the broker then asks
+Dispatch again whether the person is held. If that check refuses it, no value leaves the broker, and
+what was minted is given back. The airlock is held to the same rule: each
 request of such a grant is refused, whatever values a pod still holds of it, and a call that is open
 ends within ten seconds of the loss.
 While Dispatch cannot be reached, or answers a project's visibility as neither `public` nor
