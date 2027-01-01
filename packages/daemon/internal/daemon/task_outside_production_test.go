@@ -807,6 +807,20 @@ func (r *outsideScopeFixture) Spawn(ctx context.Context, spec runtime.SpawnSpec)
 	return r.Runtime.Spawn(ctx, spec)
 }
 
+type unsentOutsideScopeFixture struct {
+	*outsideScopeFixture
+	sent   atomic.Bool
+	onHeld func()
+}
+
+func (r *unsentOutsideScopeFixture) UnsentReports(issue, pod string) runtime.UnsentReports {
+	if issue != podUpdateIssue || pod != podUpdatePod || r.sent.Load() {
+		return runtime.UnsentReports{}
+	}
+	r.onHeld()
+	return runtime.UnsentReports{Count: 1}
+}
+
 func TestOutsideLaunchesCannotBothBindTheSameRoleGeneration(t *testing.T) {
 	t.Parallel()
 	const teamIssue = "LEGION-209"
@@ -1139,6 +1153,70 @@ func TestAnOutsideTaskScopeTheRoundEndedChargesNothingWhenTheRoundThenKeepsThePo
 	if after := rig.claimOf(claim.RoleImplementer); after.Budgets != implementer.Budgets || after.DeathCharged {
 		t.Fatalf("after the round that stopped its outside scope kept the pod, the implementer has budgets %+v (before %+v) and death charged %t, want nothing charged",
 			after.Budgets, implementer.Budgets, after.DeathCharged)
+	}
+}
+
+func TestAPodRoundEndsNoOutsideTaskScopeAndHoldsNoWorkerWhileThePodHoldsUnsentReports(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	ctx := rig.ctx
+	implementer := rig.claimOf(claim.RoleImplementer)
+	if _, err := rig.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now()) on conflict do nothing`, podUpdateIssue); err != nil {
+		t.Fatal(err)
+	}
+	team, err := rig.st.ReserveTaskTake(ctx, podUpdateIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := rig.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: "LEGION-210", Task: "build", Attempt: "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda", Launch: 1},
+		team.TeamRun, implementer.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.BindTaskProcessAt(ctx, outside, *implementer.Locator); err != nil {
+		t.Fatal(err)
+	}
+	var proved []string
+	var heldAtGate []supervise.PodReplacementHold
+	pods := &unsentOutsideScopeFixture{
+		outsideScopeFixture: &outsideScopeFixture{Runtime: rig.s.runtime, prove: func(_ context.Context, l runtime.Locator, generation uint64) error {
+			proved = append(proved, fmt.Sprintf("%s generation %d after %d replacements", l.Incarnation, generation, len(rig.replacements())))
+			return nil
+		}},
+		onHeld: func() { heldAtGate = append(heldAtGate, rig.claimOf(claim.RoleImplementer).PodReplacement) },
+	}
+	rig.s.runtime = pods
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	testwait.Eventually(t, "the round to try its replacement and find the pod's report unsent", func() bool {
+		rig.tick()
+		return len(rig.notDue()) > 0
+	})
+	if len(proved) != 0 {
+		t.Fatalf("the round ended the outside task's scope %q while the pod's disk held an unsent report, want no scope ended", proved)
+	}
+	if len(heldAtGate) == 0 {
+		t.Fatal("the round never read the pod's unsent reports")
+	}
+	for _, hold := range heldAtGate {
+		if hold != (supervise.PodReplacementHold{}) {
+			t.Fatalf("the round read the pod's unsent report while the implementer held %+v, want no worker held for the replacement", heldAtGate)
+		}
+	}
+	lines := loggedLines(t, rig.logs.String(), "was no longer due when its pod's launch turn came")
+	if len(lines) == 0 {
+		t.Fatalf("no line says why the pod stays:\n%s", rig.logs.String())
+	}
+	if reason, _ := lines[0]["reason"].(string); !strings.Contains(reason, "1 unsent reports") {
+		t.Fatalf("the pod stays because of %q, want its unsent report", reason)
+	}
+
+	pods.sent.Store(true)
+	rig.awaitReplacement(1, "once the pod's report was sent")
+	if want := []string{fmt.Sprintf("%s generation 1 after 0 replacements", implementer.Locator.Incarnation)}; !reflect.DeepEqual(proved, want) {
+		t.Fatalf("once the report was sent the round ended the outside task's scope %q, want %q: once, before its replacement", proved, want)
 	}
 }
 
