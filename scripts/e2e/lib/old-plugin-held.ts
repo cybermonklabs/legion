@@ -39,6 +39,9 @@ interface Rig {
   hostBin: string;
   versions: string[];
   only: string;
+  piPlugins: string[];
+  brokerEnv: Record<string, string>;
+  ompNatives: string;
 }
 
 type Json = any;
@@ -1355,6 +1358,7 @@ async function daemonPass(stack: Stack, v: string, withDispatch: boolean): Promi
       ? [
           `dispatch_url: ${rig.dispatchUrl}`,
           `dispatch_token_file: ${rig.dispatchTokenFile}`,
+          "dispatch_token_broker: true",
           "projects:",
           `  ${project}: {}`,
           "github_apps:",
@@ -1390,8 +1394,21 @@ async function daemonPass(stack: Stack, v: string, withDispatch: boolean): Promi
     LEGION_CLAUDE_PATH: rig.claude,
     LEGION_BUN_PATH: rig.bun,
     LEGION_CLAUDE_PLUGIN_DIR: rig.plugins[v],
+    ...(withDispatch ? rig.brokerEnv : {}),
   };
   out.env = { ...env };
+  mkdirSync(join(root, "home", ".omp"), { recursive: true });
+  if (rig.ompNatives && existsSync(rig.ompNatives)) {
+    spawnSync("ln", ["-sfT", rig.ompNatives, join(root, "home", ".omp", "natives")]);
+  }
+  out.piInstalls = (rig.piPlugins ?? []).map((dir) => {
+    const done = spawnSync(rig.omp, ["plugin", "install", dir], {
+      env: legionEnv(root),
+      encoding: "utf8",
+      timeout: 180_000,
+    });
+    return { dir, status: done.status, stdout: done.stdout?.slice(-1500), stderr: done.stderr?.slice(-1500) };
+  });
   const daemon: ChildProcess = spawn(rig.legion, ["start", "--config", join(root, "legion.yaml")], {
     env,
     detached: true,

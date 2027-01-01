@@ -25,6 +25,10 @@ export LEGION_E2E_RUN="$work"
 . "$root/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/report-port.sh
 . "$root/scripts/e2e/lib/report-port.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
+. "$root/scripts/e2e/lib/omp-home.sh"
 
 nats_pid='' listener_pid='' dispatch_pid='' databases=()
 cleanup() {
@@ -34,6 +38,7 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$nats_pid"
+  stop_pid "$dispatch_broker_pid"
   for db in "${databases[@]}"; do
     psql_env LEGION_TEST_PG_DSN -Xq -c "drop database if exists \"$db\" with (force)" >>"$evidence/logs/drop-database.log" 2>&1
   done
@@ -118,6 +123,19 @@ claude_pin=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$pin_dir/packag
 note "Claude Code $claude_version (pin $claude_pin)"
 printf 'claude %s %s pin %s\n' "$claude_bin" "$claude_version" "$claude_pin" >>"$evidence/inputs.txt"
 
+check=pi-plugins
+pi_plugins='[]'
+omp_natives=$(omp_natives_dir)
+if [ "$only" != nodaemon ]; then
+  for package in pi-legion pi-envoy; do
+    tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack-$package" 2>"$evidence/logs/pack-$package.log") ||
+      fail "$package did not pack; see pack-$package.log"
+    mkdir -p "$work/$package"
+    tar -xzf "$tarball" -C "$work/$package" --strip-components=1
+    pi_plugins=$(jq -c --arg d "$work/$package" '. + [$d]' <<<"$pi_plugins")
+  done
+fi
+
 check=services
 start_process nats "$work/bin/nats-server" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 until_true 60 'NATS to be ready' grep -q 'Server is ready' "$evidence/logs/nats.log"
@@ -147,6 +165,13 @@ od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/dispatch-token"
 printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header"
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 dispatch_identity_start
+broker_env='{}'
+if [ "$only" != nodaemon ]; then
+  dispatch_broker_start
+  for pair in "${dispatch_broker_daemon_env[@]}"; do
+    broker_env=$(jq -c --arg k "${pair%%=*}" --arg v "${pair#*=}" '. + {($k): $v}' <<<"$broker_env")
+  done
+fi
 listener_port='' dispatch_port=''
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
@@ -162,7 +187,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$signing_key"
   DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="$envoy_url"
   ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
-  "${dispatch_identity_dispatch_env[@]}")
+  "${dispatch_identity_dispatch_env[@]}" "${dispatch_broker_dispatch_env[@]}")
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/bin/dispatch"
@@ -174,11 +199,13 @@ jq -n --arg work "$work" --arg evidence "$evidence" --arg chromium "$chromium" \
   --arg dispatch "http://127.0.0.1:$dispatch_port" --arg envoy "$envoy_url" --arg nats "$nats_url" \
   --arg legion "$work/bin/legion" --arg bun "$bun_bin" --arg tmux "$tmux_bin" --arg claude "$claude_bin" \
   --arg pin "$claude_pin" --argjson plugins "$plugins_json" --argjson dsns "$daemon_dsns" --arg omp "$omp" \
-  --arg hostbin "$host_bin" --arg versions "$versions" --arg only "$only" '{
+  --arg hostbin "$host_bin" --arg versions "$versions" --arg only "$only" \
+  --argjson pi "$pi_plugins" --argjson broker "$broker_env" --arg natives "$omp_natives" '{
     work: $work, evidence: $evidence, chromium: $chromium, dispatchUrl: $dispatch, envoyUrl: $envoy,
     natsUrl: $nats, envoyTokenFile: ($work + "/envoy-token"), dispatchTokenFile: ($work + "/dispatch-token"),
     legion: $legion, bun: $bun, tmux: $tmux, claude: $claude, claudePin: $pin, plugins: $plugins,
-    daemonDsns: $dsns, omp: $omp, hostBin: $hostbin, versions: ($versions | split(" ")), only: $only
+    daemonDsns: $dsns, omp: $omp, hostBin: $hostbin, versions: ($versions | split(" ")), only: $only,
+    piPlugins: $pi, brokerEnv: $broker, ompNatives: $natives
   }' >"$work/rig.json"
 jq 'del(.daemonDsns)' "$work/rig.json" >"$evidence/rig.json"
 echo "== driver $(date -u +%FT%TZ)"
