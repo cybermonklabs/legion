@@ -75,6 +75,12 @@ func (s stored) listed() oldlog.Listed {
 	return oldlog.Listed{Entry: s.Entry, LogID: s.logID, Before: s.Origin.Before, From: s.Origin.From}
 }
 
+// unreadable tells whether a record stands that no try can read: its value does not decode, or the leader lists it and
+// cannot return it.
+func unreadable(record stores.Record, err error) bool {
+	return err != nil && (record.Value.Data != nil || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrBrokenHeader))
+}
+
 // recorded reads the entries in a session's record, and before them the log's newest one where the record's writer has
 // begun another and the log holds a later one. What lies between the two is then found in the log. A record from before
 // the session records came back can be older than the log, and one that is gone says nothing of it, so for both it gives
@@ -85,11 +91,10 @@ func (r *Reader) recorded(ctx context.Context, session string) (entries []stored
 		return nil, err
 	}
 	record, held, err := store.ReadListCopy(ctx, session)
-	hasRecord := record.Value.Data != nil
-	if err != nil && hasRecord {
+	if unreadable(record, err) {
 		err = fmt.Errorf("%w: the record of %s: %w", oldlog.ErrListUnreadable, session, err)
 	}
-	if err == nil && (!hasRecord || held.RecordsID != record.StoreID) {
+	if err == nil && (record.Value.Data == nil || held.RecordsID != record.StoreID) {
 		err = ErrNotCompared
 	}
 	if err != nil {
@@ -385,13 +390,14 @@ func (r *Reader) Row(ctx context.Context, session string) (native.FanoutRow, err
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return native.FanoutRow{}, nil
-	case err != nil && revision != 0:
+	case err != nil && (revision != 0 || errors.Is(err, bus.ErrUnreadableSubject)):
 		err = fmt.Errorf("%w: the row of %s: %w", oldlog.ErrListUnreadable, session, err)
 	}
 	return row, err
 }
 
-// Recorded implements oldlog.Stores.
+// Recorded implements oldlog.Stores. An older entry that cannot be read hides no newer one: a walk that needs it asks
+// the log for it.
 func (r *Reader) Recorded(ctx context.Context, session string) ([]oldlog.Listed, error) {
 	entries, err := r.recorded(ctx, session)
 	if errors.Is(err, ErrNotCompared) {
@@ -403,12 +409,16 @@ func (r *Reader) Recorded(ctx context.Context, session string) ([]oldlog.Listed,
 	if err != nil {
 		return nil, err
 	}
-	listed := make([]oldlog.Listed, len(entries))
-	for i, entry := range entries {
-		if entry, err = r.closed(ctx, entry); err != nil {
+	var listed []oldlog.Listed
+	for _, entry := range entries {
+		entry, err := r.closed(ctx, entry)
+		if len(listed) > 0 && errors.Is(err, oldlog.ErrListUnreadable) {
+			break
+		}
+		if err != nil {
 			return nil, err
 		}
-		listed[i] = entry.listed()
+		listed = append(listed, entry.listed())
 	}
 	return listed, nil
 }
@@ -432,7 +442,7 @@ func (r *Reader) leads(ctx context.Context, session string, leading map[string][
 	var unread error
 	for i := 0; i < len(names); i++ {
 		record, held, err := store.ReadReplaced(ctx, names[i])
-		if err != nil && record.Value.Data == nil {
+		if err != nil && !unreadable(record, err) {
 			return nil, err
 		}
 		if err != nil {
