@@ -5,6 +5,7 @@ import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError } from "./api/client";
+import { DispatchQueryClient } from "./api/query-client";
 import { limitBackgroundReads, readContext, waitForStart } from "./api/read-purpose";
 import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
@@ -95,6 +96,62 @@ test("another person's sign-in is followed at once, with one read for all tabs t
     app.teardown();
   }
 });
+
+for (const { code, opens, questions, when } of [
+  {
+    code: 1008,
+    opens: true,
+    questions: 2,
+    when: "another tab reports it and Dispatch closes the socket before the answer",
+  },
+  {
+    code: 1006,
+    opens: false,
+    questions: 2,
+    when: "another tab reports it and Dispatch refuses the socket before the answer",
+  },
+  { code: 1008, opens: true, questions: 1, when: "only Dispatch tells it, by closing the socket" },
+]) {
+  test(`a tab follows a sign-out while the budget gives no start, when ${when}`, async () => {
+    let signedIn = true;
+    const waits: boolean[] = [];
+    const answer = Promise.withResolvers<void>();
+    const app = renderApp({
+      queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      whoAmI: async () => {
+        const start = waitForStart(readContext());
+        waits.push(start !== undefined);
+        await start;
+        if (signedIn) return { event_head: "0", kind: "user", login: "alice" };
+        await answer.promise;
+        throw new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" });
+      },
+    });
+    const others = new BroadcastChannel("dispatch-sign-in");
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      const socket = await waitFor(() => app.sockets.latest());
+      if (opens) act(() => socket.open());
+      limitBackgroundReads({ claim: () => Promise.withResolvers<number>().promise });
+      signedIn = false;
+      waits.splice(0);
+
+      if (questions === 2) {
+        others.postMessage(null);
+        await waitFor(() => expect(waits).toHaveLength(1));
+      }
+      act(() => socket.drop(code));
+      await waitFor(() => expect(waits).toHaveLength(questions));
+      expect(waits).not.toContain(true);
+      answer.resolve();
+      await screen.findByRole("link", { name: "Sign in with Google" });
+    } finally {
+      limitBackgroundReads(undefined);
+      others.close();
+      app.teardown();
+    }
+  });
+}
 
 test("the writes held for a tab that went go on once whoami still names the person, also where the budget gives no start", async () => {
   jest.useFakeTimers();

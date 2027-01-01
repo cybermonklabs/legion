@@ -34,7 +34,7 @@ import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-accoun
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
-import { backgroundRead, readingAs, sameRead, uncountedRead } from "./api/read-purpose";
+import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
@@ -1269,9 +1269,8 @@ function followingSignIns(queryClient: QueryClient): (login: string | null) => v
     if (login === asked) return;
     const same = asked === undefined && login === shownLogin(queryClient);
     asked = login;
-    void readingAs(same ? backgroundRead() : uncountedRead(), () =>
-      askSignInAgain(queryClient)
-    ).finally(() => {
+    const ask = () => askSignInAgain(queryClient);
+    void (same ? readingAs(backgroundRead(), ask) : ask()).finally(() => {
       if (asked === login) asked = undefined;
     });
   };
@@ -1319,8 +1318,7 @@ export function AuthGate(): ReactNode {
     const writes = writesOf(queryClient);
     return signIns.listen({
       changed: followingSignIns(queryClient),
-      holderGone: (gone) =>
-        void readingAs(uncountedRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
+      holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);

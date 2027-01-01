@@ -136,14 +136,13 @@ Each concern goes through one module (paths under `web/src/`):
   A read that waits there is only owed: it blocks no button, and the person's own read of the same thing pays it.
   Each background request that the scheduler did not count takes a start of its own in `api/client.ts`.
   When a person asks for a read that waits there, its wait ends, also where the read shares a request with others (`promote` in `api/read-purpose.ts`).
+  A person who reaches the end of a list during the list's own refresh, or presses the button there, ends the wait of that refresh too, because the next page follows it (`pagingHeld` in `components/row-paging.ts`).
   A view that only draws what the page holds, as an agent's name does, asks for no read and ends no wait.
   The budget is one record in IndexedDB, and where the browser has Web Locks, the tabs take turns at it.
   The tab that has the turn looks again at what it owes at least each 750 ms, so a read that an event names goes before a long list that still waits.
   A hidden tab takes no start and gives up its turn.
-  Two questions about the sign-in are therefore `background` but take no start (`uncountedRead`).
-  A tab asks them when another tab reports another person, and when another tab closes in the middle of a sign-out.
-  If they waited, a hidden tab would keep the former person's page, or hold back its person's writes.
-  Each tab sends only a few of them, because one read answers all the tabs that report the same person.
+  The question who is signed in is therefore a person's read when another tab reports another person, when another tab closes in the middle of a sign-out, and when the server closes the live socket because the sign-in ended.
+  If it waited, a hidden tab would keep the former person's page, or hold back its person's writes.
   A tab that IndexedDB refuses keeps a budget of its own, so several such tabs can pass the limit together.
 
 - A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.

@@ -23,15 +23,10 @@ export interface ReadContext {
   claimedAt?: number[];
   promoted?: AbortController;
   joined?: Set<ReadContext>;
-  uncounted?: true;
 }
 
 export function backgroundRead(): ReadContext {
   return { purpose: "background" };
-}
-
-export function uncountedRead(): ReadContext {
-  return { ...backgroundRead(), uncounted: true };
 }
 
 export function claimedRead(starts: number): ReadContext {
@@ -81,7 +76,7 @@ export function waitForStart(
 ): Promise<void> | undefined {
   const budget = backgroundBudget();
   if (budget === undefined || context.purpose !== "background") return undefined;
-  if (context.uncounted === true || usesClaimedStart(context)) return undefined;
+  if (usesClaimedStart(context)) return undefined;
   context.promoted ??= new AbortController();
   const promoted = context.promoted.signal;
   const ends = signal == null ? promoted : AbortSignal.any([signal, promoted]);

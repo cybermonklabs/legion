@@ -64,7 +64,6 @@ Pictures and files that the browser itself loads, the requests of the service wo
 
 To count what one browser read on its own in a minute, count the lines of one `web_browser` with `web_read="background"` by `started_at`.
 The tabs of one browser together start at most 120 of these reads in any 60 seconds.
-When another person signs in, or a person signs out, each tab also reads `/auth/whoami` a few times outside that limit.
 Tabs of an older build, and tabs of a browser that refuses the page IndexedDB, do not share that limit.
 
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
