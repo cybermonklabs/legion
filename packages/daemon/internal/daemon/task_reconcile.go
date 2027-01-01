@@ -1331,7 +1331,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.PositionalPlan() {
 		fact.Blockers = nil
 	}
-	if fact.ClosedRootReopened, err = q.closedRootReopened(ctx, fact); err != nil {
+	if _, err = q.closedRootReopened(ctx, fact); err != nil {
 		return false, err
 	}
 	records := q.work.records
