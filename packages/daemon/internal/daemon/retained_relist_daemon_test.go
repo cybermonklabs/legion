@@ -187,6 +187,16 @@ func relistIssueUpdated(project, key string, labels []string, id, seq int64, sta
 	return relistEvent{id: id, seq: seq, raw: raw}
 }
 
+func relistCommented(project, key string, id, seq int64) relistEvent {
+	raw, err := json.Marshal(map[string]any{"id": id, "issue_key": key, "project": project, "seq": seq, "type": "comment.created", "notify": true,
+		"actor": map[string]any{"kind": "user", "id": "a-person"}, "created_at": time.Date(2026, 12, 30, 12, 0, int(seq), 0, time.UTC),
+		"payload": map[string]any{"id": fmt.Sprintf("comment-%d", seq), "issue_key": key, "body": "Noted."}})
+	if err != nil {
+		panic(err)
+	}
+	return relistEvent{id: id, seq: seq, raw: raw}
+}
+
 type relistDaemonRig struct {
 	st          *store.Store
 	board       *relistBoard
@@ -496,6 +506,64 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 	if got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 4 {
 		t.Fatalf("%s after the readmission: move %d, re-admitted at %d, cursor %d; want the move at 4 taken", r.moved, got.TodoMoveSeq, got.ReadmittedSeq,
 			got.LastDispatchSeq)
+	}
+	r.board.mu.Lock()
+	defer r.board.mu.Unlock()
+	if listed != 0 {
+		t.Fatalf("the daemon listed the project %d times after the relist; want the child admitted again by its own read", listed)
+	}
+}
+
+// TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain: the child of the test above, whose retained
+// listing admission drops. The relist 3 s after the drop reads the issue at 4, and a person comments on the child at 5
+// before the relist reads its workflow, so the workflow is newer than the issue read. No listing of the project follows,
+// and the issue worker hands admission no such child, so admission owes its own read of the issue: the paced read retry
+// (30 s, shortened to 500 ms here) reads it at 5, and the owed pass admits the child again on the move at 4.
+func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *testing.T) {
+	t.Parallel()
+	r := newRelistChildRig(t)
+	var listed, shownAtRelist, shownAtComment int
+	var relisting, commented bool
+	r.board.mu.Lock()
+	r.board.refuse = func(req *http.Request) bool {
+		if r.lines(t, retainedRelistMsg) == 0 {
+			return false
+		}
+		if !relisting {
+			relisting, shownAtRelist = true, r.board.shown[r.moved]
+		}
+		switch path := req.URL.Path; {
+		case path == "/api/v2/issues" || path == "/api/v1/issues":
+			listed++
+		case !commented && path == "/api/v2/issues/"+r.moved+"/workflow":
+			commented, shownAtComment = true, r.board.shown[r.moved]
+			r.board.row(r.moved)["last_seq"] = int64(5)
+			r.board.events[r.moved] = append(r.board.events[r.moved], relistCommented(r.board.project, r.moved, 9205, 5))
+		}
+		return false
+	}
+	r.board.mu.Unlock()
+	r.await(t, "the drop of the retained listing at the sixth failure", 20*time.Second, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
+	r.refuseNoMore(t)
+	r.await(t, "the comment on the child before the relist reads its workflow", 20*time.Second, func() bool {
+		r.board.mu.Lock()
+		defer r.board.mu.Unlock()
+		return commented
+	})
+	r.board.mu.Lock()
+	issueRead := shownAtComment > shownAtRelist
+	r.board.mu.Unlock()
+	if !issueRead {
+		t.Fatalf("the relist read the workflow of %s before its issue: the case's premise", r.moved)
+	}
+	r.await(t, "the child admitted again after the comment", 20*time.Second, func() bool {
+		got := readIssue(t, r.st.Pool(), r.moved)
+		return got != nil && got.Generation == 3 && got.Status == "todo"
+	})
+	r.state(t)
+	if got := readIssue(t, r.st.Pool(), r.moved); got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 5 {
+		t.Fatalf("%s after the readmission: move %d, re-admitted at %d, cursor %d; want the move at 4 taken at the comment's 5", r.moved,
+			got.TodoMoveSeq, got.ReadmittedSeq, got.LastDispatchSeq)
 	}
 	r.board.mu.Lock()
 	defer r.board.mu.Unlock()
