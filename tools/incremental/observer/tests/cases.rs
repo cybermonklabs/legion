@@ -969,23 +969,22 @@ fn the_cases_about_rights_are_judged() {
 
 #[test]
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
-    let mut unseen = Vec::new();
+    let unseen = Mutex::new(Vec::new());
     for way in ways() {
         // A case that fails or is refused with nothing hidden is no evidence when a call is hidden.
         let all = cases();
         let (bad, refused) = run_all(&all, &places(&all, way), way, None, false);
         let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
         let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
-        for (name, call) in watched() {
-            if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| *other == name) {
-                println!("{way}: {name} not tried: {why}");
-                continue;
+        let try_without = |(name, call): &(String, i64)| {
+            if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| other == name) {
+                return println!("{way}: {name} not tried: {why}");
             }
             // The cases that name this call come first, since one of them is the likely one to notice.
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
             let mut good = good.clone();
             good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
-            let (bad, _) = run_all(&all, &good, way, Some(call), true);
+            let (bad, _) = run_all(&all, &good, way, Some(*call), true);
             match bad.first() {
                 Some((_, first)) => {
                     println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first))
@@ -993,11 +992,22 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 None if !observer::can_notify() && NOT_ON_GVISOR.contains(&name.as_str()) => {
                     println!("{way}: {name} changes nothing here that a record holds");
                 }
-                None => unseen.push(format!("{way}: {name}")),
+                None => unseen.lock().unwrap().push(format!("{way}: {name}")),
             }
-        }
+        };
+        let (calls, next) = (watched(), AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while let Some(one) = calls.get(next.fetch_add(1, SeqCst)) {
+                        try_without(one);
+                    }
+                });
+            }
+        });
         println!("{way}: left out, since they fail with nothing hidden: {bad:?}; refused by the kernel: {refused:?}");
     }
+    let unseen = unseen.into_inner().unwrap();
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
 }
 

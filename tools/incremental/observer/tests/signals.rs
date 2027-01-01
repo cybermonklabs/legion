@@ -6,7 +6,6 @@
 use observer::{Settings, Way};
 use std::ffi::OsString;
 use std::io::Read;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
@@ -74,7 +73,7 @@ fn run(words: &[String], way: Way, blind: &[i64]) -> Said {
     (text.trim().to_owned(), ended, gaps)
 }
 
-/// Runs each of these so many times in each way, eight side by side, and gives those that say something else than alone.
+/// Runs each of these so many times in each way, all at once, and gives those that say something else than alone.
 fn differ(all: &[Vec<&str>], times: usize) -> Vec<String> {
     let ways = if observer::can_notify() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] };
     let mut bad = Vec::new();
@@ -85,23 +84,11 @@ fn differ(all: &[Vec<&str>], times: usize) -> Vec<String> {
             if *way == Way::Trace && words.contains(&"child-is-traced") {
                 continue;
             }
-            let (next, others) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
-            std::thread::scope(|scope| {
-                for _ in 0..8 {
-                    scope.spawn(|| {
-                        while next.fetch_add(1, SeqCst) < times {
-                            let now = said(words, *way, &[]);
-                            if now.1 == -1 {
-                                next.store(times, SeqCst); // one is enough, and each takes long
-                            }
-                            if now != alone {
-                                others.lock().unwrap().push(now);
-                            }
-                        }
-                    });
-                }
+            let mut others: Vec<Said> = std::thread::scope(|scope| {
+                let all: Vec<_> = (0..times).map(|_| scope.spawn(|| said(words, *way, &[]))).collect();
+                all.into_iter().map(|one| one.join().unwrap()).collect()
             });
-            let others = others.into_inner().unwrap();
+            others.retain(|now| *now != alone);
             println!("{words:?}, {way:?}: {} of {times} are not {alone:?}: {:?}", others.len(), others.first());
             if let Some(first) = others.first() {
                 bad.push(format!("{words:?}, {way:?}: {} of {times} are not {alone:?}: {first:?}", others.len()));
