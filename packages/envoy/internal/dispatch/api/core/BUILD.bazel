@@ -376,6 +376,7 @@ go_library(
         "thread_logins.go",
         "thread_logs.go",
         "time_window.go",
+        "total_rows.go",
         "transaction_deadline.go",
         "transaction_schema.go",
         "undelivered_event.go",
