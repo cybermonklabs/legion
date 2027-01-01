@@ -327,23 +327,35 @@ func (s SentText) Is(text string) bool {
 	return strings.HasSuffix(rest, s[len(s)-1])
 }
 
-func (p *ReportedPlans) Notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
-	_, plan, found := strings.Cut(notice.Message, " plan:\n")
+// ReportedPlan is the statement and the plan that auto_explain sent in notice, in the format json.
+func ReportedPlan(notice *pgconn.Notice) (text string, plan json.RawMessage, found bool, err error) {
+	_, body, found := strings.Cut(notice.Message, " plan:\n")
 	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
-		return
+		return "", nil, false, nil
 	}
 	var explained struct {
 		Text string          `json:"Query Text"`
 		Plan json.RawMessage `json:"Plan"`
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
-		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
+	if err := json.Unmarshal([]byte(body), &explained); err != nil {
+		return "", nil, true, fmt.Errorf("read the plan of a notice (%w): %.200s", err, notice.Message)
+	}
+	return explained.Text, explained.Plan, true, nil
+}
+
+func (p *ReportedPlans) Notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+	text, plan, found, err := ReportedPlan(notice)
+	if !found {
 		return
 	}
-	if p.Sent.Is(explained.Text) {
-		p.plans = append(p.plans, explained.Plan)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil {
+		p.faults = append(p.faults, err.Error())
+		return
+	}
+	if p.Sent.Is(text) {
+		p.plans = append(p.plans, plan)
 	}
 }
 
@@ -361,8 +373,15 @@ func (p *ReportedPlans) Take(t *testing.T) []json.RawMessage {
 
 func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
 	t.Helper()
+	return ExplainedStoreOf(t, database, 1, notice, settings...)
+}
+
+// ExplainedStoreOf is database on a pool of at most connections connections, which send notice the plan of
+// each statement that they run.
+func ExplainedStoreOf(t *testing.T, database *store.Store, connections int32, notice pgconn.NoticeHandler, settings ...string) *store.Store {
+	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.MaxConns, config.MinConns, config.MinIdleConns = connections, 0, 0
 		config.ConnConfig.OnNotice = notice
 		afterConnect := config.AfterConnect
 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 
@@ -93,30 +92,26 @@ type readerCostNotices struct {
 }
 
 func (n *readerCostNotices) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
-	_, plan, found := strings.Cut(notice.Message, " plan:\n")
-	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
+	text, plan, found, err := apitest.ReportedPlan(notice)
+	if !found {
 		return
-	}
-	var explained struct {
-		Text string          `json:"Query Text"`
-		Plan json.RawMessage `json:"Plan"`
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
-		n.faults = append(n.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
+	if err != nil {
+		n.faults = append(n.faults, err.Error())
 		return
 	}
 	var stages []int
 	for i, sent := range n.sent {
-		if sent.Is(explained.Text) {
+		if sent.Is(text) {
 			stages = append(stages, i)
 		}
 	}
 	if len(stages) == 0 {
 		return
 	}
-	buffers, err := topBuffers(explained.Plan)
+	buffers, err := topBuffers(plan)
 	if err != nil {
 		n.faults = append(n.faults, fmt.Sprintf("read the top node of a plan (%v): %.200s", err, notice.Message))
 		return
