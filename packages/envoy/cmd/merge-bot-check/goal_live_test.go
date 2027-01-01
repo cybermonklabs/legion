@@ -47,10 +47,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		subject string
 		at      time.Time
 	}
+	const week = 7 * 24 * time.Hour
 	history := []commit{{"the repository's start", fixture.From.Add(-30 * 24 * time.Hour)}, {"older work (#87)", fixture.From.Add(-9 * 24 * time.Hour)},
-		{"the day before (#89)", fixture.From.Add(-goalWeek - 2*time.Hour)}, {"at the edge (#88)", fixture.From.Add(-goalWeek - 30*time.Second)}}
-	for i, number := range fixture.MergedBefore {
-		history = append(history, commit{fmt.Sprintf("earlier work (#%d)", number), fixture.From.Add(-goalWeek + time.Duration(i+1)*time.Hour)})
+		{"the day before (#89)", fixture.From.Add(-week - 2*time.Hour)}, {"at the edge (#88)", fixture.From.Add(-week - 30*time.Second)}}
+	for i, number := range []int{90, 91} {
+		history = append(history, commit{fmt.Sprintf("earlier work (#%d)", number), fixture.From.Add(-week + time.Duration(i+1)*time.Hour)})
 	}
 	for _, pr := range fixture.PullRequests {
 		if goalMerged(pr, fixture.From, fixture.From.Add(2*24*time.Hour)) && pr.Base == "main" {
@@ -92,8 +93,18 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	fixture.Journal[0].IntendedAt = fixture.Journal[0].IntendedAt.Add(-8 * time.Hour)
 	runs := append(append(slices.Clone(fixture.Runs), weekBeforeRun), otherRuns...)
+	for i := range runs {
+		runs[i].Path = ".github/workflows/ci.yaml"
+	}
 	jobs := slices.Clone(fixture.Landed[0].Evidence.Jobs)
 	jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
+	// buildStagings are the week's stagings as Dispatch gives them when the build service tested the
+	// group: its push ran on the build service, and so did the run of main at the group's last
+	// merge, 30 seconds after that merge.
+	buildStagings := slices.Clone(fixture.Stagings)
+	buildStagings[0].Tester = "build"
+	buildStagings[0].Pushes = []stagingPushRead{{N: 1, IntendedAt: buildStagings[0].StartedAt.Add(time.Minute), Build: goalServiceRun("passed")}}
+	buildStagings[0].MainRuns = []buildMainRead{{Commit: landedC, IntendedAt: new(fixture.Landed[0].MergedAt.Add(30 * time.Second)), Build: goalServiceRun("passed")}}
 
 	type liveFault struct {
 		clock                             clock.Clock
@@ -110,12 +121,16 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		takeSearch                        bool
 		tokenLife                         int64
 		pullsLimitReset                   time.Duration
+		// buildTested serves the stagings the build service tested and runs goal with no
+		// --actions-config and no --main-record-workflow.
+		buildTested bool
 	}
 	type liveReading struct {
 		goalReplay
 		pullsCalls         int64
 		stackReads         int64
 		heldReads, expired int64
+		actionsReads       int64
 		lowServed          bool
 		searchRefusals     int
 	}
@@ -123,7 +138,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Helper()
 		clk := cmp.Or(fault.clock, clock.Real())
 		pullsLimitLifts := clk.Now().Add(2 * time.Hour)
-		var pullsCalls, stackReads, heldReads, expired atomic.Int64
+		var pullsCalls, stackReads, heldReads, expired, actionsReads atomic.Int64
 		var lowServed atomic.Bool
 		search := goalSearchBudget{clock: clk}
 		if fault.searchLeft != 0 {
@@ -136,6 +151,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			path := r.URL.Path
+			if strings.Contains(path, "/actions/") {
+				actionsReads.Add(1)
+			}
 			if version := r.Header.Get("X-GitHub-Api-Version"); !strings.HasPrefix(path, "/api/v2/") && version != "2022-11-28" {
 				t.Errorf("GitHub read %s names API version %q, not 2022-11-28", r.URL, version)
 			}
@@ -185,11 +203,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				for _, pr := range fixture.PullRequests {
 					if pr.MergedAt != nil && !pr.MergedAt.Before(start) && !pr.MergedAt.After(last) && (pr.Base == "main" || !strings.Contains(q, " base:main ")) {
 						items = append(items, map[string]int{"number": pr.Number})
-					}
-				}
-				if start.Equal(fixture.From.Add(-goalWeek)) {
-					for _, number := range fixture.MergedBefore {
-						items = append(items, map[string]int{"number": number})
 					}
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items})
@@ -268,8 +281,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
 			case path == "/api/v2/merge-bot/staging":
-				stagings := []stagingRead{}
-				for _, s := range fixture.Stagings {
+				stagings, served := []stagingRead{}, fixture.Stagings
+				if fault.buildTested {
+					served = buildStagings
+				}
+				for _, s := range served {
 					if s.StartedAt.Format(time.DateOnly) == r.URL.Query().Get("day") {
 						stagings = append(stagings, s)
 					}
@@ -334,28 +350,27 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		defer server.Close()
 		t.Setenv("DISPATCH_URL", server.URL)
 		var stdout, stderr bytes.Buffer
-		args := []string{"goal", "--repo", "acme/widgets", "--from", fixture.From.Format(time.RFC3339), "--days", "2", "--github-api", server.URL}
+		args := []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--repo", "acme/widgets", "--branch", goalMainBranch, "--bot-login", goalBotMerger, "--from", fixture.From.Format(time.RFC3339), "--days", "2", "--github-api", server.URL}
+		if fault.buildTested {
+			args = slices.Delete(args, 1, 5)
+		}
 		previous := requestClock
 		requestClock = clk
 		defer func() { requestClock = previous }()
 		code := run(t.Context(), append(args, extra...), &stdout, &stderr)
 		return liveReading{
 			goalReplay: goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()},
-			pullsCalls: pullsCalls.Load(), stackReads: stackReads.Load(), heldReads: heldReads.Load(),
+			pullsCalls: pullsCalls.Load(), stackReads: stackReads.Load(), heldReads: heldReads.Load(), actionsReads: actionsReads.Load(),
 			expired: expired.Load(), lowServed: lowServed.Load(), searchRefusals: search.refusals(),
 		}
 	}
-	minutes := filepath.Join(t.TempDir(), "job-minutes.json")
-	minutesFile := goalJobMinutesFor(&goalRecord{Repo: "acme/widgets", From: fixture.From, Days: 2}, nil)
-	if err := os.WriteFile(minutes, minutesFile, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const weekBeforeMinutes, windowMinutes = "runner job-minutes, the week before: 600 over 20 runs", "runner job-minutes, the window: 900 over 30 runs"
+	// The week's group GitHub tested, so outcome (a) fails once: Dispatch records no run of main for
+	// it. Every other judgment of the week holds.
 	t.Run("historical exact-tree evidence", func(t *testing.T) {
 		record := filepath.Join(t.TempDir(), "goal.json")
-		g := live(t, liveFault{}, "--job-minutes-file", minutes, "--record", record)
-		if g.code != 0 {
-			t.Fatalf("exit %d: %s", g.code, g.report())
+		g := live(t, liveFault{}, "--record", record)
+		if !goalOnlyGitHubFails(g.goalReplay) {
+			t.Fatalf("exit %d: %s; want only the FAIL %q", g.code, g.report(), goalGitHubFail(goalMainBranch))
 		}
 		b, err := os.ReadFile(record)
 		if err != nil {
@@ -372,9 +387,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		for i, pr := range collected.PullRequests {
 			numbers[i] = pr.Number
 		}
-		if !slices.Equal(numbers, []int{1, 2, 3, 4, 6}) || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
-			t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 4 merged and #4, %v, older, prior and ready, and 1",
-				collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
+		if !slices.Equal(numbers, []int{1, 2, 3, 4, 6}) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
+			t.Fatalf("collected pull requests %+v, groups %+v and %d stagings; want the 4 merged and #4, older, prior and ready, and 1",
+				collected.PullRequests, collected.Groups, len(collected.Stagings))
 		}
 		if four := collected.PullRequests[3]; !four.StackRead || four.Stack == nil || *four.Stack != (goalStack{Number: 41, Trunk: "main"}) || !collected.PullRequests[4].StackRead || collected.PullRequests[4].Stack != nil ||
 			collected.PullRequests[0].StackRead || g.stackReads != 2 {
@@ -392,52 +407,57 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		if ev := collected.Landed[0].Evidence; ev.Run.Attempt != 1 || len(ev.FailedTargets) != 1 || ev.FailedTargets["31"] == nil {
 			t.Fatalf("collected evidence %+v; want staging run 201's attempt 1 and its one failed-target file", ev)
 		}
-		if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-3 || collected.MainHistory.ReadError != "" {
-			t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-3)
+		if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-6 || collected.MainHistory.ReadError != "" {
+			t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-6)
 		}
 		subjects := goalGitSubjectNumbers(t, repo)
-		if last := collected.MainHistory.Commits[len(collected.MainHistory.Commits)-1]; subjects[last.SHA] != 89 {
-			t.Fatalf("recorded main history ends at %+v; want the boundary, #89's commit", last)
+		if last := collected.MainHistory.Commits[len(collected.MainHistory.Commits)-1]; subjects[last.SHA] != 91 {
+			t.Fatalf("recorded main history ends at %+v; want the boundary, #91's commit, the last merged before the window", last)
 		}
 		for _, c := range collected.MainHistory.Commits {
 			if !c.PullsRead || c.PullsError != "" || len(c.Pulls) != 1 || c.Pulls[0].Number != subjects[c.SHA] || c.Pulls[0].MergeCommitSHA != c.SHA {
 				t.Fatalf("recorded commit %+v; want GitHub's answer of #%d with that merge commit", c, subjects[c.SHA])
 			}
 		}
-		if g.pullsCalls != int64(len(history)-3) {
-			t.Fatalf("%d commits read through commits/{sha}/pulls; want each of the %d once", g.pullsCalls, len(history)-3)
+		if g.pullsCalls != int64(len(history)-6) {
+			t.Fatalf("%d commits read through commits/{sha}/pulls; want each of the %d once", g.pullsCalls, len(history)-6)
 		}
-		for _, want := range []string{"4 ready pull requests", "ready and not merged: 1 at the start, 1 at the end",
-			"merges into main on main's first-parent history at origin/main: 2 in the week before, 3 in the window",
+		for _, want := range []string{"4 ready pull requests", "ready pull requests not merged: 1 at the start; at each day's end: 1, 1",
+			"merges a day into main on main's first-parent history at origin/main, from 2026-12-09T05:00:00Z: 3, 0",
+			"new failed test on main: //tests:new at input key " + goalNewTestKey + ", added by landed commit " + landedC,
 			"merged in the window with no merge commit on main's first-parent history, outside the count: #6 into legion/ACME-1"} {
 			if !strings.Contains(g.stdout, want) {
 				t.Fatalf("stdout %s; want %q: #4 a ready stacked layer on main, #6 merged into another branch", g.stdout, want)
 			}
 		}
-		var recordedMinutes bytes.Buffer
-		if err := json.Compact(&recordedMinutes, collected.JobMinutes); err != nil || !bytes.Equal(recordedMinutes.Bytes(), minutesFile) || !strings.Contains(g.stdout, weekBeforeMinutes) || !strings.Contains(g.stdout, windowMinutes) {
-			t.Fatalf("recorded job-minutes %s, stdout %s; want the file whole and each week's figure", collected.JobMinutes, g.stdout)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", record}, &stdout, &stderr); code != 1 || stdout.String() != g.stdout {
+			t.Fatalf("replay exit %d: %s%s; want exit 1 and the live report again", code, &stdout, &stderr)
+		}
+	})
+	// The v155 run line names no --actions-config. A week whose group the build service tested is
+	// read from Dispatch and passes without GitHub's Actions runs, and so does its replay.
+	t.Run("a week the build service tested, with no Actions settings", func(t *testing.T) {
+		record := filepath.Join(t.TempDir(), "goal-build.json")
+		g := live(t, liveFault{buildTested: true}, "--record", record)
+		want := "after staging " + fixture.Stagings[0].ID + "'s last merge, commit " + landedC + ", a full run tested the new main: the build service's run of main at " + landedC + ", launched 2026-12-09T07:00:30Z, passed"
+		if g.code != 0 || !strings.Contains(g.stdout, want) || !strings.Contains(g.stdout, "group runs cancelled: 0 of 1 (0.0%)") || g.actionsReads != 0 {
+			t.Fatalf("exit %d after %d GitHub Actions reads: %s; want exit 0, no Actions read, %q and one group run", g.code, g.actionsReads, g.report(), want)
 		}
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
-			t.Fatalf("replay exit %d: %s%s; want each week's figure from the recorded file", code, &stdout, &stderr)
+		if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 || stdout.String() != g.stdout {
+			t.Fatalf("replay exit %d: %s%s; want exit 0 and the live report again", code, &stdout, &stderr)
 		}
 	})
 
-	t.Run("missing job-minutes file", func(t *testing.T) {
-		g := live(t, liveFault{}, "--job-minutes-file", minutes+".missing")
-		if g.code != 0 || !strings.Contains(g.stdout, "runner job-minutes, the window: UNKNOWN (--job-minutes-file "+minutes+".missing cannot be read") {
-			t.Fatalf("a missing job-minutes file: exit %d: %s; want exit 0 and the job-minutes UNKNOWN", g.code, g.report())
-		}
-	})
 	t.Run("unknown main ref", func(t *testing.T) {
 		noRef := filepath.Join(t.TempDir(), "goal-no-ref.json")
-		g := live(t, liveFault{}, "--job-minutes-file", minutes, "--main-ref", "origin/nothing", "--record", noRef)
+		g := live(t, liveFault{}, "--main-ref", "origin/nothing", "--record", noRef)
 		if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: main's first-parent history at origin/nothing cannot be read") || strings.Contains(g.stdout, "PASS") {
 			t.Fatalf("an unknown main ref: exit %d: %s; want exit 3 naming origin/nothing", g.code, g.report())
 		}
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"goal", "--from-file", noRef}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "origin/nothing cannot be read") {
+		if code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", noRef}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "origin/nothing cannot be read") {
 			t.Fatalf("its replay: exit %d: %s%s; want the same UNKNOWN", code, &stdout, &stderr)
 		}
 	})
@@ -453,28 +473,39 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("#2's facts unreadable: exit=%d stdout=%s stderr=%s", g.code, g.stdout, g.stderr)
 		}
 	})
+	// A group GitHub tested whose merges cannot all be placed still has no full run of main, so
+	// outcome (a) fails beside the UNKNOWN of what cannot be read, and the run exits 1.
+	partialGitHubFail := func(g goalReplay) bool {
+		failures := g.faults("FAIL: ")
+		return g.code == 1 && len(failures) == 1 && strings.HasPrefix(failures[0], "after staging "+fixture.Stagings[0].ID+"'s last merge, commit ") &&
+			strings.HasSuffix(failures[0], goalGitHubFail("main")+"; the group merged #1, #2 of its 3 members")
+	}
 	t.Run("unreadable commit", func(t *testing.T) {
 		g := live(t, liveFault{pullsFail: landedC})
-		if g.code != 3 ||
+		if !partialGitHubFail(g.goalReplay) ||
 			!strings.Contains(g.stderr, "UNKNOWN: commit "+landedC[:12]+" (committed 2026-12-09T07:00:00Z) on main's first-parent history at origin/main: its pull request could not be read: GitHub GET /repos/acme/widgets/commits/"+landedC+"/pulls: HTTP 502") ||
 			strings.Contains(g.stdout, "PASS") {
-			t.Fatalf("#3's commit unreadable: exit=%d stdout=%s stderr=%s", g.code, g.stdout, g.stderr)
+			t.Fatalf("#3's commit unreadable: exit=%d stdout=%s stderr=%s; want exit 1 with only the FAIL of the group GitHub tested", g.code, g.stdout, g.stderr)
 		}
 	})
 	t.Run("all commits unreadable", func(t *testing.T) {
 		g := live(t, liveFault{pullsFail: "*"})
 		if g.code != 3 ||
-			!strings.Contains(g.stderr, "UNKNOWN: main's first-parent history at origin/main holds no commit whose pull request merged before the week before's start") ||
-			g.pullsCalls != int64(len(history)-2) {
-			t.Fatalf("every answer failing: exit=%d after %d commits/pulls reads (want the %d above the root) stdout=%s stderr=%s", g.code, g.pullsCalls, len(history)-2, g.stdout, g.stderr)
+			!strings.Contains(g.stderr, "UNKNOWN: main's first-parent history at origin/main holds no commit whose pull request merged before the window's start") ||
+			g.pullsCalls != int64(len(history)-5) {
+			t.Fatalf("every answer failing: exit=%d after %d commits/pulls reads (want the %d down to a week before the window) stdout=%s stderr=%s", g.code, g.pullsCalls, len(history)-5, g.stdout, g.stderr)
 		}
 	})
+	// A group GitHub tested has no full run of main, so outcome (a) fails whatever can be read of
+	// its evidence; what cannot be read leaves outcome (b) UNKNOWN, and the run exits 1.
+	githubFail := "FAIL: after staging " + fixture.Stagings[0].ID + "'s last merge, commit " + landedC + ", " + goalGitHubFail("main")
+	outcomeB := "UNKNOWN: outcome (b) of staging " + fixture.Stagings[0].ID + " is UNKNOWN: its merges #1, #2, #3 have no readable evidence: "
 	t.Run("unreadable main records", func(t *testing.T) {
 		g := live(t, liveFault{recordsFail: true})
-		if g.code != 3 ||
-			!strings.Contains(g.stderr, "have no readable evidence: the main records cannot be read: GitHub GET /repos/acme/widgets/actions/artifacts") ||
-			!strings.Contains(g.stdout, "top-ranked 10%: ") {
-			t.Fatalf("main records unreadable: exit=%d stdout=%s stderr=%s", g.code, g.stdout, g.stderr)
+		if g.code != 1 || !strings.Contains(g.stderr, githubFail) ||
+			!strings.Contains(g.stderr, outcomeB+"the main records cannot be read: GitHub GET /repos/acme/widgets/actions/artifacts") ||
+			!strings.Contains(g.stdout, "top-ranked 10%: ") || strings.Contains(g.stdout, "PASS") {
+			t.Fatalf("main records unreadable: exit=%d stdout=%s stderr=%s; want exit 1 with %q", g.code, g.stdout, g.stderr, githubFail)
 		}
 	})
 	t.Run("unreadable stack", func(t *testing.T) {
@@ -485,12 +516,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	})
 	t.Run("unreadable staging run", func(t *testing.T) {
 		g := live(t, liveFault{evidenceFails: true})
-		if g.code != 3 ||
-			!strings.Contains(g.stderr, "UNKNOWN: the week's failed-test rule is UNKNOWN: staging "+fixture.Stagings[0].ID+"'s merges #1, #2, #3 have no readable evidence: ") ||
+		if g.code != 1 || !strings.Contains(g.stderr, githubFail) || !strings.Contains(g.stderr, outcomeB) ||
 			!strings.Contains(g.stderr, "/actions/runs/201/attempts/1: HTTP 404") || strings.Contains(g.stdout, "PASS") {
-			t.Fatalf("staging run 201 unreadable: exit=%d stdout=%s stderr=%s", g.code, g.stdout, g.stderr)
+			t.Fatalf("staging run 201 unreadable: exit=%d stdout=%s stderr=%s; want exit 1 with %q", g.code, g.stdout, g.stderr, githubFail)
 		}
-		for _, want := range []string{"top-ranked 10%: ", "merges a day: ", "ready and not merged: ", "group runs cancelled: "} {
+		for _, want := range []string{"top-ranked 10%: ", "merges a day into main", "ready pull requests not merged: ", "group runs cancelled: "} {
 			if !strings.Contains(g.stdout, want) {
 				t.Fatalf("staging run 201 unreadable: stdout %s; want %q still printed", g.stdout, want)
 			}
@@ -498,12 +528,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	})
 	t.Run("staging run retried", func(t *testing.T) {
 		g := live(t, liveFault{rerun: true})
-		if g.code != 3 ||
-			!strings.Contains(g.stderr, "have no readable evidence: staging run 201's latest attempt is 2; the bot judged attempt 1, whose failed-target files a re-run may have deleted") ||
+		if g.code != 1 || !strings.Contains(g.stderr, githubFail) ||
+			!strings.Contains(g.stderr, outcomeB+"staging run 201's latest attempt is 2; the bot judged attempt 1, whose failed-target files a re-run may have deleted") ||
 			strings.Contains(g.stdout, "PASS") {
-			t.Fatalf("staging run 201 re-run: exit=%d stdout=%s stderr=%s", g.code, g.stdout, g.stderr)
+			t.Fatalf("staging run 201 re-run: exit=%d stdout=%s stderr=%s; want exit 1 with %q", g.code, g.stdout, g.stderr, githubFail)
 		}
-		for _, want := range []string{"top-ranked 10%: ", "merges a day: ", "ready and not merged: ", "group runs cancelled: "} {
+		for _, want := range []string{"top-ranked 10%: ", "merges a day into main", "ready pull requests not merged: ", "group runs cancelled: "} {
 			if !strings.Contains(g.stdout, want) {
 				t.Fatalf("staging run 201 re-run: stdout %s; want %q still printed", g.stdout, want)
 			}
@@ -518,9 +548,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := live(t, liveFault{mergedFact: &tc.fact})
-			if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: #3 merge time is unreadable") || strings.Contains(g.stderr, "FAIL") || strings.Contains(g.stdout, "PASS") ||
-				!strings.Contains(g.stdout, "R10's population rules are not judged: the population is UNKNOWN") {
-				t.Fatalf("#3 merged_at %v while the search lists it: exit=%d stdout=%s stderr=%s", tc.fact, g.code, g.stdout, g.stderr)
+			if !partialGitHubFail(g.goalReplay) || !strings.Contains(g.stderr, "UNKNOWN: #3 merge time is unreadable") || strings.Contains(g.stdout, "PASS") ||
+				!strings.Contains(g.stdout, "the waits of the top-ranked 10% and the ready pull requests not merged: UNKNOWN (the population is UNKNOWN)") {
+				t.Fatalf("#3 merged_at %v while the search lists it: exit=%d stdout=%s stderr=%s; want exit 1 with only the FAIL of the group GitHub tested", tc.fact, g.code, g.stdout, g.stderr)
 			}
 		})
 	}
@@ -540,9 +570,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Run("core budget "+tc.path, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			fake.MoveAtEachArm(t)
-			g := live(t, liveFault{clock: fake, lowOn: tc.path, lowLeft: tc.left, lowReset: fake.Now().Truncate(time.Second).Add(2 * time.Second)}, "--job-minutes-file", minutes)
-			if !g.lowServed || g.heldReads != 0 || g.code != 0 || strings.Contains(g.report(), "stopped") || !strings.Contains(g.stdout, windowMinutes) {
-				t.Errorf("%s left after %s: served %t, %d core reads before the reset, exit=%d (want 0); output %s", tc.left, tc.path, g.lowServed, g.heldReads, g.code, g.report())
+			g := live(t, liveFault{clock: fake, lowOn: tc.path, lowLeft: tc.left, lowReset: fake.Now().Truncate(time.Second).Add(2 * time.Second)})
+			if !g.lowServed || g.heldReads != 0 || !goalOnlyGitHubFails(g.goalReplay) || strings.Contains(g.report(), "stopped") {
+				t.Errorf("%s left after %s: served %t, %d core reads before the reset, exit=%d (want 1, only the FAIL of a group GitHub tested); output %s", tc.left, tc.path, g.lowServed, g.heldReads, g.code, g.report())
 			}
 		})
 	}
@@ -559,8 +589,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			fake.MoveAtEachArm(t)
 			g := live(t, liveFault{clock: fake, searchLeft: tc.left, searchReset: fake.Now().Truncate(time.Second).Add(2 * time.Second), takeSearch: tc.take})
-			if g.code != 0 || g.searchRefusals != tc.wantRefused {
-				t.Errorf("%s: exit=%d (want 0), %d searches refused (want %d); output %s", tc.name, g.code, g.searchRefusals, tc.wantRefused, g.report())
+			if !goalOnlyGitHubFails(g.goalReplay) || g.searchRefusals != tc.wantRefused {
+				t.Errorf("%s: exit=%d (want 1, only the FAIL of a group GitHub tested), %d searches refused (want %d); output %s", tc.name, g.code, g.searchRefusals, tc.wantRefused, g.report())
 			}
 		})
 	}
@@ -585,12 +615,89 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	t.Run("token command renews expired tokens", func(t *testing.T) {
 		command, tokenRuns := goalTokenScript(t)
 		tokenRecord := filepath.Join(t.TempDir(), "goal-token.json")
-		g := live(t, liveFault{tokenLife: 10}, "--job-minutes-file", minutes, "--github-token-command", command, "--record", tokenRecord)
+		g := live(t, liveFault{tokenLife: 10}, "--github-token-command", command, "--record", tokenRecord)
 		recorded, err := os.ReadFile(tokenRecord)
-		if g.code != 0 || err != nil || g.expired == 0 || int64(tokenRuns()) != g.expired+1 ||
-			goalTokenValue.Match(recorded) || goalTokenValue.MatchString(g.report()) || !strings.Contains(g.stdout, windowMinutes) {
-			t.Errorf("token command: exit=%d (want 0), record read %v, %d tokens for %d expiries (want one more), record holds a token %t; output %s",
+		if !goalOnlyGitHubFails(g.goalReplay) || err != nil || g.expired == 0 || int64(tokenRuns()) != g.expired+1 ||
+			goalTokenValue.Match(recorded) || goalTokenValue.MatchString(g.report()) {
+			t.Errorf("token command: exit=%d (want 1, only the FAIL of a group GitHub tested), record read %v, %d tokens for %d expiries (want one more), record holds a token %t; output %s",
 				g.code, err, tokenRuns(), g.expired, goalTokenValue.Match(recorded), g.report())
 		}
 	})
+}
+
+// A live run for a second operator: another repository, another branch and another merge bot.
+// The record must carry the settings its flags named, and the history it reads must be the ref
+// the branch names, not a ref the checker holds.
+func TestGoalLiveRecordsTheConfiguredBranchAndBot(t *testing.T) {
+	const branch, bot = "release/stable", "widget-delivery[bot]"
+	from := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+	dir := goalGitRepoOn(t, branch, []struct {
+		subject string
+		at      time.Time
+	}{{"the repository's start (#1)", from.Add(-30 * 24 * time.Hour)}, {"work (#2)", from.Add(time.Hour)}})
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Forbidden"}`, http.StatusForbidden)
+	}))
+	defer refused.Close()
+	t.Setenv("DISPATCH_URL", refused.URL)
+	base := []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml",
+		"--repo", "acme/widgets", "--from", from.Format(time.RFC3339), "--days", "2", "--github-api", refused.URL}
+	record := filepath.Join(t.TempDir(), "goal.json")
+	const fixtureToken = "fixture-token"
+	base = append(base, "--github-token-command", "printf "+fixtureToken)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), append(slices.Clone(base), "--branch", branch, "--bot-login", bot, "--record", record), &stdout, &stderr)
+	if code != 3 || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("exit %d: %s%s; want exit 3, the stand-in refusing every GitHub read", code, &stdout, &stderr)
+	}
+	m := recordedJSON(t, record)
+	if _, ok := m["job_minutes_file"]; ok {
+		t.Errorf("live recording holds job_minutes_file %v; goal reads no job-minutes", m["job_minutes_file"])
+	}
+	recordBytes, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(recordBytes, []byte(fixtureToken)) {
+		t.Error("live recording contains the credential command or its output")
+	}
+	history, _ := m["main_history"].(map[string]any)
+	if m["branch"] != branch || m["bot_login"] != bot || history == nil || history["ref"] != "origin/"+branch {
+		t.Fatalf("the record holds branch %v, bot %v and history %v; want %s, %s and the ref origin/%s its flags named",
+			m["branch"], m["bot_login"], m["main_history"], branch, bot, branch)
+	}
+	// Without --branch, goal takes GitHub's default branch of the repository; without --bot-login,
+	// the merge bot's logins come from the receipts of its merges.
+	defaulted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/widgets" {
+			_, _ = fmt.Fprintf(w, `{"full_name":"acme/widgets","default_branch":%q}`, branch)
+			return
+		}
+		http.Error(w, `{"message":"Forbidden"}`, http.StatusForbidden)
+	}))
+	defer defaulted.Close()
+	for _, tc := range []struct {
+		name, bot string
+		extra     []string
+	}{
+		{name: "no branch and no bot login"},
+		{name: "no branch", bot: bot, extra: []string{"--bot-login", bot}},
+		{name: "no bot login", extra: []string{"--branch", branch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := filepath.Join(t.TempDir(), "goal.json")
+			args := append(slices.Clone(base), "--github-api", defaulted.URL, "--record", saved)
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), append(args, tc.extra...), &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {
+				t.Fatalf("exit %d: %s%s; want exit 3, the stand-in refusing every read past the repository", code, &stdout, &stderr)
+			}
+			m := recordedJSON(t, saved)
+			history, _ := m["main_history"].(map[string]any)
+			bot, _ := m["bot_login"].(string)
+			if m["branch"] != branch || bot != tc.bot || history == nil || history["ref"] != "origin/"+branch {
+				t.Fatalf("the record holds branch %v, bot %v and history %v; want %s, %q and the ref origin/%s", m["branch"], m["bot_login"], m["main_history"], branch, tc.bot, branch)
+			}
+		})
+	}
 }

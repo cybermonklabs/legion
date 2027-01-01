@@ -3,6 +3,7 @@ package issuelist
 const (
 	SortStatus = "status"
 	SortRank   = "rank"
+	SortClosed = "closed_at"
 )
 
 type Keys struct {

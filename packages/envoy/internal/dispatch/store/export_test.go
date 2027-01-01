@@ -28,11 +28,6 @@ func SetServerTemplateForTest(find func(t testing.TB, prefix, form string, migra
 
 func LatestMigrationVersionForTest() int { return latestVersion }
 
-func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
-	t.Helper()
-	return migrationBefore(t, issueSessionsTable)
-}
-
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 
@@ -56,5 +51,5 @@ func InnerTxForTest(tx pgx.Tx) pgx.Tx { return tx.(*classedTx).inner }
 
 // FailedTxResultsForTest is what a transaction answers for a batch that it could not send for err.
 func FailedTxResultsForTest(err error) pgx.BatchResults {
-	return refusingResults(pgx.FailedBatchResults(&pgx.Batch{}, err))
+	return (*Attempt)(nil).results(pgx.FailedBatchResults(&pgx.Batch{}, err))
 }

@@ -476,6 +476,15 @@ func (m *realMover) requireLegacy(t *testing.T, changes int) {
 
 func (m *realMover) followsAnOldTopic(t *testing.T) {
 	t.Helper()
+	stands := m.consumer(t)
+	if stands == nil {
+		t.Fatalf("%s has no consumer that can follow %s", m.id, onlyOnTheOldPath)
+	}
+	config := stands.Config
+	config.FilterSubjects = bus.SessionConsumerFilters(bus.SessionOwnSubjects(m.id), append(contracts.GithubSessionTopics(onlyOnTheOldPath), m.follows))
+	if _, err := m.js.UpdateConsumer(bus.Stream, &config); err != nil {
+		t.Fatal(err)
+	}
 	kv, err := m.js.KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatal(err)

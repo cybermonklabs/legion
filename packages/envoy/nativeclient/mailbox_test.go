@@ -103,7 +103,7 @@ func (b *box) handles(seqs ...uint64) {
 func (b *box) isConfirmed(at spot, reads bool) {
 	b.stands = at
 	if !reads {
-		b.forgets(map[*messages]uint64{b.messages: b.answered()}, b.isHeld)
+		b.forgets(map[*messages]uint64{b.messages: b.answered()}, true, b.isHeld)
 	}
 }
 
@@ -322,7 +322,7 @@ func TestBox_RD11_AnOlderPageTakesNoNumberBack(t *testing.T) {
 	b.handles(11)
 	b.isConfirmed(spotOf(11), true)
 	b.takesPage(pageOf(10), &after)
-	b.forgets(map[*messages]uint64{b.messages: b.answered()}, b.isHeld)
+	b.forgets(map[*messages]uint64{b.messages: b.answered()}, true, b.isHeld)
 	if got := b.live(11, 12); got != nextInLine {
 		t.Errorf("the next live copy does not go on: %d", got)
 	}
@@ -490,7 +490,7 @@ func TestBox_ReadsForgetNothingThatAPageCanBring(t *testing.T) {
 	b.isConfirmed(spotOf(5), true)
 	b.takesPage(pageOf(5, 5), &after)
 	b.wantGiven(5)
-	b.forgets(map[*messages]uint64{b.messages: b.answered()}, b.isHeld)
+	b.forgets(map[*messages]uint64{b.messages: b.answered()}, true, b.isHeld)
 	if len(b.known) != 0 {
 		t.Errorf("%d messages are kept with no read open", len(b.known))
 	}

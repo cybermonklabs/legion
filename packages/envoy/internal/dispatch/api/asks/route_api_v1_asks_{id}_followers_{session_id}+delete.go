@@ -14,7 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Caller:      routing.Caller{Kind: routing.CallerFollower},
 	Sight:       routing.SightPath,
-	Description: "Unfollow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person unless it proves that session, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+	Description: "Unfollow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not, unless it proves that session, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
 	Handler:     askRoute((*askroutes.Routes).Unfollow),
 	Successor:   core.SuccessorIs(http.MethodDelete, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  routing.ScopeProject,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -67,7 +66,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 		repo, applied, commits, at, actor); err != nil {
 		return Shipping{}, fmt.Errorf("record the deploys of %s: %w", repo, err)
 	}
-	if err := delivery.KeepDeployPointer(ctx, pool, strings.ToLower(repo), "delivery"); err != nil {
+	if _, err := delivery.SwitchDeployPointer(ctx, pool, true, false, ""); err != nil {
 		return Shipping{}, fmt.Errorf("keep the current deploy of %s: %w", repo, err)
 	}
 	prs, err := pool.Query(ctx, `
