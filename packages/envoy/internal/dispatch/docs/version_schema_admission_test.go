@@ -281,7 +281,7 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return err
 		}
-		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")
+		versions, err := service.ClosedIssueVersions(ctx, "DOC-1", nil)
 		if err != nil {
 			return err
 		}
