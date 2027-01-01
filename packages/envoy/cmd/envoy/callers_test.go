@@ -874,9 +874,15 @@ func TestAValuedFlagTakesTheNextWord(t *testing.T) {
 // programRefuses says whether a fresh envoy refuses args before a command runs, and what it does
 // with them: the migration table (Before), the path (Root.Find), an unknown flag (ParseFlags),
 // --help, and a group's Args. A leaf's operands and the flags' values are not in the contract.
+// Of a refusal by the migration table it quotes the problems that envoy prints: that usage error
+// carries no detail, so its Error text is empty.
 func programRefuses(args []string) (bool, string) {
 	program := newProgram(migration)
 	if _, err := program.Before(args); err != nil {
+		var refusal *clikit.CommandError
+		if errors.As(err, &refusal) && refusal.Problem.Detail == "" {
+			return true, "refuses it by the migration table: " + strings.Join(refusal.Problem.Problems, " ")
+		}
 		return true, "refuses it by the migration table: " + err.Error()
 	}
 	cmd, rest, err := program.Root.Find(args)
@@ -989,6 +995,22 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 	for i, e := range exceptions {
 		if !used[i] {
 			t.Errorf("the exception for %s, envoy %s (%s), excused no text; remove it", e.id, e.words, e.why)
+		}
+	}
+}
+
+// TestProgramRefusesQuotesTheTableRefusal holds the reason that the agreement test prints to the
+// problems that envoy prints for an old form and for a bare envoy role.
+func TestProgramRefusesQuotesTheTableRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"ps", "--json"}, "refuses it by the migration table: The old command envoy ps is retired. Use its new form: envoy session list --json One page keeps the bare JSON array."},
+		{[]string{"role"}, "refuses it by the migration table: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands."},
+	} {
+		if refused, why := programRefuses(tc.args); !refused || why != tc.want {
+			t.Errorf("envoy %s: programRefuses gave %t, %q, want true, %q", strings.Join(tc.args, " "), refused, why, tc.want)
 		}
 	}
 }
