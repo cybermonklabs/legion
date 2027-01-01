@@ -274,6 +274,7 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
+  "merge_bot_build_journal",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
@@ -285,6 +286,7 @@ const tablesIfPresent = [
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
+  "merge_bot_target_report_chunks",
   "merge_bot_tells",
   "merge_bot_staging_claims",
   "merge_bot_tree_claims",
@@ -294,6 +296,7 @@ const tablesIfPresent = [
   "merge_bot_runner_events_parked",
   "merge_bot_runner_events",
   "merge_bot_runner_event_positions",
+  "pull_request_commit_read_heads",
 ];
 
 let migrationCreators: ReadonlyMap<string, bigint> | undefined;
@@ -395,6 +398,11 @@ interface Kept {
 }
 
 const kept: Readonly<Record<string, Kept>> = {
+  row_security_switch: {
+    class: "server",
+    reason:
+      "whether an operator has turned the row policies on (migration 20261229080402), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
+  },
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
@@ -658,7 +666,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
   },
   key_fills: {
     class: "server",
@@ -719,11 +727,6 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
-  },
-  row_security_switch: {
-    class: "server",
-    reason:
-      "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   },
   github_repository_identity_cursor: {
     class: "server",
