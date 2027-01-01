@@ -53,6 +53,10 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		for _, statement := range statements {
 			execFixture(t, t.Context(), st, "apply "+migration.Name, statement)
 		}
+		if migration.Name == control {
+			execScript(t, t.Context(), st, "revoke a new key column grant",
+				`revoke select (target_project_keys) on public.pull_request_heads from dispatch_reader`)
+		}
 		unread, fresh := withheld(st.Pool)
 		if len(fresh) != 0 && slices.Contains(named, migration.Name) {
 			t.Errorf("%s adds %v and gives dispatch_reader no right to read them", migration.Name, fresh)
