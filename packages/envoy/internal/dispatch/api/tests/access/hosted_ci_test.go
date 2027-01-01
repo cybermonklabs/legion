@@ -280,9 +280,10 @@ func receiptPath(censusID, requestID string) string {
 
 // Two dispatched jobs of one workflow share one census: the first to read is elected producer of a
 // census that binds both, the other waits on it, only the producer publishes, a receipt that breaks
-// the contract is 400, the first publication is 201, the same receipt again is 200 and another is
-// 409, and the follower then reads the published receipt. A job reads no other job's request, a
-// scope outside its grant is 403 naming the rule census, and a census past its deadline is 410.
+// the contract is 400 and one not sent as JSON is 415, the first publication is 201, the same
+// receipt again is 200 and another is 409, and the follower then reads the published receipt. A job
+// reads no other job's request, a scope outside its grant is 403 naming the rule census, and a
+// census past its deadline is 410.
 func TestHostedJobsShareOneCensusThatOnlyItsProducerPublishes(t *testing.T) {
 	t.Parallel()
 	rig := newHostedCIRig(t, hostedCIGranted)
@@ -305,6 +306,11 @@ func TestHostedJobsShareOneCensusThatOnlyItsProducerPublishes(t *testing.T) {
 		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath(census, first), map[string]any{"version": 2}, producer), http.StatusBadRequest, "HOSTED_CI_RECEIPT_INVALID", "version 1")
 	requireHostedCIRefusal(t, "a census Dispatch does not hold",
 		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath("0123456789abcdef0123456789abcdef", first), receipt, producer), http.StatusNotFound, "HOSTED_CI_CENSUS_NOT_FOUND", "")
+	plain := apitest.NewAgentRequest(t, http.MethodPut, receiptPath(census, first), receipt, producer)
+	plain.Header.Set("Content-Type", "text/plain")
+	sentPlain := httptest.NewRecorder()
+	rig.handler.ServeHTTP(sentPlain, plain)
+	requireHostedCIRefusal(t, "a receipt that is not sent as JSON", sentPlain, http.StatusUnsupportedMediaType, "JSON_CONTENT_TYPE", "")
 	for _, publish := range []struct {
 		name    string
 		status  int
