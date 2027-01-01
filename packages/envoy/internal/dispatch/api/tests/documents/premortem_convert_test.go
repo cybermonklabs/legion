@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -35,42 +36,42 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}
-	if core.PremortemVerdictForTest(&document) != capture.Verdict {
-		t.Errorf("the verdict reads %q, want the capture's %q", core.PremortemVerdictForTest(&document), capture.Verdict)
+	if documents.PremortemVerdictForTest(&document) != capture.Verdict {
+		t.Errorf("the verdict reads %q, want the capture's %q", documents.PremortemVerdictForTest(&document), capture.Verdict)
 	}
-	if len(core.PremortemRisksForTest(&document)) != 11 || len(capture.Risks) != 11 {
-		t.Fatalf("the parser reads %d risks and the capture records %d, want eleven each", len(core.PremortemRisksForTest(&document)), len(capture.Risks))
+	if len(documents.PremortemRisksForTest(&document)) != 11 || len(capture.Risks) != 11 {
+		t.Fatalf("the parser reads %d risks and the capture records %d, want eleven each", len(documents.PremortemRisksForTest(&document)), len(capture.Risks))
 	}
-	for index, risk := range core.PremortemRisksForTest(&document) {
+	for index, risk := range documents.PremortemRisksForTest(&document) {
 		recorded := capture.Risks[index]
-		t.Logf("risk %d: %s", core.PremortemRiskNumberForTest(&risk), core.PremortemRiskHeadingForTest(&risk))
-		if core.PremortemRiskNumberForTest(&risk) != index || recorded.Index != index {
-			t.Errorf("risk %d is numbered %d, and the capture's %d, want %d", index, core.PremortemRiskNumberForTest(&risk), recorded.Index, index)
+		t.Logf("risk %d: %s", documents.PremortemRiskNumberForTest(&risk), documents.PremortemRiskHeadingForTest(&risk))
+		if documents.PremortemRiskNumberForTest(&risk) != index || recorded.Index != index {
+			t.Errorf("risk %d is numbered %d, and the capture's %d, want %d", index, documents.PremortemRiskNumberForTest(&risk), recorded.Index, index)
 		}
-		if core.PremortemRiskHeadingForTest(&risk) != recorded.Title {
-			t.Errorf("risk %d's heading reads %q, want the capture's %q", index, core.PremortemRiskHeadingForTest(&risk), recorded.Title)
+		if documents.PremortemRiskHeadingForTest(&risk) != recorded.Title {
+			t.Errorf("risk %d's heading reads %q, want the capture's %q", index, documents.PremortemRiskHeadingForTest(&risk), recorded.Title)
 		}
-		if core.PremortemRiskEarlyWarningForTest(&risk) == "" || !strings.Contains(recorded.Markdown, "- **Early warning:** "+core.PremortemRiskEarlyWarningForTest(&risk)+"\n") {
-			t.Errorf("risk %d's early warning %q is not its section's item word for word", index, core.PremortemRiskEarlyWarningForTest(&risk))
+		if documents.PremortemRiskEarlyWarningForTest(&risk) == "" || !strings.Contains(recorded.Markdown, "- **Early warning:** "+documents.PremortemRiskEarlyWarningForTest(&risk)+"\n") {
+			t.Errorf("risk %d's early warning %q is not its section's item word for word", index, documents.PremortemRiskEarlyWarningForTest(&risk))
 		}
-		if core.PremortemRiskPreventionForTest(&risk) == "" || !strings.HasSuffix(recorded.Markdown, "- **Prevention:** "+core.PremortemRiskPreventionForTest(&risk)) {
-			t.Errorf("risk %d's prevention %q is not its section's last item word for word", index, core.PremortemRiskPreventionForTest(&risk))
+		if documents.PremortemRiskPreventionForTest(&risk) == "" || !strings.HasSuffix(recorded.Markdown, "- **Prevention:** "+documents.PremortemRiskPreventionForTest(&risk)) {
+			t.Errorf("risk %d's prevention %q is not its section's last item word for word", index, documents.PremortemRiskPreventionForTest(&risk))
 		}
 	}
-	worldClass := "## What a world-class implementation looks like\n\n" + core.PremortemWorldClassForTest(&document) +
+	worldClass := "## What a world-class implementation looks like\n\n" + documents.PremortemWorldClassForTest(&document) +
 		"\n\n## The smallest first slice that proves the model\n\n"
-	if !strings.HasPrefix(core.PremortemWorldClassForTest(&document), "The pattern that works is **tuples as the internal log") ||
-		!strings.HasSuffix(core.PremortemWorldClassForTest(&document), "and a small set of named queries, each authorized per kind.") ||
+	if !strings.HasPrefix(documents.PremortemWorldClassForTest(&document), "The pattern that works is **tuples as the internal log") ||
+		!strings.HasSuffix(documents.PremortemWorldClassForTest(&document), "and a small set of named queries, each authorized per kind.") ||
 		!strings.Contains(capture.Document.Markdown, worldClass) {
-		t.Errorf("the first closing section is not the document's word for word: %q", core.PremortemWorldClassForTest(&document))
+		t.Errorf("the first closing section is not the document's word for word: %q", documents.PremortemWorldClassForTest(&document))
 	}
-	if !strings.HasPrefix(core.PremortemFirstSliceForTest(&document), "Two queries, one shared foundation;") ||
-		!strings.HasSuffix(core.PremortemFirstSliceForTest(&document), "neither cost a single breaking change to an agent.") ||
-		!strings.HasSuffix(capture.Document.Markdown, "\n\n"+core.PremortemFirstSliceForTest(&document)+"\n") {
-		t.Errorf("the second closing section is not the document's word for word: %q", core.PremortemFirstSliceForTest(&document))
+	if !strings.HasPrefix(documents.PremortemFirstSliceForTest(&document), "Two queries, one shared foundation;") ||
+		!strings.HasSuffix(documents.PremortemFirstSliceForTest(&document), "neither cost a single breaking change to an agent.") ||
+		!strings.HasSuffix(capture.Document.Markdown, "\n\n"+documents.PremortemFirstSliceForTest(&document)+"\n") {
+		t.Errorf("the second closing section is not the document's word for word: %q", documents.PremortemFirstSliceForTest(&document))
 	}
-	if want := capture.Verdict + "\n\n" + worldClass + core.PremortemFirstSliceForTest(&document); core.PremortemLensVerdictForTest(document) != want {
-		t.Errorf("the lens's verdict reads %q, want the verdict and then both closing sections under their headings", core.PremortemLensVerdictForTest(document))
+	if want := capture.Verdict + "\n\n" + worldClass + documents.PremortemFirstSliceForTest(&document); documents.PremortemLensVerdictForTest(document) != want {
+		t.Errorf("the lens's verdict reads %q, want the verdict and then both closing sections under their headings", documents.PremortemLensVerdictForTest(document))
 	}
 
 	t.Run("a section the document lacks is named", func(t *testing.T) {
@@ -96,8 +97,8 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 			fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
 				code+"\n\n## The ten ways it goes wrong", 1)
 			read, err := documents.ParsePremortemForTest(fenced)
-			if err != nil || len(core.PremortemRisksForTest(&read)) != 11 {
-				t.Fatalf("the document with the fenced heading %q reads %d risks (%v), want eleven", code, len(core.PremortemRisksForTest(&read)), err)
+			if err != nil || len(documents.PremortemRisksForTest(&read)) != 11 {
+				t.Fatalf("the document with the fenced heading %q reads %d risks (%v), want eleven", code, len(documents.PremortemRisksForTest(&read)), err)
 			}
 		}
 	})
@@ -176,14 +177,14 @@ func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 		"```\n## Risk 11, a heading in code\n```\n\n" + opensWithVerdict,
 	} {
 		want, err := documents.ParsePremortemForTest(markdown)
-		if err != nil || len(core.PremortemRisksForTest(&want)) != 11 {
-			t.Fatalf("the document opening with %.40q reads %d risks (%v), want eleven", markdown, len(core.PremortemRisksForTest(&want)), err)
+		if err != nil || len(documents.PremortemRisksForTest(&want)) != 11 {
+			t.Fatalf("the document opening with %.40q reads %d risks (%v), want eleven", markdown, len(documents.PremortemRisksForTest(&want)), err)
 		}
 		got, err := documents.ParsePremortemForTest("\ufeff" + markdown)
-		if err != nil || core.PremortemVerdictForTest(&got) != core.PremortemVerdictForTest(&want) || core.PremortemWorldClassForTest(&got) != core.PremortemWorldClassForTest(&want) ||
-			core.PremortemFirstSliceForTest(&got) != core.PremortemFirstSliceForTest(&want) || !slices.Equal(core.PremortemRisksForTest(&got), core.PremortemRisksForTest(&want)) {
+		if err != nil || documents.PremortemVerdictForTest(&got) != documents.PremortemVerdictForTest(&want) || documents.PremortemWorldClassForTest(&got) != documents.PremortemWorldClassForTest(&want) ||
+			documents.PremortemFirstSliceForTest(&got) != documents.PremortemFirstSliceForTest(&want) || !slices.Equal(documents.PremortemRisksForTest(&got), documents.PremortemRisksForTest(&want)) {
 			t.Errorf("the document opening with %.40q behind a byte order mark reads %d risks (%v), want it read as without the mark",
-				markdown, len(core.PremortemRisksForTest(&got)), err)
+				markdown, len(documents.PremortemRisksForTest(&got)), err)
 		}
 	}
 	unclosed := "\ufeff\ufeff~~~\n\n" + opensWithVerdict
@@ -264,7 +265,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		t.Logf("the dry run: %s", report.Summary)
 		if !report.DryRun || report.AlreadyConverted || report.Lens.Address != nil || report.Document.MovedTo != nil ||
 			report.Document.Address != rig.Address || report.Lens.Kind != graphstore.LensKindPreMortem ||
-			report.Lens.Verdict == nil || *report.Lens.Verdict != core.PremortemLensVerdictForTest(document) || len(report.Risks) != 11 {
+			report.Lens.Verdict == nil || *report.Lens.Verdict != documents.PremortemLensVerdictForTest(document) || len(report.Risks) != 11 {
 			t.Fatalf("the dry run answers %+v", report)
 		}
 		if got := report.Risks[0].PreventedBy; !slices.Equal(got, []string{rig.Check, rig.SecondCheck}) {
@@ -305,7 +306,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	`, graphstore.KindLens, lens).Scan(&verdict, &visibility, &state); err != nil {
 		t.Fatalf("read the lens %s: %v", lens, err)
 	}
-	if verdict != core.PremortemLensVerdictForTest(document) || !strings.HasPrefix(verdict, rig.Capture.Verdict+"\n\n") ||
+	if verdict != documents.PremortemLensVerdictForTest(document) || !strings.HasPrefix(verdict, rig.Capture.Verdict+"\n\n") ||
 		!strings.Contains(verdict, "## What a world-class implementation looks like") ||
 		!strings.Contains(verdict, "## The smallest first slice that proves the model") {
 		t.Errorf("the lens's verdict reads %q, want the verdict and both closing sections", verdict)
@@ -334,7 +335,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		8: {"block/" + rig.OtherIssueCheckNode},
 	}
 	for index, id := range risks {
-		parsed, answered := core.PremortemRisksForTest(&document)[index], report.Risks[index]
+		parsed, answered := documents.PremortemRisksForTest(&document)[index], report.Risks[index]
 		if answered.Address == nil || *answered.Address != "dispatch://"+graphstore.KindRisk+"/"+id || answered.Number != index {
 			t.Errorf("risk %d stands under the lens at %s, and the report names %+v", index, id, answered)
 		}
@@ -346,7 +347,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		`, graphstore.KindRisk, id).Scan(&heading, &earlyWarning, &prevention); err != nil {
 			t.Fatalf("read risk %d: %v", index, err)
 		}
-		if heading != rig.Capture.Risks[index].Title || earlyWarning != core.PremortemRiskEarlyWarningForTest(&parsed) || prevention != core.PremortemRiskPreventionForTest(&parsed) {
+		if heading != rig.Capture.Risks[index].Title || earlyWarning != documents.PremortemRiskEarlyWarningForTest(&parsed) || prevention != documents.PremortemRiskPreventionForTest(&parsed) {
 			t.Errorf("risk %d holds %q, %q, %q, want its section's heading, early warning and prevention", index, heading, earlyWarning, prevention)
 		}
 		want := wantChecks[index]
@@ -579,7 +580,7 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 	}{
 		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated},
 		{"an append", apitest.NodePath(apitest.DecodeBody[issues.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
-			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}
+			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}
 		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK},
 		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
 		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},

@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -415,9 +417,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND", fmt.Errorf("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND=%q (expected at most %s)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND")), httpanswer.WholeBound))
 	}
-	if boot.DefineBound > core.DefineBound {
+	if boot.DefineBound > graphkit.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), core.DefineBound))
+			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), graphkit.DefineBound))
 	}
 	if boot.ShutdownProbe > store.HealthProbeTimeout {
 		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
@@ -447,7 +449,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_POOL_BUDGET", err)
 	boot.PoolBudget = int(budget)
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE")); raw != "" {
-		if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
+		if search, err := requestkit.LoadGoingFrozenSearch(raw); err != nil {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=%q: %w", raw, err))
 		} else {
 			boot.GoingFrozenSearch = search

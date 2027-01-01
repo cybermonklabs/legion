@@ -3,6 +3,7 @@ package outbox
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -34,6 +35,7 @@ func TestARoleMessageArrivesOnce(t *testing.T) {
 	t.Run("kept-again", p.keptAgain)
 	t.Run("retry", p.retry)
 	t.Run("turn", p.turn)
+	t.Run("too-large", p.tooLarge)
 }
 
 func commentIDIn(t *testing.T, item contracts.Envelope) string {
@@ -444,6 +446,41 @@ func (p *oncePrograms) keptAgain(t *testing.T) {
 			p.logHeld(t, issue.role, session)
 			requireShownOnce(t, p.shown(t, session), name)
 		})
+	}
+}
+
+// The replacement text of a suggestion stands whole in its comment's event, unlike the comment's body, and each
+// & of it takes seven bytes in a message, as < and > do.
+func (p *oncePrograms) tooLarge(t *testing.T) {
+	d := p.openDatabase(t)
+	dispatch := startDispatch(t, d, true)
+	issue, session := d.issue(t), p.newSession(t)
+	p.takeRole(t, session, issue.role)
+	target := "role:" + issue.role
+	replacement := strings.Repeat("&", 170_000)
+
+	uploaded := dispatchAs(t, dispatch.handler, http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+		map[string]any{"name": "notes.md", "content": "The quick brown fox.\n"})
+	var document struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	noError(t, "decode the uploaded document "+uploaded.Body.String(), json.Unmarshal(uploaded.Body.Bytes(), &document))
+	comment := createdID(t, "the suggestion", dispatchAs(t, dispatch.handler, http.MethodPost, "/api/v1/issues/"+issue.key+"/comments",
+		map[string]any{
+			"body": "Say this instead.", "mentions": []map[string]any{{"target": target}},
+			"anchor": map[string]any{"artifact": document.Artifact.ID, "quote": "quick"}, "suggestion": map[string]any{"replace_with": replacement},
+		}))
+	dispatch.pass(t)
+	d.requireDelivery(t, comment, target, model.DeliveryStateSent)
+	p.logHeld(t, issue.role, session)
+	items := p.shown(t, session)
+	requireShownOnce(t, items, comment)
+	for _, item := range items {
+		if commentIDIn(t, item) == comment && (!strings.Contains(item.Payload, `"payload_omitted":true`) || strings.Contains(item.Payload, `\u0026\u0026`)) {
+			t.Errorf("the session was shown %.2000s, want the suggestion with its replacement left out", item.Payload)
+		}
 	}
 }
 

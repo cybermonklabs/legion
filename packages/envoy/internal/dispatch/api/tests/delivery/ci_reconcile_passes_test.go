@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
@@ -69,8 +70,8 @@ func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	if len(passes) != 1 || passes[0].ID != running {
 		t.Fatalf("the route answered %+v, want the one open pass %d", passes, running)
 	}
-	if passes[0].State != string(core.CiPassRunningForTest) {
-		t.Fatalf("the open pass reads %q, want %q", passes[0].State, core.CiPassRunningForTest)
+	if passes[0].State != string(delivery.CiPassRunningForTest) {
+		t.Fatalf("the open pass reads %q, want %q", passes[0].State, delivery.CiPassRunningForTest)
 	}
 	if passes[0].Counts != nil {
 		t.Errorf("a running pass carries counts %+v, want none", passes[0].Counts)
@@ -93,9 +94,9 @@ func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T)
 	if len(passes) != 1 || passes[0].ID != killed {
 		t.Fatalf("the route answered %+v, want the one open pass %d", passes, killed)
 	}
-	if passes[0].State != string(core.CiPassAbandonedForTest) {
+	if passes[0].State != string(delivery.CiPassAbandonedForTest) {
 		t.Fatalf("the killed pass reads %q, want %q: its heartbeat is 5s old and the live window is %s",
-			passes[0].State, core.CiPassAbandonedForTest, liveWindow)
+			passes[0].State, delivery.CiPassAbandonedForTest, liveWindow)
 	}
 }
 
@@ -118,8 +119,8 @@ func TestCIReconcilePassesReadsAnOvertakenOpenPassAsEndedWithoutCompleting(t *te
 	if len(passes) != 2 || passes[0].ID != running || passes[1].ID != overtaken {
 		t.Fatalf("the route answered %+v, want the running pass %d, then the overtaken pass %d", passes, running, overtaken)
 	}
-	if passes[0].State != string(core.CiPassRunningForTest) || passes[1].State != string(core.CiPassAbandonedForTest) {
-		t.Fatalf("the passes read %q then %q, want %q then %q", passes[0].State, passes[1].State, core.CiPassRunningForTest, core.CiPassAbandonedForTest)
+	if passes[0].State != string(delivery.CiPassRunningForTest) || passes[1].State != string(delivery.CiPassAbandonedForTest) {
+		t.Fatalf("the passes read %q then %q, want %q then %q", passes[0].State, passes[1].State, delivery.CiPassRunningForTest, delivery.CiPassAbandonedForTest)
 	}
 }
 
@@ -146,8 +147,8 @@ func TestCIReconcilePassesReadsThePassesOfAProcessThatLeftTheRegistry(t *testing
 	if len(passes) != 2 || passes[0].ID != open || passes[1].ID != ended {
 		t.Fatalf("the route answered %+v, want the open pass %d, then the ended pass %d", passes, open, ended)
 	}
-	if passes[0].State != string(core.CiPassAbandonedForTest) {
-		t.Errorf("the open pass of a deregistered process reads %q, want %q", passes[0].State, core.CiPassAbandonedForTest)
+	if passes[0].State != string(delivery.CiPassAbandonedForTest) {
+		t.Errorf("the open pass of a deregistered process reads %q, want %q", passes[0].State, delivery.CiPassAbandonedForTest)
 	}
 	if passes[1].Instance != gone || passes[1].State != "complete" || passes[1].Counts == nil {
 		t.Errorf("the ended pass of a deregistered process reads %+v, want instance %s, complete, with its counts", passes[1], gone)

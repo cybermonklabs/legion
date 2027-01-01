@@ -2,6 +2,7 @@ package issues
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func issueAdmissionReplay(s *core.Server) core.KeyedReplay {
@@ -13,7 +14,7 @@ func statusChangeReplay(s *core.Server) core.KeyedReplay {
 }
 
 func (s *Server) StatusChangeKeyedRoute() core.KeyedRoute {
-	return core.V1Route(s.Server, core.PackageRegistries().Declaration(RoutePostV1IssuesKeyStatusChange)).Keyed()
+	return requestkit.V1Route(s.Server, core.PackageRegistries().Declaration(RoutePostV1IssuesKeyStatusChange)).Keyed()
 }
 
 const RecoveryPointRead = `case when recovery ? '` + core.PointOutside + `' then null else recovery || coalesce((

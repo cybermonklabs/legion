@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -551,8 +552,8 @@ func atCommitRepliedMessage(eventType string) func(t *testing.T) testserver.AtCo
 			message := model.Message{
 				ID: uuid.NewString(), IssueKey: &key, Author: alice, Body: "Thanks.", InReplyTo: &root, CreatedAt: time.Now().UTC(),
 			}
-			event = w.BrokerAppend(t, core.MessageEventForTest(message, model.MessageCreated, alice,
-				core.MessageReplyThreadPayloadForTest(core.MessageReplyThreadForTest{ReplyBody: core.MessageReplyPreviewForTest("Status: green.")}, message, model.ReferenceChanges{})))
+			event = w.BrokerAppend(t, conversationkit.MessageEvent(message, model.MessageCreated, alice,
+				conversationkit.MessageReplyThread{ReplyBody: conversationkit.MessageReplyPreview("Status: green.")}.Payload(message, model.ReferenceChanges{})))
 		case "message.answered":
 			since := w.Since(t)
 			w.Message(t, key, reply, "alice")
