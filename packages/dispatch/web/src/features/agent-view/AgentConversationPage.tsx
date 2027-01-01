@@ -480,7 +480,7 @@ export function AgentConversationPage({
         </Link>
         {}
         <h1
-          className={`min-w-0 truncate text-xl font-semibold ${textPrimaryOnCanvas}`}
+          className={`min-w-[600px] truncate text-xl font-semibold ${textPrimaryOnCanvas}`}
           title={label}
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
