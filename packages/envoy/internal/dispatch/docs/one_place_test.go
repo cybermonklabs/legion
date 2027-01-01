@@ -232,6 +232,111 @@ func TestTornCommentedWordsKeepTheMarkOnEachPart(t *testing.T) {
 	})
 }
 
+func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
+	t.Parallel()
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	kinds := []onePlaceKind{onePlaceReplace, onePlaceOpenComment, onePlaceOpenAsk}
+	edits := func(edits ...onePlaceEdit) func(*testing.T, *onePlaceDocument) {
+		return func(t *testing.T, d *onePlaceDocument) { d.peerEdits(t, edits...) }
+	}
+	uploads := func(markdown string) func(*testing.T, *onePlaceDocument) {
+		return func(t *testing.T, d *onePlaceDocument) {
+			if _, err := joinedReplaceText(d.service, d.artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("upload the text: %v", err)
+			}
+		}
+	}
+	joinHalves := func(_ *testing.T, tree *pmdoc.Node) {
+		first, second := tree.Children[1], tree.Children[2]
+		first.Children = append(slices.Clone(first.Children), second.Children...)
+		tree.Children = slices.Delete(tree.Children, 2, 3)
+	}
+	const apart = "Intro. | A [blue] | [ sky]. | Other. | Tail."
+	for _, row := range []struct {
+		name            string
+		change          []onePlaceEdit
+		together        func(*testing.T, *onePlaceDocument)
+		drawn, quote    string
+		names, accepted string
+	}{
+		{"the paragraph between deleted", nil, edits(cutOutBlock(2)), apart, "blue sky", "block 1", "Intro. | A green | . | Other. | Tail."},
+		{"the paragraph between deleted by an upload", nil, uploads("Intro.\n\nA blue\n\nsky.\n\nOther.\n\nTail.\n"),
+			"Intro. | A [blue] | [sky]. | Other. | Tail.", "blue sky", "block 1", "Intro. | A green | . | Other. | Tail."},
+		{"the paragraph between deleted and the halves joined", nil, edits(cutOutBlock(2), joinHalves),
+			"Intro. | A [blue sky]. | Other. | Tail.", "blue sky", "", "Intro. | A green. | Other. | Tail."},
+		{"the first half changed before", []onePlaceEdit{changeWords(1, "blue", "azure")}, edits(cutOutBlock(2)),
+			"Intro. | A [azure] | [ sky]. | Other. | Tail.", "azure sky", "block 1", "Intro. | A green | . | Other. | Tail."},
+		{"the second half changed before", []onePlaceEdit{changeWords(3, "sky", "sea")}, edits(cutOutBlock(2)),
+			"Intro. | A [blue] | [ sea]. | Other. | Tail.", "blue sea", "block 1", "Intro. | A green | . | Other. | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceDocument(t, newOnePlaceService(t), onePlaceText, "blue sky", kinds...)
+			d.peerEdits(t, splitBlock(1, " sky"), writeParagraph(2, "Between."))
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. | Other. | Tail.", quote: "blue sky", names: "block 1"})
+			d.requireRefusedAccept(t, bob)
+			d.peerEdits(t, row.change...)
+			d.settle(t)
+			row.together(t, d)
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: row.drawn, quote: row.quote, names: row.names})
+			if err := d.accept(bob); err != nil {
+				t.Fatalf("accept the suggestion: %v", err)
+			}
+			if left := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); left != row.accepted {
+				t.Errorf("after the accept the document reads\n\t%s\nwant\n\t%s", left, row.accepted)
+			}
+		})
+	}
+}
+
+func TestAListItemThatLeavesItsListAndComesBackTakesNoMarkOffTheOther(t *testing.T) {
+	t.Parallel()
+	kinds := []onePlaceKind{onePlaceReplace, onePlaceOpenComment, onePlaceOpenAsk}
+	moveBack := func(_ *testing.T, tree *pmdoc.Node) {
+		list := tree.Children[1]
+		item := copyOfNode(list.Children[0])
+		item.Children = []*pmdoc.Node{tree.Children[3]}
+		freshBlockID(item)
+		list.Children = append(slices.Clone(list.Children), item)
+		tree.Children = slices.Delete(tree.Children, 2, 4)
+	}
+	for _, items := range []struct{ name, first, second string }{
+		{"the second begins with the words of the first", "Check pump", "Check pump twice"},
+		{"two different items", "blue sky", "green sea"},
+	} {
+		for _, last := range []struct {
+			name string
+			move func(*testing.T, *onePlaceDocument)
+		}{
+			{"a page", func(t *testing.T, d *onePlaceDocument) { d.peerEdits(t, moveOutOfTheList(0)) }},
+			{"an upload", func(t *testing.T, d *onePlaceDocument) {
+				d.upload(t, "- "+items.first+"\n- "+items.second+"\n", "- "+items.second+"\n\nBetween.\n\n"+items.first+"\n")
+			}},
+		} {
+			t.Run(items.name+", the first moved out by "+last.name, func(t *testing.T) {
+				t.Parallel()
+				d := newOnePlaceText(t, newOnePlaceService(t), "Intro.\n\n- "+items.first+"\n- "+items.second+"\n\nTail.\n")
+				for _, kind := range kinds {
+					d.anchorOnBlocks(t, kind, 1, 2)
+				}
+				quote := items.first + " " + items.second
+				d.settle(t)
+				d.peerEdits(t, moveOutOfTheList(1))
+				d.settle(t)
+				d.require(t, onePlaceWant{drawn: fmt.Sprintf("Intro. | [%s] | Between. | [%s] | Tail.", items.first, items.second), quote: quote, names: "bullet_list"})
+				d.peerEdits(t, moveBack)
+				d.settle(t)
+				d.require(t, onePlaceWant{drawn: fmt.Sprintf("Intro. | [%s] | [%s] | Tail.", items.first, items.second), quote: quote, names: "bullet_list"})
+				last.move(t, d)
+				d.settle(t)
+				d.require(t, onePlaceWant{drawn: fmt.Sprintf("Intro. | [%s] | Between. | [%s] | Tail.", items.second, items.first), quote: quote, names: "bullet_list"})
+			})
+		}
+	}
+}
+
 func TestAPlaceThatStandsAloneIsTheCommentsOwn(t *testing.T) {
 	t.Parallel()
 	azure := onePlaceWant{drawn: "Intro. | A  sky. | Other.[azure] | Tail.", quote: "azure"}
