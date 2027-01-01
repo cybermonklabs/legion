@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -191,23 +192,42 @@ const searchResultsTemplate = "R3's corpus (writeSearchResultsCorpus)"
 
 var searchResultsProjects = [2]string{"ANSA", "BETA"}
 
-func newSearchResultsFixture(t *testing.T) searchResultsFixture {
-	t.Helper()
+var searchResultsTimingStart = time.Now()
+
+func searchResultsEmbedder() *apitest.FakeEmbedder {
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
 	for dimension, kind := range searchResultsKinds {
 		vector := make([]float32, embed.Dimension)
 		vector[dimension] = 1
 		embedder.Vectors[kind.word] = vector
 	}
-	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
+	return embedder
+}
+
+func searchResultsFilled(t testing.TB, embedder *apitest.FakeEmbedder) storetest.Filled {
+	return storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		began := time.Now()
+		fmt.Fprintf(os.Stderr, "search-results-corpus: fill-start owner=%q at=%s\n", t.Name(), began.Sub(searchResultsTimingStart))
 		writeSearchResultsCorpus(t, database, embedder)
+		ended := time.Now()
+		fmt.Fprintf(os.Stderr, "search-results-corpus: fill-done owner=%q at=%s elapsed=%s\n", t.Name(), ended.Sub(searchResultsTimingStart), ended.Sub(began))
 		return nil
-	}})
+	}}
+}
+
+func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+	t.Helper()
+	embedder := searchResultsEmbedder()
+	began := time.Now()
+	database := storetest.OpenFilled(t, searchResultsFilled(t, embedder))
+	opened := time.Now()
+	t.Logf("search-results-corpus: acquired start=%s end=%s elapsed=%s", began.Sub(searchResultsTimingStart), opened.Sub(searchResultsTimingStart), opened.Sub(began))
 	fixture := searchResultsFixture{
 		database: database, embedder: embedder, projects: searchResultsProjects,
 		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
 	}
 	var issue, document, comment, ask, message string
+	lookup := time.Now()
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select key from issues where number = 1),
 		       (select id::text from artifacts where slug = 'ibex-notes-1'),
@@ -216,11 +236,12 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 		       (select id::text from messages where body = 'Tapir tapir tapir.')`).Scan(&issue, &document, &comment, &ask, &message); err != nil {
 		t.Fatalf("read each kind's oldest item: %v", err)
 	}
+	t.Logf("search-results-corpus: oldest-lookup elapsed=%s", time.Since(lookup))
 	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
 	return fixture
 }
 
-func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder) {
+func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
