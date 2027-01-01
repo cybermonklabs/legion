@@ -228,6 +228,26 @@ export function useShotFixture(): ShotFixture {
       configFile: false,
       logLevel: "silent",
       root,
+      plugins: [
+        {
+          name: "shot-test-stream",
+          configureServer(server) {
+            server.middlewares.use((request, response, next) => {
+              const url = new URL(request.url ?? "/", "http://127.0.0.1");
+              const stream = url.searchParams.get("shot-stream");
+              if (url.pathname !== "/api/v1/projects" || stream === null) {
+                next();
+                return;
+              }
+              response.writeHead(stream === "error" ? 503 : 200, {
+                "cache-control": "no-store",
+                "content-type": "application/json",
+              });
+              response.write('{"data":[');
+            });
+          },
+        },
+      ],
       server: {
         host: "127.0.0.1",
         port: 0,

@@ -254,19 +254,23 @@ export function reportChecks(
   ];
 }
 
+interface CaptureWatch {
+  changed: boolean;
+  readonly observer: MutationObserver;
+}
+
+type CapturePhase = { readonly expects: readonly string[] } | "finish";
+
 interface DocumentWatch {
+  capture?: CaptureWatch;
   readonly content: Set<string>;
-  revision: number;
   readonly sockets: { socket: WebSocket; opened: boolean; failed: boolean }[];
 }
 
 function observeDocument(): void {
   if (window !== window.top) return;
-  const watch: DocumentWatch = { content: new Set(), revision: 0, sockets: [] };
+  const watch: DocumentWatch = { content: new Set(), sockets: [] };
   Reflect.set(window, "__dispatchShot", watch);
-  new MutationObserver(() => {
-    watch.revision += 1;
-  }).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
   const NativeWebSocket = window.WebSocket;
   window.WebSocket = class extends NativeWebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
@@ -281,31 +285,26 @@ function observeDocument(): void {
       if (endpoint.pathname !== "/ws/live") return;
       const live = { failed: false, opened: false, socket: this };
       watch.sockets.push(live);
-      watch.revision += 1;
       this.addEventListener("open", () => {
         live.opened = true;
-        watch.revision += 1;
       });
       this.addEventListener("error", () => {
         live.failed = true;
-        watch.revision += 1;
-      });
-      this.addEventListener("close", () => {
-        watch.revision += 1;
       });
     }
   };
 }
 
 interface DocumentReading {
+  readonly changed: boolean;
   readonly loading: readonly string[];
   readonly socket: { open: boolean; failure?: string };
-  readonly revision: number;
   readonly started: number;
   readonly url: string;
 }
 
 function readDocumentState(marks: {
+  readonly capture: CapturePhase | undefined;
   readonly data: readonly string[];
   readonly line: string;
   readonly texts: readonly string[];
@@ -325,58 +324,96 @@ function readDocumentState(marks: {
       : undefined;
   const open =
     failure === undefined && sockets.some(({ socket }) => socket.readyState === WebSocket.OPEN);
-  const found = new Set<string>();
-  if (document.readyState !== "complete") found.add("a document that is still loading");
+  const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
   const line = new RegExp(marks.line, "u");
   const shown = (element: Element) =>
     element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-  for (const element of document.querySelectorAll('[aria-busy="true"]')) {
-    if (element.querySelector(".animate-pulse") === null || !shown(element)) continue;
-    const label = element.getAttribute("aria-label");
-    found.add(label === null ? "a loading placeholder" : `a loading placeholder ("${label}")`);
-  }
-  for (const element of document.querySelectorAll("[data-view-loading]")) {
-    if (!shown(element)) continue;
-    found.add(
-      `"${element.textContent?.trim() || element.getAttribute("aria-label") || "loading"}"`
-    );
-  }
-  const seeded = new Set(marks.data);
-  const collect = (value: unknown) => {
-    if (typeof value === "string") {
-      for (const line of value.split("\n")) seeded.add(line.replace(/\s+/gu, " ").trim());
-    } else if (value !== null && typeof value === "object") {
-      for (const item of Object.values(value)) collect(item);
+  const loadingIndicators = () => {
+    const found = new Set<string>();
+    if (document.readyState !== "complete") found.add("a document that is still loading");
+    for (const element of document.querySelectorAll('[aria-busy="true"]')) {
+      if (element.querySelector(".animate-pulse") === null || !shown(element)) continue;
+      const label = element.getAttribute("aria-label");
+      found.add(label === null ? "a loading placeholder" : `a loading placeholder ("${label}")`);
     }
-  };
-  for (const message of watch?.content ?? []) {
-    try {
-      collect(JSON.parse(message));
-    } catch {
-      collect(message);
+    for (const element of document.querySelectorAll("[data-view-loading]")) {
+      if (!shown(element)) continue;
+      found.add(
+        `"${element.textContent?.trim() || element.getAttribute("aria-label") || "loading"}"`
+      );
     }
-  }
-  const consider = (raw: string | null, element: Element | null) => {
-    const text = (raw ?? "").replace(/\s+/gu, " ").trim();
-    if (!(marks.texts.includes(text) || line.test(text)) || element === null) return;
-    if (seeded.has(text) && element.closest('[role="status"], [aria-busy="true"]') === null) return;
-    if (shown(element)) found.add(`"${text}"`);
-  };
-  for (const element of document.body?.querySelectorAll("*") ?? []) {
-    if (element.childElementCount === 0 || element.closest('[role="status"]') === element) {
-      consider(element.textContent, element);
+    const seeded = new Set(marks.data);
+    const collect = (value: unknown) => {
+      if (typeof value === "string") {
+        for (const line of value.split("\n")) seeded.add(normalize(line));
+      } else if (value !== null && typeof value === "object") {
+        for (const item of Object.values(value)) collect(item);
+      }
+    };
+    for (const message of watch?.content ?? []) {
+      try {
+        collect(JSON.parse(message));
+      } catch {
+        collect(message);
+      }
     }
-  }
-  if (document.body === null) found.add("a page with no body yet");
-  else {
+    const consider = (raw: string | null, element: Element | null) => {
+      const text = normalize(raw ?? "");
+      if (!(marks.texts.includes(text) || line.test(text)) || element === null) return;
+      if (seeded.has(text) && element.closest('[role="status"], [aria-busy="true"]') === null)
+        return;
+      if (shown(element)) found.add(`"${text}"`);
+    };
+    if (document.body === null) {
+      found.add("a page with no body yet");
+      return [...found];
+    }
+    for (const element of document.body.querySelectorAll("*")) {
+      if (element.childElementCount === 0 || element.getAttribute("role") === "status") {
+        consider(element.textContent, element);
+      }
+    }
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       consider(node.textContent, node.parentElement);
     }
+    return [...found];
+  };
+  const loading = loadingIndicators();
+  let changed = false;
+  if (watch !== undefined && marks.capture !== undefined) {
+    const previous = watch.capture;
+    previous?.observer.disconnect();
+    if (marks.capture === "finish") {
+      changed = previous?.changed ?? false;
+      delete watch.capture;
+    } else {
+      const visibleText = () => normalize(document.body?.innerText ?? "").toLowerCase();
+      const before = visibleText();
+      const expected = marks.capture.expects
+        .map((text) => normalize(text).toLowerCase())
+        .filter((text) => before.includes(text));
+      const capture: CaptureWatch = {
+        changed: false,
+        observer: new MutationObserver(() => {
+          if (capture.changed) return;
+          const text = visibleText();
+          capture.changed =
+            loadingIndicators().length > 0 || expected.some((word) => !text.includes(word));
+        }),
+      };
+      capture.observer.observe(document, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+      watch.capture = capture;
+    }
   }
   return {
-    loading: [...found],
-    revision: watch?.revision ?? -1,
+    changed,
+    loading,
     socket: failure === undefined ? { open } : { failure, open },
     started: performance.timeOrigin,
     url: location.href,
@@ -526,12 +563,14 @@ async function watch(page: Page, origin: string): Promise<Watch> {
       status: response.status,
     };
     request.answer = answer;
-    state.answers.push(answer);
+    // A server error is already evidence, even when its body never finishes.
+    if (answer.status >= 500) state.answers.push(answer);
   });
   cdp.on("Network.loadingFinished", ({ requestId }) => {
     const answer = requests.get(requestId)?.answer;
     requests.delete(requestId);
     if (answer === undefined) return;
+    if (answer.status < 500) state.answers.push(answer);
     if (answer.status === 204 || answer.status === 304) {
       answer.body = Buffer.alloc(0);
       return;
@@ -574,11 +613,13 @@ async function within<T>(operation: Promise<T>, deadline: number): Promise<T> {
 async function documentState(
   page: Page,
   state: Watch,
-  deadline: number
+  deadline: number,
+  capture?: CapturePhase
 ): Promise<DocumentReading | undefined> {
   try {
     return await within(
       page.evaluate(readDocumentState, {
+        capture,
         data: [...state.data],
         line: LOADING_LINE.source,
         texts: LOADING_TEXTS,
@@ -893,8 +934,7 @@ async function shootSize(
     if (settled.check.ok) {
       await within(expectChecks(page, options.expects, true), captureDeadline);
     }
-    const before = await documentState(page, state, captureDeadline);
-    const activity = state.lastActivity;
+    const before = await documentState(page, state, captureDeadline, { expects: options.expects });
     const png = join(options.out, pngName(options.route, size.name, options.dark));
     const shot = await within(
       page
@@ -903,9 +943,9 @@ async function shootSize(
       captureDeadline
     );
     const expects = await within(expectChecks(page, options.expects, false), captureDeadline);
-    const after = await documentState(page, state, captureDeadline);
-    await Promise.all(state.bodies);
+    const after = await documentState(page, state, captureDeadline, "finish");
     const answers = state.answers.filter((answer) => answer.document === state.document);
+    await Promise.all(state.bodies);
     const socket = after?.socket ?? { open: false };
     const at = page.url();
     const left = at === "about:blank" || new URL(at).origin === origin ? undefined : at;
@@ -919,11 +959,9 @@ async function shootSize(
         after === undefined ||
         before.started !== after.started ||
         before.url !== after.url ||
-        before.revision !== after.revision ||
+        after.changed ||
         before.loading.length > 0 ||
-        after.loading.length > 0 ||
-        activity !== state.lastActivity ||
-        state.open.size > 0)
+        after.loading.length > 0)
     ) {
       checks.push({ ok: false, text: "the page changed during capture" });
     }

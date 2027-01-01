@@ -42,7 +42,7 @@ at phone size (Playwright's iPhone 13), and saves a PNG of each. For example,
 the PNG path, the time the page took to settle, and the checks it ran.
 The command exits 1 if a size has a stuck loading indicator, an unresponsive renderer, a closed or
 missing live socket in the main page, a different origin, a blank image, or missing `--expect` text.
-It also fails if the document changes while the image is taken.
+It also fails if the page goes back to loading or loses expected text during capture.
 Text in fixture data can resemble a loading message. Visible loading indicators still count.
 
 Each size must supply at least one fresh response checked against the API contract.

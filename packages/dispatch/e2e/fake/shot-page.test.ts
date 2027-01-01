@@ -228,6 +228,95 @@ test("a ready page with an editable control passes capture", async () => {
   expect(taken.sizes[0]?.png).toBeDefined();
 }, 10_000);
 
+test("a settled page can update unrelated text during capture", async () => {
+  const taken = await observedPage("/ok.html", ["Projects ready"], async (page) => {
+    const screenshot = page.screenshot.bind(page);
+    page.screenshot = async (options) => {
+      await page.evaluate(() => {
+        const elapsed = document.createElement("p");
+        elapsed.textContent = "Elapsed: one second";
+        document.body.append(elapsed);
+      });
+      return await screenshot(options);
+    };
+  });
+  expect(failures(taken)).toEqual([]);
+}, 10_000);
+
+test("a settled page can finish a background API request during capture", async () => {
+  const taken = await observedPage("/ok.html", ["Projects ready"], async (page) => {
+    const screenshot = page.screenshot.bind(page);
+    page.screenshot = async (options) => {
+      await page.evaluate(async () => {
+        const response = await fetch("/api/v1/projects", { cache: "no-store" });
+        if (!response.ok) throw new Error(`projects returned ${response.status}`);
+        await response.json();
+      });
+      return await screenshot(options);
+    };
+  });
+  expect(failures(taken)).toEqual([]);
+}, 10_000);
+
+for (const [stream, description] of [
+  ["pending", "a background response still streaming during capture can pass"],
+  ["aborted", "a background response canceled after its headers can pass"],
+  ["error", "a server error during capture fails even if its body never finishes"],
+] as const) {
+  test(description, async () => {
+    const taken = await observedPage("/ok.html", ["Projects ready"], async (page) => {
+      const screenshot = page.screenshot.bind(page);
+      page.screenshot = async (options) => {
+        await page.evaluate(async (kind) => {
+          const controller = new AbortController();
+          const response = await fetch(`/api/v1/projects?shot-stream=${kind}`, {
+            signal: controller.signal,
+          });
+          if (response.status !== (kind === "error" ? 503 : 200)) {
+            throw new Error(`projects returned ${response.status}`);
+          }
+          const reader = response.body?.getReader();
+          if (reader === undefined || (await reader.read()).done) {
+            throw new Error("projects did not start streaming its response body");
+          }
+          if (kind === "aborted") {
+            controller.abort();
+            const rejected = await reader.read().then(
+              () => false,
+              (error: unknown) => error instanceof DOMException && error.name === "AbortError"
+            );
+            if (!rejected) throw new Error("the browser did not abort the response body");
+          }
+        }, stream);
+        return await screenshot(options);
+      };
+    });
+    expect(failures(taken)).toEqual(
+      stream === "error"
+        ? [expect.stringContaining("GET /api/v1/projects?shot-stream=error 503")]
+        : []
+    );
+  }, 10_000);
+}
+
+test("an expected text that disappears during capture and returns afterward still fails", async () => {
+  const taken = await observedPage("/ok.html", ["Projects ready"], async (page) => {
+    const screenshot = page.screenshot.bind(page);
+    page.screenshot = async (options) => {
+      const shown = page.locator("#shown");
+      await shown.evaluate((element) => {
+        element.textContent = "No projects shown";
+      });
+      const png = await screenshot(options);
+      await shown.evaluate((element) => {
+        element.textContent = "Projects ready";
+      });
+      return png;
+    };
+  });
+  expect(failures(taken)).toEqual([expect.stringContaining("changed during capture")]);
+}, 10_000);
+
 test("third-round an embedded frame's live socket does not count", async () => {
   const taken = await observedPage("/no-socket.html", ["Projects ready"], async (page) => {
     await page.addInitScript(() => {

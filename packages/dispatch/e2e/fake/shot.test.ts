@@ -197,7 +197,7 @@ if (role === "slow") {
   process.kill = (pid, signal) => {
     if (pid === ${stalePid} && signal === 0 && !existsSync(${JSON.stringify(fastReported)})) {
       writeSync(1, "p");
-      const deadline = performance.now() + 10_000;
+      const deadline = performance.now() + 4_000;
       while (!existsSync(${JSON.stringify(fastReported)})) {
         if (performance.now() >= deadline) {
           console.error("Timed out waiting for the fast claimant");
@@ -215,7 +215,7 @@ await Bun.stdin.text();
 `
   );
 
-  const signal = AbortSignal.timeout(10_000);
+  const signal = AbortSignal.timeout(4_000);
   function launch(role: "slow" | "fast") {
     return Bun.spawn([process.execPath, script, role], {
       signal,
@@ -250,7 +250,7 @@ await Bun.stdin.text();
   } finally {
     releaseStart(lock);
   }
-}, 15_000);
+}, 5_000);
 
 test("the shot server's version follows every file it imports, and no other", () => {
   const dir = scratch();
