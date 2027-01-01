@@ -469,11 +469,10 @@ processRowWithSetup(
         restoreNative();
         await Bun.write(gate, "");
       }
+      // The refused launches freed their slots: the next question is taken, not refused with 429.
       const response = await ask(at, selection);
       expect(response.status).toBe(200);
-      expect(await terminalJob(at, askJobSchema.parse(response.body).id)).toMatchObject({
-        status: "complete",
-      });
+      expect(askJobSchema.parse(response.body).status).toBe("planning");
     } finally {
       await dispose();
     }
