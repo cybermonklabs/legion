@@ -1,0 +1,5 @@
+kind: Fixed
+body: The `/api/v1` OpenAPI document no longer requires `decision_blocks` and `decision_blocks_added` in the write advice. A write that changes no document, such as a comment, leaves both out, as `/api/v2` already says. No answer changes.
+time: 2027-01-01T15:51:15Z
+custom:
+  Issue: INFRA-9221
