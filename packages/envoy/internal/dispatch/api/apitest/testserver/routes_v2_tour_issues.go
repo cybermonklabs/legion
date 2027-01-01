@@ -329,7 +329,6 @@ func issuesTourSteps() []TourStep {
 			},
 			Missing: issueMissing,
 		},
-
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {

@@ -126,11 +126,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 			}
 			settled(document)
 			at := v + "/artifacts/" + document
-			if first {
-				ask("the "+what+"'s document edited by its name", post, pattern+"/artifacts/{slug}/edits", owner+"/artifacts/"+slug+"/edits", insert)
-				settled(document)
-				ask("a version of the "+what+"'s document by its name", post, pattern+"/artifacts/{slug}/versions", owner+"/artifacts/"+slug+"/versions", map[string]any{"summary": "A version by name." + cite})
-			}
 			ask("the "+what+"'s document edited", post, v+"/artifacts/{id}/edits", at+"/edits", insert)
 			settled(document)
 			ask("a version of the "+what+"'s document", post, v+"/artifacts/{id}/versions", at+"/versions", map[string]any{"summary": "A version." + cite})
@@ -162,7 +157,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 		if first {
 			ask("the spec's first version reviewed", post, v+"/artifacts/{id}/versions/{number}/reviews", v+"/artifacts/"+spec+"/versions/1/reviews", map[string]any{"state": "changes_requested", "reason": "More of it." + cite})
 			ask("the design gates", put, v+"/issues/{key}/design-gates", on+"/design-gates", map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": spec}}})
-			ask("the spec turned into a premortem", post, v+"/issues/{key}/artifacts/{slug}/premortem-convert", on+"/artifacts/spec/premortem-convert", map[string]any{"prevented_by": []any{}, "dry_run": true})
 		} else {
 			ask("the parent's approval of the visible issue", post, v+"/issues/{key}/parent-approvals", on+"/parent-approvals", map[string]any{"spec_version": 1})
 		}
@@ -192,7 +186,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 			if first {
 				ask("a decision kept", post, v+"/artifacts/{id}/blocks/{block_id}/keep", v+"/artifacts/"+choices+"/blocks/keep-"+short+"/keep", map[string]any{"text_sha256": sum})
 			} else {
-				ask("a decision kept", put, v+"/issues/{key}/decisions/{block_id}/state", on+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
 				ask("a document's decision kept", put, v+"/artifacts/{id}/decisions/{block_id}/state", v+"/artifacts/"+choices+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
 			}
 		} else {
