@@ -236,6 +236,14 @@ var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 const GoingRunLeaseForTest = goingRunLease
 
+var GoingRunLiveForTest = goingRunLive
+
+var GoingRunRenewalForTest = goingRunRenewal
+
+var GoingOverdueRunsForTest = goingOverdueRuns
+
+var GoingRequestReadForTest = goingRequestRead
+
 var RenewGoingRunForTest = renewGoingRun
 
 type GoingRunSightForTest = goingRunSight
