@@ -212,7 +212,7 @@ A new supertag in `graph_nodes` also needs one struct that declares it (`TestEve
 **A CHECK constraint is held to its Go code only where a test names it.**
 `storetest.HoldCheckRows` inserts rows under the constraint of a migrated database, and fails where PostgreSQL does not answer as the Go code does, or as the exception that the row states.
 It sees only the values in its rows, so a migration that changes a list adds each changed value to the rows of `TestTheCheckRowsAgreeWithTheirGoCode`, or of the test beside the Go code, in the pull request that changes that code.
-A few tests compare a whole list, as `TestEveryChangeKindIsAdmittedByTheChangeLog` does, and no test looks for a constraint that has neither.
+No test looks for a constraint that has no such rows.
 
 ## Background index builds
 
