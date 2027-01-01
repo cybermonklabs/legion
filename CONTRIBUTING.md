@@ -51,6 +51,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
+  One rename needs no such steps: that of the first part of a split Go test, by the rules for the `test_suite` of the parts below.
 
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.
@@ -72,6 +73,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change that removes or renames one that the selector compares fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
   One rename needs no exception: a split Go test `<name>`, which ran the first part, becomes the `test_suite` of its parts.
   The suite must hold exactly `<name>_shard_1` and each `<name>_shard_<n>` that the comparison base has beside `<name>`, and each of them must be small and not `manual`.
+  The way back needs none either: the suite `<name>` of the comparison base goes, and its part `<name>_shard_1` becomes the test `<name>`.
+  The other parts of that suite must stay as they were, with none more, and `<name>` and each of them must be small and not `manual`.
 
 - Remove a label from `KNOWN_FAILURES` with its repair.
   That change's own run still omits the label, because the comparison base's list holds it, so run that test by hand, for example `bazel test <label>`, and give the result in the pull request.
@@ -166,7 +169,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Remove or lower exceptions as tests get smaller.
   An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
   A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
-  Where `<name>` is the `test_suite` of exactly its parts `<name>_shard_1` to `<name>_shard_<N>`, the row of `<name>` is that of `<name>_shard_1`, which can have no row of its own; each other part has its own row.
+  Where `<name>` is the `test_suite` of exactly its parts `<name>_shard_1` to `<name>_shard_<N>`, the row of `<name>` is that of `<name>_shard_1`, which can have no row of its own; each other part keeps its own row, if it has one.
+  In the change that turns the test `<name>` into that suite, the other parts must be exactly those that the comparison base has beside `<name>`.
   The case rows of `<name>`, in `bazel/test-case-exceptions.tsv`, hold for each of the parts.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.

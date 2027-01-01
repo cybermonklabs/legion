@@ -907,6 +907,25 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("//pkg:b_test: a new test above 60 s", problems[0])
 
+    def test_a_part_keeps_its_limit_when_the_suite_of_its_parts_comes_or_goes(self):
+        names = [f"//pkg:a_test_shard_{number}" for number in (1, 2)]
+        held = suite("//pkg:a_test", names)
+        parts, raised = ([rule(names[0], "small", tags=(f"deadline:{seconds}",)),
+                          rule(names[1], "small", tags=("deadline:30",))] for seconds in (30, 45))
+        short = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+        for name, head, base in (
+            ("the suite stays", [held, *raised], [held, *parts]),
+            ("the suite goes", raised, [held, *parts]),
+            ("the suite comes", [held, *raised], parts),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.check(head, base, short, short),
+                                 [f"{names[0]}: its limit rose from 30 s to 45 s (deadline: tag)"])
+        for seconds, found in ((30, []), (45, ["//pkg:a_test: its limit rose from 30 s to 45 s (deadline: tag)"])):
+            with self.subTest(name="the first part takes its name back", seconds=seconds):
+                first = rule("//pkg:a_test", "small", tags=(f"deadline:{seconds}",))
+                self.assertEqual(self.check([first, parts[1]], [held, *parts], short, short), found)
+
     def test_the_first_part_keeps_its_time_under_the_suite_of_its_parts(self):
         names = [f"//pkg:a_test_shard_{number}" for number in (1, 2, 3)]
         other = rule("//pkg:b_test", "small")
@@ -917,7 +936,15 @@ class Limits(unittest.TestCase):
             with self.subTest(base=base[0]):
                 self.assertEqual(self.check(whole, base), [])
                 self.assertEqual(self.check([whole[0], rule(names[0], "large", "moderate"), *rest], base),
-                                 ["//pkg:a_test: size rose from medium to large"])
+                                 [f"{names[0]}: size rose from medium to large"])
+                sharded_first = rule(names[0], "medium", "moderate", shards=9)
+                self.assertEqual(self.check([whole[0], sharded_first, *rest], base),
+                                 ["//pkg:a_test: shard_count rose from 1 to 9; each shard gets the whole limit, "
+                                  "so use no more shards than the change base"])
+        with self.subTest("the first part takes its name back"):
+            self.assertEqual(self.check(plain, whole), [])
+            self.assertEqual(self.check([rule("//pkg:a_test", "large", "moderate"), *rest], whole),
+                             ["//pkg:a_test: size rose from medium to large"])
         for name, head, bases in (
             ("a part left out of the suite", [suite("//pkg:a_test", names[:2]), *whole[1:]], (plain, whole)),
             ("another test in the suite", [suite("//pkg:a_test", [*names, "//pkg:b_test"]), *whole[1:]], (plain, whole)),

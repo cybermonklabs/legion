@@ -1,9 +1,11 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
+import io
 import json
 import re
 import subprocess
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -13,11 +15,13 @@ from casecap.go_census import go_request
 from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
+    check,
     compare,
     declarations,
     read_rows,
     trusted_rows,
 )
+from ratchet_moves import by_row, split_suites
 
 A = "//a:test"
 B = "//b:test"
@@ -322,6 +326,62 @@ class CaseGraphTests(unittest.TestCase):
                     for text in want:
                         self.assertIn(text, "\n".join(errors))
                     self.assertEqual(bool(want), bool(errors), errors)
+
+    def test_a_case_keeps_its_limit_when_the_suite_of_its_tests_parts_comes_or_goes(self):
+        first, second = (f"{A}_shard_{number}" for number in (1, 2))
+        held = suite(A, [first, second])
+
+        def parts(**fragments):
+            """Both parts. A fragment is the label whose rows the part reads."""
+            return [test_rule(part, tags=["go-case-cap"], cap=f"$(rlocationpath {file})", fragment=file)
+                    if (file := fragments.get(name)) else test_rule(part, tags=["go-case-cap"], cap="default")
+                    for name, part in (("first", first), ("second", second))]
+
+        whole, own, own_second = (
+            f"//bazel/casecap/fragments:a/{name}.tsv" for name in ("test", "test_shard_1", "test_shard_2"))
+        both, apart = [held, *parts(first=whole, second=whole)], parts()
+        kept = row(limit=30)
+
+        def moved(label, source, limit):
+            return row(label, limit=limit, origin=f'[{json.dumps(source)},"go",{OLD}]')
+
+        rose = "cap rose from {} to {} seconds; its rows had the label {} and now have {}"
+        for name, head, entries, base, before, want in (
+            ("the suite stays", both, [kept], both, [kept], []),
+            ("the suite goes, with its row", apart, [], both, [kept],
+             [f"{part} go {OLD}: {rose.format(30, 60, A, part)}" for part in (first, second)]),
+            ("the suite goes, and its row stays", apart, [kept], both, [kept],
+             [f"{part} go {OLD}: {rose.format(30, 60, A, part)}" for part in (first, second)]),
+            ("the suite goes, and one part takes the row", parts(first=own), [moved(first, A, 30)], both, [kept],
+             [f"{second} go {OLD}: {rose.format(30, 60, A, second)}"]),
+            ("the suite comes, without the row of a part", [held, *apart], [], parts(first=own), [row(first, limit=30)],
+             [f"{first} go {OLD}: {rose.format(30, 60, first, A)}"]),
+            ("the suite comes, and takes the row of another part", both, [moved(A, second, 122)],
+             parts(second=own_second), [row(second)], [f"{first} go {OLD}: {rose.format(60, 122, first, A)}"]),
+            ("the suite goes, and a part takes a row above 60 s", parts(first=own), [moved(first, A, 122)],
+             both, [row()], []),
+            ("the first part takes its name back", [capped for capped in (
+                test_rule(A, tags=["go-case-cap"], cap=f"$(rlocationpath {whole})", fragment=whole),
+                parts(second=whole)[1])], [kept], both, [kept], []),
+        ):
+            with self.subTest(name=name), TemporaryDirectory() as temp, TemporaryDirectory() as files:
+                for side, listed in ((temp, entries), (files, before)):
+                    table = Path(side) / "bazel/test-case-exceptions.tsv"
+                    table.parent.mkdir(parents=True)
+                    table.write_text("".join(sorted(listed)))
+                (Path(files) / "bazel/casecap").mkdir()
+                (Path(files) / "bazel/casecap/graph.py").touch()
+                for listed in entries:
+                    label = listed.partition("\t")[0]
+                    fragment = Path(temp) / f"bazel/casecap/fragments/a/{label.partition(':')[2]}.tsv"
+                    fragment.parent.mkdir(parents=True, exist_ok=True)
+                    fragment.write_text(f"{OLD}\t{listed.split(chr(9))[3]}\n")
+                graph, earlier, problems = RuleGraph(head), RuleGraph(base), []
+                with mock.patch.object(stale, "check_go"), redirect_stdout(io.StringIO()):
+                    check(graph, Path(temp), dict.fromkeys(graph.tests(), 300), "base", Path(files), problems, [],
+                          changes={"bazel/test-case-exceptions.tsv": None}, earlier=earlier,
+                          base_tests=by_row(dict.fromkeys(earlier.tests()), split_suites(earlier)))
+                self.assertEqual(want, problems)
 
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
         shard = A + "_shard_2"

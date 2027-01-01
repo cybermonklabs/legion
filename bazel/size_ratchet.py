@@ -969,7 +969,8 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         problems.append(str(error))
     for name in suites if head is not None else ():
         if head.pop(f"{name}_shard_1", None) is not None:
-            problems.append(f"{name}_shard_1: the exception of a split test's first part has the label {name}")
+            problems.append(f"{name}_shard_1: the exception of a split test's first part has the label {name}; "
+                            "the change that makes its suite keeps the other parts as they are")
     base = files = earlier = previous_graph = None
     relative = []
     moved_from = {}

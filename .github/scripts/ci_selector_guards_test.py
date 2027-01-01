@@ -930,48 +930,101 @@ class DroppedRequiredTest(RequiredFixture):
                 else:
                     self.assertIn(census, result.stderr)
 
-    def test_the_gcp_test_stands_for_its_parts_when_it_is_their_suite(self):
-        package, core, grant = (f'packages/envoy/{name}' for name in ('infra/gcp', 'infra/core', 'natsgrant'))
-        parts = [f'gcp_test_shard_{number}' for number in (1, 2, 3, 4)]
+    gcp, core, grant = 'packages/envoy/infra/gcp', 'packages/envoy/infra/core', 'packages/envoy/natsgrant'
+    parts = [f'gcp_test_shard_{number}' for number in (1, 2, 3, 4)]
 
-        def tests(*names):
-            return [['go_test', name, []] for name in names]
+    def go_tests(self, *names, manual=()):
+        return [['go_test', name, ['manual'] if name in manual else []] for name in names]
 
-        def suite(held, names=parts):
-            return [*tests(*names), ['test_suite', 'gcp_test', ['manual'], *(f'//{package}:{name}' for name in held)]]
+    def suite(self, held, names=None, manual=()):
+        """The tests of names, or else those of held, and gcp_test as the suite of held."""
+        return [*self.go_tests(*(names or held), manual=manual),
+                ['test_suite', 'gcp_test', ['manual'], *(f'//{self.gcp}:{name}' for name in held)]]
 
-        plain = tests('gcp_test', *parts[1:])
-        for name in (package, core, grant):
-            self.write(name + '/BUILD.bazel')
-        start = self.commit()
-        for name, before, after, changes, selected in (
-            ('no suite', plain, plain, (package, grant), ['gcp_test', *parts[1:]]),
-            ('the change makes the suite', plain, suite(parts), (package, grant), parts),
-            ('the base has the suite', suite(parts), suite(parts), (package, grant), parts),
-            ('a part left out of the suite', suite(parts), suite(parts[:3]), (package, grant), None),
-            ('the suite gone', suite(parts), tests(*parts), (package, grant), None),
-            ('the first part gone', suite(parts), tests(*parts[1:]), (package, grant), None),
-            ('the last part gone', suite(parts), suite(parts[:3], parts[:3]), (package, grant), None),
-        ):
-            for changed in changes:
-                with self.subTest(name=name, changed=changed):
-                    self.git('checkout', '-qf', '--detach', start)
-                    self.query_bazel({package: before, core: tests('core_test')})
-                    self.base = self.commit()
-                    self.query_bazel({package: after, core: tests('core_test')})
-                    self.write(changed + '/a.txt', 'changed')
-                    head = self.commit()
-                    workspace = self.comparison('')
-                    try:
-                        result = self.select(head, fails=selected is None)
-                    finally:
-                        self.git('worktree', 'remove', '--force', str(workspace))
-                    if selected is None:
-                        self.assertIn(f'//{package}:gcp_test', result.stderr)
+    def select_changes(self, before, cases):
+        """Select each case from a base with the tests of before in infra/gcp: a name, the tests after the change, the
+        changes ('macro' is that of a .bzl file alone), and the tests of infra/gcp to select or the refusal."""
+        macro = 'pkg/macros.bzl'
+        changes = {'gcp': [self.gcp], 'grant': [self.grant], 'both': [self.grant, self.gcp], 'macro': []}
+        for package in (self.gcp, self.core, self.grant):
+            self.write(package + '/BUILD.bazel')
+        rules = {self.core: self.go_tests('core_test')}
+        self.query_bazel(rules | {self.gcp: before})
+        self.write('.git/info/exclude', 'base\n')
+        self.base = self.commit()
+        self.comparison('')
+        for name, after, changed, wanted in cases:
+            for change in changed:
+                with self.subTest(name=name, change=change):
+                    self.git('checkout', '-qf', '--detach', self.base)
+                    self.query_bazel(rules | (after if isinstance(after, dict) else {self.gcp: after}))
+                    for path in [f'{package}/a.txt' for package in changes[change]] or [macro]:
+                        self.write(path, 'changed')
+                    result = self.select(self.commit(), fails=isinstance(wanted, str))
+                    if isinstance(wanted, str):
+                        self.assertIn(wanted + '\n', result.stderr)
                         continue
-                    want = [f'//{package}:{test}' for test in selected]
-                    want = [f'//{core}:core_test', *want] if changed == grant else want
-                    self.assertEqual(want, [label for label in result.stdout.splitlines() if '/infra/' in label])
+                    selected = [f'//{self.gcp}:{test}' for test in wanted] if change != 'macro' else []
+                    if self.grant in changes[change]:
+                        selected = [f'//{self.core}:core_test', *selected]
+                    self.assertEqual(selected, [label for label in result.stdout.splitlines() if '/infra/' in label])
+
+    def test_the_gcp_test_gives_its_name_to_the_suite_of_its_parts(self):
+        parts, five = self.parts, [*self.parts, 'gcp_test_shard_5']
+        plain = self.go_tests('gcp_test', *parts[1:])
+        refused = f'Required test is no longer small and nonmanual: //{self.gcp}:gcp_test'
+        one, two = ({self.gcp: plain, self.core: [
+            *self.go_tests(*names),
+            ['test_suite', 'core_test', ['manual'], *(f'//{self.core}:{name}' for name in names)],
+        ]} for names in (['core_test_shard_1'], ['core_test_shard_1', 'core_test_shard_2']))
+        refused_core = f'Required test is no longer small and nonmanual: //{self.core}:core_test'
+        self.select_changes(plain, (
+            ('no suite', plain, ('grant',), ['gcp_test', *parts[1:]]),
+            ('the suite', self.suite(parts), ('both', 'macro'), parts),
+            ('a manual first part', self.suite(parts, manual=parts[:1]), ('both', 'macro'), refused),
+            ('a part that the base does not have', self.suite(five), ('both',), refused),
+            ('a test that was never split', two, ('grant',), refused_core),
+            ('a suite of one part', one, ('grant',), refused_core),
+        ))
+
+    def test_the_gcp_test_stands_for_its_parts_when_it_is_their_suite(self):
+        parts, five = self.parts, [*self.parts, 'gcp_test_shard_5']
+        demoted = f'Required test is no longer small and nonmanual: //{self.gcp}:gcp_test'
+        removed = f'Removed or renamed a required test that the selector names: //{self.gcp}:gcp_test'
+        self.select_changes(self.suite(parts), (
+            ('the same suite', self.suite(parts), ('grant',), parts),
+            ('a new part', self.suite(five), ('gcp',), five),
+            ('a new manual part', self.suite(five, manual=five[4:]), ('gcp', 'macro'),
+             f'Bazel lists no small nonmanual test at //{self.gcp}:gcp_test_shard_5'),
+            ('a first part that turns manual', self.suite(parts, manual=parts[:1]), ('macro',), demoted + '_shard_1'),
+            ('a part left out of the suite', self.suite(parts[:3], parts), ('grant',), demoted),
+            ('the suite gone', self.go_tests(*parts), ('gcp',), removed),
+            ('the first part gone', self.go_tests(*parts[1:]), ('grant',), removed),
+            ('the last part gone', self.suite(parts[:3]), ('gcp',), removed + '_shard_4'),
+            ('the name back', self.go_tests('gcp_test', *parts[1:]), ('both', 'macro'), ['gcp_test', *parts[1:]]),
+            ('the name back with a part missing', self.go_tests('gcp_test', *parts[1:3]), ('gcp',),
+             removed + '_shard_1'),
+            ('the name back with a manual part', self.go_tests('gcp_test', *parts[1:], manual=parts[2:3]), ('macro',),
+             removed + '_shard_1'),
+            ('the name back beside the first part', self.go_tests('gcp_test', *parts, manual=parts[:1]), ('gcp',),
+             demoted + '_shard_1'),
+        ))
+
+    def test_a_macro_change_keeps_the_parts_that_the_dispatch_graph_selects(self):
+        read = f'//{self.gcp}:{self.parts[1]}'
+        replaced = {'reads_dispatch_graph': True, 'dispatch_graph': ({}, {}), 'broken_dispatch_rows': '',
+                    'dispatch_readers': {read}}
+        functions = ''.join(f'def {name}(*_):\n    return {value!r}\n\n\n' for name, value in replaced.items())
+        self.write('.github/scripts/ci-required.py',
+                   selector_text().replace('\ndef macros_changed(', f'\n{functions}def macros_changed('))
+        for package in (self.gcp, self.core):
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel({self.core: self.go_tests('core_test'), self.gcp: self.suite(self.parts)})
+        self.base = self.commit()
+        self.comparison('')
+        self.write('pkg/macros.bzl', 'changed')
+        selected = self.select(self.commit()).stdout.splitlines()
+        self.assertEqual([read], [label for label in selected if '/infra/' in label])
 
     def test_a_known_failure_cannot_hide_the_demotion_of_a_part_of_the_gcp_test_suite(self):
         package = 'packages/envoy/infra/gcp'

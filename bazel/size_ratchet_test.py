@@ -8,10 +8,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import size_ratchet
 from bazel_patterns import RuleGraph
+from ratchet_moves import split_suites
 
 RC = "test:ci --test_timeout=60,300,900,4200\n"
 WORKFLOW = Path(".github/workflows/ci.yaml")
@@ -863,6 +864,22 @@ class SizeRatchetTest(unittest.TestCase):
             with self.subTest(name=name), patch("bazel_patterns.query_lines", return_value=[exact or flattened]):
                 self.check([*BASE_RULES, flattened], entries, errors=(f"{native}: native refill budget requires",))
 
+    def test_a_part_keeps_its_budget_when_the_suite_of_its_parts_comes_or_goes(self):
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        names = [f"{LABEL}_shard_{number}" for number in (1, 2)]
+        held, second = suite(LABEL, names), rule(names[1], size="small")
+        small = [rule(names[0], size="small"), second]
+        listed, raised = ([rule(names[0], deadline=seconds), second] for seconds in (180, 181))
+        for head, base, label, old in (([], [held], names[0], LABEL), ([held], [], LABEL, names[0])):
+            with self.subTest(label=label):
+                self.base_list.write_text("")
+                self.check([*head, *listed], base=[*base, *small],
+                           errors=(f"{label}: unlisted test budget (medium, moderate, 180)",))
+                self.base_list.write_text(row(old))
+                self.check([*head, *listed], row(label, moved_from=old), base=[*base, *listed])
+                self.check([*head, *raised], row(label, deadline=181, moved_from=old), base=[*base, *listed],
+                           errors=(f"{label}: deadline rose from 180 to 181",))
+
     def test_the_first_part_takes_the_row_of_the_suite_of_its_parts(self):
         names = [f"{LABEL}_shard_{number}" for number in range(1, 5)]
         other = rule("//pkg:other_test", size="small")
@@ -877,6 +894,10 @@ class SizeRatchetTest(unittest.TestCase):
                            errors=(f"{LABEL}: deadline rose from 180 to 181",))
                 self.check(whole, row() + row(names[0]), base=base,
                            errors=(f"{names[0]}: the exception of a split test's first part has the label {LABEL}",))
+        with self.subTest("the first part takes its name back"):
+            self.check(plain, row(), base=whole)
+            self.check([rule(deadline=181), *rest], row(deadline=181), base=whole,
+                       errors=(f"{LABEL}: deadline rose from 180 to 181",))
         unlisted = f"{names[0]}: unlisted test budget (medium, moderate, 180)"
         for name, head, bases in (
             ("a part left out of the suite", [suite(LABEL, names[:2]), first, *rest], (plain, whole)),
@@ -886,10 +907,27 @@ class SizeRatchetTest(unittest.TestCase):
             ("the last part gone", [suite(LABEL, names[:2]), first, rest[0], other], (plain,)),
             ("a test that was never split", whole, ([plain[0], other],)),
             ("a gap in the numbers", [suite(LABEL, [names[0], names[2]]), first, *rest[1:]], ([plain[0], *rest[1:]],)),
+            ("a suite of one part", [suite(LABEL, names[:1]), first, other], ([other],)),
         ):
             for base in bases:
                 with self.subTest(name=name, base=base[0]):
                     self.check(head, row(), base=base, errors=(unlisted,))
+
+    def test_the_check_of_the_cases_finds_the_suites_with_the_change_base(self):
+        names = [f"{LABEL}_shard_{number}" for number in (1, 2)]
+        second = rule(names[1], size="small")
+        head = RuleGraph([suite(LABEL, names), rule(names[0], deadline=180), second])
+        self.head_list.write_text(row())
+        for name, base, wanted in (
+            ("the first part gave its name", [rule(deadline=180), second], {LABEL: set(names)}),
+            ("a test that was never split", [rule(deadline=180)], {}),
+        ):
+            with self.subTest(name=name), contextlib.redirect_stdout(io.StringIO()):
+                self.base_graph.return_value = RuleGraph(base)
+                check_cases = Mock()
+                size_ratchet.check(head, self.work, check_cases=check_cases)
+                graph, earlier = check_cases.call_args.args[0], check_cases.call_args.kwargs.get("earlier")
+                self.assertEqual(wanted, split_suites(graph, earlier))
 
     def test_a_finding_the_base_already_has_is_the_bases(self):
         inherited = [

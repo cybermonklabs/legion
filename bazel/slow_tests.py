@@ -756,7 +756,7 @@ def targetless_rows(graph, rows):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
-    from ratchet_moves import by_row, split_suites, take_shard
+    from ratchet_moves import by_row, compared_tests, split_suites, take_shard
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
@@ -799,17 +799,20 @@ def check(graph, base_graph, head=None, base=None):
     deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     suites, old_suites = split_suites(graph, base_graph), split_suites(base_graph)
-    now, deadlines, shards = (by_row(found, suites) for found in (now, deadlines, shards))
-    before, old_deadlines, old_shards = (by_row(found, old_suites) for found in (before, old_deadlines, old_shards))
-    for label in sorted(now.keys() & before.keys()):
-        (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
+    compared = sorted(compared_tests(now, before, suites, old_suites).items())
+    for label, source in compared:
+        (size, timeout, _), (old_size, old_timeout, _) = now[label], before[source]
         if SIZES.index(size) > SIZES.index(old_size):
             problems.append(f"{label}: size rose from {old_size} to {size}")
         if TIMEOUTS.index(timeout) > TIMEOUTS.index(old_timeout):
             problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
-    for label in sorted(deadlines.keys() & old_deadlines.keys()):
-        if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
-            problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
+    for label, source in compared:
+        if (label in deadlines and source in old_deadlines and deadlines[label] > old_deadlines[source]
+                and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[source][1])):
+            problems.append(f"{label}: its limit rose from {old_deadlines[source]} s to {deadlines[label]} s "
+                            "(deadline: tag)")
+    now, deadlines, shards = (by_row(found, suites) for found in (now, deadlines, shards))
+    before, old_deadlines, old_shards = (by_row(found, old_suites) for found in (before, old_deadlines, old_shards))
     moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, _) in sorted(rows.items()):

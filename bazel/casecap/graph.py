@@ -190,6 +190,26 @@ def compare(head, before, defaults, problems, *, base_tests=None):
             )
 
 
+def compare_owners(graph, earlier, head, before, defaults, problems):
+    """Hold each case of a test that both sides run to its limit at the base, where the rows of the test have another
+    label now: the suite of its parts came or went."""
+    owners, old_owners = case_owners(graph, earlier), case_owners(earlier)
+    both = set(graph.tests()) & set(earlier.tests())
+    for label in sorted(both & (owners.keys() | old_owners.keys())):
+        owner, old_owner = owners.get(label, label), old_owners.get(label, label)
+        if owner == old_owner or owner not in defaults:
+            continue
+        cases = {key[1:] for rows, name in ((head, owner), (before, old_owner)) for key in rows if key[0] == name}
+        for case in sorted(cases):
+            cap = head[owner, *case].cap if (owner, *case) in head else defaults[owner]
+            old = before[old_owner, *case].cap if (old_owner, *case) in before else DEFAULT
+            if cap > old:
+                problems.append(
+                    f"{label} {' '.join(case)}: cap rose from {old} to {cap} seconds; "
+                    f"its rows had the label {old_owner} and now have {owner}"
+                )
+
+
 def trusted_rows(base, files):
     candidate = files / EXCEPTIONS
     if candidate.is_file():
@@ -478,6 +498,8 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
         before, source = trusted_rows(base, files)
         if check_declarations:
             compare(head, before, defaults, problems, base_tests=base_tests)
+            if earlier is not None:
+                compare_owners(graph, earlier, head, before, defaults, problems)
         if adopted and (go_actions or central_changed):
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(

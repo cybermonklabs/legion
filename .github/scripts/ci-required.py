@@ -1093,16 +1093,28 @@ def check_dispatch_graph(base):
 
 
 def renamed_first_parts(missing, base, packages):
-    """Each missing test <name> that only gave its name to the suite of its parts. At base, it was the first part and
-    stood beside the other parts <name>_shard_<n>. Now the suite holds <name>_shard_1 and exactly those, each a small
-    nonmanual test."""
-    suites = split_suites({label for label in missing if label[2:].partition(':')[0] in packages})
-    if not suites:
-        return set()
-    before = query_labels(packages_of(suites), 'test rules', cwd=comparison_workspace(base))
-    small = query_labels(packages_of(suites), 'required')
-    return {name for name, parts in suites.items() if parts <= small and parts - {f'{name}_shard_1'} == {
-        label for label in before if re.fullmatch(re.escape(name) + '_shard_[0-9]+', label)}}
+    """{missing test: its new name} of each first part of a split test that only changed its name. On one side, it is
+    <name> and stands beside the other parts <name>_shard_<n>. On the other, it is <name>_shard_1, and <name> is the
+    suite of it and of exactly those. Each part is a small nonmanual test now."""
+    missing = {label for label in missing if label[2:].partition(':')[0] in packages}
+    workspace = comparison_workspace(base)
+    made = split_suites(missing)
+    ended = split_suites({label.removesuffix('_shard_1') for label in missing if label.endswith('_shard_1')},
+                         cwd=workspace)
+    if not made and not ended:
+        return {}
+    affected = packages_of(made.keys() | ended.keys())
+    before, now = (query_labels(affected, 'test rules', cwd=cwd) for cwd in (workspace, None))
+    small = query_labels(affected, 'required')
+
+    def others(name, tests):
+        return {label for label in tests if re.fullmatch(re.escape(name) + '_shard_[0-9]+', label)}
+
+    renamed = {name: f'{name}_shard_1' for name, parts in made.items()
+               if parts <= small and parts - {f'{name}_shard_1'} == others(name, before)}
+    renamed.update({f'{name}_shard_1': name for name, parts in ended.items()
+                    if {name} | others(name, now) <= small and parts - {f'{name}_shard_1'} == others(name, now)})
+    return renamed
 
 
 def check_demotions(missing, base, packages, protected, named):
@@ -1113,7 +1125,7 @@ def check_demotions(missing, base, packages, protected, named):
     refused = False
     for label in sorted(missing):
         if label in renamed:
-            message = f'The suite of its parts took the name of the first, now {label}_shard_1, a required test'
+            message = f'The first part of a split test only changed its name, to {renamed[label]}, a required test'
         elif label not in present and label not in named:
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
@@ -1234,12 +1246,13 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        check_demotions(previous.union(suites_before) - labels - suites.keys(), base, new_tree.keys(),
-                        triggered.keys(), named_labels(suites_before))
-        unlisted = with_parts(related, suites) - labels - DEMOTION_EXCEPTIONS
+        kept_suites = suites.keys() & suites_before.keys()
+        check_demotions(previous.union(suites_before) - labels - kept_suites, base, new_tree.keys(), triggered.keys(),
+                        named_labels(suites_before))
+        unlisted = with_parts(related | suites.keys(), suites) - labels - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        labels.difference_update(with_parts(guarded, suites))
+        labels.difference_update(with_parts(guarded, suites) - related - reached)
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)

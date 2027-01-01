@@ -64,6 +64,19 @@ def split_suites(graph, earlier=None):
     return found
 
 
+def compared_tests(now, before, suites, old_suites):
+    """{test of now: the test of before that its limits are held to}: itself where both sides run it.
+
+    A suite that takes the name of the first part renames that part, and so does one that gives the
+    name back: what only one side runs is held to <name> or <name>_shard_1 of the other.
+    """
+    found = {label: label for label in now.keys() & before.keys()}
+    renames = {f'{name}_shard_1': name for name in suites} | {name: f'{name}_shard_1' for name in old_suites}
+    found.update((label, old) for label, old in renames.items()
+                 if label in now.keys() - before.keys() and old in before.keys() - now.keys())
+    return found
+
+
 def by_row(found, suites):
     """found, a value for each test, with the first part of each split suite under the suite's name: its row's label."""
     names = {f'{name}_shard_1': name for name in suites}
