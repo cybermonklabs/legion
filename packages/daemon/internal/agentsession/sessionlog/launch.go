@@ -129,6 +129,33 @@ func (l *PG) closeTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCr
 	return nil
 }
 
+// AdoptLaunchTicket records the child reported by the original generation's surviving reaper.
+func (l *PG) AdoptLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper, child Forker) error {
+	return l.adoptTicket(ctx, sid, reporter, original, attemptID, launcherID, "handoff", detail, reaper, child)
+}
+
+// AdoptAbortLaunchTicket requires a successful abort and affirmative no-fork proof from that reaper.
+func (l *PG) AdoptAbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, proof string, reaper Forker) error {
+	return l.adoptTicket(ctx, sid, reporter, original, attemptID, launcherID, "abort", proof, reaper, Forker{})
+}
+
+func (l *PG) adoptTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, original, attemptID, launcherID uuid.UUID, reason, detail string, reaper, child Forker) error {
+	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		var closed bool
+		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_adopt_launch_ticket(
+                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, original, attemptID, launcherID, reason, detail,
+			int64(reaper.PID), reaper.StartTicks, reaper.BootID, int64(reaper.PIDNamespace), int64(reaper.CgroupNamespace),
+			int64(child.PID), child.StartTicks, child.BootID, int64(child.PIDNamespace), int64(child.CgroupNamespace))).Scan(&closed); err != nil {
+			return launchError(err)
+		}
+		if !closed {
+			return ErrNoTicket
+		}
+		return settleEvidence(ctx, tx, sid, reporter.ExecutorID, original)
+	})
+}
+
 // ConfirmDrained mints, or answers again, the challenge the trusted observer needs before it
 // reads emptiness. It refuses while any outside right of the sealed instance can still fork.
 func (l *PG) ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, req DrainRequest) (Drain, error) {
