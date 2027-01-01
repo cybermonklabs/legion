@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // The sentences a claim's failure starts with when one of its failure budgets ran out: its launch failures, its
@@ -38,8 +39,9 @@ func SessionConflicted(failure string) bool {
 // failure budget counts. The workflow starts such an architect again wherever its root stands, so each such start
 // counts toward the claim's launch budget, as does each run of the same start again after its launch failed the
 // claim: a failure that stays then ends the claim once the starts spent the budget (rootFailureRanOut), and the
-// outbox runs that start no more, instead of starting it again forever. A re-admission starts the claim on a new
-// budget.
+// outbox runs that start no more, instead of starting it again forever. Ready keeps that count (ready), so a failure
+// after ready counts too, unless the run stayed up for launchFailureWindow (forgiveLaunchFailures). A re-admission
+// starts the claim on a new budget.
 func (m *Machine) restartCounts(retry RequestRetry) bool { return RestartCounts(m.claim, retry) }
 
 // RestartCounts answers restartCounts for retry of the claim c as it stands before retry. The outbox reads it to tell
@@ -53,9 +55,28 @@ func RestartCounts(c Claim, retry RequestRetry) bool {
 // budget counts and the starts after such failures spent the claim's launch budget (restartCounts), the claim ends
 // as a launch refused past the limit does: its launch failures ran out.
 func (m *Machine) rootFailureRanOut(ctx context.Context, why string) string {
-	if !m.claim.treeRoot() || BudgetRanOut(why) || !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) ||
-		!m.launchExhausted(ctx, true) {
+	if !m.claim.treeRoot() || BudgetRanOut(why) {
+		return why
+	}
+	m.forgiveLaunchFailures()
+	if !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) || !m.launchExhausted(ctx, true) {
 		return why
 	}
 	return LaunchFailuresRanOut + ": " + why
+}
+
+// forgiveLaunchFailures starts a tree root architect's count of launch failures over when its run stayed up: it
+// reached ready, no start failed since, and launchFailureWindow passed since its ready. A tree root architect keeps
+// its launch failures through ready, because the workflow starts it again after a failure no budget counts
+// wherever its root stands: a run that fails soon after each ready must spend the launch budget, or the architect
+// starts again for as long as its issue is open.
+func (m *Machine) forgiveLaunchFailures() {
+	if m.claim.treeRoot() && m.claim.stayedUp(m.deps.Clock.Now()) {
+		m.claim.Budgets.LaunchFailures = 0
+	}
+}
+
+// stayedUp answers whether the claim's run since its last ready stayed up for launchFailureWindow by now.
+func (c Claim) stayedUp(now time.Time) bool {
+	return !c.LastReady.IsZero() && c.LastStartFailureAt.IsZero() && !now.Before(c.LastReady.Add(launchFailureWindow))
 }

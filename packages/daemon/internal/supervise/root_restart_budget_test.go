@@ -3,6 +3,7 @@ package supervise
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -68,31 +69,62 @@ func TestARootArchitectsStartsAfterAFailureNoBudgetCountsSpendItsLaunchBudget(t 
 	}
 }
 
-// A root architect's count of the starts after its failures starts over once a start brings it to ready, so
-// failures that clear between starts cannot spend its launch budget across the claim's life. Here each of three
-// provider errors that cannot clear fails the architect while it works, and each start after one carries only its
-// own count: with a launch budget of one, the third failure still ends for its cause alone, which the workflow
-// starts again.
-func TestARootArchitectsStartsAfterFailuresCountAgainOnceItIsReady(t *testing.T) {
+// A root architect's failure after ready counts toward its launch failure limit, as do the starts before it, unless
+// the run it failed in stayed up for launchFailureWindow: then the count starts over. With a limit of one, a provider
+// error that cannot clear fails the architect while it works, the workflow starts it again, and the start reaches
+// ready. The same error then fails the second run. If that run stayed up past the window, the failure ends for its
+// cause alone and the workflow starts the architect again. If it failed inside the window, the failure ends the claim
+// as its launch failures ran out, so the workflow does not start it again.
+func TestARootArchitectsFailureAfterReadyCountsUnlessItsRunStayedUpForTheWindow(t *testing.T) {
 	t.Parallel()
-	h := workingClaimOf(t, rootClaim(), func(d *Deps) { d.Limits.LaunchFailures = 1 })
-	for failure := 1; failure <= 3; failure++ {
-		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
-		if got := h.claim(); got.State != StateFailed || BudgetRanOut(got.Failure) || !strings.Contains(got.Failure, "a provider error that cannot clear") {
-			t.Fatalf("failure %d leaves the claim %s with failure %q and budgets %+v, want it failed for the provider error alone: "+
-				"the start before it reached ready", failure, got.State, got.Failure, got.Budgets)
-		}
-		_ = h.handle(RequestRetry{Claim: h.token, Row: int64(failure)})
-		if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 1}) {
-			t.Fatalf("the start after failure %d carries budgets %+v, want one launch failure, its own", failure, got.Budgets)
-		}
-		// The start resumes the architect's session, so a launch is a Spawn or a Resume.
-		if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); launches != failure+1 {
-			t.Fatalf("after the start after failure %d the architect was launched %d times, want %d: the start was held", failure, launches, failure+1)
-		}
-		h.relaunched()
-		// The architect's task stays owed through the failure, so the relaunched architect is prompted with it again.
-		h.wantPrompts(failure + 1)
-		h.must(StreamTurnStart{Claim: h.token})
+	for _, tc := range []struct {
+		name   string
+		up     time.Duration
+		ranOut bool
+	}{
+		{name: "the second run stayed up past the window: the count starts over", up: launchFailureWindow + time.Minute},
+		{name: "the second run failed inside the window: the failure counts", up: launchFailureWindow - time.Minute, ranOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := workingClaimOf(t, rootClaim(), func(d *Deps) { d.Limits.LaunchFailures = 1 })
+			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+			if got := h.claim(); got.State != StateFailed || BudgetRanOut(got.Failure) || !strings.Contains(got.Failure, "a provider error that cannot clear") {
+				t.Fatalf("premise: the first failure leaves the claim %s with failure %q and budgets %+v, want it failed for the provider error alone",
+					got.State, got.Failure, got.Budgets)
+			}
+			_ = h.handle(RequestRetry{Claim: h.token, Row: 1})
+			// The start resumes the architect's session, so a launch is a Spawn or a Resume.
+			if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); launches != 2 {
+				t.Fatalf("premise: after the start after the first failure the architect was launched %d times, want 2", launches)
+			}
+			h.relaunched()
+			h.wantPrompts(2)
+			h.must(StreamTurnStart{Claim: h.token})
+			if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 1}) {
+				t.Fatalf("the second run reached ready with budgets %+v, want the start's launch failure kept", got.Budgets)
+			}
+			h.clock.setNow(h.clock.Now().Add(tc.up))
+			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+			got := h.claim()
+			if got.State != StateFailed || !strings.Contains(got.Failure, "a provider error that cannot clear") {
+				t.Fatalf("the second failure, %v after ready, leaves the claim %s with failure %q, want it failed for the provider error",
+					tc.up, got.State, got.Failure)
+			}
+			if ranOut := strings.HasPrefix(got.Failure, LaunchFailuresRanOut+": "); ranOut != tc.ranOut {
+				t.Fatalf("the second failure, %v after ready with a window of %v, leaves the claim failed with %q and budgets %+v, want its "+
+					"launch failures ran out %v", tc.up, launchFailureWindow, got.Failure, got.Budgets, tc.ranOut)
+			}
+			if tc.ranOut {
+				return
+			}
+			_ = h.handle(RequestRetry{Claim: h.token, Row: 2})
+			if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 1}) {
+				t.Fatalf("the start after the second failure carries budgets %+v, want one launch failure, its own", got.Budgets)
+			}
+			if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); launches != 3 {
+				t.Fatalf("after the start after the second failure the architect was launched %d times, want 3: the start was held", launches)
+			}
+		})
 	}
 }
