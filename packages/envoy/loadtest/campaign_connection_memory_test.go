@@ -120,11 +120,11 @@ func TestCampaignGivesTheMemorySplitToOneShapesFirstRunAlone(t *testing.T) {
 			t.Errorf("the split was never read once its run had ended: %v", tools.reads[j.Dir])
 		}
 	}
-	const added = 30*time.Minute + 15*time.Minute + 15*time.Minute
+	const added = campaignReplayLists + 30*time.Minute + 15*time.Minute + 15*time.Minute
 	before, _ := number(plain, shape, shapeKindFirst, "--pause-max")
 	after, _ := number(split, shape, shapeKindFirst, "--pause-max")
 	if before > 0 && before-after != added {
-		t.Errorf("%s's first run may pause %s with the split and %s without, want %s less: a warm-up, the step and its three states", shape, after, before, added)
+		t.Errorf("%s's first run may pause %s with the split and %s without, want %s less: its lists, a warm-up, the step and its three states", shape, after, before, added)
 	}
 	_, storeBefore := number(plain, shape, shapeKindFirst, "--hub-claim-bytes")
 	_, storeAfter := number(split, shape, shapeKindFirst, "--hub-claim-bytes")

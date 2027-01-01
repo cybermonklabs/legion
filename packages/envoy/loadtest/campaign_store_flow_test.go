@@ -138,7 +138,7 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
 	}
-	if err := tc.run(append(tc.start, "-copy-life", "11h", "-run-life", "20h", "-job-deadline", "21h")...); !errors.Is(err, errFakeCampaignCrash) {
+	if err := tc.run(append(tc.start, "-copy-life", "11h", "-run-life", "23h", "-job-deadline", "24h")...); !errors.Is(err, errFakeCampaignCrash) {
 		t.Fatalf("the campaign ended with %v, want the crash at its first run's create; it printed:\n%s", err, &tc.out)
 	}
 	lives := map[string]time.Duration{}
@@ -153,8 +153,8 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 		}
 		lives[j.role] = life
 	}
-	if lives[campaignRolePrepare] != 11*time.Hour || lives[campaignRoleShape] != 20*time.Hour {
-		t.Errorf("the instances' lives by role are %v, want a copy's 11h and a run's 20h", lives)
+	if lives[campaignRolePrepare] != 11*time.Hour || lives[campaignRoleShape] != 23*time.Hour {
+		t.Errorf("the instances' lives by role are %v, want a copy's 11h and a run's 23h", lives)
 	}
 	for _, bad := range []struct {
 		args []string
