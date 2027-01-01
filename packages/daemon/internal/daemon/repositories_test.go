@@ -844,7 +844,7 @@ func TestOneAppForBothRolesReadsARepositorysInstallationOnce(t *testing.T) {
 			installs := &installations{}
 			installs.setMissing(tc.missing, "implement acme/widgets")
 			w := &workflowRuntime{installs: installs, oneApp: tc.oneApp, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
-			apps, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"))
+			apps, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"), false)
 			if apps != tc.want || unread != "" {
 				t.Errorf("readInstallations = %+v, %q; want %+v and every read answered", apps, unread, tc.want)
 			}

@@ -373,12 +373,23 @@ func (w *workflowRuntime) reads() repositoryReadBounds {
 
 const repositoryReads = 8
 
-func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Repository) (apps appInstallations, unread string) {
+// readInstallations asks GitHub whether each Legion App is installed on name. With stored, it
+// takes each App's answer from the one Legion keeps for name (keepRead) and asks GitHub only for an
+// App whose installation Legion holds no answer for.
+func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Repository, stored bool) (apps appInstallations, unread string) {
+	var held appInstallations
+	if stored {
+		held = w.repositories.entryOf(name.String()).appInstallations
+	}
 	installed := w.installs.InstalledOn
 	if _, paired := w.repositories.renames.Partner(name.String()); paired {
 		installed = w.installs.InstalledUnder
 	}
 	for _, role := range distinctApps(w.oneApp) {
+		if answer := *held.of(role); answer.answered {
+			*apps.of(role) = answer
+			continue
+		}
 		read, cancel := context.WithTimeout(ctx, w.reads().attempt)
 		answered, err := installed(read, role, name)
 		cancel()
@@ -413,14 +424,28 @@ func (a nameAnswer) refusal() string {
 	return a.readError
 }
 
-func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, fresh bool) (nameAnswer, error) {
-	apps, unread := w.readInstallations(ctx, under)
+// readMode says where prepareName takes its answers from.
+type readMode int
+
+const (
+	// readLive asks GitHub for the installations and takes the name and default branch Legion kept
+	// for their TTL.
+	readLive readMode = iota
+	// readFresh asks GitHub for the installations, the name and the default branch.
+	readFresh
+	// readStored takes the installations, and the name and default branch, from the answers Legion
+	// keeps, and asks GitHub only for an answer it keeps none of.
+	readStored
+)
+
+func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, mode readMode) (nameAnswer, error) {
+	apps, unread := w.readInstallations(ctx, under, mode == readStored)
 	answer := nameAnswer{under: under, readError: unread}
 	if unread == "" {
 		answer.missing = apps.missing()
 	}
 	if unread == "" && named != (ghrepo.Repository{}) {
-		read, readError, err := w.readName(ctx, named, fresh)
+		read, readError, err := w.readName(ctx, named, mode == readFresh)
 		if limit, wait, limited := defaultBranchLimit(err); limited {
 			refused := limitedRead{repo: named, answer: limit, err: err, wait: wait, until: w.defaultBranches.now().Add(wait)}
 			answer.limited = &refused
@@ -466,7 +491,7 @@ func (w *workflowRuntime) readName(ctx context.Context, repo ghrepo.Repository, 
 
 func (w *workflowRuntime) prepareLive(ctx context.Context, repo ghrepo.Repository, branches recordBranches) (ghbranch.Repository, error) {
 	served := w.repositories.serving(repo)
-	answer, err := w.prepareName(ctx, served, repo, branches, false)
+	answer, err := w.prepareName(ctx, served, repo, branches, readLive)
 	if err != nil {
 		return ghbranch.Repository{}, err
 	}
@@ -505,7 +530,7 @@ func (w *workflowRuntime) readPairs(ctx context.Context, onlyUnanswered bool) {
 
 func (w *workflowRuntime) readPairNames(ctx context.Context, names []ghrepo.Repository) {
 	eachRepository(names, func(name ghrepo.Repository) {
-		answer, err := w.prepareName(ctx, name, ghrepo.Repository{}, nil, false)
+		answer, err := w.prepareName(ctx, name, ghrepo.Repository{}, nil, readLive)
 		if err == nil && answer.changed && answer.readError != "" {
 			w.log.Warn("workflow: GitHub did not answer the installation reads of a configured rename's name, so the rename rule serves the pair as configured until it does",
 				"repo", name.String(), "reason", answer.readError, "retryIn", w.reads().retry.Initial.String())
@@ -1766,7 +1791,7 @@ func (w *workflowRuntime) readCorrection(ctx context.Context, issue intake.Dispa
 	key := strings.ToLower(issue.ResolvedRepo)
 	answer, taken := reads[key]
 	if !taken {
-		answer = w.correctionReads(ctx, issue.Key, issue.ResolvedRepo)
+		answer = w.correctionReads(ctx, issue.Key, issue.ResolvedRepo, readFresh)
 		if reads != nil && answer.kind != intake.RefusedName {
 			reads[key] = answer
 		}
@@ -1775,7 +1800,9 @@ func (w *workflowRuntime) readCorrection(ctx context.Context, issue intake.Dispa
 	return issue, answer
 }
 
-func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved string) correctionRead {
+// correctionReads reads the repository a correction moves an issue to: fresh at an event, and from
+// the answers Legion keeps at the retry of a hand-over whose earlier attempt read them (readStored).
+func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved string, mode readMode) correctionRead {
 	repo, err := ghrepo.Parse("the repository Dispatch resolves "+key+" to", resolved)
 	if err != nil {
 		return correctionRead{refusal: storetext.FarSideError(err.Error()), kind: intake.RefusedName}
@@ -1783,13 +1810,13 @@ func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved str
 	if w.installs == nil {
 		return correctionRead{}
 	}
-	answer, err := w.prepareName(ctx, repo, repo, nil, true)
+	answer, err := w.prepareName(ctx, repo, repo, nil, mode)
 	if err != nil {
 		return correctionRead{}
 	}
 	refusal := answer.refusal()
 	if partner, paired := w.repositories.renames.Partner(repo.String()); paired && len(answer.missing) == len(appauth.Roles) {
-		moved, err := w.prepareName(ctx, partner, partner, nil, true)
+		moved, err := w.prepareName(ctx, partner, partner, nil, mode)
 		if err != nil {
 			return correctionRead{}
 		}
@@ -1819,7 +1846,9 @@ func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved str
 	return correctionRead{read: &read}
 }
 
-func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.Handover) (intake.Handover, error) {
+// prepareHandover reads what a hand-over's correction needs. stored is a retry of a hand-over whose
+// earlier attempt GitHub answered: it takes those answers from what Legion keeps.
+func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.Handover, stored bool) (intake.Handover, error) {
 	if handover.ResolvedRepo == "" {
 		return handover, nil
 	}
@@ -1831,7 +1860,11 @@ func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.H
 	if !w.correctionMoves(handover.ResolvedRepo, recorded) || recorded.Outdates(record.ReadSeq, handover.Seq) {
 		return handover, nil
 	}
-	answer := w.correctionReads(ctx, handover.Issue, handover.ResolvedRepo)
+	mode := readFresh
+	if stored {
+		mode = readStored
+	}
+	answer := w.correctionReads(ctx, handover.Issue, handover.ResolvedRepo, mode)
 	if answer.unanswered() {
 		w.requestFollowOf(handover.Issue)
 	}
@@ -2129,13 +2162,13 @@ func (w *workflowRuntime) prepareRead(ctx context.Context, issue intake.Dispatch
 		w.leaveForRecovery(repo)
 		return issue, nil
 	}
-	answer, err := w.prepareName(ctx, repo, repo, nil, false)
+	answer, err := w.prepareName(ctx, repo, repo, nil, readLive)
 	if err != nil {
 		return issue, err
 	}
 	refusal := answer.refusal()
 	if partner, paired := w.repositories.renames.Partner(repo.String()); paired && len(answer.missing) == len(appauth.Roles) {
-		moved, err := w.prepareName(ctx, partner, partner, nil, false)
+		moved, err := w.prepareName(ctx, partner, partner, nil, readLive)
 		if err != nil {
 			return issue, err
 		}
