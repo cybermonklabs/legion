@@ -154,6 +154,9 @@ const textTreesRollbackVersionsDelete = "delete from public.schema_migrations wh
 
 const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/migrations"
 
+// TextTreesRecoveryCommand is the command that ends the refusal of [CheckTextTreesPartitioned].
+// A server writes that refusal in the `error` of its log line, and `jq -r .error` prints it with the command as it runs; `migrate` prints it as text.
+// The recovery, with its delete, is only for when a build that stores text_trees in partitions is the deployment's target; a refusal that names the command is no proof of that.
 const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221081302_text_trees_partitioned.down.sql -f 20261221081301_text_trees_legacy_validate.down.sql -f 20261221081300_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
 
 func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) error {
