@@ -67,7 +67,7 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	digest := hub.Digest(text)
-	checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub.Kubeconfig, digest, hub.FileConfigMap(text))})
+	checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub.Kubeconfig, digest, hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text)))})
 	require.NoError(t, err)
 	require.Empty(t, checked.Failures)
 	inputs := checked.Inputs
@@ -147,7 +147,7 @@ func TestAccountGateReadersOfAStoreToComeFailTheUpdate(t *testing.T) {
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	hub.AddReader("example-reader-of-project-7", "example-kept.machine-9")
-	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text))
+	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text)))
 	created, err := server.Create(p.CreateRequest{Urn: accountGateURN, Properties: inputs})
 	require.NoError(t, err)
 	inputs = inputs.Set("storesJob", accountGateStores(property.New("example")))
@@ -163,7 +163,7 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	hub.MakeStores(accountgatetest.StoresJob("example"), batchv1.JobComplete)
-	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("storesJob", accountGateStores(property.New("example")))
+	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("chartValuesHash", property.New(hub.ChartValues(text))).Set("storesJob", accountGateStores(property.New("example")))
 	created, err := server.Create(p.CreateRequest{Urn: accountGateURN, Properties: inputs})
 	require.NoError(t, err)
 	hub.Jobs()
@@ -198,6 +198,7 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"accounts", property.New("example"), true},
 		{"fileConfigMapName", property.New(property.Computed), false},
 		{"fileConfigMapName", property.New(""), true},
+		{"chartValuesHash", property.New(property.Computed), false},
 		{"rollPartition", property.New(-1.0), true},
 		{"storesJob", accountGateStores(property.New("example")), false},
 		{"storesJob", accountGateStores(property.New(property.Computed)), false},

@@ -214,7 +214,8 @@ func TestAccountGateCompareRegistersHooksThatEndADeploy(t *testing.T) {
 
 // The hub says itself which accounts its file declares: none where the file names none, with a login level
 // or without one, and else the digest that AccountGate asks each server for. It says too which ConfigMap
-// holds that file: one of its own where the file declares accounts, and else the one of the chart.
+// holds that file: one of its own where the file declares accounts, and else the one of the chart. Where the
+// file declares accounts, it gives the hash that its StatefulSet shows of what the chart is given.
 func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
@@ -232,11 +233,21 @@ func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 					file, err = hubfile.ConfigMapName("envoy-nats", []byte(resolved.AuthConf))
 					require.NoError(t, err)
 				}
-				_, err = runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
+				var hash *string
+				m, err := runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
 					require.Equal(t, want, awaitAny(t, h.Accounts))
 					require.Equal(t, file, awaitAny(t, h.FileConfigMapName))
+					hash, _ = awaitAny(t, h.ChartValuesHash).(*string)
 				})
 				require.NoError(t, err)
+				set := chartValues(t, m)["statefulSet"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)
+				shown, shows := set["annotations"].(map[string]any)[accountgate.ChartValuesAnnotation]
+				require.Equal(t, step != natslayout.StepNone, shows)
+				if !shows {
+					require.Nil(t, hash)
+					return
+				}
+				require.Equal(t, shown, *hash)
 			})
 		}
 	}

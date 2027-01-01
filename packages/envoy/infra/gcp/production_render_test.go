@@ -21,9 +21,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
-	"github.com/pulumi/pulumi/sdk/v3/go/propertyrpc"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	comProvider "github.com/pulumi/pulumi/sdk/v3/go/pulumi/provider"
 	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -463,46 +461,8 @@ func prodRenderDocument(t *testing.T, shapes []prodRenderShape) []byte {
 
 func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	envoyInfra, err := pulumitest.Provider()
-	require.NoError(t, err, "provider.New")
-	engineAddr, _, err := fake.StartEngineServer(ctx, fake.NewEngineServer())
-	require.NoError(t, err, "serve the fake engine")
-	host, err := comProvider.NewHostClient(engineAddr)
-	require.NoError(t, err, "dial the fake engine")
-	defer func() {
-		if err := host.Close(); err != nil {
-			t.Errorf("close the fake engine's client: %v", err)
-		}
-	}()
 	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks, hooks: engine.hooks}
-	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
-	require.NoError(t, err, "serve the monitor")
-	server, err := p.RawServer("envoy-infra", "0.0.1", envoyInfra)(host)
-	require.NoError(t, err, "serve the plugin")
-	providers := make(map[string]string, len(shape.providers))
-	for pkg, ref := range shape.providers {
-		providers[string(pkg)] = string(ref.Urn) + "::" + string(ref.ID)
-	}
-	dependencies := make([]string, len(shape.dependsOn))
-	for i, urn := range shape.dependsOn {
-		dependencies[i] = string(urn)
-	}
-	response, err := server.Construct(ctx, &pulumirpc.ConstructRequest{
-		Project: "p", Stack: "s", Config: map[string]string{}, ConfigSecretKeys: []string{},
-		Parallel: 1, MonitorEndpoint: monitorAddr,
-		Type: shape.typ, Name: shape.name, Inputs: propertyrpc.Marshal(property.NewMap(shape.inputs)),
-		Providers: providers, Dependencies: dependencies, AcceptsOutputValues: true,
-	})
-	if err != nil {
-		return p.ConstructResponse{}, err
-	}
-	state, err := propertyrpc.Unmarshal(response.GetState())
-	if err != nil {
-		return p.ConstructResponse{}, err
-	}
-	return p.ConstructResponse{Urn: resource.URN(response.GetUrn()), State: state}, nil
+	return pulumitest.ConstructOn(t, pulumitest.NewEngine(), monitor, shape.typ, shape.name, shape.inputs, false, shape.providers, shape.dependsOn...)
 }
 
 type prodRenderMonitor struct {

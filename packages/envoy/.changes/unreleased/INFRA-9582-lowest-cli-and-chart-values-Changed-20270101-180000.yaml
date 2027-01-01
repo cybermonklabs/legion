@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  **Breaking:** `gcp:ClusteredNatsHub` refuses a Pulumi CLI older than 3.217.0, in the preview and
+  in the update, before it writes an object of the hub. So install version 3.217.0 or later where
+  you deploy. A CLI older than 3.183.0 took no account of the hook that refuses `accountLayout` on a
+  hub that runs without it, and deployed that hub all the same. No version before 3.217.0 tells the
+  component which one it is.
+
+  **Breaking:** give `envoy-infra:index:AccountGate` the new input `chartValuesHash`, from the new output
+  `chartValuesHash` of `gcp:ClusteredNatsHub`. A preview refuses a hub with accounts without it. A hub
+  without `accountLayout` does not set that output, and its `AccountGate` needs no change. The
+  hash covers all that the component gives the NATS chart, and the StatefulSet of a hub with accounts
+  shows it in the annotation `envoy-infra.sjawhar.dev/chart-values`, outside the pod template, so no
+  server restarts for it. `AccountGate` now fails where a deploy that did not end left another
+  `nats.conf`, another image or another value of the chart, and its error names the refresh that comes
+  first. It saw only another `auth.conf` before.
+
+  Both refusals of a hub that would change between having accounts and having none now name the section
+  of the guide that says how to go on. Where the Job of `AccountGate` fails, the error also gives what
+  its pod last showed, when the looks before it did not show it.
+time: 2027-01-01T18:00:00Z
+custom:
+  Issue: INFRA-9582

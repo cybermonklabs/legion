@@ -31,7 +31,8 @@ func recordedVolumes(names ...string) resource.PropertyMap {
 // A hub has its accounts from its first start or never. So an update of the StatefulSet, or of the ConfigMap
 // that the chart writes before it, fails where Pulumi's record of that object is of the other form, and also
 // where the record does not show the form. The error names the case, the setting and the object, and no line of
-// a file. A hub that keeps its form passes, and so does one of whose record a value is a secret.
+// a file, and names the section of the guide that says what comes next. A hub that keeps its form passes, and so
+// does one of whose record a value is a secret.
 func TestAHubKeepsTheFormOfItsFirstStart(t *testing.T) {
 	t.Parallel()
 	const without, with, neither = "runs without accounts", "runs with accounts", "does not show whether"
@@ -69,6 +70,7 @@ func TestAHubKeepsTheFormOfItsFirstStart(t *testing.T) {
 							require.ErrorContains(t, err, form, object.called)
 							require.ErrorContains(t, err, object.called)
 							require.ErrorContains(t, err, "accountLayout")
+							require.ErrorContains(t, err, `docs/nats-hub.md, "A file with accounts comes by a restart"`)
 							require.NotContains(t, err.Error(), "example")
 						}
 					}

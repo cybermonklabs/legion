@@ -8,7 +8,8 @@ import (
 	"sync"
 )
 
-const archiveName = "nats-2.15.1.tgz"
+// Archive is the name of the bundled chart's file, which holds its version.
+const Archive = "nats-2.15.1.tgz"
 
 //go:embed nats-2.15.1.tgz
 var archive []byte
@@ -32,7 +33,7 @@ func Path() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create NATS chart directory: %w", err)
 	}
-	candidate := filepath.Join(dir, archiveName)
+	candidate := filepath.Join(dir, Archive)
 	if err := os.WriteFile(candidate, archive, 0o600); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("write bundled NATS chart: %w", err)

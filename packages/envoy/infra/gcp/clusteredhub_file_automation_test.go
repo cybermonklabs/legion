@@ -268,6 +268,7 @@ type hubStack struct {
 	api                        *hubAPI
 	stack                      auto.Stack
 	kubeconfig, accounts, file string
+	values                     *string
 	args                       *gcp.ClusteredNatsHubArgs
 	partition                  int
 	previewed                  bool
@@ -295,6 +296,7 @@ func newHubStackOn(t *testing.T, plugins, kubeconfig string, limit time.Duration
 		}
 		hub.Accounts.ApplyT(func(accounts string) string { h.accounts = accounts; return accounts })
 		hub.FileConfigMapName.ApplyT(func(name string) string { h.file = name; return name })
+		hub.ChartValuesHash.ApplyT(func(hash *string) *string { h.values = hash; return hash })
 		return nil
 	})
 	return h
@@ -550,6 +552,8 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 		args.AccountLayout = string(natslayout.StepContainment)
 		return args
 	}
+	syncAlways := accountsHub("example.a")
+	syncAlways.SyncAlways = true
 	for name, row := range map[string]struct {
 		back, ended  *gcp.ClusteredNatsHubArgs
 		sameAccounts bool
@@ -557,6 +561,7 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 	}{
 		"other accounts":                 {accountsHub("example.a"), containment(), false, syscall.SIGKILL},
 		"another right of a user":        {accountsHub("example.a"), accountsHub("example.b"), true, syscall.SIGKILL},
+		"another nats.conf alone":        {accountsHub("example.a"), syncAlways, true, syscall.SIGKILL},
 		"other accounts, after a cancel": {accountsHub("example.a"), containment(), false, syscall.SIGINT},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -678,7 +683,7 @@ func (h *hubStack) gate() error {
 	metadata := set["metadata"].(map[string]any)
 	_, err := accountgate.Gate(h.t.Context(), h.kubeconfig, accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: "envoy", StatefulSet: "envoy-nats", Service: "envoy-nats"},
-		Accounts: h.accounts, FileConfigMap: h.file, Job: accountgate.Job{Image: accountgatetest.Image},
+		Accounts: h.accounts, FileConfigMap: h.file, ChartValues: *h.values, Job: accountgate.Job{Image: accountgatetest.Image},
 	}, accountgate.Passed{UID: metadata["uid"].(string), Generation: int64(metadata["generation"].(float64)), Run: run}, clock.Real(), func(string) {})
 	return err
 }

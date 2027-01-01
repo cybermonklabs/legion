@@ -10,8 +10,8 @@ body: |-
   **A hub has its accounts from its first start, or never.** The component refuses a deploy that would
   give `accountLayout` to a hub that runs without it, or take it from one that runs with it, in the
   preview and in the update. So make a new hub to have accounts. The refusal reads Pulumi's record and
-  asks the cluster nothing, and **each clustered hub now needs a Pulumi CLI with resource hooks**,
-  3.183.0 or later. The input `dropSharedAuthConf`, which earlier releases of the plugin have, is
+  asks the cluster nothing, and **each clustered hub now needs version 3.217.0 or later of the Pulumi
+  CLI**. The input `dropSharedAuthConf`, which earlier releases of the plugin have, is
   gone: take it out of your program. A program that reads `auth.conf` in `<name>-config` by
   name must read the ConfigMap that the StatefulSet names, on a hub with accounts.
 
