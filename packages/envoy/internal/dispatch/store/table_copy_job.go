@@ -57,15 +57,10 @@ type tableCopyPlace struct {
 	Compare   json.RawMessage     `json:"compare,omitempty"`
 	Comparing bool                `json:"comparing,omitempty"`
 	Differs   []OpenTableCopyItem `json:"differs,omitempty"`
-	Mark      *tableCopyMark      `json:"mark,omitempty"`
+	Mark      *OpenTableCopyItem  `json:"mark,omitempty"`
 	Unequal   bool                `json:"unequal,omitempty"`
 	Counts    map[string]int64    `json:"counts,omitempty"`
 	EndedAt   *time.Time          `json:"compare_ended_at,omitempty"`
-}
-
-type tableCopyMark struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
 }
 
 // TableCopyJob runs one copy of old tables into a new one.
@@ -111,7 +106,9 @@ func (s *Store) NewTableCopyJob(name string, copied TableCopier, log *slog.Logge
 // and every other one empties it.
 //
 // A batch of the comparison only keeps its differences in the place of the copy, and each step behind it
-// marks one of them, as MarkTableCopyOpen asks of a transaction without the lock of a save.
+// marks one of them, as MarkTableCopyOpen asks of a transaction without the lock of a save. Until then no
+// row of table_copy_open tells of them, so the batch empties compared_at itself. The process can stop
+// behind each step, and nobody may then read that the copy is equal.
 //
 // A tick goes on with the next batch for a while. A batch is a short transaction and a fill has very
 // many, so a wait behind each would make up most of it. The fill analyzes the new table once it has some
@@ -142,18 +139,42 @@ func (j *TableCopyJob) tick(ctx context.Context) time.Duration {
 	}
 }
 
-func (j *TableCopyJob) inBackground(ctx context.Context, work func(ctx context.Context, tx pgx.Tx) error) error {
+var errTableCopyMoved = errors.New("store: another process changed what the step of a table copy has to do")
+
+type tableCopyWork map[string]string
+
+func (w tableCopyWork) same(what, found string) error {
+	if before, tried := w[what]; tried && before != found {
+		return errTableCopyMoved
+	}
+	w[what] = found
+	return nil
+}
+
+func (w tableCopyWork) sameText(found []OpenTableCopyItem) error {
+	text := ""
+	if len(found) > 0 {
+		text = found[0].Kind + " " + found[0].ID
+	}
+	return w.same("text", text)
+}
+
+func (j *TableCopyJob) inBackground(ctx context.Context, do func(ctx context.Context, tx pgx.Tx, work tableCopyWork) error) error {
+	work := tableCopyWork{}
 	return j.store.Pool.InBackground(ctx, BackgroundStep{
-		Name: "table-copies", Subject: j.name, Hold: -1,
-		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return work(ctx, tx) },
+		Name: "table-copies", Subject: j.name, Hold: -1, OneOwner: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return do(ctx, tx, work) },
 		Work:    func(context.Context, pgx.Tx) error { return nil },
 	})
 }
 
-func (j *TableCopyJob) hold(ctx context.Context, tx pgx.Tx) (TableCopy, tableCopyPlace, error) {
+func (j *TableCopyJob) hold(ctx context.Context, tx pgx.Tx, work tableCopyWork) (TableCopy, tableCopyPlace, error) {
 	place := tableCopyPlace{Counts: map[string]int64{}}
 	held, err := HoldTableCopy(ctx, tx, j.name)
 	if err != nil {
+		return held, place, err
+	}
+	if err := work.same("place", string(held.Place)); err != nil {
 		return held, place, err
 	}
 	if err := json.Unmarshal(held.Place, &place); err != nil {
@@ -170,7 +191,20 @@ func (j *TableCopyJob) save(ctx context.Context, tx pgx.Tx, held TableCopy, plac
 }
 
 // Step takes the next step of the copy and says whether another one is due now.
+//
+// A step that does not get a lock is tried again, and the later try asks for that lock before it reads
+// anything. So the later try goes on only with the same place, the same text and the same owner. If
+// another process changed one of them, the step ends or begins its turn again (BackgroundStep.OneOwner).
+// Otherwise it would do work of its own under a lock that a save waits for.
 func (j *TableCopyJob) Step(ctx context.Context) (bool, error) {
+	more, err := j.step(ctx)
+	if errors.Is(err, errTableCopyMoved) {
+		return true, nil
+	}
+	return more, err
+}
+
+func (j *TableCopyJob) step(ctx context.Context) (bool, error) {
 	if !j.clock.Now().Before(j.nextRound) {
 		if tried, err := j.tryOpenText(ctx); tried || err != nil {
 			return true, err
@@ -178,9 +212,9 @@ func (j *TableCopyJob) Step(ctx context.Context) (bool, error) {
 	}
 	var more bool
 	var marked *OpenTableCopyItem
-	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx, work tableCopyWork) error {
 		more, marked = true, nil
-		held, place, err := j.hold(ctx, tx)
+		held, place, err := j.hold(ctx, tx, work)
 		if err != nil {
 			return err
 		}
@@ -193,7 +227,7 @@ func (j *TableCopyJob) Step(ctx context.Context) (bool, error) {
 			err = MarkTableCopyOpen(ctx, tx, j.name, place.Differs[:1])
 			place.Differs = place.Differs[1:]
 		case place.Mark != nil:
-			marked, err = j.compareMark(ctx, tx, &held, &place)
+			marked, err = j.compareMark(ctx, tx, work, &held, &place)
 		default:
 			if more, err = j.compareIsDue(ctx, tx, held, place); more {
 				err = j.compare(ctx, tx, &held, &place)
@@ -215,12 +249,15 @@ func (j *TableCopyJob) Step(ctx context.Context) (bool, error) {
 func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 	var item *OpenTableCopyItem
 	var failure string
-	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx, work tableCopyWork) error {
 		item = nil
 		if _, err := HoldTableCopy(ctx, tx, j.name); err != nil {
 			return err
 		}
 		items, err := ReadTableCopyOpen(ctx, tx, j.name, []string{TableCopyFailed, TableCopyToBuild}, j.round.after, 1)
+		if err == nil {
+			err = work.sameText(items)
+		}
 		if err != nil || len(items) == 0 {
 			return err
 		}
@@ -314,19 +351,24 @@ func (j *TableCopyJob) compare(ctx context.Context, tx pgx.Tx, held *TableCopy, 
 	for index := range compared.Differs {
 		compared.Differs[index].Why = TableCopyDiffers
 	}
-	place.Differs = compared.Differs
+	if place.Differs = compared.Differs; len(place.Differs) > 0 {
+		held.ComparedAt = nil
+	}
 	for name, count := range compared.Counts {
 		place.Counts[name] += count
 	}
 	place.Compare, place.Unequal = compared.Next, place.Unequal || compared.Waits || len(compared.Differs) > 0
 	if compared.Done {
-		place.Mark = &tableCopyMark{}
+		place.Mark = &OpenTableCopyItem{}
 	}
 	return nil
 }
 
-func (j *TableCopyJob) compareMark(ctx context.Context, tx pgx.Tx, held *TableCopy, place *tableCopyPlace) (*OpenTableCopyItem, error) {
-	marks, err := ReadTableCopyOpen(ctx, tx, j.name, []string{TableCopyDiffers}, OpenTableCopyItem{Kind: place.Mark.Kind, ID: place.Mark.ID}, 1)
+func (j *TableCopyJob) compareMark(ctx context.Context, tx pgx.Tx, work tableCopyWork, held *TableCopy, place *tableCopyPlace) (*OpenTableCopyItem, error) {
+	marks, err := ReadTableCopyOpen(ctx, tx, j.name, []string{TableCopyDiffers}, *place.Mark, 1)
+	if err == nil {
+		err = work.sameText(marks)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +380,7 @@ func (j *TableCopyJob) compareMark(ctx context.Context, tx pgx.Tx, held *TableCo
 	if err != nil {
 		return &item, err
 	}
-	place.Mark = &tableCopyMark{Kind: item.Kind, ID: item.ID}
+	place.Mark = &item
 	if !equal {
 		return nil, nil
 	}
@@ -346,12 +388,12 @@ func (j *TableCopyJob) compareMark(ctx context.Context, tx pgx.Tx, held *TableCo
 }
 
 func (j *TableCopyJob) passMark(ctx context.Context, item OpenTableCopyItem) error {
-	return j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		held, place, err := j.hold(ctx, tx)
+	return j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx, work tableCopyWork) error {
+		held, place, err := j.hold(ctx, tx, work)
 		if err != nil || place.Mark == nil {
 			return err
 		}
-		place.Mark = &tableCopyMark{Kind: item.Kind, ID: item.ID}
+		place.Mark = &item
 		return j.save(ctx, tx, held, place)
 	})
 }

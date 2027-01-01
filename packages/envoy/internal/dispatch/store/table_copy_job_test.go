@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -83,6 +84,11 @@ func newTableCopyProbe(t *testing.T) *tableCopyProbe {
 
 func (p *tableCopyProbe) newJob() *TableCopyJob {
 	return p.database.NewTableCopyJob("probe", p.probeCopy, slog.New(slog.NewTextHandler(p.logged, nil)), p.now, 0)
+}
+
+func (p *tableCopyProbe) steps() *tablecopytest.Steps {
+	p.t.Helper()
+	return tablecopytest.Of(p.t, p.database.Pool, "probe", func() tablecopytest.Job { return p.newJob() })
 }
 
 func (p *tableCopyProbe) exec(sql string, arguments ...any) {
@@ -193,8 +199,10 @@ func TestATableCopyIsEqualOnlyAfterAWholePassWithNothingOpen(t *testing.T) {
 		{name: "the job cannot compare one of the texts again", before: map[string]string{"c1": "differs", "c2": "differs"}, broken: "c1",
 			calls: walk + "|equal c1|equal c2", open: "c1 differs 42703"},
 		{name: "a text that is to be done again is no equal one", before: map[string]string{"c1": "to_build"}, calls: "again c1|" + walk, open: "c1 to_build 42703"},
+		{name: "two texts of one batch differ", batches: [2]TableCopyCompared{{Differs: []OpenTableCopyItem{comment("c1"), comment("c2")}}},
+			unequal: "c1", calls: walk + "|equal c1|equal c2", open: "c1 differs words"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		run := func(t *testing.T, comparison func(probe *tableCopyProbe)) {
 			t.Parallel()
 			probe := newTableCopyProbe(t)
 			for id, why := range test.before {
@@ -213,7 +221,7 @@ func TestATableCopyIsEqualOnlyAfterAWholePassWithNothingOpen(t *testing.T) {
 				_, err := tx.Exec(ctx, `select 'the secret words of a person'::int`)
 				return true, err
 			}
-			probe.tick("the comparison", tableCopyIdleWait, strings.Split(test.calls, "|")...)
+			comparison(probe)
 			probe.row(isCompared, map[bool]string{true: "t", false: "f"}[test.equal])
 			var open string
 			if err := probe.database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(concat_ws(' ', id, why, detail), ', ' order by id), '') from table_copy_open`).Scan(&open); err != nil {
@@ -226,6 +234,18 @@ func TestATableCopyIsEqualOnlyAfterAWholePassWithNothingOpen(t *testing.T) {
 			if named := strings.Contains(logged, "comment c1") && strings.Contains(logged, "22P02"); named != (test.broken != "") || strings.Contains(logged, "secret") {
 				t.Errorf("the log names the text and the code of an error that it met, and no word of a text:\n%s", logged)
 			}
+		}
+		t.Run(test.name, func(t *testing.T) {
+			run(t, func(probe *tableCopyProbe) {
+				probe.tick("the comparison", tableCopyIdleWait, strings.Split(test.calls, "|")...)
+			})
+		})
+		t.Run(test.name+", and the process ends behind each step", func(t *testing.T) {
+			run(t, func(probe *tableCopyProbe) {
+				if err := probe.steps().Run(probe.t.Context()); err != nil {
+					probe.t.Fatal(err)
+				}
+			})
 		})
 	}
 }
@@ -242,7 +262,8 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 			return fmt.Errorf("copy the text: %w", err)
 		}
 		if item.ID == "c5" {
-			return MarkTableCopyOpen(ctx, tx, "probe", []OpenTableCopyItem{{Kind: item.Kind, ID: item.ID, Why: TableCopyFailed, Detail: "23514 to_id"}})
+			_, err := tx.Exec(ctx, `update table_copy_open set why = 'failed', detail = '23514 to_id' where id = $1`, item.ID)
+			return err
 		}
 		return CloseTableCopyOpen(ctx, tx, "probe", item)
 	}
@@ -284,6 +305,7 @@ func TestAComparisonAndASaveThatMarkTheSameTextsBothGoOn(t *testing.T) {
 		return TableCopyCompared{Differs: []OpenTableCopyItem{first, second}, Done: true}, nil
 	}
 	probe.equal = func(context.Context, pgx.Tx, OpenTableCopyItem) (bool, error) { return false, nil }
+	ended, steps := make(chan error, 1), probe.steps()
 	save, err := probe.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -297,15 +319,7 @@ func TestAComparisonAndASaveThatMarkTheSameTextsBothGoOn(t *testing.T) {
 		}
 	}
 	mark(second)
-	ended := make(chan error, 1)
-	go func() {
-		for {
-			if more, err := probe.job.Step(ctx); err != nil || !more {
-				ended <- err
-				return
-			}
-		}
-	}()
+	go func() { ended <- steps.Run(ctx) }()
 	testwait.Eventually(t, "the job to wait for the mark of the save", func() bool {
 		var waits bool
 		if err := probe.database.Pool.QueryRow(ctx, `
@@ -322,6 +336,150 @@ func TestAComparisonAndASaveThatMarkTheSameTextsBothGoOn(t *testing.T) {
 		t.Errorf("the job after the save: %v", err)
 	}
 	probe.row(`(select string_agg(concat_ws(' ', id, why, detail), ', ' order by id) from table_copy_open)`, "c1 differs words, c2 failed 23514")
+}
+
+// A step waits for the lock of the owner of c1, which a save has. Meanwhile its work becomes other work,
+// because another process did it or because the text moved. A later try asks for that lock before it reads
+// anything. So it may not go on with the other work, and the step that does it holds no lock of an owner
+// while it waits.
+//
+// Control: a job that lets a later try do whatever it finds does c2 and marks it under the lock of c1, and a
+// turn that remembers two owners holds the first one while it waits for the second.
+func TestAStepOfATableCopyDoesNoOtherWorkUnderTheLockThatItWaitedFor(t *testing.T) {
+	t.Parallel()
+	const differs = `insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', 'c1', 'differs', ''); ` +
+		`update table_copies set copied_at = now(), place = '{"comparing": true, "mark": {}}'`
+	for _, test := range []struct{ name, before, change, then string }{
+		{"another process did the batch of the fill, and the next one has another owner",
+			`update table_copies set place = '{"fill": "c1"}'`,
+			`update table_copies set place = '{"fill": "c2"}'`, "advisory"},
+		{"another process copied the open text, and the next one has another owner",
+			`update table_copies set copied_at = now(); insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', 'c1', 'to_build', ''), ('probe', 'comment', 'c2', 'to_build', '')`,
+			`delete from table_copy_open where id = 'c1'`, "advisory"},
+		{"another process copied the open text, and the next one has the same owner",
+			`update table_copies set copied_at = now(); insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', 'c1', 'to_build', ''), ('probe', 'comment', 'c1b', 'to_build', '')`,
+			`delete from table_copy_open where id = 'c1'`, ""},
+		{"another process ended the fill and found that c2 differs",
+			`update table_copies set place = '{"fill": "c1"}'`,
+			`update table_copies set copied_at = now(), place = '{"comparing": true, "mark": {}, "differs": [{"kind": "comment", "id": "c2", "why": "differs", "detail": ""}]}'`, "transactionid"},
+		{"the text that differs moves to an owner whose lock a save has", differs,
+			`update owned set owner = (select owner from owned where text = 'c2') where text = 'c1'`, "advisory"},
+		{"the text that differs moves to an owner whose lock is free", differs,
+			`update owned set owner = 'PROBE-3' where text = 'c1'`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			probe := newTableCopyProbe(t)
+			limits := quickTurns
+			limits.GiveWay, limits.Round, limits.Partial = time.Millisecond, time.Hour, time.Hour
+			turns := probe.database.Pool.turns
+			turns.mu.Lock()
+			turns.limits = limits
+			turns.mu.Unlock()
+			probe.exec(`create table owned (text text primary key, owner text not null)`)
+			for _, owner := range []string{"PROBE-1", "PROBE-2"} {
+				probe.exec(`insert into owned values ($1, $2)`, IssueOwner(owner).LockKey(), owner)
+			}
+			probe.exec(`update owned set text = 'c' || place.number from (select text as was, row_number() over (order by pg_catalog.hashtext(text)) as number from owned) place where text = was`)
+			probe.exec(`insert into owned select 'c1b', owner from owned where text = 'c1'`)
+			probe.exec(test.before)
+			hold := func(ctx context.Context, tx pgx.Tx, text string) error {
+				var owner string
+				if err := tx.QueryRow(ctx, `select owner from owned where text = $1`, text).Scan(&owner); err != nil {
+					return err
+				}
+				_, err := HoldOwner(ctx, tx, IssueOwner(owner))
+				return err
+			}
+			const held = `select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted`
+			tried := ""
+			work := func(ctx context.Context, tx pgx.Tx, text string) error {
+				var before, now int
+				if err := tx.QueryRow(ctx, held).Scan(&before); err != nil {
+					return err
+				}
+				if before > 0 && tried != text {
+					t.Errorf("a try does %s under the lock that the step asked for to do %s", text, tried)
+				}
+				tried = text
+				if err := hold(ctx, tx, text); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(ctx, held).Scan(&now); err != nil || now != 1 {
+					t.Errorf("the step does %s with the locks of %d owners (%v), want its own one", text, now, err)
+				}
+				return nil
+			}
+			probe.fill = func(ctx context.Context, tx pgx.Tx, place string) (string, int, bool, error) {
+				return place, 1, true, work(ctx, tx, strings.Trim(place, `"`))
+			}
+			probe.again = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) error { return work(ctx, tx, item.ID) }
+			probe.equal = func(ctx context.Context, tx pgx.Tx, item OpenTableCopyItem) (bool, error) {
+				return true, work(ctx, tx, item.ID)
+			}
+			saves := map[string]pgx.Tx{}
+			for _, text := range []string{"c1", "c2"} {
+				save, err := probe.database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer save.Rollback(context.Background())
+				if _, err := save.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+					t.Fatal(err)
+				}
+				if err := hold(ctx, save, text); err != nil {
+					t.Fatal(err)
+				}
+				saves[text] = save
+			}
+			if test.then == "transactionid" {
+				if err := MarkTableCopyOpen(ctx, saves["c2"], "probe", []OpenTableCopyItem{{Kind: "comment", ID: "c2", Why: TableCopyFailed}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waits := func(what, text, locktype string) (holds int) {
+				t.Helper()
+				testwait.Eventually(t, what, func() bool {
+					err := probe.database.Pool.QueryRow(ctx, `
+						select (select count(*) from pg_locks held where held.pid = waits.pid and held.locktype = 'advisory' and held.granted)
+						from pg_locks waits join pg_stat_activity activity on activity.pid = waits.pid and activity.datname = current_database()
+						where not waits.granted and waits.locktype = $1 and (waits.locktype <> 'advisory'
+							or waits.objid::bigint = (select pg_catalog.hashtext('issue:' || owner)::bigint & 4294967295 from owned where text = $2))`, locktype, text).Scan(&holds)
+					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal(err)
+					}
+					return err == nil
+				})
+				return holds
+			}
+			ended := make(chan error, 1)
+			go func() {
+				for {
+					if more, err := probe.job.Step(ctx); err != nil || !more {
+						ended <- err
+						return
+					}
+				}
+			}()
+			waits("the step to wait for the owner of c1", "c1", "advisory")
+			probe.exec(test.change)
+			if err := saves["c1"].Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if test.then != "" {
+				if holds := waits("the job to wait for the save of c2", "c2", test.then); holds > 0 {
+					t.Errorf("the step holds %d locks of owners while it waits for the save of c2", holds)
+				}
+			}
+			if err := saves["c2"].Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the job behind both saves", ended); err != nil {
+				t.Errorf("the job behind both saves: %v", err)
+			}
+		})
+	}
 }
 
 func TestATableCopyThatCannotRunWaits(t *testing.T) {

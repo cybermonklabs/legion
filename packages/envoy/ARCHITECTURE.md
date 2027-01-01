@@ -2161,6 +2161,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
   That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
   When the step gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
+  A step that reads in its opening which one owner it locks (`BackgroundStep.OneOwner`) can read another one at its next try, since other processes went on meanwhile.
+  It then begins its turn again and forgets the first owner, so it never works or waits under the lock of an owner that its work does not touch.
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
   What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
