@@ -92,7 +92,7 @@ func searchKeywordListLengthOf(words string) string {
 func searchKeywordListScoreOf(probe, held, byText string) string {
 	return fmt.Sprintf(`coalesce(case when (select bool_and(probe_known.idf is not null and (probe_known.idf = 0 or probe_known.avgdl is not null) and probe_known.stamp is not null and probe_known.lexeme <> '`+searchBM25ProbePadding+`') from %[1]s probe_known) then
    (select -coalesce(sum(probe_stat.idf * %[2]s * probe_stat.qf), 0)
-      from (%[3]s) held
+      from (with held_row as materialized (%[3]s) select * from held_row) held
      cross join %[1]s probe_stat
      cross join lateral (select held.counts[array_position(held.lexemes, probe_stat.lexeme)] as n offset 0) held_count
      where held_count.n is not null) end, %[4]s)`,
