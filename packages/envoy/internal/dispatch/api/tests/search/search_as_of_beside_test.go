@@ -95,7 +95,7 @@ func holdConnections(t *testing.T, pool *store.Pool, count int) (release func())
 	held := make([]*pgxpool.Conn, 0, count)
 	release = func() {
 		for _, conn := range held {
-			conn.Release()
+			store.ReleaseAsNew(t.Context(), conn)
 		}
 	}
 	for range count {
@@ -125,13 +125,13 @@ func lendFirst(t *testing.T, w *searchAtCutWorld, pid uint32) {
 			last = conn
 			continue
 		}
-		conn.Release()
+		store.ReleaseAsNew(t.Context(), conn)
 	}
 	if last == nil {
 		t.Fatalf("connection %d is not idle in the pool", pid)
 	}
 	awaitHeld(1)
-	last.Release()
+	store.ReleaseAsNew(t.Context(), last)
 	awaitHeld(0)
 }
 
