@@ -1279,7 +1279,7 @@ func TestStep3(t *testing.T) {
 	}
 }
 
-// warmThenCold shows that a warm search reads next to nothing, and that after empty each page comes from the disk: it takes
+// warmThenCold shows that a warm search reads less than a tenth of its pages, since others read in this database too, and that after empty each page comes from the disk: it takes
 // much longer than a page that only PostgreSQL's cache lacks.
 func (b *step3Bench) warmThenCold(searches []step3Search) {
 	b.t.Helper()
@@ -1304,7 +1304,7 @@ func (b *step3Bench) warmThenCold(searches []step3Search) {
 		halfEach, coldEach := each(halfRead-warmRead, halfMS-warmMS), each(coldRead-emptyRead, coldMS-emptyMS)
 		b.t.Logf("search %d in %s: warm %.1f ms, %d pages read; PostgreSQL's cache empty %.1f ms, %d pages, %.1f us each; both empty %.1f ms, %d pages, %.1f us each", searches[0].n, form.name,
 			warm.ms, warmRead-read, half.ms, halfRead-warmRead, halfEach, cold.ms, coldRead-emptyRead, coldEach)
-		if warmRead-read >= step3FewPages || halfRead-warmRead < step3FewPages || coldRead-emptyRead < step3FewPages || coldEach < 2*halfEach {
+		if 10*(warmRead-read) > halfRead-warmRead || halfRead-warmRead < step3FewPages || coldRead-emptyRead < step3FewPages || coldEach < 2*halfEach {
 			b.t.Errorf("search %d in %s: the cache is not full when warm, or not empty when cold", searches[0].n, form.name)
 		}
 	}
