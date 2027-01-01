@@ -51,6 +51,15 @@ func sessionName(t *testing.T, p *dispatchProcess, name string) string {
 	return store.SessionName(name, uuid.MustParse(roleProcessID(t, p)))
 }
 
+func requireWorkerRunning(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	select {
+	case <-process.Exited:
+		t.Fatalf("the worker exited. %s", process.exitCause(testwait.ReadingContext(t)))
+	default:
+	}
+}
+
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 	settings := []struct {
@@ -464,7 +473,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		})
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the worker to publish, index and embed the SQL-seeded issues", func() (string, bool) {
-			requireRepairBootRunning(t, p)
+			requireWorkerRunning(t, p)
 			var published, indexed, embedded int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from event_delivery where id = any($1) and published_at is not null),
@@ -549,7 +558,7 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 
 	const metric = "dispatch_db_pool_max_conns"
 	testwait.Until(t, "the worker to expose its pool sizes", func() (string, bool) {
-		requireRepairBootRunning(t, p)
+		requireWorkerRunning(t, p)
 		got := make(map[string]int, len(want))
 		for line := range strings.SplitSeq(scrapeMetrics(t, p), "\n") {
 			if !strings.HasPrefix(line, metric+"{") && !strings.HasPrefix(line, metric+" ") {
