@@ -173,7 +173,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
 	var read legionEntryRead
-	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, connectedOnly: request.ConnectedOnly, read: &read}
+	duty := sendDuty{address: request.SessionID, subject: request.Subject, item: request.Envelope, connectedOnly: request.ConnectedOnly, read: &read}
 	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
 		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}

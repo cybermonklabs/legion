@@ -727,7 +727,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, payload: item.Payload, connectedOnly: request.ConnectedOnly, hold: hold, read: &entryRead, probe: probe,
+			address: targetSession, subject: placed.subject, item: item, connectedOnly: request.ConnectedOnly, hold: hold, read: &entryRead, probe: probe,
 			readAgent: func(ctx context.Context) error {
 				_, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen})
 				return sendAnswered(answered)

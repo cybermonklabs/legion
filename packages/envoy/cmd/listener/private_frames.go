@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
@@ -24,16 +25,43 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame copyrules.StoredFrame) frameVerdict {
+	return m.private.frameVerdict(sessionID, origin, frame, func() mailAccess { return m.privateScope(sessionID) })
+}
+
+func (p *privateProjects) frameVerdict(sessionID, origin string, frame copyrules.StoredFrame, access func() mailAccess) frameVerdict {
 	if refusal := frame.Refusal(); refusal != "" {
 		return frameDrops(refusal)
 	}
-	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
+	if p == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
 		return framePasses()
 	}
-	held, private := m.privateScope(sessionID), m.private.visibilityList()
+	held, private := access(), p.visibilityList()
 	verdict := privateFrameVerdict(held, private, checkedCopyScope(sessionID, origin, frame))
 	verdict.unnamedRole = verdict.reason == withheldPrivateProject && unnamedPrivateRole(held, private, frame.Role())
 	return verdict
+}
+
+func (p *privateProjects) mailAccessOf(entry session.SessionEntry) mailAccess {
+	now := time.Now
+	if p != nil {
+		now = p.now
+	}
+	return mailScope(entry, now())
+}
+
+const noLoginForPost = "not sent: the login that this session registered with names no project that gives it this post"
+
+func (p *privateProjects) withholdsPost(target sendTarget, subject string, item contracts.Envelope) (bool, error) {
+	if !target.namesProjects() || item.Source != "dispatch" || item.Role != "" {
+		return false, nil
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return false, fmt.Errorf("encode the message to %s: %w", target.sessionID, err)
+	}
+	frame, _ := copyrules.ReadStoredFrame(subject, data)
+	verdict := p.frameVerdict(target.sessionID, subject, frame, func() mailAccess { return p.mailAccessOf(target.entry) })
+	return verdict.reason == withheldPrivateProject, nil
 }
 
 func unnamedPrivateRole(held mailAccess, private visible.PrivateList, role string) bool {
@@ -85,11 +113,7 @@ func (m *sessionRelays) privateScope(sessionID string) mailAccess {
 	if err != nil {
 		return mailAccess{}
 	}
-	now := time.Now
-	if m.private != nil {
-		now = m.private.now
-	}
-	return mailScope(entry, now())
+	return m.private.mailAccessOf(entry)
 }
 
 func mailScope(entry session.SessionEntry, now time.Time) mailAccess {

@@ -186,7 +186,7 @@ func sendAnswered(answered bool) error {
 type sendDuty struct {
 	address       string
 	subject       string
-	payload       string
+	item          contracts.Envelope
 	connectedOnly bool
 	hold          *privateHold
 	read          *legionEntryRead
@@ -219,6 +219,15 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 			return sendDecision{}, err
 		}
 	}
+	if target.repeat == nil {
+		withheld, err := d.privateProjects.withholdsPost(*target, duty.subject, duty.item)
+		if err != nil {
+			return sendDecision{}, err
+		}
+		if withheld {
+			return sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: noLoginForPost}, nil
+		}
+	}
 	var decision sendDecision
 	if !target.hasEntry {
 		heard, probeErr := relayUnprobed, error(nil)
@@ -247,7 +256,7 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 			decision = stopped
 		}
 	}
-	if verdict := target.verdict(duty.address, duty.payload); target.repeat == nil && verdict.refusal != "" {
+	if verdict := target.verdict(duty.address, duty.item.Payload); target.repeat == nil && verdict.refusal != "" {
 		decision.outcome, decision.refusal = listenerwire.DispatchOutcomeRefused, verdict.refusal
 	}
 	return decision, nil
