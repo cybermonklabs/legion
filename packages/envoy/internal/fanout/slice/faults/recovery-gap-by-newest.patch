@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -350,9 +350,6 @@
+@@ -353,9 +353,6 @@
  		return s.info.At.Add(-look.NoPlaceTells), err
  	}
  	at := time.Unix(0, newest).Add(-look.Kept)

@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const noMessage = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`
+const (
+	noMessage  = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`
+	unreadable = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":500,"err_code":10051,"description":"message not read"}}`
+)
 
 func (s liveStore) answering(t *testing.T, wrong string, times int) *StreamLeader {
 	t.Helper()
@@ -118,8 +121,10 @@ func TestASingleReadBelievesNoWrongAnswer(t *testing.T) {
 		if got, err := c.read(s.answering(t, string(other.Data), 1)); !errors.Is(err, bus.ErrOtherAnswer) {
 			t.Errorf("a read %s with the answer of another request gives message %d (%v), want %v", c.name, got, err, bus.ErrOtherAnswer)
 		}
-		if got, err := c.read(s.answering(t, noMessage, 2)); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, nats.ErrMsgNotFound) {
-			t.Errorf("a read %s of a message that stands and is never found gives message %d (%v), want %v", c.name, got, err, bus.ErrUnreadableSubject)
+		for _, answer := range []string{noMessage, unreadable} {
+			if got, err := c.read(s.answering(t, answer, 2)); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, nats.ErrMsgNotFound) {
+				t.Errorf("a read %s of a message that stands and is never found gives message %d (%v) after %s, want %v", c.name, got, err, answer, bus.ErrUnreadableSubject)
+			}
 		}
 		if got, err := c.beyond(s.leader()); !errors.Is(err, nats.ErrMsgNotFound) {
 			t.Errorf("a read %s where nothing stands gives message %d (%v), want %v", c.name, got, err, nats.ErrMsgNotFound)

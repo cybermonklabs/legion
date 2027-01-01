@@ -9,4 +9,4 @@ diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/inte
 +	case newest.Answer.Seq > s.row.Copy && s.revision != 0:
  		c.landed(s, newest)
  	case newest.below != nil:
- 		s.reachedBy(*newest.below)
+ 		s.take(*newest.below)

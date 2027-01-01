@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
 --- a/packages/envoy/internal/fanout/look/judge.go
 +++ b/packages/envoy/internal/fanout/look/judge.go
-@@ -193,11 +193,9 @@
+@@ -196,11 +196,9 @@
  	look, owed := Look{Store: first}, max(mark.Seq, 1)
  	switch {
  	case mark.LogID != first.ID:

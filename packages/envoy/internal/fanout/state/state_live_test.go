@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -167,6 +168,14 @@ func TestPlaceConditionFencesFormerOwner(t *testing.T) {
 	}
 	if storedMsg.Header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) != "$KV.envoy_fanout.owner.0" {
 		t.Fatalf("place uses wrong condition: %v", storedMsg.Header)
+	}
+	if _, err := js.Publish("$KV.envoy_fanout.place.2", []byte("no place")); err != nil {
+		t.Fatal(err)
+	}
+	for slice, want := range map[int]time.Time{0: storedMsg.Time, 1: {}, 2: {}} {
+		if at, err := s.PlaceWritten(ctx, slice); err != nil || !at.Equal(want) {
+			t.Errorf("the place of slice %d was written at %s, %v, want %s", slice, at, err, want)
+		}
 	}
 }
 
