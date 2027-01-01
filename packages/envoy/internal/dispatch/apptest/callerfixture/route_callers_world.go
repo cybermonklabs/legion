@@ -57,10 +57,10 @@ import (
 )
 
 const (
-	callerRestricted   = "restricted@example.com"
-	callerOutsider     = "outsider@example.com"
+	CallerRestricted   = "restricted@example.com"
+	CallerOutsider     = "outsider@example.com"
 	CallerOtherProject = "OTHER"
-	callerOtherSession = "ses_caller_other0001"
+	CallerOtherSession = "ses_caller_other0001"
 	callerSentSession  = "ses_caller_sent00001"
 )
 
@@ -550,21 +550,14 @@ func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	if err != nil {
 		t.Fatalf("read the results repository's GitHub address: %v", err)
 	}
-	arch := (&apitest.FakeGitHubApp{
-		Installations: map[string]string{callerArchRepo: "read"},
-		Repos:         map[string]*apitest.FakeArchitectureRepo{callerArchRepo: {Commit: apitest.ShaArch, Files: apitest.ArchFiles()}},
-		Workflows: map[string]string{
-			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
-			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
-		},
-	}).Handler(t)
+	arch := apitest.GrantedArchitecture(t, callerArchRepo)
 	mux := http.NewServeMux()
 	mux.Handle("/repos/"+apitest.SpecResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))
 	mux.Handle("POST /app/installations/{id}/access_tokens", arch)
 	mux.Handle("/repos/"+callerArchRepo, arch)
 	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.Serve)
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: tour.Counted(mux.ServeHTTP)})
 }
 
 func (w *CallerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) {
@@ -586,11 +579,11 @@ func (w *CallerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, i
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: status=%d body=%s", CallerOtherProject, created.Code, apitest.CutBody(created.Body.String()))
 	}
-	testserver.SeedMember(t, w.Database, w.Deps, callerRestricted, "restricted", CallerOtherProject)
-	testserver.SeedMember(t, w.Database, w.Deps, callerOutsider, "full", "")
+	testserver.SeedMember(t, w.Database, w.Deps, CallerRestricted, "restricted", CallerOtherProject)
+	testserver.SeedMember(t, w.Database, w.Deps, CallerOutsider, "full", "")
 	sessions := peoplestore.NewPgSessionStore(w.Database.Pool)
 	w.cookies = map[string]*http.Cookie{}
-	for _, login := range []string{"alice", callerRestricted, callerOutsider} {
+	for _, login := range []string{"alice", CallerRestricted, CallerOutsider} {
 		generation, err := sessions.EnsureSession(context.Background(), login)
 		if err != nil {
 			t.Fatalf("start %s's browser session: %v", login, err)

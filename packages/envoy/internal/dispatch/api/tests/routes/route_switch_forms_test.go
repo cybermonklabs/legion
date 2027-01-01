@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -151,7 +152,7 @@ func TestTheServerStartsWithNoFaultInTheFormOfACaseWhoseOldAddressStays(t *testi
 					said = fmt.Sprint(refused)
 				}
 			}()
-			app.MountTableForTest(registries)(&routing.RecordingMux{}, t.Context(), core.Deps{Docs: callerDocumentService{}})
+			app.MountTableForTest(registries)(&routing.RecordingMux{}, t.Context(), core.Deps{Docs: callerfixture.CallerDocumentService{}})
 		}()
 		if stated.said == "" && said != "" || !strings.Contains(said, stated.said) {
 			t.Errorf("%s: the start said %q, want %q", name, said, stated.said)

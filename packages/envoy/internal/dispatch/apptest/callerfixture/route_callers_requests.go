@@ -68,7 +68,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 			}
 		}
 	}
-	written := callerWrites()
+	written := CallerWrites()
 	for name, request := range written {
 		add(name, request)
 	}

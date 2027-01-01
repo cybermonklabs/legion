@@ -156,18 +156,15 @@ func RawFieldGoTypeForTest(owner reflect.Type, name string) (reflect.Type, bool)
 
 var ReadClassRefusalsForTest = readClassRefusals
 
-// RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
-// process, is woken by an events.LogWaker of its own while it runs.
+// RegisterForTest is register, over the routes that the package declares.
 func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
-	return wokenByItsLog(register(mux, lifetime, deps), deps)
+	return RegisterWithForTest(mux, lifetime, deps, core.PackageRegistries())
 }
 
-// RegisterWithForTest is registerWith, and its server's relay is woken as RegisterForTest says.
+// RegisterWithForTest is registerWith. The relay of a server with no Deps.Notices, whose hub wakes it
+// in a process, is woken by an events.LogWaker of its own while it runs.
 func RegisterWithForTest(mux RouteMux, lifetime context.Context, deps core.Deps, registries core.RouteRegistries) *ServerForTest {
-	return wokenByItsLog(registerWith(mux, lifetime, deps, registries), deps)
-}
-
-func wokenByItsLog(served *server, deps core.Deps) *server {
+	served := registerWith(mux, lifetime, deps, registries)
 	if deps.Notices != nil {
 		return served
 	}
