@@ -1,4 +1,5 @@
 import type { WithWriteRecipients } from "@legion/contracts";
+import { canonicalRepo } from "@legion/contracts/repo";
 import type { DispatchClient, MergeBotSettings, MergeBotState } from "../dispatch-http";
 import { printable } from "../runner-log";
 import { printsJson } from "./as-of";
@@ -41,7 +42,8 @@ export async function mergeBotStateCommand(
     throw refusalWithCode(error);
   }
   const json = printsJson(args);
-  const repo = sent.toLowerCase();
+  const [owner = "", name = ""] = sent.split("/");
+  const repo = canonicalRepo(owner, name);
   const states = answer.merge_bot ?? {};
   const state = Object.hasOwn(states, repo) ? states[repo] : undefined;
   return withWriteRecipients(

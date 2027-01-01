@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -126,7 +127,7 @@ func stopStands(t *testing.T, bot *mergebotstore.Store, reason string) {
 }
 
 // TestAPersonStopsAndResumesTheMergeBotThroughTheSettings stops the landings of one repository with
-// PATCH /api/v2/settings, named in another case, reads the stop as the merge bot reads it before
+// PATCH /api/v2/settings, named in another case and with .git, reads the stop as the merge bot reads it before
 // each merge call, repeats the stop, and resumes with the owner proxy's token. The settings read,
 // and the record of the stops, say who changed what, when and why, and the repeat records nothing.
 //
@@ -145,7 +146,7 @@ func TestAPersonStopsAndResumesTheMergeBotThroughTheSettings(t *testing.T) {
 		t.Fatalf("before any stop %s reads %+v, want stopped false and null reason, updated_by and updated_at", stopRepo, got)
 	}
 
-	stopped := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody("Acme/Widgets", true, "main is red"), "alice"), "the stop", stopRepo)
+	stopped := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody("Acme/Widgets.git", true, "main is red"), "alice"), "the stop", stopRepo)
 	got := stopped[stopRepo]
 	if !got.Stopped || got.Reason == nil || *got.Reason != "main is red" || got.UpdatedBy == nil || got.UpdatedBy.Kind != "user" || got.UpdatedAt == nil {
 		t.Fatalf("after the stop %s reads %+v, want stopped by alice for main is red", stopRepo, got)
@@ -215,31 +216,39 @@ func TestAStopAnswersTheStopThatItWaitedFor(t *testing.T) {
 	}
 }
 
-// TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands ends the request of a stop while the stop
-// waits out a send of the merge bot. The answer is 503 MERGE_BOT_STOP_UNCONFIRMED, which says that the
-// stop is saved and stands, and the merge bot reads it.
-//
-// Fails where the end of the wait is told as a failure of the write, or the stop does not stand.
+// TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands ends the request while it waits out a send.
+// The stop may still stand or a newer resume may have cleared it.
 func TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands(t *testing.T) {
 	t.Parallel()
-	handler, database := newStopServer(t)
-	bot := mergebotstore.New(database.Pool)
-	release := holdASend(t, bot)
-	ctx, end := context.WithCancel(t.Context())
-	defer end()
-	request := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice").WithContext(ctx)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- apitest.ServedBy(handler, request) }()
-	stopStands(t, bot, "main is red")
-	end()
-	response := testwait.Receive(t, "the stop to answer once its request ended", answered)
-	apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
-	if _, text := testserver.RefusalOf(t, response); !strings.Contains(text, "the stop of "+stopRepo+" is saved and stands") {
-		t.Fatalf("the refusal says %q, want that the stop of %s is saved and stands", text, stopRepo)
-	}
-	release()
-	if stop, err := bot.OperatorStop(t.Context(), stopRepo); err != nil || !stop.Stopped || stop.Reason != "main is red" {
-		t.Fatalf("after the request ended the merge bot reads %+v (error %v), want the stop standing", stop, err)
+	for _, resumed := range []bool{false, true} {
+		name := "the stop still stands"
+		if resumed {
+			name = "a concurrent resume cleared the stop"
+		}
+		t.Run(name, func(t *testing.T) {
+			handler, database := newStopServer(t)
+			bot := mergebotstore.New(database.Pool)
+			release := holdASend(t, bot)
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			request := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice").WithContext(ctx)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- apitest.ServedBy(handler, request) }()
+			stopStands(t, bot, "main is red")
+			if resumed {
+				requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "main is green"), "alice"), "the resume", stopRepo)
+			}
+			end()
+			response := testwait.Receive(t, "the stop to answer once its request ended", answered)
+			apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
+			if _, text := testserver.RefusalOf(t, response); !strings.Contains(text, "Dispatch saved the stop of "+stopRepo) || strings.Contains(text, "saved and stands") {
+				t.Fatalf("the refusal says %q, want it to report the saved stop of %s and leave the current state to a settings read", text, stopRepo)
+			}
+			release()
+			if stop, err := bot.OperatorStop(t.Context(), stopRepo); err != nil || stop.Stopped == resumed {
+				t.Fatalf("after the request ended the merge bot reads %+v (error %v), want stopped=%t", stop, err, !resumed)
+			}
+		})
 	}
 }
 
@@ -262,6 +271,12 @@ func TestTheSettingsWriteRefusesWhatItDoesNotServe(t *testing.T) {
 		{"two keys of one repository", map[string]any{"merge_bot": map[string]any{
 			stopRepo: map[string]any{"stopped": true, "reason": "a"}, "ACME/widgets": map[string]any{"stopped": true, "reason": "b"},
 		}}, "alice", "", http.StatusBadRequest, "INVALID_INPUT"},
+		{"a key and its .git alias", map[string]any{"merge_bot": map[string]any{
+			stopRepo: map[string]any{"stopped": true, "reason": "a"}, stopRepo + ".git": map[string]any{"stopped": false, "reason": "b"},
+		}}, "alice", "", http.StatusBadRequest, "INVALID_INPUT"},
+		{"a repeated repository key", json.RawMessage(`{"merge_bot":{"acme/widgets":{"stopped":true,"reason":"red"},"acme/widgets":{"stopped":false,"reason":"green"}}}`), "alice", "", http.StatusBadRequest, "INVALID_INPUT"},
+		{"a repeated merge_bot member", json.RawMessage(`{"merge_bot":{"acme/widgets":{"stopped":true,"reason":"red"}},"merge_bot":{"acme/widgets":{"stopped":false,"reason":"green"}}}`), "alice", "", http.StatusBadRequest, "INVALID_INPUT"},
+		{"a repeated stopped member", json.RawMessage(`{"merge_bot":{"acme/widgets":{"stopped":true,"Stopped":false,"reason":"red"}}}`), "alice", "", http.StatusBadRequest, "INVALID_INPUT"},
 		{"no repository", map[string]any{"merge_bot": map[string]any{}}, "alice", "", http.StatusBadRequest, "INVALID_INPUT"},
 		{"no stopped", map[string]any{"merge_bot": map[string]any{stopRepo: map[string]any{"reason": "red"}}}, "alice", "", http.StatusBadRequest, "INVALID_INPUT"},
 		{"no reason", map[string]any{"merge_bot": map[string]any{stopRepo: map[string]any{"stopped": true}}}, "alice", "", http.StatusBadRequest, "INVALID_INPUT"},

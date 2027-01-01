@@ -118,10 +118,11 @@ func TestAStopSetWhileASendRunsAnswersOnlyOnceTheSendReturns(t *testing.T) {
 		sends = stopWaits(t, stopped, waits)
 		return errSent
 	})
+	returned := time.Now()
 	if !errors.Is(err, errSent) || stop.Stopped || sends != 1 {
 		t.Fatalf("the send answered %+v, %v, and the stop waited out %d sends; want no stop read, the send's error, and the stop waiting out the one send", stop, err, sends)
 	}
-	if deadline.IsZero() || deadline.After(began.Add(time.Minute)) {
+	if deadline.Before(began) || deadline.After(returned.Add(time.Minute)) {
 		t.Fatalf("the send ran on the deadline %v, want one a minute away at most", deadline)
 	}
 	if err := testwait.Receive(t, "the stop to answer once the send returned", stopped); err != nil {

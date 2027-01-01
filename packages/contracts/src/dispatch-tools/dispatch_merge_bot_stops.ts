@@ -1,4 +1,4 @@
-import { type DispatchToolSpec, mergeBotStopsProblem } from "./shared";
+import { type DispatchToolSpec, mergeBotStopsValidation } from "./shared";
 
 export function dispatch_merge_bot_stops() {
   return {
@@ -24,11 +24,7 @@ export function dispatch_merge_bot_stops() {
         .optional(),
       json: z.boolean().describe("Print the full response as JSON.").optional(),
     }),
-    validation: {
-      check: (value) => mergeBotStopsProblem(value) === undefined,
-      message: "repo must be owner/name",
-      refusal: (value) => mergeBotStopsProblem(value) ?? "repo must be owner/name",
-    },
+    validation: mergeBotStopsValidation,
     strict: true,
   } as const satisfies DispatchToolSpec;
 }

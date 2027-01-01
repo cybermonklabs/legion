@@ -217,24 +217,6 @@ const legacyWorkflowMerges = /* @__PURE__ */ lazySchema("legacyWorkflowMerges", 
   })
 );
 
-const mergeBotSettingsRow = /* @__PURE__ */ lazySchema("mergeBotSettingsRow", () => {
-  const actor = z.looseObject({ kind: z.string(), id: z.string() });
-  return z.looseObject({
-    merge_bot: z
-      .record(
-        z.string(),
-        z.looseObject({
-          stopped: z.boolean(),
-          reason: z.string().nullable(),
-          updated_by: actor.nullable(),
-          updated_at: z.string().nullable(),
-        })
-      )
-      .optional(),
-    write_recipients: z.unknown().optional(),
-  });
-});
-
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
 export type {
@@ -2503,7 +2485,7 @@ export class DispatchClient {
     stopped: boolean,
     reason: string
   ): Promise<WithWriteRecipients<MergeBotSettings>> {
-    return this.#write("PATCH", ["api", "v2", "settings"], mergeBotSettingsRow, {
+    return this.#write("PATCH", ["api", "v2", "settings"], WRITE_ROWS.mergeBotState, {
       merge_bot: { [repo]: { stopped, reason } },
     });
   }

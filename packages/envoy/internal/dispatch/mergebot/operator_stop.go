@@ -28,6 +28,7 @@ type OperatorStop struct {
 const (
 	operatorStopReason       = "an operator stopped the merge bot's landings in the repository"
 	operatorStopUnreadReason = "the merge bot could not read the operator's stop before it sent"
+	readinessChangedReason   = "readiness changed before the merge"
 )
 
 var (
@@ -40,11 +41,7 @@ func (l *landing) operatorStop(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errOperatorStopUnread, err)
 	}
-	l.b.noticeOperatorStop(l.s.Repo, stop)
-	if stop.Stopped {
-		return errOperatorStop
-	}
-	return nil
+	return l.noticeOperatorStop(stop)
 }
 
 func (l *landing) unlessStopped(ctx context.Context, send func(context.Context) error) error {
@@ -53,12 +50,16 @@ func (l *landing) unlessStopped(ctx context.Context, send func(context.Context) 
 		ran = true
 		return send(ctx)
 	})
-	if ran {
+	switch {
+	case ran:
 		return err
-	}
-	if err != nil {
+	case err != nil:
 		return fmt.Errorf("%w: %w", errOperatorStopUnread, err)
 	}
+	return l.noticeOperatorStop(stop)
+}
+
+func (l *landing) noticeOperatorStop(stop OperatorStop) error {
 	l.b.noticeOperatorStop(l.s.Repo, stop)
 	if stop.Stopped {
 		return errOperatorStop
@@ -70,8 +71,10 @@ func unsentReason(err error, otherwise string) (string, error) {
 	switch {
 	case errors.Is(err, errOperatorStopUnread):
 		return operatorStopUnreadReason, err
+	case errors.Is(err, errOperatorStop):
+		return operatorStopReason, besideWaits(err)
 	case errors.Is(err, errLandingWaits):
-		return landingWaitReason(err), besideWaits(err)
+		return readinessChangedReason, besideWaits(err)
 	}
 	return otherwise, err
 }
@@ -106,11 +109,4 @@ func (b *Bot) noticeOperatorStop(repo string, stop OperatorStop) {
 	b.stopsNoticed[repo] = stop
 	b.log().Warn("dispatch: merge bot posts no merge-bot success and sends no merge: an operator stopped its landings",
 		"repo", repo, "stopped_by", stop.By.ID, "reason", stop.Reason, "stopped_at", stop.At)
-}
-
-func landingWaitReason(err error) string {
-	if errors.Is(err, errOperatorStop) {
-		return operatorStopReason
-	}
-	return "readiness changed before the merge"
 }

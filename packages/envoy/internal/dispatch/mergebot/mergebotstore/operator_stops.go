@@ -135,7 +135,7 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 			next := counts[change.Repo] + 1
 			tag, err := tx.Exec(ctx, write, change.Repo, actor, change.Reason, next)
 			if err != nil {
-				return err
+				return fmt.Errorf("change the stop of %s: %w", change.Repo, err)
 			}
 			if changed[at] = tag.RowsAffected() == 1; !changed[at] {
 				continue
@@ -148,7 +148,7 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 		for _, at := range order {
 			stop, err := readOperatorStop(ctx, tx.QueryRow, changes[at].Repo)
 			if err != nil {
-				return err
+				return fmt.Errorf("read the stop of %s as the changes left it: %w", changes[at].Repo, err)
 			}
 			stops[at] = stop
 		}

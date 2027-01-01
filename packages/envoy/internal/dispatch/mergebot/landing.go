@@ -721,12 +721,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 	}
 	send := githubrate.WithCaller(ctx, GitHubCaller)
-	if err := guard(send); err != nil {
-		reason, err := unsentReason(err, landingWaitReason(err))
-		return false, "", l.revokeAfter(ctx, id, reason, err)
-	}
 	if stack {
-		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
+		return l.mergeStack(ctx, send, unit, id, mainAt, workflows, guard)
 	}
 	message := landMessage(l.s, urgentRelease(prs[top.Number]), top)
 	if landRun(l.s) == "" {
@@ -736,7 +732,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	var pending bool
 	var commit string
 	err = l.unlessStopped(send, func(send context.Context) error {
-		if err := l.store.SetDirectMergePending(ctx, id, true); err != nil {
+		if err := guard(send); err != nil {
+			return err
+		}
+		if err := l.store.SetDirectMergePending(send, id, true); err != nil {
 			return err
 		}
 		pending = true
@@ -880,13 +879,16 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 	return now.Tree == base.Tree, nil
 }
 
-func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
+func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool, guard func(context.Context) error) (bool, string, error) {
 	top := unit[len(unit)-1]
 	message := landMessage(l.s, false, unit...)
 	var marked bool
 	var request string
 	err := l.unlessStopped(send, func(send context.Context) error {
-		if err := l.store.MarkStackCall(ctx, id, true); err != nil {
+		if err := guard(send); err != nil {
+			return err
+		}
+		if err := l.store.MarkStackCall(send, id, true); err != nil {
 			return err
 		}
 		marked = true

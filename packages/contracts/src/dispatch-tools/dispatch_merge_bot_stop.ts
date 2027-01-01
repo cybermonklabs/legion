@@ -1,4 +1,4 @@
-import { type DispatchToolSpec, MERGE_BOT_STOP_REASON_MAX, mergeBotStopProblem } from "./shared";
+import { type DispatchToolSpec, MERGE_BOT_STOP_REASON_MAX, mergeBotStopValidation } from "./shared";
 
 export function dispatch_merge_bot_stop() {
   return {
@@ -21,12 +21,7 @@ export function dispatch_merge_bot_stop() {
         ),
       json: z.boolean().describe("Print the full response as JSON.").optional(),
     }),
-    validation: {
-      check: (value) => mergeBotStopProblem(value) === undefined,
-      message: "repo must be owner/name and reason must say why",
-      refusal: (value) =>
-        mergeBotStopProblem(value) ?? "repo must be owner/name and reason must say why",
-    },
+    validation: mergeBotStopValidation,
     strict: true,
   } as const satisfies DispatchToolSpec;
 }

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -60,23 +59,34 @@ type mergeBotChange struct {
 var _ routing.JSONBodyValidator = (*settingsChangeInput)(nil)
 
 func (input *settingsChangeInput) ValidateJSONBody(body []byte) error {
-	var sent settingsChangeInput
-	if err := json.Unmarshal(body, &sent); err != nil {
-		return core.InvalidJSONBody(err)
-	}
-	if len(sent.MergeBot) == 0 {
+	if len(input.MergeBot) == 0 {
 		return core.Errorf(apicode.InvalidInput, "merge_bot names no repository: give {\"<owner/name>\": {\"stopped\": true or false, \"reason\": \"...\"}}")
 	}
-	seen := map[string]string{}
-	for _, key := range slices.Sorted(maps.Keys(sent.MergeBot)) {
-		change, member := sent.MergeBot[key], "merge_bot."+key
+	parts, err := distinctSettingsMembers(body, "settings")
+	if err != nil {
+		return err
+	}
+	var repos []core.BodyMember
+	for _, part := range parts {
+		if strings.EqualFold(part.Name, mergeBotSettingPart) {
+			repos, err = distinctSettingsMembers(part.Value, mergeBotSettingPart)
+			if err != nil {
+				return err
+			}
+			break
+		}
+	}
+	for _, repo := range repos {
+		key := repo.Name
+		change, member := input.MergeBot[key], "merge_bot."+key
 		if _, _, err := checkkit.ParseSourceRepo(key); err != nil {
 			return core.Errorf(apicode.InvalidInput, "%s names no repository: a key of merge_bot is owner/name", member)
 		}
-		if other, twice := seen[strings.ToLower(key)]; twice {
-			return core.Errorf(apicode.InvalidInput, "%s and merge_bot.%s name one repository", member, other)
+		if repo.Sent() {
+			if _, err := distinctSettingsMembers(repo.Value, member); err != nil {
+				return err
+			}
 		}
-		seen[strings.ToLower(key)] = key
 		switch reason := change.Reason; {
 		case change.Stopped == nil:
 			return core.Errorf(apicode.InvalidInput, "%s.stopped is missing: give true to stop the landings or false to resume them", member)
@@ -87,6 +97,22 @@ func (input *settingsChangeInput) ValidateJSONBody(body []byte) error {
 		}
 	}
 	return nil
+}
+
+func distinctSettingsMembers(body []byte, object string) ([]core.BodyMember, error) {
+	members, err := core.BodyMembers(body)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]string, len(members))
+	for _, member := range members {
+		name := strings.ToUpper(member.Name)
+		if other, twice := seen[name]; twice {
+			return nil, core.Errorf(apicode.InvalidInput, "%s.%s and %s.%s name the same member", object, other, object, member.Name)
+		}
+		seen[name] = member.Name
+	}
+	return members, nil
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -123,31 +149,36 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	sent := core.V2Body[settingsChangeInput](r).MergeBot
 	changes := make([]mergebotstore.OperatorStopChange, 0, len(sent))
 	for _, key := range slices.Sorted(maps.Keys(sent)) {
-		repo := strings.ToLower(key)
+		owner, name, err := checkkit.ParseSourceRepo(key)
+		if err != nil {
+			core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("merge_bot.%s names no repository: a key of merge_bot is owner/name", key))
+			return
+		}
+		repo := owner + "/" + name
 		if !slices.Contains(s.Deps.MergeWindowRepos, repo) {
 			core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("merge_bot.%s: the merge window of this Dispatch does not serve %s; it serves %s",
 				key, repo, servedRepos(s.Deps.MergeWindowRepos)))
+			return
+		}
+		if slices.ContainsFunc(changes, func(change mergebotstore.OperatorStopChange) bool { return change.Repo == repo }) {
+			core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("merge_bot.%s names %s, which another key of merge_bot names too", key, repo))
 			return
 		}
 		changes = append(changes, mergebotstore.OperatorStopChange{Repo: repo, Stopped: *sent[key].Stopped, Reason: *sent[key].Reason})
 	}
 	stops, _, err := s.Deps.MergeBotStops.SetOperatorStops(r.Context(), operator, changes)
 	if unconfirmed := (*mergebotstore.OperatorStopsUnconfirmed)(nil); errors.As(err, &unconfirmed) {
-		core.WriteError(w, r, apicode.MergeBotStopUnconfirmed, fmt.Sprintf("the stop of %s is saved and stands, but this request ended before Dispatch "+
-			"confirmed that no merge call or merge-bot success post that the merge bot began there before the stop can still begin: "+
-			"65 seconds after a read of GET /api/v2/settings?include=merge_bot that shows the stop, none can; or send the stop again, "+
-			"which changes nothing and waits again", checkkit.JoinAnd(unconfirmed.Repos)))
+		core.WriteError(w, r, apicode.MergeBotStopUnconfirmed, fmt.Sprintf("Dispatch saved the stop of %s, but this request ended before Dispatch "+
+			"confirmed that no earlier merge call or merge-bot success post can still begin. "+
+			"Read GET /api/v2/settings?include=merge_bot to see whether the stop still stands. "+
+			"If it does, none of those sends can begin 65 seconds after that read. To wait again, send a new stop request.", checkkit.JoinAnd(unconfirmed.Repos)))
 		return
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	settings := make(map[string]mergeBotSetting, len(stops))
-	for _, stop := range stops {
-		settings[stop.Repo] = mergeBotSettingOf(stop)
-	}
-	core.WriteJSON(w, http.StatusOK, settingsAnswer{MergeBot: settings})
+	core.WriteJSON(w, http.StatusOK, settingsAnswer{MergeBot: mergeBotSettingsOf(stops)})
 }
 
 func servedRepos(repos []string) string {
@@ -162,11 +193,15 @@ func (s *Server) mergeBotSettings(r *http.Request) (map[string]mergeBotSetting, 
 	if err != nil {
 		return nil, err
 	}
+	return mergeBotSettingsOf(stops), nil
+}
+
+func mergeBotSettingsOf(stops []mergebot.OperatorStop) map[string]mergeBotSetting {
 	settings := make(map[string]mergeBotSetting, len(stops))
 	for _, stop := range stops {
 		settings[stop.Repo] = mergeBotSettingOf(stop)
 	}
-	return settings, nil
+	return settings
 }
 
 func mergeBotSettingOf(stop mergebot.OperatorStop) mergeBotSetting {

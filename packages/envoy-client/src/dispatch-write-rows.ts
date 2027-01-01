@@ -371,6 +371,21 @@ export const WRITE_ROWS = {
       recorded_by: actor,
     })
   ),
+  mergeBotState: /* @__PURE__ */ lazySchema("WRITE_ROWS.mergeBotState", () =>
+    writeObject({
+      merge_bot: z
+        .record(
+          z.string(),
+          z.looseObject({
+            stopped: z.boolean(),
+            reason: z.string().nullable(),
+            updated_by: z.looseObject({ kind: z.string(), id: z.string() }).nullable(),
+            updated_at: z.string().nullable(),
+          })
+        )
+        .optional(),
+    })
+  ),
   reviewArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.reviewArtifact", () =>
     writeObject({
       version: z.number().int(),

@@ -87,13 +87,14 @@ func TestMergeBotStoppedByAnOperatorMergesNothingUntilResumed(t *testing.T) {
 
 type stopsAtTheMerge struct {
 	landingStore
-	t         *testing.T
-	r         *stagingRig
-	at        string
-	posted    int
-	armed     bool
-	stoppedAt time.Time
-	stopErr   error
+	t          *testing.T
+	r          *stagingRig
+	at         string
+	posted     int
+	armed      bool
+	stoppedAt  time.Time
+	stopErr    error
+	stopAnswer <-chan error
 }
 
 func (s *stopsAtTheMerge) PostedSuccess(ctx context.Context, id int64) error {
@@ -105,19 +106,28 @@ func (s *stopsAtTheMerge) PostedSuccess(ctx context.Context, id int64) error {
 	}
 	switch s.at {
 	case "guard":
-		s.stop()
-	case "send":
 		s.armed = true
+	case "send":
+		s.stop()
 	}
 	return nil
 }
 
-func (s *stopsAtTheMerge) LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]mergebot.LandingObservation, error) {
-	if s.armed {
-		s.armed = false
-		s.stop()
+func (s *stopsAtTheMerge) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
+	if !s.armed {
+		return s.landingStore.SendUnlessStopped(ctx, repo, send)
 	}
-	return s.landingStore.LandingObservations(ctx, repo, numbers)
+	s.armed = false
+	return s.landingStore.SendUnlessStopped(ctx, repo, func(ctx context.Context) error {
+		waiting := make(chan struct{})
+		stopper := s.r.s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+			Waits: func([]string, int) { close(waiting) },
+		})
+		s.stopAnswer = setStopAside(s.t, stopper, "a bad change landed")
+		testwait.Receive(s.t, "the stop to commit and start waiting for the merge send", waiting)
+		s.stoppedAt = time.Now()
+		return send(ctx)
+	})
 }
 
 func (s *stopsAtTheMerge) stop() {
@@ -126,23 +136,18 @@ func (s *stopsAtTheMerge) stop() {
 }
 
 // TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall sets the stop once the landing has
-// posted merge-bot success on each head of its second unit. Where the guard before the merge call
-// reads the stop, it is set before that guard; where the bot's read right before it sends reads it,
-// it is set during the guard, after the guard's own read of the stop. Either way the merge of the
-// unit is not sent, the success on its heads is taken back, and the staging waits in flight until the
-// stop is cleared. The control, with no stop, sends the merge. The test logs the time from the stop's
-// commit to the bot's refusal, its post that takes the success back.
-//
-// Fails where the bot reads the stop only once for each step, not at all, or not again after the
-// guard's read, right before it sends.
+// posted merge-bot success on each head of its second unit. It sets the stop either before the merge
+// send is recorded, or once the send is recorded and has read the stop, before it guards the merge.
+// The unit's merge is not sent, its success is taken back, and the staging waits until resumed.
+// The control sends the merge with no stop.
 func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T) {
 	for _, row := range []struct {
 		name, at string
 		stack    bool
 	}{
-		{"read at the guard, a direct merge", "guard", false},
-		{"read right before the send, a direct merge", "send", false},
-		{"read right before the send, a stack merge", "send", true},
+		{"after the send reads the stop, a direct merge", "guard", false},
+		{"before the send reads the stop, a direct merge", "send", false},
+		{"before the send reads the stop, a stack merge", "send", true},
 		{"control without a stop", "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -169,6 +174,9 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 				}
 				return
 			}
+			if stops.stopAnswer != nil {
+				stops.stopErr = testwait.Receive(t, "the stop to answer once the guarded send returns", stops.stopAnswer)
+			}
 			if stops.stopErr != nil || stops.stoppedAt.IsZero() {
 				t.Fatalf("the stop was not set after the success posts of the second unit: %v", stops.stopErr)
 			}
@@ -190,6 +198,46 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 			r.landSteps(t, g, 4)
 			if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 				t.Fatalf("after the resume the bot merged %v, want %v: staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
+			}
+		})
+	}
+}
+
+func TestMergeBotRechecksReadinessAfterRecordingAMergeSend(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		layers       []int
+		registration int
+		merge        string
+	}{
+		{"direct", nil, 2, "merge #1 head-1"},
+		{"stack", []int{1, 2}, 3, "merge-async #2 head-2"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := newLandingRig(t, row.layers...)
+			registrations := 0
+			r.b.Stagings = r.s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+				Recorded: func(repo string) {
+					registrations++
+					if registrations == row.registration {
+						if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='new-window-input' where repo=$1`, repo); err != nil {
+							t.Fatal(err)
+						}
+					}
+				},
+			})
+			r.step(t)
+			if registrations != row.registration || len(g.merges()) != 0 || g.check("head-1") != "failure" {
+				t.Fatalf("after invalidating readiness while registering the merge: registrations=%d merges=%v posts=%v", registrations, g.merges(), g.posts())
+			}
+			inFlight(t, r)
+
+			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='' where repo=$1`, stagingRepo); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{row.merge}) {
+				t.Fatalf("after restoring the window input: merges=%v, want %s", got, row.merge)
 			}
 		})
 	}

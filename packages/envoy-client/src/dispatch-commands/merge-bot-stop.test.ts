@@ -126,14 +126,14 @@ test("dispatch merge-bot-resume sends the same PATCH with stopped false and its 
   );
 });
 
-test("dispatch merge-bot-stop sends the repository as typed and reads its state under the lower-case name", async () => {
+test("dispatch merge-bot-stop sends the repository as typed and reads its state under the canonical owner/name", async () => {
   const result = await cli(
-    ["merge-bot-stop", "--repo", "Acme/Widgets", "--reason", "main is red"],
+    ["merge-bot-stop", "--repo", "Acme/Widgets.git", "--reason", "main is red"],
     settingsAnswer({ stopped: true, reason: "main is red" })
   );
   expect(result.code, result.output).toBe(0);
   expect(result.sent.map(({ body }) => body)).toEqual([
-    { merge_bot: { "Acme/Widgets": { stopped: true, reason: "main is red" } } },
+    { merge_bot: { "Acme/Widgets.git": { stopped: true, reason: "main is red" } } },
   ]);
   expect(result.output).toContain("Merge bot landings in acme/widgets are stopped");
 });
