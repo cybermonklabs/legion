@@ -1134,6 +1134,7 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     let askedAt = 0
     return {
       ...world,
+      third,
       ask() {
         askedAt = first.process.now()
         return begin(first, "follow-team", () => one.follow([TEAM]))
@@ -1215,6 +1216,39 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
       hasOwnTime: saved(SESSION).position?.follows[TEAM] === since,
       shown: shownBy(world.firstNotifier, "since-the-follow"),
     }).toEqual({ ...STAYS, shown: 1 })
+  })
+
+  test("leaves the topic in the running process, back on the listener's row and with its messages, where the row lacked it and the saved list has the time of a lost role for it", async () => {
+    const world = await startAfterEnvoyAgent()
+    const { scheduler, first, one, third, ask, reachRow, pass, records, saved } = world
+    await (await ask())()
+    const position = records(SESSION).findLast(({ kind }) => kind === "relay-position")
+    if (position?.kind !== "relay-position") throw new Error("no position is saved")
+    await scheduler.advance(5_000)
+    const lostAt = first.process.now()
+    records(SESSION).push({
+      ...position,
+      id: `${position.id}-role-lost`,
+      recordedAt: lostAt,
+      payload: { ...position.payload, ended: { [TEAM]: lostAt } },
+    })
+    await acted(scheduler, first, "take off the row", () =>
+      first.client.unsubscribe({ sessionID: SESSION, topics: [TEAM] }),
+    )
+    await (await reachRow())()
+    const { state, position: made } = saved(SESSION)
+    expect({ topics: state?.topics, ended: made?.ended }).toEqual({
+      topics: [OTHER_TEAM],
+      ended: { [TEAM]: lostAt },
+    })
+    const storedAt = first.process.now()
+    await pass(HEARTBEAT_MS, third, first)
+    await world.bring(first, storedAt)
+    expect({
+      row: world.isOnRow(TEAM),
+      followed: one.topics().includes(TEAM),
+      shown: shownBy(world.firstNotifier),
+    }).toEqual({ row: true, followed: true, shown: 1 })
   })
 
   test.each([
