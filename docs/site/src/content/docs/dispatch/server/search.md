@@ -158,6 +158,8 @@ The `search` column of a comment, an ask or a message comes from the very text t
 It does where the text has 131,072 bytes or more (`SearchKeywordListUncutText`), because PostgreSQL's limit can cut the column of such a text.
 The column of an issue or a document is always tested: a document's text begins with its name, which its column does not hold.
 A search that names kinds, and one without a condition that reads the own index of each kind, sends a capped count of its own.
+That count runs after the page.
+Where it runs out of the search's time, the answer keeps its page, `total` is `reachable` and `total_capped` is true.
 A search with a condition first looks its matches up by its words.
 A kind with at most 120 of them (`SearchKeywordListMatches`) takes its best 100 from those and is not scanned.
 For a reader of every project it goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
@@ -699,7 +701,7 @@ A search by an author counts before its keyword read, so its count's time is in 
 `statement_page` is the page query and the reads that draw its hits, the plan binding check among them.
 `statement_slowest_walk` and `statement_slowest_exact` are the slowest single reads of round 1; they overlap the other steps, so leave them out of a sum of them.
 They are zero where no such read ran, and name no kind and no project, because a reader of the record may not be allowed to see the project.
-`statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read and the count, and while it waits for its embedding.
+`statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read, and while it waits for its embedding.
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
 The step `bm25_read` names its `path`: `one-wide`, `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
