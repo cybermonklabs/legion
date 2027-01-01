@@ -113,7 +113,16 @@ if [[ $tmp_root != /* ]] || ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXX
   printf 'runner.sh: TMPDIR must name an absolute directory this user can write: %s\n' "$supplied_tmpdir" >&2
   exit 2
 fi
-trap 'rm -rf -- "$run_tmpdir"' EXIT
+remove_run_tmpdir() {
+  local try left
+  for ((try = 0; try < 20; try++)); do
+    if rm -rf -- "$run_tmpdir" 2>/dev/null; then return; fi
+    sleep 0.1
+  done
+  left=$(cd "$run_tmpdir" && ls -Am) || left='an unreadable directory'
+  printf 'runner.sh: could not remove the TMPDIR of the command (%s), which a process may still write into; it holds: %s\n' "$run_tmpdir" "$left" >&2
+}
+trap remove_run_tmpdir EXIT
 
 checkout_root() {
   local pins
