@@ -1,6 +1,11 @@
-import type { ReactNode, Ref } from "react";
+import { type ReactNode, type Ref, useState } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  canReadAgain,
+  errorWorthRetry,
+  isAgentListRefilling,
+} from "../api/client";
 import { attach, type ButtonRead, ownRead, useReadButton } from "../hooks/read-button";
 import { useLastError } from "../hooks/useLastError";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
@@ -64,6 +69,11 @@ export function QueryError({
     start: () => onRetry?.(),
     words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
   });
+  const failures = (reads ?? []).map((read) => read.error).filter((failed) => failed != null);
+  const helps = canReadAgain(error ?? errorWorthRetry(failures));
+  const [helped, setHelped] = useState(helps);
+  if (!retry.out && helped !== helps) setHelped(helps);
+  const offersRetry = onRetry !== undefined && helped;
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
@@ -75,9 +85,9 @@ export function QueryError({
       ) : (
         <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
       )}
-      {onRetry === undefined && children == null ? null : (
+      {!offersRetry && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3">
-          {onRetry === undefined ? null : (
+          {!offersRetry ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
               aria-label={
