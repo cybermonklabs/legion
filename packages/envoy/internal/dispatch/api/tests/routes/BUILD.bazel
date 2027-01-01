@@ -81,6 +81,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",

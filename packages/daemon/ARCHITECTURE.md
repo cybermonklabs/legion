@@ -218,6 +218,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A root that Dispatch stopped gets no step this way: the lift of the claim's stop gives its architect no leave to work.
   Nothing looks at an idle architect for a step that it may have lost: a start that waits outlives a failure, a death, the daemon's own end of the session, a pause and a restart, because its row stays in the outbox.
 
+- A person's stop also holds against the end of a wait that the architect declared on a person.
+  While it holds, the daemon queues no word of that end, and a word that meets the stop ends without a start.
+  The transaction that stores that end forgets that the word was queued, unless the claim was already given it: then that delivery stays, and the word is not queued again.
+  After a retry or a newer start lifts the stop, the daemon reads the issue again, and that read queues a forgotten word once, if the wait still stands (`reconcilePersonWaits`).
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
@@ -446,6 +451,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
 
+- When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
+  It keeps a retro's task.
+  It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
+  It also keeps a legacy production check's task (`legacyProductionTask`, a key under `generated/production/`) whose current attempt has no report yet (`taskgraph.Slot.ContinueAfterClose`), and may launch that task again after a verified close.
+  A stop of the issue, a cancel of the task or a release under way still releases each of these; a person's removal of the done root's legion label also releases the retro worker's task.
+  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`): that claim runs no process, and its retro may never end.
+  When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
+  Each decision that names a task logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`); while it keeps a task, a decision that repeats the last one logs nothing.
+
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
@@ -673,6 +687,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The issue releases its admission slot only when every step that takes work has a standing wait.
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
+
+- Envoy's report `delivery_ready` says that messages reach a session again after they may not have.
+  The daemon then says at once, and not at the end of the growing gap, that a task waits for that session (`taskwayNotices.reached`).
+  The message names the task's attempt and launch, so a report brings no task a second time.
+  It goes only to an agent that has not read its task, or that asked to start it and got no leave yet.
+  The daemon keeps no record of what it sent before the report, and the report wakes no agent.
 
 - The review launch pins the head and base revisions its Dispatch task names.
   A reviewer posts its own GitHub review; the daemon posts none.

@@ -595,6 +595,20 @@ func TestLostProjects_RI16_AFreshListMovesTheNumberFromWhichAWordActs(t *testing
 	}
 }
 
+func TestLostProjects_RI16_ARestoreTakesTheNumberFromWhichAWordActsBack(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 150, "12:00:00", "P", "Q")
+	w.brings(removalOf(1, "10:00:00"))
+	w.saves()
+	w.seq = 400
+	w.signsIn("P", "Q")
+	w.seq = 200
+	w.signsIn("P", "Q")
+	w.reconnectsAs()
+	w.brings(removalOf(3, "11:00:00"))
+	w.isGoneOf(1, "Q")
+}
+
 func TestLostProjects_RI16_AnOpenWholeListGoesUnderTheFreshToken(t *testing.T) {
 	t.Parallel()
 	w := lostRights(t, 900, "12:00:00", "P", "Q")

@@ -344,14 +344,6 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	if _, ok := runOfKey(before, "default/step/3/1"); ok || len(before) != 2 {
 		t.Fatalf("the runs of %s after the migration = %+v, want the two the release before ended and none of the held tester's step", waitingKey, before)
 	}
-	mirrorChild(t, pool, waitingChild, waitingKey, "done", 2)
-	returnsFromChildren(t, pool, engine, waitingKey)
-	if after := runRows(t, pool, waitingKey); !slices.Equal(before, after) {
-		t.Fatalf("the legacy child return of import-owned %s changed the runs from %+v to %+v", waitingKey, before, after)
-	}
-	if back := storedIssue(t, pool, waitingKey); back.Phase != phase.AwaitingChildren || back.ChildrenWait == nil {
-		t.Fatalf("%s after the legacy child return = phase %s holding %+v, want the captured wait left to Dispatch", waitingKey, back.Phase, back.ChildrenWait)
-	}
 
 	for _, issue := range issues {
 		ran := fmt.Sprintf("%s/%s/%d/1", task(issue), issue.place.Kind, issue.place.Position)
@@ -399,6 +391,20 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		if after := runRows(t, pool, issue.key); !slices.Equal(before, after) {
 			t.Fatalf("the local transition of import-owned %s changed the runs from %+v to %+v", issue.key, before, after)
 		}
+	}
+
+	waitStarts := superviseRowsOf(t, pool, waitingKey, "start")
+	mirrorChild(t, pool, waitingChild, waitingKey, "done", 2)
+	returnsFromChildren(t, pool, engine, waitingKey)
+	if after := runRows(t, pool, waitingKey); !slices.Equal(before, after) {
+		t.Fatalf("the end of the wait of imported %s changed the runs from %+v to %+v", waitingKey, before, after)
+	}
+	if back := storedIssue(t, pool, waitingKey); back.Phase != phase.Testing || back.ChildrenWait != nil {
+		t.Fatalf("%s after its last child closed = phase %s holding %+v, want testing, where its held task stands, with the captured wait ended",
+			waitingKey, back.Phase, back.ChildrenWait)
+	}
+	if after := superviseRowsOf(t, pool, waitingKey, "start"); !reflect.DeepEqual(waitStarts, after) {
+		t.Fatalf("the end of the wait of %s changed its starts from %+v to %+v, want none added: Dispatch starts its tasks", waitingKey, waitStarts, after)
 	}
 }
 

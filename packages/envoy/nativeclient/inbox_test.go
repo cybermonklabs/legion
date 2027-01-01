@@ -176,6 +176,7 @@ type mailWorld struct {
 	receiptAfter  time.Time
 	placesSentTo  string
 	highestSent   uint64
+	highestHeard  uint64
 	toldHandled   *native.SessionHandled
 	checks        bool
 	pageMost      int
@@ -325,7 +326,7 @@ func (w *mailWorld) changesStore() {
 			c.isLeft = true
 		}
 	}
-	w.receiptAfter, w.highestSent, w.wordOfOther = time.Time{}, 0, nil
+	w.receiptAfter, w.highestSent, w.highestHeard, w.wordOfOther = time.Time{}, 0, 0, nil
 	w.hadLeast, w.hadMost, w.boxStore = 0, 0, w.box.store
 }
 
@@ -610,7 +611,7 @@ func (w *mailWorld) connects() {
 			w.meets("a refusal crosses a break")
 		}
 	}
-	w.receiptAfter = time.Time{}
+	w.receiptAfter, w.highestSent = time.Time{}, w.highestHeard
 	delete(w.sentAway, belowReach)
 	w.dialling, w.recovers = false, false
 	clear(w.went)
@@ -881,7 +882,7 @@ func (w *mailWorld) pump() {
 		}
 		if r := due.receipt; r != nil {
 			if w.placesSentTo != r.MailboxID {
-				w.placesSentTo, w.highestSent = r.MailboxID, 0
+				w.placesSentTo, w.highestSent, w.highestHeard = r.MailboxID, 0, 0
 			}
 			if w.now.Before(w.receiptAfter) && r.Places[me].Seq <= w.highestSent {
 				w.fails("a receipt repairs a lower answer without its pause")
@@ -1252,7 +1253,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		w.takesReceiptGaps()
 		if !w.receipt.isLeft {
 			w.counts(w.place)
-			w.receiptAfter = w.receipt.at.Add(w.box.limits.repeat)
+			w.receiptAfter, w.highestHeard = w.receipt.at.Add(w.box.limits.repeat), max(w.highestHeard, w.receipt.place)
 		}
 		number := w.receipt.number
 		w.receipt = nil
@@ -2128,6 +2129,7 @@ func (w *mailWorld) answersReceipt() {
 	w.takesReceipt()
 	if !w.receipt.isLeft && w.box.store != "" {
 		w.counts(w.place)
+		w.highestHeard = max(w.highestHeard, w.receipt.place)
 	}
 	w.receiptAfter = time.Time{}
 	number := w.receipt.number
@@ -2335,7 +2337,7 @@ func (w *mailWorld) key() string {
 		fmt.Fprint(&s, number > b.enteredWith, number > b.pagedWith)
 	}
 	fmt.Fprint(&s, b.reading, b.number.Seq, b.places, b.shown, b.hostHad, b.reach, b.readReach, b.readWanted, b.readForOther, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), b.gapHeard, b.saved, "|")
-	fmt.Fprint(&s, b.reads, w.shut, b.pastGaps, b.placeFell, b.sentMost, b.readStore == b.store, b.stands, w.mark, w.answerGap, w.answeredRead != 0, later(w.receiptAfter), w.placesSentTo, w.highestSent, w.pageWaitStore, "|")
+	fmt.Fprint(&s, b.reads, w.shut, b.pastGaps, b.placeFell, b.sentMost, b.readStore == b.store, b.stands, w.mark, w.answerGap, w.answeredRead != 0, later(w.receiptAfter), w.placesSentTo, w.highestSent, w.highestHeard, w.pageWaitStore, "|")
 	fmt.Fprint(&s, w.answeredBeat != nil, w.proven, w.word != 0, w.word == w.recovery, slices.Sorted(maps.Keys(w.unread)), slices.Sorted(maps.Keys(w.savedOnce)),
 		w.storeIsOut, w.named, w.first, w.stands, w.isReading, w.dropped, w.low, w.left, w.long, w.past, "|")
 	for _, seq := range slices.Sorted(maps.Keys(w.told)) {
