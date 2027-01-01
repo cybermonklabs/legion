@@ -1,5 +1,6 @@
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
+import { useKeptElement } from "../../components/useKeptElement";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { HeldFootSlot } from "../ask-body/held-foot";
@@ -45,7 +46,7 @@ export function PaneCardColumn({
   children: ReactNode;
   pane: PaneScroll;
 }): ReactNode {
-  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const [slot, holdSlot] = useKeptElement<HTMLDivElement>();
   return (
     <>
       <PaneScroller pane={pane}>
@@ -58,7 +59,7 @@ export function PaneCardColumn({
           </PaneScrollContext>
         )}
       </PaneScroller>
-      <div className={`shrink-0 ${CARD_FOOT_CORNERS}`} data-held-foot-slot="" ref={setSlot} />
+      <div className={`shrink-0 ${CARD_FOOT_CORNERS}`} data-held-foot-slot="" ref={holdSlot} />
     </>
   );
 }

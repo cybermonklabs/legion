@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { issueQuery } from "../../api/queries";
+import { useKeptElement } from "../../components/useKeptElement";
 import type { IssueFrameProps } from "../issue/issue-frame";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { DrawerDock } from "./DrawerDock";
@@ -22,14 +23,14 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
   // The page reads the issue with its documents alone; Details lists its files too.
   const whole = useQuery(issueQuery(route.key, true)).data;
   const issue = head === undefined ? undefined : (whole ?? head.issue);
-  const [dock, setDock] = useState<HTMLElement | null>(null);
+  const [dock, holdDock] = useKeptElement();
   useDrawerPage(issue, dock);
   if (issue === undefined || over === null || beside === null) return null;
   return (
     <TabsHoldHistoryProvider value>
       <IssueWritesProvider issue={issue}>
         {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
-        {createPortal(<DrawerDock onDock={setDock} />, beside)}
+        {createPortal(<DrawerDock onDock={holdDock} />, beside)}
         <DetailsSlot issue={issue} route={route} />
       </IssueWritesProvider>
     </TabsHoldHistoryProvider>

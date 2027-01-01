@@ -24,6 +24,7 @@ import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { useKeptElement } from "../../components/useKeptElement";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -356,8 +357,8 @@ function IssueDetail({
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
-  const [over, setOver] = useState<HTMLElement | null>(null);
-  const [beside, setBeside] = useState<HTMLElement | null>(null);
+  const [over, holdOver] = useKeptElement<HTMLDivElement>();
+  const [beside, holdBeside] = useKeptElement<HTMLDivElement>();
   const planEditor = useRef<EditorHandle | undefined>(undefined);
   const [knownPlan, setKnownPlan] = useState<string>();
   const theBoxThatScrollsIt = useCallback(
@@ -450,13 +451,13 @@ function IssueDetail({
   const framed = (children: ReactNode, head?: IssueHead) => (
     <section className={fills ? "flex min-h-0 flex-1 flex-col" : undefined} ref={page} {...root}>
       <FocusedNodeProvider>
-        <div className="contents" ref={setOver} />
+        <div className="contents" ref={holdOver} />
         <Frame beside={beside} head={head} over={over} route={route} />
         <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
           <div className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}>
             {children}
           </div>
-          <div className="flex shrink-0 self-stretch empty:hidden" ref={setBeside} />
+          <div className="flex shrink-0 self-stretch empty:hidden" ref={holdBeside} />
         </div>
       </FocusedNodeProvider>
     </section>
