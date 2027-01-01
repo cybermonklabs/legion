@@ -64,7 +64,7 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	if err != nil {
 		return "", "", "", err
 	}
-	match, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
+	match, err := pmdoc.FindQuote(tree, quote, occurrence)
 	if err != nil {
 		return "", "", "", err
 	}
