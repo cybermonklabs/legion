@@ -217,6 +217,12 @@ alias(
 )
 
 linux_tool(
+    name = "nats_server_2_15_4_published",
+    repository = "nats_server_2_15_4_published",
+    target = "nats-server",
+)
+
+linux_tool(
     name = "prometheus_nats_exporter",
     repository = "prometheus_nats_exporter",
     target = "prometheus-nats-exporter",
