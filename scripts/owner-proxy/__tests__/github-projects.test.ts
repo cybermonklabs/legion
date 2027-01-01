@@ -37,6 +37,7 @@ function configFor(linux: Mode, vlx: Mode | null, owner: Mode) {
         ledger: join(directory, "ledger.md"),
         report_to: "file:./reports.jsonl",
         model: "fixture",
+        credentials: { github: "FIXTURE_GITHUB_GRANT" },
         github: { orgs: [organization] },
         kinds: {
           code_owner_reviews: owner,
@@ -98,6 +99,11 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
       at: config.changed_at,
       start_id: start.id,
       config_at: config.changed_at,
+      github_project_repositories: { LINUX: repository, VLX: repository },
+      read_grants: { FIXTURE_GITHUB_GRANT: "fixture-read" },
+      read_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
+      write_grants: { FIXTURE_GITHUB_GRANT: "fixture-write" },
+      write_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
       write_holds: {},
     }),
   ];
