@@ -551,10 +551,10 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		}
 		if state, failure, cause := storedFailure(); state != string(supervise.StateFailed) ||
 			!strings.HasPrefix(failure, launchesRanOut+": ") || !strings.Contains(failure, fault) ||
-			cause != string(supervise.CauseLaunchRefused) {
+			cause != "launch_refused" {
 			t.Errorf("%s at every launch: %s's architect's claim is stored %s with failure %q and cause %q, "+
 				"want it ended as a launch refused past the limit: failed, its failure %q and then the refusal %q, its cause %s",
-				how, key, state, failure, cause, launchesRanOut+": ", fault, supervise.CauseLaunchRefused)
+				how, key, state, failure, cause, launchesRanOut+": ", fault, "launch_refused")
 		}
 		noControllerCopy()
 		return
@@ -610,10 +610,10 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 			continue
 		}
 		if notice.Kind != "worker-died" || notice.Role != claim.RoleArchitect || notice.Failure == nil ||
-			notice.Failure.Cause != string(supervise.CauseLaunchRefused) || notice.Failure.StartFailure != fault ||
+			notice.Failure.Cause != "launch_refused" || notice.Failure.StartFailure != fault ||
 			notice.Failure.LaunchFailures != (record.FailureBudget{Count: rootFailureLimit, Limit: rootFailureLimit}) {
 			t.Errorf("%s's next architect read %+v with failure %+v, want the architect's worker-died with cause %s, start failure %q and %d of %d launches failed",
-				key, notice, notice.Failure, supervise.CauseLaunchRefused, fault, rootFailureLimit, rootFailureLimit)
+				key, notice, notice.Failure, "launch_refused", fault, rootFailureLimit, rootFailureLimit)
 		}
 	}
 
@@ -681,7 +681,7 @@ func failRootArchitectByProvider(t *testing.T) {
 		HTTPStatus: 400, Unprompted: true, Message: refusal400})
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError || !strings.Contains(got.Failure, "cannot clear") {
+	if got := machine.Claim(); got.State != supervise.StateFailed || got.FailureCause != "provider_error" || !strings.Contains(got.Failure, "cannot clear") {
 		t.Fatalf("premise: the root architect is %s (%q, %q), want it failed by a provider error that cannot clear", got.State, got.FailureCause, got.Failure)
 	}
 	var died []record.Notice
@@ -695,9 +695,9 @@ func failRootArchitectByProvider(t *testing.T) {
 		}
 	}
 	if len(died) != 1 || died[0].Role != claim.RoleArchitect || died[0].Failure == nil ||
-		died[0].Failure.Cause != string(supervise.CauseProviderError) || !strings.Contains(died[0].Failure.Detail, "cannot clear") {
+		died[0].Failure.Cause != "provider_error" || !strings.Contains(died[0].Failure.Detail, "cannot clear") {
 		t.Errorf("%s's outbox holds the worker-died notices %+v, want one for its next architect, of the architect, with cause %s and a detail naming the provider error that cannot clear",
-			issue.Key, died, supervise.CauseProviderError)
+			issue.Key, died, "provider_error")
 	}
 	var copies []string
 	for _, payload := range outboxPayloads(t, pool, issue.Key, record.OutboxKindControllerNotice) {
@@ -826,7 +826,7 @@ func TestARootArchitectThatFailsAfterEachReadyIsNotStartedAgainWithoutBound(t *t
 			"after %d such failures, want %d, its launch failure limit: each failure after a ready inside the launch failure window counts; "+
 			"the claim is %s with failure %q and budgets %+v", restarts, rootLoopFailures, rootLoopLimit, got.State, got.Failure, got.Budgets)
 	}
-	if got.State != supervise.StateFailed || !strings.HasPrefix(got.Failure, supervise.LaunchFailuresRanOut+": ") {
+	if got.State != supervise.StateFailed || !strings.HasPrefix(got.Failure, launchesRanOut+": ") {
 		t.Errorf("after the starts spent the launch budget the claim is %s with failure %q and budgets %+v, want it failed as its launch "+
 			"failures ran out", got.State, got.Failure, got.Budgets)
 	}
