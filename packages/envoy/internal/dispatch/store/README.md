@@ -309,6 +309,7 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
+In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the newest published release that is at least a day older than the tested commit on the new schema, so a removal waits until the release that its waiver names is that old.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
@@ -567,6 +568,15 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 
 - An insert of a link has a short way, for a row whose sources each stand once with one project and nothing else. At any doubt the full way judges the row from the start, and only the full way sets up its many variables (`plainStampSQL`).
 - A link whose source has no keys is left to the key fill while the fill of its table has not begun. The source stays locked until the commit, so either the source's first keys reach the row or the fill still has to come (`withoutKeysSQL`).
+
+- The insert of an event, a document, a comment or a message passes its keys on along `Late` edges alone (`NarrowInsert`).
+  In the tables whose rules are installed, every other row that names the item is written after it, and its own trigger reads the keys.
+  Only a broadcast is written before the row whose keys it takes, a message.
+  So a message with a `broadcast_id` passes its keys on at its insert, by a trigger of its own (`insertTriggerSQL`).
+  A node of the graph is written before its item too, and its edges are `Late`, but the rules of the relationships are not installed yet.
+  An edge of these four tables that is not `Late`, also one of `Changes`, needs a foreign key or a reason in `judgedEdges`
+  (`TestALateParentsInsertReachesItsRowsAlone`).
+
 - An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
 - From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete runs its whole transaction again after `40P01`, at most five attempts, and writes no error response before deciding whether to retry. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
@@ -744,8 +754,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 2. Check what it lists for turning row security on, and make sure of what must be live by then, since no command can see it:
 
-   - Every server runs a release that notes which item each kept answer for an idempotency key came from, and which items a kept refusal names.
-     A refusal without that note counts as readable for 24 hours, and the 24 hours of step 4 cover it only if every server noted the items by the time row security was turned on.
+   - Every server runs a release that judges a kept answer for an idempotency key when it is repeated, because an older one repeats it as it was stored.
 
    - Every server runs a release whose lists of agents and issues do not read `session_projects` and `session_reached_projects`.
      `dispatch_app` may not read these tables, so an older server's lists would answer 500.
@@ -778,10 +787,11 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
-4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets: it also waits for 24 hours with row security on.
-   Every route has to meet its time limits for these 24 hours, which no command checks.
+4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets.
    An older transaction that it names has to end first.
    End one that does not end by itself with `select pg_terminate_backend(<process>);`.
+   With row security on, one complete pass of the check that reads every table with rules as a request has to report in production the row that was planted for it, and no other.
+   The times of one busy hour have to stand beside those of the same hour before.
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
@@ -1110,7 +1120,7 @@ The wait for the project ends after 5 s, and a later pass goes on, because the s
 While the project is busy in the same process the step waits with no connection, and behind another process it stands in PostgreSQL's line at one of the process's places (`TurnLimits.Places`).
 The second transaction asks again under the owner lock whether the project is hidden, before it makes a name.
 The step that records the first try takes no other advisory lock: the key of the attach is one for all projects, so a step on another project's partition would keep the row from being written.
-It waits for the project outside the queue, on the session of the build pass and for 500 ms at most, and a later pass tries again.
+It waits for the project for 1 s at most, since its pass keeps the session of the builds meanwhile, and a later pass tries again.
 The first try is a row of `index_build_declarations`, which the read login can read, so the transaction that drops the partition deletes the rows of its graphs too.
 A process of a release that records no first try drops the partition and leaves its rows: `MeaningVectorNamesHoldKey` answers yes until the next build pass deletes them.
 Under that lock the attach moves at most one batch, and with more left it goes back to the batches.

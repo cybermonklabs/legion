@@ -136,6 +136,7 @@ var writtenAgain = map[string]string{
 	"function events_controller_feed_lock":                             "the later one only locks fewer projects, and no row keeps a lock",
 	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project",
 	"function issue_facts_row_security_stamp":                          "the release that made it stores a name that is no issue without a mark, and a later one marks it",
+	"function issue_blocker_deliveries":                                "the first one does not follow a merge in a repository that was renamed, and the function only reads",
 	"function issue_filings_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function check_results_row_security_propagate":                    "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
 	"function dispatch_viewer_parties":                                 "the first one gives fewer names of a reader, and no row keeps what it answered",
@@ -162,6 +163,7 @@ var writtenAgain = map[string]string{
 var writtenAgainBy = map[string]string{
 	"20261229191607_event_delivery_insert_schedule.up.sql": "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 	"20261231231143_primary_key_stamp_read.up.sql":         "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101125500_insert_pass.up.sql":                    "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 }
 
 var (

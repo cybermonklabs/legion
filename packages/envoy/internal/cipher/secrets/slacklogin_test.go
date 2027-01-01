@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const slackSeedFixture = `{"client_id":"1601185624273.8899143856786","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
@@ -75,10 +76,6 @@ const (
 	slackRefresh2 = "xoxe-1-R2"
 	slackRefresh3 = "xoxe-1-R3"
 )
-
-type slackTransport func(*http.Request) (*http.Response, error)
-
-func (fn slackTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 type slackTestSealer struct {
 	cipher.AEAD
@@ -169,7 +166,7 @@ func newSlackFixture(t *testing.T) *slackFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpClient := &http.Client{Transport: slackTransport(func(r *http.Request) (*http.Response, error) {
+	httpClient := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "slack.com" && r.URL.Host != addr.Host {
 			return nil, errors.New("unexpected fixture host")
 		}
@@ -908,7 +905,7 @@ func TestSlackLoginDoesNotForwardTheRefreshTokenOnRedirect(t *testing.T) {
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}
 	original := f.minter.HTTP.Transport
-	f.minter.HTTP.Transport = slackTransport(func(r *http.Request) (*http.Response, error) {
+	f.minter.HTTP.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "slack.com" {
 			return original.RoundTrip(r)
 		}
@@ -1084,7 +1081,7 @@ func TestSlackLoginWaiterChecksTheTokenStoredByAnotherReplica(t *testing.T) {
 	b := f.replica()
 	b.onWait = sync.OnceFunc(func() { close(waiting) })
 	original := b.HTTP.Transport
-	b.HTTP = &http.Client{Transport: slackTransport(func(r *http.Request) (*http.Response, error) {
+	b.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/api/auth.test" && r.Header.Get("Authorization") == "Bearer "+slackAccess2 {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error":"token_revoked"}`))}, nil
 		}
