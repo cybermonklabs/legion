@@ -103,15 +103,17 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	if err != nil {
 		return GoingRequest{}, err
 	}
-	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
-		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
-		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
-			and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
-				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
-				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
-				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
-	`, id, credential, access.TokenMark(caller)))
+	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, goingRequestRead, id, credential, access.TokenMark(caller)))
 }
+
+var goingRequestRead = `
+		with reading as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as viewer)
+		select ` + goingRequestColumns + ` from going_request_facts, reading where ` + goingRequestHeld + `
+			and (` + access.SeesEveryRowClause("reading.viewer") + ` or (($3::text is null
+				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
+				and not ` + access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer") + `
+				and not (going_request_facts.project = '' and ` + access.MissesListedProjectClause("reading.viewer") + `)))
+	`
 
 // ReadLiveGoingRun reads the author of run id, for a write made for the run (WithinGoingRun), and whether the run is
 // live: its lease, renewed or its first, ends ahead, and it stored no ending.
@@ -119,10 +121,7 @@ func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 	defer core.AuthTimeOf(ctx).Span()()
 	var stored []byte
 	var live bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select author, now() < `+goingLeaseEnd("going_request_facts.id")+` and `+graphstore.RunEndingSQL("going_request_facts.id")+` is null
-		from going_request_facts where `+goingRequestHeld+`
-	`, id).Scan(&stored, &live); err != nil {
+	if err := s.Deps.Store.Pool.QueryRow(ctx, goingRunLive, id).Scan(&stored, &live); err != nil {
 		return model.Actor{}, false, err
 	}
 	var author model.Actor
@@ -131,6 +130,11 @@ func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 	}
 	return author, live, nil
 }
+
+var goingRunLive = `
+		select author, now() < ` + goingLeaseEnd("going_request_facts.id") + ` and ` + graphstore.RunEndingSQL("going_request_facts.id") + ` is null
+		from going_request_facts where ` + goingRequestHeld + `
+	`
 
 var goingNextFrame = `
 	select next.sequence,
