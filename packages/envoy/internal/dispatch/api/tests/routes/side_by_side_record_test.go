@@ -139,7 +139,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 		note("%s", mount.Name())
 		if !t.Run(name+": "+mount.Name(), func(t *testing.T) {
 			rec.drive(t, mount.Name(), "", mount.Writes())
-			answers := rec.Callers(t, world, mount, requests[mount.Name()])
+			answers := rec.Callers(t, world, mount, requests[mount.Name()], capturedCallers)
 			if building.generates() {
 				rec.generate(t, world, mount, requests[mount.Name()], answers)
 			}
@@ -246,6 +246,9 @@ type sideBySideRecording struct {
 	unmade   []sidebyside.UnmadeFor
 
 	sessionsWork bool
+
+	// leaves holds the kinds of generated request that another recording of the same route sends.
+	leaves []sidebyside.Kind
 }
 
 func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, dir string, written io.Writer) *sideBySideRecording {
@@ -460,7 +463,11 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 // socketServed writes the request that opened a socket. served can end the test, which only the test's
 // own goroutine may do, so the socket's sender calls this once the socket's handler has returned.
 func (rec *sideBySideRecording) socketServed(t *testing.T) {
+	if rec.t == nil {
+		return
+	}
 	if rec.opened == nil {
+		t.Errorf("a socket is served that the recorder holds no request of")
 		return
 	}
 	request := *rec.opened
@@ -542,13 +549,13 @@ func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWrit
 // callers sends the mount's request as each kind of caller, as the capture does
 // (callerRun.answers): a write's request built afresh after a caller's write spent its target. It
 // answers what each caller was answered.
-func (rec *sideBySideRecording) Callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest) map[string]sidebyside.Answer {
+func (rec *sideBySideRecording) Callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, kinds []capturedCaller) map[string]sidebyside.Answer {
 	t.Helper()
 	answers := map[string]sidebyside.Answer{}
 	build := w.builds(request(t, w, mount))
 	var built callerBuilt
 	untouched := false
-	for _, kind := range capturedCallers {
+	for _, kind := range kinds {
 		if kind.only != nil && !slices.Contains(kind.only, mount.Name()) {
 			continue
 		}

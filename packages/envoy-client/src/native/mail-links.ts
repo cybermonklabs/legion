@@ -27,8 +27,8 @@ export interface MailLinksOptions {
   readonly need?: PathNeed;
   readonly presence: () => EnvoyPresence;
   readonly log: NativeMailOptions["log"];
-  readonly clock?: NativeClock;
-  readonly random?: () => number;
+  readonly clock?: NativeClock | undefined;
+  readonly random?: (() => number) | undefined;
 }
 
 interface Current {

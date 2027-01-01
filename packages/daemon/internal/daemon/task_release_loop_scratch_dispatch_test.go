@@ -15,12 +15,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -78,6 +80,14 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 	if err := local.RecordTaskTake(ctx, take, held.Attempt); err != nil {
 		t.Fatal(err)
 	}
+	worker, err := claim.AgentToken("legion", s.issue, claim.Agent(taskSlotName("tester")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch, err := local.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: s.issue, Task: hold, Attempt: held.Attempt, Launch: 1}, held.TeamRun, worker)
+	if err != nil {
+		t.Fatalf("reserve the launch of the held task: %v", err)
+	}
 	grant := dispatch.TaskGrant{Task: planner, TeamRun: held.TeamRun, Attempt: uuid.NewString()}
 	boardDB, err := pgx.Connect(ctx, s.board.database)
 	if err != nil {
@@ -97,13 +107,14 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 		t.Fatalf("seed the cancelled planner and its earlier attempt: %v", err)
 	}
 	for _, launch := range []struct {
-		attempt, session string
-		ended            bool
-	}{{grant.Attempt, "planner", true}, {held.Attempt, "tester", false}} {
+		attempt, session, binding string
+		ended                     bool
+	}{{grant.Attempt, "planner", uuid.NewString(), true}, {held.Attempt, "tester", launch.BindingID, false}} {
 		if _, err := boardDB.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
-			values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, 1, $3, gen_random_uuid(), case when $4 then now() end)`,
-			s.issue, launch.attempt, launch.session, launch.ended); err != nil {
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, placement)
+			values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, 1, $3, $4::uuid, case when $5 then now() end,
+				case when not $5 then jsonb_build_object('workspace', 'issue', 'place_key', $1::text, 'repository', 'acme/widgets') end)`,
+			s.issue, launch.attempt, launch.session, launch.binding, launch.ended); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := boardDB.Exec(ctx, `insert into workflow_task_waits
@@ -123,7 +134,8 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 		t.Fatalf("expected one cancelled planner launch without a report, got %+v (found %t)", attempt, found)
 	}
 	waits := before.TaskWaits()
-	if len(waits) != 2 || !slices.ContainsFunc(waits, func(wait report.TaskWait) bool { return wait.Attempt == held.Attempt && wait.Current }) {
+	heldWaitAt := slices.IndexFunc(waits, func(wait report.TaskWait) bool { return wait.Attempt == held.Attempt && wait.Current })
+	if len(waits) != 2 || heldWaitAt < 0 {
 		t.Fatalf("expected two stored waits and a standing wait for the held task, got %+v", waits)
 	}
 	waiting := readTypedPlan(t, client, blocked)
@@ -226,19 +238,94 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 	if still.Revision != before.Revision || !still.Admission.Eligible {
 		t.Fatalf("the active root changed during the unchanged passes: revision %d, admission %+v", still.Revision, still.Admission)
 	}
+	heldWait := waits[heldWaitAt]
+	if err := store.TransactScoped(ctx, s.pool, "record the loss of the waiting process", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update task_agent_launches set session = $3, ended_at = now()
+			where issue = $1 and attempt = $2::uuid and launch = 1`, s.issue, held.Attempt, heldWait.Session)
+		return err
+	}); err != nil {
+		t.Fatalf("record the end of the waiting process: %v", err)
+	}
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store, rig.sup.deps.Specs = local, local, custodyPlacementSpecs{}
+	w.life = nil
+	s.runner.dispatch, s.runner.now, s.runner.supervisor = client, func() time.Time { return heldWait.WakeAt }, rig.sup
+	w.outbox = s.runner
+	traffic.closes, traffic.workflows = 0, 0
+	due := record.WaitDue{ID: heldWait.ID}
+	row, err := record.NewOutboxRow(s.issue, due, heldWait.WakeAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := s.runner.taskWaitDue(ctx, row, due); err != nil || !handled {
+		t.Fatalf("run the held task's deadline against Dispatch: handled %t, error %v", handled, err)
+	}
+	ready := readTypedPlan(t, s.client, s.issue)
+	if !slices.ContainsFunc(ready.TaskWaits(), func(wait report.TaskWait) bool {
+		return wait.ID == heldWait.ID && wait.EndedAt != nil && !wait.Current
+	}) {
+		t.Fatalf("the task deadline did not end the held task's wait: %+v", ready.TaskWaits())
+	}
+	if !slices.ContainsFunc(ready.TaskWaits(), func(wait report.TaskWait) bool {
+		return wait.Attempt == grant.Attempt && wait.EndedAt == nil && !wait.Current
+	}) {
+		t.Fatalf("the archived planner did not keep its unended, inactive wait: %+v", ready.TaskWaits())
+	}
+	if reason, _ := taskWaitStanding(ready, held.TeamRun); reason != "" || !findSlot(ready, hold).LaunchReady {
+		t.Fatalf("the archived planner's wait still holds the live task: reason %q, workflow revision %d", reason, ready.Revision)
+	}
+	events := loggedEventsAfter(t, client, s.issue, still.Revision)
+	if len(events) != 1 || events[0].kind != report.TaskChangedEvent || events[0].seq != ready.Revision {
+		t.Fatalf("ending the wait should issue one workflow task change: %+v", events)
+	}
+	if err := queue.reconcile(ctx, intake.IssueHint{Issue: s.issue, Revision: events[0].seq, Kind: events[0].kind, Reload: true}); err != nil {
+		t.Fatalf("reconcile the ended wait while the root keeps its slot: %v", err)
+	}
+	for range 4 {
+		w.reconcileOwed(ctx)
+		reads := pending
+		pending = nil
+		for _, issue := range reads {
+			reload(issue)
+		}
+	}
+	if w.owesIssueReconcile() || len(pending) != 0 || missingAdmissionWakes != 0 || traffic.workflows > 8 || traffic.closes != 0 {
+		t.Errorf("ending the wait left admission owed=%t and task reloads=%v after %d workflow reads, %d admission wakes and %d release closes",
+			w.owesIssueReconcile(), pending, traffic.workflows, missingAdmissionWakes, traffic.closes)
+	}
+	calls := rig.rt.CallsOf("Spawn")
+	next, found, err := local.LatestTaskLaunch(ctx, s.issue, hold, held.Attempt)
+	if err != nil || !found || next.Launch != launch.Launch+1 || next.ProcessGeneration == 0 ||
+		len(calls) != 1 || calls[0].Spec.Issue != s.issue {
+		t.Fatalf("the held task resumed as launch %+v with %d spawns, want one next process for the same attempt: %v", next, len(calls), err)
+	}
+	slotState, err := w.readLocalTaskIssueFacts(ctx, s.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slotState.admitted || slotState.releasedForWait {
+		t.Fatal("the root lost its admission slot when the task resumed")
+	}
+	t.Logf("the root kept its slot and the wait deadline started launch %d of the same task with %d workflow reads and %d release closes",
+		next.Launch, traffic.workflows, traffic.closes)
 	setDispatchStatus(t, s.board.base, s.issue, "backlog")
 	parked := readTypedPlan(t, client, s.issue)
-	if parked.Revision <= still.Revision {
-		t.Fatalf("parking the issue did not advance its revision from %d", still.Revision)
+	if parked.Revision <= ready.Revision {
+		t.Fatalf("parking the issue did not advance its revision from %d", ready.Revision)
 	}
-	traffic.closes = 0
+	traffic.closes, traffic.workflows = 0, 0
 	if err := w.applyTaskSnapshot(ctx, parked, client, nil); err != nil {
 		t.Fatalf("reconcile a live grant after parking: %v", err)
 	}
-	released := readTypedPlan(t, client, s.issue)
-	if made := findSlot(released, hold); traffic.closes != 1 || made.ClosedAt == nil || made.ReleaseID == "" {
-		t.Fatalf("parking sent %d release closes and left the selected task at %+v, want one successful close", traffic.closes, made)
+	if traffic.workflows != 1 {
+		t.Fatalf("a successful release made %d follow-up workflow reads, want one", traffic.workflows)
 	}
+	released := readTypedPlan(t, client, s.issue)
+	releaseID := stopTaskReleaseID(s.issue, findSlot(parked, hold))
+	if made := findSlot(released, hold); traffic.closes != 2 || made.ClosedAt != nil || made.ReleaseID != releaseID || made.Attempt != "" {
+		t.Fatalf("parking sent %d release closes and left the selected task at %+v, want a close and a receipt read before reopening release %s", traffic.closes, made, releaseID)
+	}
+	t.Log("parking closed the selected task, made one follow-up workflow read, and fetched the same close receipt before reopening")
 }
 
 type taskReleaseTraffic struct {

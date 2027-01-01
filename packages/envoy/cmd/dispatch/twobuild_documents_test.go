@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1563,7 +1562,7 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 		t.Fatalf("a document the %s wrote was owed once both processes stopped", writer.name)
 	}
 
-	output := builds.rebuildRefsOnPrevious(t)
+	output := runRebuildRefs(t, builds.build.executable(), builds.databaseURL(t))
 	t.Logf("the %s's rebuild-refs: %s", reader.name, strings.TrimSpace(output))
 	if !formsOwed(t, builds, twin) {
 		t.Fatalf("after the %s's rebuild-refs deleted the edges of the forms only the %s reads, the document is not owed: its refs rows are %v",
@@ -1613,18 +1612,13 @@ func edgesBack(ctx context.Context, builds *twoBuilds, documents ...documentEdge
 	return "back", true
 }
 
-func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
+func runRebuildRefs(t *testing.T, binary twoBuildExecutable, databaseURL string) string {
 	t.Helper()
-	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), b.build.path("envoy-dispatch"), "rebuild-refs")
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + b.databaseURL(t), "DISPATCH_SERVER_URL=" + referenceServerURL,
-	}
-	output, err := runTwoBuildCommand(t, b.build.executable(), cmd)
+	output, err := runTwoBuildCommand(t, binary, dispatchCommand(t, binary.path, map[string]string{
+		"DATABASE_URL": databaseURL, "DISPATCH_SERVER_URL": referenceServerURL,
+	}, "rebuild-refs"))
 	if err != nil {
-		t.Fatalf("the previous build's rebuild-refs: %v\n%s", err, output)
+		t.Fatalf("%s rebuild-refs: %v\n%s", binary.path, err, output)
 	}
 	return string(output)
 }

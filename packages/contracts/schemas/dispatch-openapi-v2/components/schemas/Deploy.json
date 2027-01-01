@@ -21,8 +21,20 @@
     "image_digest": {
       "type": "string"
     },
+    "order_outcome": {
+      "enum": [
+        "current",
+        "superseded",
+        "same_clock",
+        "order_unresolved"
+      ],
+      "type": "string"
+    },
     "program": {
       "type": "string"
+    },
+    "receipt": {
+      "$ref": "#/components/schemas/DeployReceipt"
     },
     "recorded_at": {
       "format": "date-time",
