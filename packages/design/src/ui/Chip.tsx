@@ -50,12 +50,14 @@ const PAGE_STATED: Readonly<Partial<Record<Look["tone"], string>>> = {
   waiting: "border-warning-line bg-attention-tint text-attention-text",
 } satisfies Record<TextTone, string>;
 
-const BOX = "inline-flex max-w-full items-center justify-center gap-1 border";
-const SHAPE = `${BOX} rounded-full`;
+const BOX = "inline-flex max-w-full items-center justify-center gap-1";
+const SHAPE = `${BOX} rounded-full border`;
 const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPING = "min-w-0 text-left wrap-anywhere";
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
-const IN_LINE = "rounded-xl px-[calc(0.5rem-1px)] py-[calc(0.25rem-1px)]";
+const IN_LINE = `${BOX} relative rounded-xl px-2 py-1`;
+const EDGE_WITHOUT_ROOM =
+  "before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:border before:[border-color:inherit] before:[border-style:inherit]";
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 
@@ -123,7 +125,7 @@ export function ChipText({
   const look =
     size === "page"
       ? `${SHAPE} ${lookOf({ selected: undefined, size, tone, wrap })}`
-      : `${BOX} ${IN_LINE} ${wrap ? WRAPPING : ONE_LINE} text-xs font-medium ${PAGE_STATED[tone]}`;
+      : `${IN_LINE} ${EDGE_WITHOUT_ROOM} ${wrap ? WRAPPING : ONE_LINE} text-xs font-medium ${PAGE_STATED[tone]}`;
   return (
     <span {...usePaletteMark()} className={look}>
       <Words label={label} value={value} wrap={wrap} />

@@ -218,15 +218,24 @@ for (const width of [390, 1440]) {
           const words = face.querySelector("span");
           const room = face.parentElement?.clientWidth ?? 0;
           const { height, width: across } = face.getBoundingClientRect();
+          const { paddingLeft, paddingTop } = getComputedStyle(face);
+          const edge = getComputedStyle(face, "::before");
           return {
             cut: words !== null && words.scrollWidth > words.clientWidth,
+            edge: `${edge.borderTopWidth} ${edge.borderTopStyle}`,
             height,
             inRoom: across <= room,
+            room: `${paddingTop} ${paddingLeft}`,
           };
         })
       );
-    const whole = { cut: false, height: 24, inRoom: true };
-    expect(drawn).toEqual([whole, whole, { ...whole, cut: true }, { ...whole, height: 40 }]);
+    const whole = { cut: false, edge: "1px solid", height: 24, inRoom: true, room: "4px 8px" };
+    expect(drawn).toEqual([
+      whole,
+      { ...whole, edge: "1px dashed" },
+      { ...whole, cut: true },
+      { ...whole, height: 40 },
+    ]);
   });
 }
 
