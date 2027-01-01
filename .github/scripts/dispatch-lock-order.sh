@@ -19,9 +19,9 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/api/tests/inbox/inbox_read_test.go
   internal/dispatch/api/tests/issues/issue_cross_project_dependencies_test.go
   internal/dispatch/api/tests/issues/issue_dependencies_test.go
-  internal/dispatch/api/tests/issues/rank_across_projects_test.go
-  internal/dispatch/api/tests/issues/rank_test.go
   internal/dispatch/api/tests/legion/legion_outage_test.go
+  internal/dispatch/api/tests/projects/rank_across_projects_test.go
+  internal/dispatch/api/tests/projects/rank_test.go
   internal/dispatch/api/tests/rest/item_row_owner_lock_test.go
   internal/dispatch/api/tests/routes/route_owner_lock_test.go
   internal/dispatch/api/tests/search/command_bar_runs_test.go
@@ -60,7 +60,8 @@ for pkg in $(printf '%s\n' "${LOCK_ORDER_TESTS[@]}" | xargs -n1 dirname | sort -
   for file in "${LOCK_ORDER_TESTS[@]}"; do
     [ "$(dirname "$file")" != "$pkg" ] || files+=("$file")
   done
-  go test -tags testhooks -count=1 -timeout 30m -run "$(tests_of "${files[@]}")" "./$pkg"
+  run=$(tests_of "${files[@]}")
+  go test -tags testhooks -count=1 -timeout 30m -run "$run" "./$pkg"
   binaries+=("$(basename "$pkg").test")
 done
 
