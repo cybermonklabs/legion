@@ -1747,11 +1747,7 @@ bus_down_curl_pid=$!
   E2E_LISTENER_URL="$listener_url" E2E_SESSION_ID="$session_id" \
     E2E_BUS_DOWN_CLIENT_FILE="$bus_down_client_file" bun -e '
       import { writeFileSync } from "node:fs";
-      import {
-        createEnvoyClient,
-        EnvoyApiError,
-        EnvoySendUnconfirmedError,
-      } from "@legion/envoy-client/transport";
+      import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 
       const baseUrl = process.env.E2E_LISTENER_URL;
       const sessionID = process.env.E2E_SESSION_ID;
@@ -1770,19 +1766,15 @@ bus_down_curl_pid=$!
       } catch (error) {
         thrown = error;
       }
-      if (!(thrown instanceof EnvoySendUnconfirmedError) || !(thrown.last instanceof EnvoyApiError)) {
+      if (!(thrown instanceof EnvoyApiError) || !thrown.notSent) {
         const what = thrown === undefined ? "nothing: the send was accepted" : String(thrown);
-        throw new Error(`the client threw ${what}, want an EnvoySendUnconfirmedError after an EnvoyApiError`);
+        throw new Error(`the client threw ${what}, want an EnvoyApiError that says the message was not sent`);
       }
-      const last = thrown.last;
-      const prefix = "envoy: the message bus did not answer";
-      if (last.details.status !== 503 || !last.message.startsWith(prefix)) {
-        throw new Error(`the client threw ${last.details.status}: ${last.message}, want 503 opening with ${JSON.stringify(prefix)}`);
+      const prefix = "envoy: the message was not sent, and may be sent again later";
+      if (thrown.details.status !== 503 || !thrown.message.startsWith(prefix)) {
+        throw new Error(`the client threw ${thrown.details.status}: ${thrown.message}, want 503 opening with ${JSON.stringify(prefix)}`);
       }
-      if (!thrown.resendSafe || !thrown.message.includes(`idempotency_key ${thrown.idempotencyKey} within`)) {
-        throw new Error(`the client error names no resend key: ${thrown.message}`);
-      }
-      const record = { name: thrown.name, status: last.details.status, message: thrown.message };
+      const record = { name: thrown.name, status: thrown.details.status, message: thrown.message };
       writeFileSync(output, `${JSON.stringify(record, null, 2)}\n`);
       console.log(`client refusal: ${record.name} ${record.status} ${record.message}`);
     '
