@@ -240,7 +240,7 @@ func (ts *testServer) operatorToken(t *testing.T, podUID string) string {
 	return ts.audienceToken(t, holdOperatorAccount, podUID, holdNATSAudience, 10*time.Minute)
 }
 
-func TestThePersonSignInRoutesJudgeEachTokenByWhatItNames(t *testing.T) {
+func TestTheRoutesOfDispatchAndTheOperatorJudgeEachTokenByWhatItNames(t *testing.T) {
 	t.Parallel()
 	plain, operated := newTestServer(t), newTestServerWith(t, withOperator(t, ""))
 	if status, body := operated.req(t, http.MethodPost, natsEndsRoute, map[string]string{"Authorization": "Bearer " + operated.operatorToken(t, "")},
@@ -276,13 +276,40 @@ func TestThePersonSignInRoutesJudgeEachTokenByWhatItNames(t *testing.T) {
 				refusal := decode[wireError](t, answer)
 				return fmt.Sprintf("%d %s", status, cmp.Or(refusal.Code, refusal.Error))
 			}
-			if got := answered(http.MethodGet, "/v1/person-signins?person="+signInAda, nil); got != row.list {
-				t.Errorf("the list answered %q, want %q", got, row.list)
-			}
-			if got := answered(http.MethodPost, "/v1/person-signins/"+unknownSignInID+"/revoke", map[string]any{"person": signInAda}); got != row.revoke {
-				t.Errorf("the revoke of an id that nothing has answered %q, want %q", got, row.revoke)
+			for _, of := range []struct{ path, person, revoke string }{
+				{"/v1/person-signins", "person", "/revoke"},
+				{"/v1/launcher-credentials", "approver", "/revoke-by-approver"},
+			} {
+				if got := answered(http.MethodGet, of.path+"?"+of.person+"="+signInAda, nil); got != row.list {
+					t.Errorf("GET %s answered %q, want %q", of.path, got, row.list)
+				}
+				if got := answered(http.MethodPost, of.path+"/"+unknownSignInID+of.revoke, map[string]any{of.person: signInAda}); got != row.revoke {
+					t.Errorf("POST %s of an id that nothing has answered %q, want %q", of.path, got, row.revoke)
+				}
 			}
 		})
+	}
+}
+
+func TestTheOperatorReachesFourRoutesOfAListedCallerAlone(t *testing.T) {
+	t.Parallel()
+	ts := newTestServerWith(t, withOperator(t, ""))
+	bearer := map[string]string{"Authorization": "Bearer " + ts.operatorToken(t, "")}
+	var reached []string
+	for _, route := range api.KeySetRoutes() {
+		if route.Class != api.KeySetAccount {
+			continue
+		}
+		if status, body := ts.req(t, route.Method, concretePath(route.Pattern), bearer, nil); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
+			reached = append(reached, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(reached)
+	if want := []string{
+		"GET /v1/launcher-credentials", "GET /v1/person-signins",
+		"POST /v1/launcher-credentials/{id}/revoke-by-approver", "POST /v1/person-signins/{id}/revoke",
+	}; !slices.Equal(reached, want) {
+		t.Errorf("the operator's token is taken on %q, want %q", reached, want)
 	}
 }
 
