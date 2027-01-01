@@ -63,8 +63,9 @@ func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
 
 // TestTheTargetReportsAnswerOnlyAtTheirInternalAddress: merge-bot-check reads the target reports at
 // GET /api/internal/merges with kind=target_reports. Another kind, the kind in capitals, an empty
-// kind and no kind are refused 400 INVALID_QUERY, and GET /api/v2/merge-bot/target-reports has ended:
-// it answers 410 API_ROUTE_ENDED, which names the internal address.
+// kind and no kind are refused 400 INVALID_QUERY, and the API serves no
+// GET /api/v2/merge-bot/target-reports. (Its 410 API_ROUTE_ENDED answer, which names the internal
+// address, is the router's: TestTheMergeBotTargetReportsAnswerThatTheyMovedToTheInternalAddress.)
 func TestTheTargetReportsAnswerOnlyAtTheirInternalAddress(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
@@ -75,17 +76,16 @@ func TestTheTargetReportsAnswerOnlyAtTheirInternalAddress(t *testing.T) {
 			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
 		})
 	}
-	old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+commit, nil, "alice")
-	apitest.RequireRefused(t, old, http.StatusGone, "API_ROUTE_ENDED")
-	if !strings.Contains(old.Body.String(), "/api/internal/merges") {
-		t.Fatalf("GET /api/v2/merge-bot/target-reports answers %s; want its text to name /api/internal/merges", old.Body.String())
+	if old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+commit, nil, "alice"); old.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v2/merge-bot/target-reports answers %d %s; want 404: the API serves it no more", old.Code, old.Body.String())
 	}
 }
 
-// TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches: the read takes the batches before the
-// caller's projects. VAULT turns private, and a second accepted batch of its pull request is
-// stored, right after bob's projects are read: bob finds no test of the new batch, which he could
-// only read under his projects of before, and alice, whom VAULT's list names, reads it.
+// TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches: the read takes the batches before it
+// reads the caller's projects again. VAULT turns private, and a second accepted batch of its pull
+// request is stored, right after bob's projects are first read, as the router reads them for the
+// request before the handler: bob finds no test of either batch, as VAULT is private to him now,
+// and alice, VAULT's owner, reads the new batch.
 func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -115,8 +115,8 @@ func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read as bob: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if body := response.Body.String(); strings.Contains(body, secret) || strings.Contains(body, s.ID.String()+"/2") {
-		t.Errorf("bob reads the batch that was stored after VAULT turned private: %s", body)
+	if body := response.Body.String(); strings.Contains(body, secret) || strings.Contains(body, "pkg.Example.ok") {
+		t.Errorf("bob reads a test of VAULT's batches after VAULT turned private: %s", body)
 	}
 	if owner := apitest.DispatchRequest(t, writer, http.MethodGet, targetReportsAddress+query, nil, "alice"); owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), secret) {
 		t.Errorf("alice cannot read the new batch: status=%d body=%s", owner.Code, owner.Body.String())

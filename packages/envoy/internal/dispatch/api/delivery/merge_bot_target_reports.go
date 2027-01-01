@@ -37,6 +37,8 @@ type MergeBotTargetReportsPage struct {
 
 // GetMergeBotTargetReports reads the batches before the caller's projects, so that a batch that
 // is stored after a change of the caller's projects is never blanked by the projects of before.
+// It reads the projects again after the batches (ViewerOf): the request's viewer, which the
+// router resolves before the handler, holds the projects of before the batch read.
 func (s *Server) GetMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
 	q := core.V2Query[MergeBotTargetReportsQuery](r)
 	if q.Kind == "" {
@@ -70,7 +72,7 @@ func (s *Server) GetMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	viewer, err := s.ViewerOf(r.Context(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
