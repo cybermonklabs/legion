@@ -20,7 +20,12 @@ import {
   startChannelSession,
 } from "../src/envoy-channel-server"
 import type { MessageEnd } from "../src/mod-session"
-import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import {
+  noteClearedSession,
+  SessionIdentity,
+  sessionHandoffFile,
+  writeSessionHandoff,
+} from "../src/session-identity"
 import {
   FakeNats,
   noInterest,
@@ -34,7 +39,6 @@ const NEW = "44444444-4444-4444-8444-444444444444"
 const OTHER = "55555555-5555-4555-8555-555555555555"
 const CARDS = Array.from({ length: 10 }, (_, index) => `card-${index}`)
 const SAVED = CARDS.slice(0, 2)
-const HANDOFF_PID = 792
 
 const scratch = useScratchState()
 const ends: (() => Promise<unknown>)[] = []
@@ -58,12 +62,15 @@ interface Shown {
 }
 
 async function session(
-  options: { readonly open?: (around: OpenHostRecords) => OpenHostRecords } = {},
+  options: {
+    readonly open?: (around: OpenHostRecords) => OpenHostRecords
+    readonly after?: string
+  } = {},
 ) {
-  const directory = scratch()
-  const identity = new SessionIdentity(OLD, "/tmp")
-  const handoff = sessionHandoffFile(directory, HANDOFF_PID)
-  await writeSessionHandoff(handoff, OLD)
+  const directory = options.after ?? scratch()
+  const identity = new SessionIdentity(options.after === undefined ? OLD : NEW, "/tmp")
+  const handoff = sessionHandoffFile(directory, process.pid)
+  await writeSessionHandoff(handoff, identity.id)
   const nats = new FakeNats()
   const shown: Shown[] = []
   const open: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
@@ -80,7 +87,7 @@ async function session(
     sessionOptions(identity, directory, {
       connection: nats,
       client: recordingClient([], { subscribe: async ({ sessionID }) => noInterest(sessionID) }),
-      handoffPid: HANDOFF_PID,
+      handoffPid: process.pid,
       heartbeatMs: 25,
       hostRecords: {
         file: (sessionId) => claudeHostRecordsFile(directory, sessionId),
@@ -137,12 +144,17 @@ async function session(
   }
   return {
     directory,
+    async diesInClear() {
+      await noteClearedSession(directory, handoff, NEW)
+      await channel.shutdown()
+    },
     relay,
     shown,
     in: (sessionId: string) =>
       shown.filter((card) => card.sessionId === sessionId).map(({ name }) => name),
     async move(sessionId: string, reason: "clear" | "resume") {
       channel.observe({ kind: "session-end", reason })
+      if (reason === "clear") await noteClearedSession(directory, handoff, sessionId)
       await writeSessionHandoff(handoff, sessionId)
       await until(`the session to be ${sessionId}`, () => identity.id === sessionId)
     },
@@ -191,6 +203,17 @@ test("a /clear takes the saved cards into the new session, which shows each once
   running.relay(OLD, "card-2")
   await until("a card that went back to Envoy", () => running.shown.length > before)
   expect(running.shown.slice(before).map(({ name }) => name)).toEqual(["card-2"])
+})
+
+test("a process that starts in the new session, after the one before died in the /clear, takes the saved cards along", async () => {
+  const before = await session()
+  await tenCards(before)
+  await before.diesInClear()
+  const after = await session({ after: before.directory })
+  await until("the saved cards", () => after.in(NEW).length === SAVED.length)
+  expect(after.in(NEW)).toEqual(SAVED)
+  expect(await owedBy(after.directory, NEW)).toEqual(SAVED)
+  expect(await owedBy(after.directory, OLD)).toEqual([])
 })
 
 test("a /resume leaves the saved cards with their session, which shows them when it comes back", async () => {

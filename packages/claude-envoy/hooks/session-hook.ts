@@ -59,6 +59,7 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
+  noteClearedSession,
   procStarted,
   type ServedBefore,
   sessionHandoffFile,
@@ -238,6 +239,13 @@ async function recordSession(input: z.infer<typeof OpenAsksInput>): Promise<void
   if (pluginData === undefined) return keepSources(input, { kind: "unknown" })
   const handoff = sessionHandoffFile(pluginData, process.ppid)
   let previous: ServedBefore = { kind: "unknown" }
+  if (input.source === "clear") {
+    await noteClearedSession(pluginData, handoff, input.session_id).catch((error: unknown) => {
+      process.stderr.write(
+        `envoy: could not record which session this one replaces — ${messageFor(error)}\n`,
+      )
+    })
+  }
   try {
     const isFork = input.source === "fork"
     previous = await takeSessionHandoff(handoff, process.ppid, input.session_id, isFork)

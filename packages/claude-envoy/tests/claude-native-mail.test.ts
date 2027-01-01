@@ -1505,6 +1505,26 @@ test("a message that the relay has open when the path moves goes back, and runs 
   expect(machine.dispatch.replies).toEqual([])
 })
 
+test("a card that Claude Code is still writing when the path moves from the relay is written once", async () => {
+  const machine = await new Machine().create()
+  const { envoy, process } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  await relayOpens(envoy)
+  const raw = agentMail("card-1")
+  const subject = legacyAgentSubject(SESSION)
+  process.harness("answers its write late")
+  envoy.relay.emitRelay(SESSION, { subject, seq: 1, raw, reply: "_INBOX.1" })
+  await until("Claude Code to get it", process.holds)
+  await envoy.moveToNative()
+  await until("the native path to open", () => envoy.libraries.length > 0)
+
+  const word = envoy.library.give("m-1", raw)
+  await until("the native path to ask for its line too", () => process.writtenFor.length === 2)
+  process.harness("writes its row")
+  process.answersLate()
+  expect(await word).toBe("handled")
+  expect(await machine.shown(wordsOf("card-1"))).toBe(1)
+})
+
 test("a side question that waits on the relay when the path moves is refused to no person, and is answered on the native path", async () => {
   const machine = await new Machine().create()
   const [taken, question] = [personMail(), personMail({ id: QUESTION, mode: "btw" })]
