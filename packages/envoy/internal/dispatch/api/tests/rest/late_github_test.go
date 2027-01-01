@@ -345,7 +345,8 @@ func TestACloseWhoseSignInEndsWhileItsChecksAreReadClosesNothing(t *testing.T) {
 // TestAVerifiedCloseWhoseSignInEndsAfterItsNoticeKeepsNoAnswer: a verified close first tells the
 // issue's architect of a check that failed after the merge, in a transaction of its own. The close
 // itself then asks whether its sign-in still stands, however short the time since that notice. The
-// close of a live sign-in is refused for the failed check, and that answer is kept.
+// close of a live sign-in is refused, since the notice moved the issue's revision, and that answer
+// is kept.
 //
 // Control: with the request's steps left on the notice's transaction, the signed-out close keeps an
 // answer too.
@@ -408,7 +409,7 @@ func TestAVerifiedCloseWhoseSignInEndsAfterItsNoticeKeepsNoAnswer(t *testing.T) 
 			release()
 			response := testwait.Receive(t, "the close to be answered", answer)
 			if !row.signOut {
-				testserver.WantCloseRefused(t, response, apicode.CloseDefectOpen)
+				testserver.WantCloseRefused(t, response, apicode.CloseRevisionStale)
 				if records := rig.CloseRecords(t); records != 1 {
 					t.Errorf("the live sign-in's close kept %d answers, want its one", records)
 				}
