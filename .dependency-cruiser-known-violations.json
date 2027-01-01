@@ -1269,13 +1269,13 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
     "to": "packages/dispatch/web/src/features/shell/ViewportAnchor.tsx",
-    "owner": "INFRA-9221"
+    "owner": "INFRA-7732"
   },
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
     "to": "packages/dispatch/web/src/features/shell/keymap.ts",
-    "owner": "INFRA-9221"
+    "owner": "INFRA-7732"
   },
   {
     "rule": "shared-imports-no-feature",
