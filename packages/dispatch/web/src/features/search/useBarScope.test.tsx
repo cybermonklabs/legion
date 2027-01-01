@@ -7,7 +7,7 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { usePageAddress } from "../../lib/page-address";
-import { conversationTreeKey } from "../conversation-tree/conversation-wire";
+import { conversationTreeKey } from "../conversation-tree/conversation-tree-key";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import { readOpening } from "./opening";
 import { useBarScope } from "./useBarScope";

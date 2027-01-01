@@ -18,10 +18,10 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -46,11 +46,6 @@ const meaningArmsAcquireWait = 5 * time.Millisecond
 const meaningArmsExportSQL = `select pg_export_snapshot()`
 
 const meaningArmsExportFailedLine = "dispatch search: exporting the meaning transaction's snapshot failed, so the search began again and runs its meaning queue on its own connection"
-
-const (
-	meaningItemSavepoint = "savepoint meaning_item"
-	meaningItemRelease   = "release savepoint meaning_item"
-)
 
 const meaningArmsLockWait = 50 * time.Millisecond
 
@@ -210,11 +205,6 @@ type meaningArmRows struct {
 	answer        string
 }
 
-type meaningConn interface {
-	Queryer
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-}
-
 type meaningConnState struct {
 	conn        int
 	role        meaningRole
@@ -249,7 +239,7 @@ type meaningQueue struct {
 	identity     string
 
 	cancels []context.CancelFunc
-	wait    sync.WaitGroup
+	wait    duty.Work
 
 	helpersHeld atomic.Int64
 
@@ -265,6 +255,8 @@ type meaningQueue struct {
 	conn0Own                []*meaningItem
 	running, takers, held   int
 	firstHeld               bool
+	readerReleased          bool
+	readerKept              bool
 	coldFrom                time.Time
 	coldSpent               time.Duration
 	coldRunning             int
@@ -336,11 +328,7 @@ func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, em
 	for _, mark := range marks {
 		ctx, cancel := context.WithCancel(mark)
 		q.cancels = append(q.cancels, cancel)
-		q.wait.Add(1)
-		go func() {
-			defer q.wait.Done()
-			q.helper(ctx, snapshot, embedding)
-		}()
+		q.wait.Go(func() { q.helper(ctx, snapshot, embedding) })
 	}
 }
 
@@ -388,7 +376,7 @@ func (q *meaningQueue) helper(ctx context.Context, snapshot string, embedding *q
 	if !ok {
 		return
 	}
-	defer release()
+	defer func() { q.released(role, release()) }()
 	defer q.leave(role)
 	if role == meaningFirstHelper {
 		read, err := q.readReach(ctx, conn, meaningFirstHelper)
@@ -406,7 +394,7 @@ func (q *meaningQueue) helper(ctx context.Context, snapshot string, embedding *q
 	_ = q.serve(ctx, conn, &meaningConnState{conn: number, role: role})
 }
 
-func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *queryEmbedding) (meaningRole, int, meaningConn, func(), bool) {
+func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *queryEmbedding) (meaningRole, int, pgx.Tx, func() error, bool) {
 	defer func() {
 		q.mu.Lock()
 		q.opening--
@@ -436,7 +424,7 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *qu
 	defer q.mu.Unlock()
 	q.opened++
 	if closed() {
-		release()
+		_ = release()
 		return 0, 0, nil, nil, false
 	}
 	q.held++
@@ -447,46 +435,43 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *qu
 	return meaningOtherHelper, q.opened, conn, release, true
 }
 
-func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaningConn, func(), error) {
+func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (pgx.Tx, func() error, error) {
 	left := q.timeLeft()
 	settings := append(searchScanSettings(searchMeaningScan, left), meaningArmsLockTimeout, store.AllowIdleSetting(left))
 	wait := cmp.Or(q.s.MeaningArmsAcquire, meaningArmsAcquireWait)
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		opening := q.clock.Now()
-		tx, err := asof.BeginImport(ctx, q.s.Deps.Store.Pool, wait, snapshot, settings...)
-		if err != nil {
-			return nil, nil, err
-		}
-		return tx, q.timingHold(opening, func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }), nil
-	}
-	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
-	defer stopAcquiring()
-	conn, err := q.s.Deps.Store.Pool.Acquire(acquiring)
+	opening := q.clock.Now()
+	tx, err := q.importSnapshot(ctx, wait, snapshot, settings)
 	if err != nil {
 		return nil, nil, err
 	}
-	acquired := q.clock.Now()
-	hold := poolguard.Hold(ctx)
-	release := func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), "rollback")
-		conn.Release()
-		hold()
+	return tx, q.timingRelease(opening, func() error { return tx.Rollback(context.WithoutCancel(ctx)) }), nil
+}
+
+func (q *meaningQueue) importSnapshot(ctx context.Context, wait time.Duration, snapshot string, settings []string) (pgx.Tx, error) {
+	pool := q.s.Deps.Store.Pool
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return asof.BeginImport(ctx, pool, wait, snapshot, settings...)
 	}
-	open := "begin isolation level repeatable read read only; set transaction snapshot " + store.QuoteLiteral(snapshot) + "; " + strings.Join(settings, "; ")
+	behind := strings.Join(settings, "; ")
 	if q.s.BeforeMeaningArmsOpen != nil {
-		open = q.s.BeforeMeaningArmsOpen(open)
+		snapshot, behind = q.s.BeforeMeaningArmsOpen(snapshot, behind)
 	}
-	if _, err := conn.Exec(ctx, open); err != nil {
-		release()
-		return nil, nil, err
-	}
-	return conn, q.timingHold(acquired, release), nil
+	return pool.ImportSnapshotWithin(ctx, wait, snapshot, behind)
 }
 
 func (q *meaningQueue) timingHold(from time.Time, release func()) func() {
 	return func() {
 		release()
 		q.helpersHeld.Add(int64(q.clock.Now().Sub(from)))
+	}
+}
+
+func (q *meaningQueue) timingRelease(from time.Time, release func() error) func() error {
+	var err error
+	timed := q.timingHold(from, func() { err = release() })
+	return func() error {
+		timed()
+		return err
 	}
 }
 
@@ -504,6 +489,52 @@ func (q *meaningQueue) leave(role meaningRole) {
 	}
 	q.changed.Broadcast()
 }
+
+func (q *meaningQueue) released(role meaningRole, err error) {
+	if role != meaningFirstHelper {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.readerReleased, q.readerKept = true, err == nil && !q.ending
+	q.changed.Broadcast()
+}
+
+func (q *meaningQueue) readerLost() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.cutItems != nil || q.reader != meaningFirstHelper {
+		return false
+	}
+	for !q.readerReleased {
+		q.changed.Wait()
+	}
+	return !q.readerKept
+}
+
+func (q *meaningQueue) markMoved(ctx context.Context, tx pgx.Tx) {
+	if !q.readerLost() {
+		return
+	}
+	var moved bool
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft())+"; "+meaningArmsLockTimeout)
+	if err == nil {
+		batch := meaningQueueLocks(q.readProjects, nil)
+		batch.Queue(store.MeaningVectorsMovedSQL, q.readProjects).QueryRow(func(row pgx.Row) error { return row.Scan(&moved) })
+		err = tx.SendBatch(ctx, batch).Close()
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	switch {
+	case err != nil:
+		slog.WarnContext(ctx, meaningVectorsMovedFailedLine, "error", err, "search_key", q.parameters.LogKey)
+		q.causes = append(q.causes, SearchCauseReachFailed)
+	case moved:
+		q.causes = append(q.causes, SearchCauseGraphMissing)
+	}
+}
+
+const meaningVectorsMovedFailedLine = "dispatch search: reading whether meaning vectors moved while the search ran failed, so its page is marked degraded"
 
 func (q *meaningQueue) awaitBuilt() bool {
 	q.mu.Lock()
@@ -538,42 +569,37 @@ func (q *meaningQueue) lockRelations() []string {
 	return slices.Compact(relations)
 }
 
-func (q *meaningQueue) readReach(ctx context.Context, conn meaningConn, role meaningRole) ([]meaningSlice, error) {
+func (q *meaningQueue) readReach(ctx context.Context, tx pgx.Tx, role meaningRole) ([]meaningSlice, error) {
 	if q.fillUnread {
 		return nil, errMeaningFillUnread
 	}
+	reading := tx
 	if role == meaningConn0 {
-		if _, err := conn.Exec(ctx, "savepoint meaning_reach"); err != nil {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
 			return nil, err
 		}
+		reading = savepoint
 	}
-	_, err := conn.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft()))
+	_, err := reading.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft()))
 	if err == nil {
-		err = conn.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations())).Close()
+		err = reading.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations())).Close()
 	}
 	if err == nil && role == meaningFirstHelper && q.s.AfterMeaningQueueLocks != nil {
 		q.s.AfterMeaningQueueLocks(ctx)
 	}
 	var read []meaningSlice
 	if err == nil {
-		read, err = q.s.readMeaningSlices(ctx, conn, q.arms, q.readProjects)
+		read, err = q.s.readMeaningSlices(ctx, reading, q.arms, q.readProjects)
 	}
 	if role == meaningConn0 {
 		if err == nil {
-			_, err = conn.Exec(ctx, "release savepoint meaning_reach")
-		} else if undo := meaningUndo(ctx, conn, "meaning_reach"); undo != nil {
+			err = reading.Commit(ctx)
+		} else if undo := store.RollbackAndRelease(ctx, reading); undo != nil {
 			return nil, undo
 		}
 	}
 	return read, err
-}
-
-func meaningUndo(ctx context.Context, conn meaningConn, savepoint string) error {
-	if _, err := conn.Exec(ctx, "rollback to savepoint "+savepoint); err != nil {
-		return err
-	}
-	_, err := conn.Exec(ctx, "release savepoint "+savepoint)
-	return err
 }
 
 func (q *meaningQueue) build(read []meaningSlice, failed bool) {
@@ -587,7 +613,7 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
-		if slice.reach.State == store.MeaningReachMoving && (q.cutItems == nil || !slice.arm.exactWhenUnwalkable) {
+		if slice.reach.State == store.MeaningReachMoving && q.cutItems == nil {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 		}
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
@@ -642,7 +668,7 @@ func (q *meaningQueue) queueWhole(slice meaningSlice) {
 		}
 		item.kind, item.cold = meaningWalkItem, true
 	case store.MeaningReachMoving:
-		if !slice.arm.exactWhenUnwalkable && (q.cutItems != nil || slice.reach.Copies > int64(q.s.meaningGraphKindOf(slice.arm).ExactBound)) {
+		if !slice.arm.exactWhenUnwalkable && slice.reach.Copies > int64(q.s.meaningGraphKindOf(slice.arm).ExactBound) {
 			return
 		}
 		item.kind = meaningExactItem
@@ -737,7 +763,7 @@ func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) er
 	return err
 }
 
-func (q *meaningQueue) serve(ctx context.Context, conn meaningConn, state *meaningConnState) error {
+func (q *meaningQueue) serve(ctx context.Context, tx pgx.Tx, state *meaningConnState) error {
 	q.mu.Lock()
 	q.takers++
 	q.mu.Unlock()
@@ -745,7 +771,7 @@ func (q *meaningQueue) serve(ctx context.Context, conn meaningConn, state *meani
 		item, ok := q.next(state.role)
 		if ok {
 			started := q.clock.Now()
-			answer, err := q.runItem(ctx, conn, state, item)
+			answer, err := q.runItem(ctx, tx, state, item)
 			answer.elapsed = q.clock.Now().Sub(started)
 			ok = !q.settle(ctx, state.role, item, answer, err)
 		}
@@ -938,7 +964,7 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 	return arguments
 }
 
-func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *meaningConnState, item *meaningItem) (meaningItemAnswer, error) {
+func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningConnState, item *meaningItem) (meaningItemAnswer, error) {
 	var extra []string
 	path := item.filteredPath()
 	if hook := q.s.BeforeMeaningItem; hook != nil {
@@ -971,16 +997,19 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		statement.sql = rewrite(statement.sql)
 	}
 	arguments := q.itemArguments(statement, item)
-	if err := q.conn0Lock(ctx, conn, state); err != nil {
+	if err := q.conn0Lock(ctx, tx, state); err != nil {
 		return answer, err
 	}
-	opening := &pgx.Batch{}
+	running := tx
 	savepoint := state.role != meaningOtherHelper || item.cold || path != 0
 	if savepoint {
-		opening.Queue(meaningItemSavepoint)
+		opened, err := tx.Begin(ctx)
+		if err != nil {
+			return answer, err
+		}
+		running = opened
 	}
-	store.QueueLocalSetting(opening, "statement_timeout", strconv.FormatInt(store.StatementTimeout(answer.timeout).Milliseconds(), 10))
-	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
+	if _, err := running.Exec(ctx, store.LocalSettingSQL, "statement_timeout", strconv.FormatInt(store.StatementTimeout(answer.timeout).Milliseconds(), 10)); err != nil {
 		return answer, err
 	}
 	batch := &pgx.Batch{}
@@ -1009,13 +1038,10 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	if walk {
 		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
 	}
-	if savepoint {
-		batch.Queue(meaningItemRelease)
-	}
 	if path != 0 && q.s.MeaningFilteredSeen != nil {
 		q.s.MeaningFilteredSeen(meaningFilteredEvent{graph: item.arm.graph.Key, project: item.project, path: path, started: true, allowance: answer.timeout})
 	}
-	results := conn.SendBatch(ctx, batch)
+	results := running.SendBatch(ctx, batch)
 	err := func() error {
 		for range len(settings) + len(extra) {
 			if _, err := results.Exec(); err != nil {
@@ -1031,27 +1057,24 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 			}
 		}
 		if walk {
-			if err := results.QueryRow().Scan(&answer.held); err != nil {
-				return err
-			}
-		}
-		if savepoint {
-			_, err := results.Exec()
-			return err
+			return results.QueryRow().Scan(&answer.held)
 		}
 		return nil
 	}()
 	err = cmp.Or(err, results.Close())
+	if err == nil && savepoint {
+		err = running.Commit(ctx)
+	}
 	if err != nil {
 		if savepoint && ctx.Err() == nil {
-			answer.rolledBack = meaningUndo(ctx, conn, "meaning_item") == nil
+			answer.rolledBack = store.RollbackAndRelease(ctx, running) == nil
 		}
 		return answer, err
 	}
 	return answer, nil
 }
 
-func (q *meaningQueue) conn0Lock(ctx context.Context, conn meaningConn, state *meaningConnState) error {
+func (q *meaningQueue) conn0Lock(ctx context.Context, tx pgx.Tx, state *meaningConnState) error {
 	if state.role != meaningConn0 {
 		return nil
 	}
@@ -1060,13 +1083,13 @@ func (q *meaningQueue) conn0Lock(ctx context.Context, conn meaningConn, state *m
 	q.mu.Unlock()
 	switch {
 	case held > 0 && !state.lowered:
-		if err := conn.QueryRow(ctx, "select current_setting('lock_timeout'), set_config('lock_timeout', $1, true)", meaningArmsLockSetting).
+		if err := tx.QueryRow(ctx, "select current_setting('lock_timeout'), set_config('lock_timeout', $1, true)", meaningArmsLockSetting).
 			Scan(&state.lockTimeout, nil); err != nil {
 			return err
 		}
 		state.lowered = true
 	case held == 0 && state.lowered:
-		if _, err := conn.Exec(ctx, store.LocalSettingSQL, "lock_timeout", state.lockTimeout); err != nil {
+		if _, err := tx.Exec(ctx, store.LocalSettingSQL, "lock_timeout", state.lockTimeout); err != nil {
 			return err
 		}
 		state.lowered = false

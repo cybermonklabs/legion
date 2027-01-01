@@ -30,6 +30,19 @@ type Answer struct {
 	ApproveOnly bool
 }
 
+// Decline is a person's decline of an ask, with their trimmed note. Read is the version of the ask that
+// they read, or nil where they name none: a decline that names none declines the version the ask holds.
+type Decline struct {
+	Note string
+	Read *Version
+}
+
+// Version names a version of an ask's words: EditedAt is when they were edited, or nil for words never
+// edited.
+type Version struct {
+	EditedAt *string
+}
+
 // Named are the sessions, the roles and the people that the text of the answer names. The answer of an
 // approve-only credential names nobody.
 func (answer Answer) Named(origins text.Origins) threads.Parties {
@@ -139,9 +152,11 @@ func (a *Asks) Resolve(ctx context.Context, askID, kind, reason string, who mode
 }
 
 // Decline closes an open ask because the person asked does not want to decide it.
-func (a *Asks) Decline(ctx context.Context, askID, note string, who model.Actor, read ReadBack) (Written, error) {
-	return a.close(ctx, askID, who, read, RefuseDeclining, func(now time.Time) model.AskResolution {
-		return asks.Resolution(model.AskResolutionDeclined, note, who, now)
+func (a *Asks) Decline(ctx context.Context, askID string, decline Decline, who model.Actor, read ReadBack) (Written, error) {
+	return a.close(ctx, askID, who, read, func(ask asks.Ask) error {
+		return RefuseDeclining(ask, decline)
+	}, func(now time.Time) model.AskResolution {
+		return asks.Resolution(model.AskResolutionDeclined, decline.Note, who, now)
 	})
 }
 
@@ -281,8 +296,9 @@ func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
 	return nil
 }
 
-// RefuseDeclining refuses to decline the stored ask: one that ended already, and an approval request.
-func RefuseDeclining(ask asks.Ask) error {
+// RefuseDeclining refuses to decline the stored ask: one that ended already, an approval request, and
+// one edited since the version that the decline names.
+func RefuseDeclining(ask asks.Ask, decline Decline) error {
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}
@@ -291,11 +307,18 @@ func RefuseDeclining(ask asks.Ask) error {
 			"an approval request is answered with %s or %s; it is not declined",
 			docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
 	}
+	if decline.Read != nil && !sameText(decline.Read.EditedAt, ask.EditedAt) {
+		return errAskEdited("decline")
+	}
 	return nil
 }
 
 func errAnswerChanged() error {
 	return apicode.Refuse(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+}
+
+func errAskEdited(confirm string) error {
+	return apicode.Refuse(apicode.AskEdited, "the question changed after you reviewed it; review the latest version and confirm your %s", confirm)
 }
 
 // RefuseAnswer refuses an answer of who that the stored ask does not take.
@@ -307,7 +330,7 @@ func RefuseAnswer(ask asks.Ask, answer Answer, who model.Actor) error {
 		return err
 	}
 	if !sameText(answer.EditedAt, ask.EditedAt) {
-		return apicode.Refuse(apicode.AskEdited, "the question changed after you reviewed it; review the latest version and confirm your answer")
+		return errAskEdited("answer")
 	}
 	if ask.State == asks.StateAnswered {
 		switch {

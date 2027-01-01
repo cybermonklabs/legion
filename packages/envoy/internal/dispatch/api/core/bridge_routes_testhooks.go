@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"crypto/cipher"
 
 	"net/http"
 
@@ -16,7 +17,11 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AgentListenerServeForTest = (*AgentListener).serve
+
 var AnswerNotModifiedForTest = AnswerNotModified
+
+var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
 
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
 
@@ -129,6 +134,8 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
+type DocumentTestHooksForTest = DocumentTestHooks
+
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -202,9 +209,23 @@ type PrioritySideForTest = PrioritySide
 
 const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
 
+const QuestionMapETagPrefixForTest = QuestionMapETagPrefix
+
+func QuestionMapETagSealAeadsForTest(v *QuestionMapETagSeal) []cipher.AEAD { return v.Aeads }
+
+var QuestionMapETagSealOpenOpaqueForTest = QuestionMapETagSeal.OpenOpaque
+
+var QuestionMapETagSealSealForTest = QuestionMapETagSeal.Seal
+
+type QuestionMapTagStateForTest = QuestionMapTagState
+
 type ReceivingBodiesForTest = ReceivingBodies
 
 var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
+
+func RelatedEmbeddingDoneForTest(v *relatedEmbedding) chan struct{} { return v.done }
+
+func RelatedEmbeddingErrForTest(v *relatedEmbedding) error { return v.err }
 
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
@@ -242,13 +263,21 @@ var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
+type ServerQuestionsStateFieldsForTest struct {
+	QuestionMapSeal QuestionMapETagSeal
+}
+
 var ServerOwedBlockTextForTest = (*Server).owedBlockText
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
 var ServerReadEventsAheadForTest = (*Server).readEventsAhead
 
+var ServerRetryRecordForTest = (*Server).retryRecord
+
 var ServerRunTestHookForTest = (*Server).runTestHook
+
+var ServerStartRelatedEmbeddingForTest = (*Server).startRelatedEmbedding
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 

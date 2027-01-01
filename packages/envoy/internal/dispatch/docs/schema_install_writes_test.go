@@ -57,7 +57,7 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 	service, id := newResidentReadService(t, calloutsDocument)
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	uploaded := strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1)
 	var answered string
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
@@ -488,7 +488,7 @@ func TestAnEditAnInstallOvertakesNamesTheBlockOfItsSecondRunOnTheCommentItOrphan
 	}
 	runs := 0
 	service.afterLiveChange = func() { runs++ }
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: ", bravo"}}, reuseAgent, nil); err != nil {
 		t.Fatalf("the edit an install overtook answered %v, want it taken", err)
 	}

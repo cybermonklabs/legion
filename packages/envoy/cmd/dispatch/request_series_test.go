@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -34,8 +34,8 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := accesslog.HandlerOn("/r", ok, nil, discard, nil)
 	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
-	observed := newHTTPServer(h, time.Now, observer)
-	bare := newHTTPServer(h, time.Now, nil)
+	observed := newHTTPServer(h, observer, httpanswer.Options{})
+	bare := newHTTPServer(h, nil, httpanswer.Options{})
 	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(observed.BaseContext(nil))
 	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(bare.BaseContext(nil))
 	allocs := func(serve func()) float64 {
@@ -83,7 +83,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		observer := accesslog.NewObserver(registry, mountedMethods())
 		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
-		server.Config = newHTTPServer(handler, time.Now, observer)
+		server.Config = newHTTPServer(handler, observer, httpanswer.Options{Metrics: registry})
 		server.Start()
 		t.Cleanup(server.Close)
 		return server

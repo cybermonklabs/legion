@@ -365,6 +365,10 @@ func LockDeferredIndexBuild() Take {
 	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
 }
 
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
 func LockPullRequestLinkRead(repo string, number int) Take {

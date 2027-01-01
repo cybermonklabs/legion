@@ -498,7 +498,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -772,9 +772,7 @@ type nearCopyOutcome struct {
 func (s *Server) runNearCopyGate(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	if s.NearCopyGateRun != nil {
-		s.NearCopyGateRun()
-	}
+	s.Hooks.beforeNearCopyGate()
 	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
@@ -832,7 +830,7 @@ func externalIssueForImport(ctx context.Context, q Queryer, ref, project, repo, 
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
-	key, err := oneIssueRefKey(ref, keys)
+	key, err := importedIssueKey(ctx, ref, keys)
 	if err != nil {
 		return "", err
 	}
@@ -849,7 +847,7 @@ func externalProjectRefusal(ctx context.Context, q Queryer, ref, key, project st
 	}
 	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
 	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
-		linked = "an issue of another project"
+		linked = hiddenLinkHolder
 	}
 	return Errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }

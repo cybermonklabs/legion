@@ -83,7 +83,7 @@ const movedParents = "block_parent_moved"
 //   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
 //     one tuple for each session or role the bus reached with a comment event
 //     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
-//   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
+//   - a version's blocks as refs.PlanBlocks states them: a block it inserts afresh, its node, its
 //     state (its document states its visibility and its project), its in_document and its part_of;
 //     a block it restores, its state and its in_document, with at most the retraction and the
 //     assertion of a parent the restore moved; a block it drops, its state gone; a block whose

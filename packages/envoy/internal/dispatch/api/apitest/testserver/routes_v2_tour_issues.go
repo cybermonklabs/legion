@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("issues", issuesTourSteps) }
@@ -33,6 +34,12 @@ func issuesTourSteps() []TourStep {
 			}
 			return request
 		}
+	}
+	onIssueCitingADocument := func(t *testing.T, tour *RouteTour) TourRequest {
+		issue, project := tour.Issue(t), tour.Project(t)
+		cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
+		apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+project+"/artifact/"+cited.Slug)
+		return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
 	}
 	withChecks := func(query url.Values) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
@@ -348,13 +355,11 @@ func issuesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue, project := tour.Issue(t), tour.Project(t)
-				cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
-				apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+project+"/artifact/"+cited.Slug)
-				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
-			},
-			Missing: issueMissing,
+			Setup: onIssueCitingADocument, Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/reference-summary", Status: http.StatusOK,
+			Setup: onIssueCitingADocument, Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Status: http.StatusOK,
@@ -535,8 +540,6 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
-	tour.Listener.Mu.Unlock()
+	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.LegacyDispatchIssueSubject(key, ">")}}})
 	return session
 }

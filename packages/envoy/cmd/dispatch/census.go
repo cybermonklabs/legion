@@ -50,7 +50,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 }
 
 func issueListsCensus(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
-	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch census --issue-lists")
+	conn, err := store.ConnectSnapshots(ctx, databaseURL, "envoy-dispatch census --issue-lists")
 	if err != nil {
 		writeCensusFailure(errOut, err)
 		return 2

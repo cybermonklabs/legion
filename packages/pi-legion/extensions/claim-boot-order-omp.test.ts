@@ -12,6 +12,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   ompRoot,
   type Request,
   sendRelayFrame,
@@ -155,7 +156,7 @@ async function startWorker(options: {
   );
 
   const kept = `KEPT-${randomUUID().slice(0, 8)}`;
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the relay frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();

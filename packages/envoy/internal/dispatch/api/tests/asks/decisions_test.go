@@ -369,28 +369,29 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", apitest.ShipIt("Ship it.")+"\n\n"+holdIt("Hold it.")+"\n")
-	path := "/api/v1/me/documents/" + issue.PrimaryArtifactID + "/read"
+	path := "/api/v2/me/marks/document/" + issue.PrimaryArtifactID
 
 	first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	if first.Code != http.StatusOK {
 		t.Fatalf("read the read mark: status=%d body=%s", first.Code, first.Body.String())
 	}
-	if read := apitest.DecodeBody[model.DocumentRead](t, first); read.Version != nil || read.ReadAt != nil {
+	if read := apitest.DecodeBody[core.MarkV2ForTest](t, first); read.ReadVersion != nil || read.ReadAt != nil {
 		t.Fatalf("before any read the mark = %#v, want a null version", read)
 	}
 
-	stored := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{"version": 1}, "alice")
+	stored := apitest.DispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"read_version": 1}, "alice")
 	if stored.Code != http.StatusOK {
 		t.Fatalf("record the read mark: status=%d body=%s", stored.Code, stored.Body.String())
 	}
-	if read := apitest.DecodeBody[model.DocumentRead](t, stored); read.Version == nil || *read.Version != 1 {
+	if read := apitest.DecodeBody[core.MarkV2ForTest](t, stored); read.ReadVersion == nil || *read.ReadVersion != 1 {
 		t.Fatalf("the recorded mark = %#v, want version 1", read)
 	}
-	again := apitest.DecodeBody[model.DocumentRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
-	if again.Version == nil || *again.Version != 1 || again.ReadAt == nil {
+	again := apitest.DecodeBody[core.MarkV2ForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	if again.ReadVersion == nil || *again.ReadVersion != 1 || again.ReadAt == nil {
 		t.Fatalf("the stored mark = %#v, want version 1 with its time", again)
 	}
-	if bob := apitest.DecodeBody[model.DocumentRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")); bob.Version != nil {
+	others := apitest.WantStatus(t, "read another person's mark", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+	if bob := apitest.DecodeBody[core.MarkV2ForTest](t, others); bob.ReadVersion != nil {
 		t.Fatalf("another person's mark = %#v, want null: the mark is one person's", bob)
 	}
 
@@ -399,11 +400,11 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 		body   any
 	}{
 		{http.MethodGet, nil},
-		{http.MethodPut, map[string]any{"version": 2, "actor": apitest.SessionActor()}},
+		{http.MethodPatch, map[string]any{"read_version": 2, "actor": apitest.SessionActor()}},
 	} {
 		response := apitest.SessionRequest(t, handler, probe.method, path, probe.body)
-		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
-			t.Fatalf("a bearer's %s: status=%d body=%s, want 403 %s", probe.method, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()) {
+			t.Fatalf("a bearer's %s: status=%d body=%s, want 403 %s", probe.method, response.Code, response.Body.String(), apicode.OAuthScopeRequired.Name())
 		}
 	}
 }

@@ -311,7 +311,6 @@
 ["TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom"]	300
 ["TestARebuildOnTheOtherProcessClosesAResidentRoom"]	300
 ["TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument"]	300
-["TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge"]	300
 ["TestARebuiltRoomRefusesTheHistoryItReplaced"]	300
 ["TestAReconciledLinkKeepsItsPlaceInSince"]	300
 ["TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause"]	300
@@ -668,7 +667,6 @@
 ["TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees"]	300
 ["TestAnOwedRowOfAGoneIssueIsDeletedAndTheLoopRests"]	300
 ["TestAnUncontendedEditPublishesAnEmptyLossVerdict"]	300
-["TestAnUndecodableHistoryLoadsAsDocumentUnloadable"]	300
 ["TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch"]	300
 ["TestAnUnrecordedMarkAgesFromItsAuthorsLastBrowserNotTheFirstToClose"]	300
 ["TestAnUnrecordedMarkIsSweptOneTTLAfterItsAuthorDisconnects"]	300
@@ -862,7 +860,7 @@
 ["TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound"]	300
 ["TestConcurrentFirstReadsOfOneVersionShareOneBuild"]	300
 ["TestConcurrentPageUpdatesAreEachJudgedUnderTheLock"]	300
-["TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503"]	300
+["TestConcurrentSocketOpensStayWithinTheLimitsAndAreRefusedAsBusy"]	300
 ["TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck"]	300
 ["TestConditionalEditDoesNotInvertTheRoomLockOrder"]	300
 ["TestConnectedActorIsPendingAfterEachDocumentUpdate"]	300
@@ -878,7 +876,7 @@
 ["TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode"]	300
 ["TestDocumentSocketRefusesARoomOutsideTheSchema"]	300
 ["TestDocumentTokensKeepTheLastNodeInPreOrderForARepeatedID"]	300
-["TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched"]	300
+["TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched"]	300
 ["TestDurableAppendIsNotBlockedByTheOwnerLock"]	300
 ["TestDurableContentEditSurvivesEvictionThenSettles"]	300
 ["TestEachFormOfACheckBlocksAttributesReadsAlike"]	300
@@ -1045,7 +1043,6 @@
 ["TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing"]	300
 ["TestReadsOfALiveDocumentRunBesideItsPeers"]	300
 ["TestRebuildDocumentRefusesALiveRoom"]	300
-["TestRebuildDocumentRestoresDocumentThatCannotLoad"]	300
 ["TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive"]	300
 ["TestRecordedMarkRefsListsOnlyTheDocumentsAnchoredRows"]	300
 ["TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast"]	300
@@ -1105,7 +1102,7 @@
 ["TestRetirementWaitsForACurrentWindow"]	300
 ["TestRolledBackWriteNeverReachesTheRoom"]	300
 ["TestRoomLoadDiagnosticSmokeOfEachFailedLoad"]	300
-["TestRoomsTheAPIOpenedReleaseTheCapOnceIdle"]	300
+["TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle"]	300
 ["TestSchemaAdmissionFollowsTheLiveFleet"]	300
 ["TestSchemaAdmissionOfAClosedIssueIsReadOnly"]	300
 ["TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode"]	300
@@ -1301,7 +1298,7 @@
 ["TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow"]	300
 ["TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue"]	300
 ["TestTheCompactionSweepRunsOnceAnHourAcrossProcesses"]	300
-["TestTheConnectionAndRoomCapsCountWithoutScanning"]	300
+["TestTheConnectionCapCountsTheBrowsersOfAFailedRoom"]	300
 ["TestTheCopiesOfABlockOfEachWaitingTypeAreFound"]	300
 ["TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten"]	300
 ["TestTheDecisionTypesServerAttributesAreReadOnceForEachManifest"]	300
@@ -1393,8 +1390,6 @@
 ["TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored"]	300
 ["TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds"]	300
 ["TestVerifyMarkWaitsForTheBrowserUpdate"]	300
-["TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal"]	300
-["TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation"]	300
 ["TestVersionCaptureDoesNotClearAuthorsFromLaterEdits"]	300
 ["TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes"]	300
 ["TestVersionWriteRefreshesAnchorsByMark"]	300

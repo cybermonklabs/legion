@@ -27,7 +27,7 @@ func IssueDaemonText(record, key string) string {
 // ReadIssueSteps reads an issue's historical and native steps from one snapshot.
 func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
 	var read model.IssueSteps
-	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err

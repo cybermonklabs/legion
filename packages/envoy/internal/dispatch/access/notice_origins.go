@@ -28,7 +28,7 @@ type Notice struct {
 // keeps its kind and its id and loses its origin, whoever reads the notice. The project of the event
 // and those that the agent's own entry names do not count, because the listener judges an agent by
 // them for each reader (contracts.DispatchWorkflowActor.HiddenFrom). One question asks for the
-// agents of all notices. Where it fails or takes longer than noticeOriginsWait, each of them loses its
+// agents of all notices. Where it fails or takes longer than outboxQuestionWait, each of them loses its
 // origin, and the failure is answered beside the texts.
 func NoticesWithoutHiddenOrigins(ctx context.Context, q store.Queryer, notices []Notice) ([][]byte, error) {
 	var asked []judgedAgent
@@ -61,9 +61,9 @@ func (n Notice) judged(agent contracts.DispatchWorkflowActor) judgedAgent {
 	}))}
 }
 
-// noticeOriginsWait bounds the question. The outbox holds the gate of its statements while it asks,
+// outboxQuestionWait bounds a question of the outbox. It holds the gate of its statements while it asks,
 // and other batches need that gate to record what they sent before they are out of time themselves.
-const noticeOriginsWait = 2 * time.Second
+const outboxQuestionWait = 2 * time.Second
 
 var agentsOutsidePrivateProjectsSQL = `
 	select named.place from unnest($1::text[], $2::jsonb[]) with ordinality as named (id, viewer, place)
@@ -73,7 +73,7 @@ func markOutsidePrivateProjects(ctx context.Context, q store.Queryer, asked []ju
 	if len(asked) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, noticeOriginsWait)
+	ctx, cancel := context.WithTimeout(ctx, outboxQuestionWait)
 	defer cancel()
 	ids, viewers := make([]string, len(asked)), make([]string, len(asked))
 	for index, judged := range asked {

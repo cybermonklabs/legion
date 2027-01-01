@@ -48,7 +48,9 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
-	s.Detached.Begin(1)
+	if !s.Detached.Begin(1) {
+		return nil
+	}
 	defer s.Detached.Done()
 	questions := &graph.Server{Server: s.Server}
 	if err := apiMoveCore.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
@@ -293,6 +295,8 @@ type settlementTx struct {
 	pgx.Tx
 	cutoff apiMoveCore.SweepCutoff
 }
+
+func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())

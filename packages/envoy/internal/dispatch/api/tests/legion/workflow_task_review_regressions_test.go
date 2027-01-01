@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -536,7 +537,7 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	takerProject := core.LegionProjectOfForTest(taker.Issue.Key)
-	apitest.SeedExec(t, source.Database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
+	makeSightProjectPrivate(t, source.RouteTour, takerProject)
 	outsider := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
 	apitest.WantStatus(t, "verify the unrelated daemon cannot read the taking team's issue", taker.Call(t, http.MethodGet, "/workflow", outsider, nil), http.StatusNotFound)
 	const architectSession = "session-private-source-wake-architect"
@@ -558,12 +559,28 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 		t.Fatalf("worker did not produce a standing result: %+v", receipt)
 	}
 
+	const member, unlisted = "alice", "bob"
+	broker := testserver.NewBrokerCaller(t)
+	agent, daemon := apitest.LiveNamedToken(broker.Jkt), testserver.LiveDaemonTokenOf(broker.Jkt, takerProject)
+	agent.Projects, daemon.Person = []string{takerProject}, unlisted
+	tokenOf := func(name string) testserver.TourCaller { return testserver.TourCaller{Token: name, Broker: broker} }
+	source.BrokerSays("daemon-of-an-unlisted-person", daemon)
+	agent.Person = member
+	source.BrokerSays("agent-of-a-member", agent)
+	agent.Person = unlisted
+	source.BrokerSays("agent-of-an-unlisted-person", agent)
+	agent.Projects = []string{core.LegionProjectOfForTest(source.Issue.Key)}
+	source.BrokerSays("agent-of-an-unlisted-person-elsewhere", agent)
 	for _, reader := range []struct {
 		name        string
 		caller      testserver.TourCaller
 		teamVisible bool
 	}{
 		{"taking daemon", taker.Daemon, true}, {"source daemon", source.Daemon, true}, {"unrelated daemon", outsider, false},
+		{"taking daemon of an unlisted person", tokenOf("daemon-of-an-unlisted-person"), true},
+		{"a member's agent that names the taking project", tokenOf("agent-of-a-member"), true},
+		{"an unlisted person's agent that names the taking project", tokenOf("agent-of-an-unlisted-person"), false},
+		{"the unlisted person's sign-in", testserver.TourPerson(unlisted), false},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the original source and standing result", source.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)
@@ -588,6 +605,27 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 				t.Errorf("slot and attempt team run = %q and %q, want %q", slot.TeamRun, attempt.TeamRun, teamRun)
 			}
 		})
+	}
+
+	for _, asker := range []struct {
+		name, token string
+		status      int
+		code        apicode.Code
+	}{
+		{"the taking daemon of an unlisted person", "daemon-of-an-unlisted-person", http.StatusNotFound, apicode.RunReportMissing},
+		{"a member's agent that names the taking project", "agent-of-a-member", http.StatusNotFound, apicode.RunReportMissing},
+		{"an unlisted person's agent that names the taking project", "agent-of-an-unlisted-person", http.StatusForbidden, apicode.RunReportForbidden},
+		{"an unlisted person's agent that names the source's project", "agent-of-an-unlisted-person-elsewhere", http.StatusForbidden, apicode.RunReportForbidden},
+	} {
+		for what, answer := range map[string]*httptest.ResponseRecorder{
+			"reads a receipt that nobody has": source.Call(t, http.MethodGet, "/runs/"+grant.Attempt+"/reports/"+uuid.NewString(), tokenOf(asker.token), nil),
+			"reports on a launch that nobody has": source.Serve(source.ReportRequest(t, grant.Attempt, tokenOf(asker.token), report.Submission{Launch: 99, BindingID: binding,
+				Facts: report.Facts{Summary: "No such launch", Commit: apitest.TaskWorkflowHead, Body: "{}"}}, uuid.NewString())),
+		} {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != asker.status || refusal.Code != asker.code.Name() {
+				t.Errorf("%s %s: %d %s, want %d %s", asker.name, what, answer.Code, answer.Body, asker.status, asker.code.Name())
+			}
+		}
 	}
 
 	for _, version := range []string{"v1", "v2"} {

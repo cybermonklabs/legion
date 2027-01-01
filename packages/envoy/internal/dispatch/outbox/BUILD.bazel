@@ -26,6 +26,26 @@ ALONE = [
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
+# keep
+ROLE_ONCE = ["TestARoleMessageArrivesOnce"]
+
+# keep
+ROLE_ORDERS = {
+    "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
+    "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
+    "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
+    "outbox_role_orders_beside_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_before_follower_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
+    "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
+    "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
+    "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+    "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
+    "outbox_role_orders_ended_route_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+}
+
 go_library(
     name = "outbox",
     srcs = [
@@ -62,6 +82,7 @@ go_library(
         "role_undelivered_notes.go",
         "send_answer.go",
         "send_time.go",
+        "session_copies.go",
         "stand_in.go",
         "stop_pass.go",
         "testhooks.go",
@@ -115,6 +136,7 @@ go_test(
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
+        "controller_feed_claim_test.go",
         "controller_feed_test.go",
         "controller_feed_writes_test.go",
         "controller_wake_test.go",
@@ -160,6 +182,7 @@ go_test(
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
         "lease_test.go",
+        "listener_kept_copies_test.go",
         "lookups_test.go",
         "mention_copy_order_test.go",
         "mention_order_model_search_test.go",
@@ -208,10 +231,16 @@ go_test(
         "role_keep_next_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
+        "role_once_dispatch_test.go",
+        "role_once_programs_test.go",
+        "role_once_test.go",
+        "role_orders_test.go",
+        "role_orders_world_test.go",
         "role_retry_copy_test.go",
         "role_schema_transaction_test.go",
         "role_send_lines_test.go",
         "role_service_ends_test.go",
+        "role_service_stops_test.go",
         "role_test.go",
         "role_undelivered_comment_test.go",
         "role_undelivered_notes_test.go",
@@ -222,6 +251,7 @@ go_test(
         "scan_nats_lost_record_error_test.go",
         "send_time_test.go",
         "session_answers_test.go",
+        "session_copies_test.go",
         "session_form_test.go",
         "silent_probe_test.go",
         "stalled_holder_latency_test.go",
@@ -239,15 +269,14 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
-    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY),
+        anchored(ALONE + EXPECTS_REPLY + ROLE_ONCE + ROLE_ORDERS.values()),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
-        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-kept-copies.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-outbox-frames.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
@@ -263,14 +292,17 @@ go_test(
     shards = 2,  # keep
     # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",  # keep
         "//packages/envoy/internal/bus/bustest",  # keep
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -304,20 +336,28 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/listenertest",  # keep
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/roles",  # keep
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/session",  # keep
         "//packages/envoy/internal/store",  # keep
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
         "//packages/envoy/relaywire",  # keep
         "//packages/envoy/roleresolution",  # keep
@@ -357,8 +397,7 @@ go_test_part(
 
 # The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
 # this test reads: the API modules of packages/contracts/src. The test opens no database, so the
-# part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's storetest.Main makes
-# nothing before the tests.
+# part starts no Postgres.
 # keep
 go_test_part(
     name = "outbox_expects_reply_test",
@@ -385,3 +424,54 @@ go_tagged_test(
     tags = [],
     tools = ["nats_servers"],
 )
+
+# keep
+go_test_part(
+    name = "outbox_role_once_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(ROLE_ONCE),
+    ],
+    data = [
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/role-service",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % label,
+            }],
+            "command": command,
+        }
+        for command, label in {
+            "broker": "//packages/envoy/cmd/cipherd",
+            "envoy-listener": "//packages/envoy/cmd/listener",
+            "envoy-role-service": "//packages/envoy/cmd/role-service",
+        }.items()
+    ])},
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["cpu:4"],
+    )
+    for name, test in ROLE_ORDERS.items()
+]

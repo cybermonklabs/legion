@@ -53,6 +53,9 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err := storeRetiredClients(ctx, op.tx, artifactID, retired); err != nil {
 		return nil, 0, err
 	}
+	if err := markSettlementPending(ctx, op.tx, []string{artifactID}, nil, false, true, nil, false); err != nil {
+		return nil, 0, err
+	}
 	fork, err := op.write.reseatRebuilt(seed, stored.generation+1)
 	if err != nil {
 		return nil, 0, err
@@ -64,7 +67,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		"head", report.Head, "replaced_history_clients", len(retired),
 	}
 	fields = append(fields, waiting.fields()...)
-	ledgerFrom(ctx).onceCommitted(func() {
+	ledgerFrom(ctx).AfterPublish(func() {
 		s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history in its transaction", fields...)
 	})
 	return seed, persistence.Version(report.Head), nil
@@ -128,8 +131,8 @@ func retiredColumn(retired crdt.StateVector) []int64 {
 }
 
 func (s *Service) refuseRetiredClients(info websocket.PeerUpdateInfo) error {
-	instance := s.instanceOf(info.Doc)
-	if instance == nil || len(instance.retired) == 0 {
+	clients := s.clientsOf(info.Doc)
+	if clients == nil || len(clients.retired) == 0 {
 		return nil
 	}
 	ids, err := crdt.ContentIDsFromUpdateV1(info.Update)
@@ -138,7 +141,7 @@ func (s *Service) refuseRetiredClients(info websocket.PeerUpdateInfo) error {
 	}
 	for _, carried := range []*crdt.IDSet{ids.Inserts, ids.Deletes} {
 		for _, client := range carried.Clients() {
-			if _, retired := instance.retired[client]; retired {
+			if _, retired := clients.retired[client]; retired {
 				s.log().Info("dispatch: refused a browser's update carrying the history its document's rebuild replaced",
 					"room", info.Room, "update_bytes", len(info.Update), "client", uint64(client))
 				return &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: contracts.DocumentRebuiltCloseReason}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n" +
@@ -42,25 +43,22 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	env := map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "200ms"}
+	previous := builds.startPrevious(t, env)
+	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "PRC")
 	previous.createProject(t, project, "The previous CLI")
 	issue, spec := previous.createIssueIn(t, project, "Decided asks", previousCLISpec)
-	first := settledAskOf(t, previous, issue, "first")
-	second := settledAskOf(t, previous, issue, "second")
-	third := settledAskOf(t, previous, issue, "third")
-	fourth := settledAskOf(t, previous, issue, "fourth")
+	first := blockAskOf(t, previous, issue, "first")
+	second := blockAskOf(t, previous, issue, "second")
+	third := blockAskOf(t, previous, issue, "third")
+	fourth := blockAskOf(t, previous, issue, "fourth")
 	answerThrough(t, previous, first, "Ship", "Ship the first now.")
 	waitForSettlementOwed(t, builds.database, spec, false)
-	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
-		if state, _, _ := nodeAnswerOf(t, ctx, builds, first); state == asks.StateAnswered {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the previous build's answer to %s never reached the ask's node", first)
-		}
-	}
+	testwait.Until(t, "the previous build's answer to "+first+" to reach the ask's node", func() (string, bool) {
+		state, _, _ := nodeAnswerOf(t, ctx, builds, first)
+		return state, state == asks.StateAnswered
+	})
 
 	stop(t, previous)
 	waitForThePreviousBuildToLeaveTheFleet(t, builds)
@@ -69,7 +67,10 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
 	waitForSettlementOwed(t, builds.database, spec, false)
-	proseVersion, _ := latestVersionOf(t, current, spec)
+	proseVersion, prose := latestVersionOf(t, current, spec)
+	if !strings.Contains(prose, "behind a switch") {
+		t.Fatalf("the settled prose edit is missing from version %d:\n%s", proseVersion, prose)
+	}
 
 	answerThrough(t, current, second, "Hold", "Hold the second.")
 	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/decline", `{"note":"Not this release."}`, http.StatusOK)
@@ -142,27 +143,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 			spec, text, number, want)
 	}
 	t.Logf("the previous build's CLI requested approval:\n%s\nthe spec's version %d:\n%s", requested, number, markdown)
-}
-
-func settledAskOf(t *testing.T, p *dispatchProcess, issue, blockID string) string {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var listed []struct {
-			ID      string  `json:"id"`
-			BlockID *string `json:"block_id"`
-		}
-		getJSON(t, p, "/api/v1/issues/"+issue+"/asks?state=all", &listed)
-		for _, ask := range listed {
-			if ask.BlockID != nil && *ask.BlockID == blockID {
-				return ask.ID
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no ask was indexed from the block %s of %s within 30s: %+v", blockID, issue, listed)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
 }
 
 func answerThrough(t *testing.T, p *dispatchProcess, askID, selected, text string) {

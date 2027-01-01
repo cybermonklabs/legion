@@ -18,7 +18,6 @@
 ["TestAFailedReadingInALastMinuteIsABeforeResetErrorLine"]	120
 ["TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce"]	120
 ["TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound"]	120
-["TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock"]	120
 ["TestALegacySessionCookieAloneIsNoGitHubPrincipal"]	120
 ["TestAListThatChangesAndARepositoryThatWentAreReadAgain"]	120
 ["TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn"]	120
@@ -74,7 +73,6 @@
 ["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]	120
 ["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]	120
 ["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]	120
-["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
 ["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120
@@ -183,7 +181,6 @@
 ["TestEveryGitHubCallerCountsUnderItsOwnKind"]	120
 ["TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial"]	120
 ["TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure"]	120
-["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120
 ["TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL"]	120
 ["TestHNSWFreezeLogsNoRunWhenNoHeapQualifies"]	120
 ["TestHealthzAnswersWhileEveryPooledConnectionIsHeld"]	120

@@ -1709,6 +1709,25 @@
       },
       "type": "object"
     },
+    "ApiKeptVolumesView": {
+      "required": [
+        "claims",
+        "refusals"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claims": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "refusals": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ApiKubernetesSettings": {
       "required": [
         "namespace",
@@ -1945,6 +1964,9 @@
         },
         "keep_volume": {
           "type": "boolean"
+        },
+        "keep_volume_limit": {
+          "type": "integer"
         },
         "metadata": {
           "$ref": "#/definitions/ApiMetadataSettings"
@@ -3236,6 +3258,9 @@
           },
           "type": "object"
         },
+        "keptVolumes": {
+          "$ref": "#/definitions/ApiKeptVolumesView"
+        },
         "lastPause": {
           "$ref": "#/definitions/ApiPauseView"
         },
@@ -4121,6 +4146,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "pane": {
           "type": "string"
         },

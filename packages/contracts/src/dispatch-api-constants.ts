@@ -863,9 +863,14 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
 
+/** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
+ * every stored cause, so a send with it may have reached the agent. Generated into Go as
+ * `contracts.HiddenDeliveryCause`. */
+export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+ * mode delivers it a second time. The dashboard gives that warning for these and for
+ * `HIDDEN_DELIVERY_CAUSE`. Generated into Go as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -1065,6 +1070,16 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 
 /**
+ * The attributes of an image that `schema_creatable` leaves out, although a build creates them: the
+ * link around a picture and its title. An editor built before them drops them from its copy of a
+ * document and takes no text with them, so it is judged by the document: it is read-only where one
+ * held a linked picture when its page connected, and writes everywhere else. This is an exception
+ * for these two. The number guards every other element, and an attribute whose loss costs text does
+ * not belong here. Generated into Go as `contracts.UncountedImageAttributes`.
+ */
+export const UNCOUNTED_IMAGE_ATTRIBUTES = ["link", "linkTitle"] as const;
+
+/**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry, such as
  * in a page address, a `dispatch://` reference or the path of a route. `candidates` then lists the
  * items it names, at most ten, in id order, for the caller to write more of the id or to choose
@@ -1156,6 +1171,16 @@ export function jitteredDelay(ms: number): number {
 export const NO_ROUTE_RETRY_LONGEST_MS =
   NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
 
+const ACCEPT_TIMEOUT_MS = 10_000;
+
+/** How long a session's take of a post waits on Dispatch before the post arrives as a card. A
+ *  comment's take alone can reach a process of a build without its route, so it alone has time for
+ *  the waits between sends. */
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"message" | "comment", number>> = {
+  message: ACCEPT_TIMEOUT_MS,
+  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+};
+
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`
  * recognises is made again after each of `NO_ROUTE_RETRY_DELAYS_MS`, jittered (`jitteredDelay`)
@@ -1208,6 +1233,8 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
+
+export const WITHHELD_EVENT_TYPE = "event.withheld";
 
 /** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;

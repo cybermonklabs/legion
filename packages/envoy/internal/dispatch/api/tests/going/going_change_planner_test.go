@@ -447,6 +447,38 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	}
 }
 
+func TestGoingChangePlannerReadsEveryPageOfPeople(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	name, email := seedPersonPastRow200(t, w.Db)
+	w.Ask(t, going.GoingRunInputForTest{Words: "assign the ferry work to Grace Hopper", Line: "do"})
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	routes := *api.ServerAgentReadsForTest(w.Server)
+	*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/v2/") {
+			t.Errorf("the planner reads %s, want /api/v2 alone", r.URL.Path)
+		}
+		routes.ServeHTTP(rw, r)
+	})
+	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+	people, err := work.People(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored int
+	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if last := (changeplan.Person{Email: email, Name: name}); len(people) != stored || !slices.Contains(people, last) {
+		t.Fatalf("the planner reads %d of %d people, with %+v among them: %t", len(people), stored, last, slices.Contains(people, last))
+	}
+}
+
 func TestThePlannerFindsSubIssuesInEachProjectThePersonMaySee(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
