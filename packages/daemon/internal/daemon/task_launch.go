@@ -399,7 +399,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
-	failedOwner, unstarted := false, false
+	failedOwner := false
 	if exists {
 		defer unpin()
 		c := m.View().Claim
@@ -537,10 +537,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 				launch.ProcessGeneration = 0
 			}
-			if err := w.bootStore.EndUnstartedTaskLaunch(ctx, launch); err != nil {
+			launch, err = w.bootStore.EndUnstartedTaskLaunchForRetirement(ctx, launch)
+			if err != nil {
 				return err
 			}
-			launch.EndedAt, unstarted = new(sup.deps.Clock.Now()), true
 		}
 		if supervise.ClaimOver(&c) || outsideTask && supervise.IsGone(c.State) {
 			return nil
@@ -675,6 +675,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
+		unstarted := !isOutsideTaskLaunch(launch) && launch.ScopeEnd != nil && launch.ScopeEnd.Kind == report.TaskScopeNotStarted
 		retirement, err := w.retireSelectedTaskLaunch(ctx, launch, unstarted)
 		if err != nil && (launch.ProcessGeneration == 0 && !unstarted || !dispatch.Missing(err)) {
 			return err

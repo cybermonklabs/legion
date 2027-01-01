@@ -656,17 +656,31 @@ func (s *Store) EndLostTaskSession(ctx context.Context, saved SavedTaskLaunch, a
 }
 
 func (s *Store) EndUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunch) error {
+	return s.endUnstartedTaskLaunch(ctx, saved, false)
+}
+
+// EndUnstartedTaskLaunchForRetirement keeps proof that this launch never ran, so a roster replay can
+// retire it normally if the Dispatch call fails after the local end commits.
+func (s *Store) EndUnstartedTaskLaunchForRetirement(ctx context.Context, saved SavedTaskLaunch) (SavedTaskLaunch, error) {
+	if err := s.endUnstartedTaskLaunch(ctx, saved, true); err != nil {
+		return SavedTaskLaunch{}, err
+	}
+	return s.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+}
+
+func (s *Store) endUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunch, forRetirement bool) error {
 	teamIssue, _ := saved.Claim.Issue()
 	outside := teamIssue != "" && teamIssue != saved.Issue
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches
 			set ended_at = coalesce(ended_at, now()),
 				execution_ended_at = case when $8 then coalesce(execution_ended_at, ended_at, now()) else execution_ended_at end,
-				scope_end = case when $8 then coalesce(scope_end, jsonb_build_object('kind', 'not_started', 'at', statement_timestamp())) else scope_end end
+				scope_end = case when $8 or $9 then coalesce(scope_end, jsonb_build_object('kind', 'not_started', 'at', statement_timestamp())) else scope_end end
 			where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4 and binding_id = $5::uuid
 			and team_run = $6::uuid and claim_token = $7 and process_generation = 0
-			and (not $8 or (process_locator is null and session = ''))`,
-			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, outside)
+			and (not ($8 or $9) or (process_locator is null and session = ''))
+			and (not $9 or ended_at is null or scope_end->>'kind' = 'not_started')`,
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, outside, forRetirement)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
