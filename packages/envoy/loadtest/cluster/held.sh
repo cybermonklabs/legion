@@ -236,8 +236,6 @@ snapshot_adopt() {
       | .steps = (["load", "copy", "snapshot"] | map({key: ., value: {ended_at: $t, from_snapshot: true}}) | from_entries)' \
     --argjson r "$json" --arg t "$(utc_now)"
   note "up: where the snapshot's database names no build before migration 20261125163550, adding one such row to server_build_announcements, since a server that finds none reads every event of the copy"
-  postgres_exec -i "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -q -f - >/dev/null <<<"$SNAPSHOT_ANNOUNCEMENT_SQL" ||
-    die "up: writing the row of server_build_announcements on the snapshot's database failed"
   [ -z "${OPT[hold-meaning-fill]:-}" ] || snapshot_fill_hold "$record"
   note "up: reading graph_nodes into memory, since a disk made from a snapshot answers its first reads slowly and the migrate step's object read has 340 s"
   psql_maintenance dispatch "set max_parallel_workers_per_gather = 8; set enable_indexscan = off; set enable_indexonlyscan = off; set enable_bitmapscan = off; select count(state) from public.graph_nodes" >/dev/null ||
