@@ -49,6 +49,7 @@ type searchIndexCompactor interface {
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
 	CompactFullSearchIndex(ctx context.Context, index string, limit time.Duration) (store.SearchIndexStep, error)
+	CompactLargeSegments(ctx context.Context, index string, stood int32) (store.SearchIndexStep, error)
 	LeaveSearchIndexJoinsToSteps(ctx context.Context) error
 	searchIndexWriter
 }
@@ -69,8 +70,9 @@ type SearchIndexUpkeep struct {
 // ctx lasts, and returns at once on a database that ranks without them (store.RankerBuiltin). Every
 // searchIndexCompactionInterval it reads how many segments each index has, asks which index has
 // some to join, and runs steps (store.CompactSearchIndex) until none has. With upkeep.JoinsInSteps it takes
-// a step only where a level of an index is full (store.CompactFullSearchIndex), and gives the old pages of a
-// large join back in short calls (searchIndexCompaction.step).
+// a step only where a level of an index is full (store.CompactFullSearchIndex) or enough new segments of more than
+// 512 MB stand (store.CompactLargeSegments), and gives the old pages of a large join back in short calls
+// (searchIndexCompaction.step).
 //
 // The question is slow on a large index (store.SearchIndexOwesJoin). After a no, the process asks
 // it again of the same index only once the counts have changed, or searchIndexCompactionAskAgain
@@ -149,6 +151,7 @@ type searchIndexCompaction struct {
 	settled   map[string]searchIndexSettled
 	levels    map[string][]int32
 	giveBacks map[string]int
+	large     map[string]int32 // segments of more than 512 MB after the last join of such
 	cuts      map[string]int
 	paused    map[string]time.Time
 	vacuumed  map[string]searchIndexVacuum
@@ -166,7 +169,7 @@ type searchIndexSettled struct {
 
 func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor, upkeep SearchIndexUpkeep) *searchIndexCompaction {
 	p := &searchIndexCompaction{clock: c, compactor: compactor,
-		settled: map[string]searchIndexSettled{}, levels: map[string][]int32{}, giveBacks: map[string]int{}, cuts: map[string]int{}, paused: map[string]time.Time{}, vacuumed: map[string]searchIndexVacuum{}}
+		settled: map[string]searchIndexSettled{}, levels: map[string][]int32{}, giveBacks: map[string]int{}, large: map[string]int32{}, cuts: map[string]int{}, paused: map[string]time.Time{}, vacuumed: map[string]searchIndexVacuum{}}
 	if !upkeep.JoinsInSteps {
 		p.writeOut = newSearchIndexWriteOut(c, compactor, upkeep)
 	}
@@ -217,7 +220,7 @@ func (p *searchIndexCompaction) join(ctx context.Context, afterStep func()) (ok 
 				delete(p.vacuumed, index.Index)
 				continue
 			}
-			step, err := p.step(ctx, index.Index)
+			step, err := p.step(ctx, index)
 			if !errors.Is(err, store.ErrSearchIndexStepBesideVacuum) && !errors.Is(err, store.ErrSearchIndexStepHeld) {
 				delete(p.vacuumed, index.Index)
 			}
@@ -275,6 +278,7 @@ func (p *searchIndexCompaction) count(ctx context.Context) (counted []store.Sear
 			p.failed(searchIndexCompactionReadLine, name, err)
 		default:
 			p.noteLargeJoin(index)
+			p.noteLargeSegments(index)
 			counted = append(counted, index)
 		}
 	}
@@ -290,7 +294,7 @@ func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.Search
 		if p.giveBacks[index.Index] > 0 {
 			levels = levels[:1]
 		}
-		if !store.SearchIndexLevelFull(levels) {
+		if !store.SearchIndexLevelFull(levels) && (p.giveBacks[index.Index] > 0 || !store.SearchIndexLargeJoinDue(index.Levels, p.large[index.Index])) {
 			return false, nil
 		}
 	}
@@ -318,9 +322,13 @@ func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.Search
 // join to make. Eight small ones took up to 1.7 s, so one call in searchIndexGiveBackJoinEach has
 // searchIndexGiveBackJoinLimit. After a join of segments of up to 64 MB, which is frequent and leaves pages for
 // about six calls, it is one in searchIndexGiveBackFewJoinEach, so that the small segments do not wait for long.
-func (p *searchIndexCompaction) step(ctx context.Context, index string) (store.SearchIndexStep, error) {
+func (p *searchIndexCompaction) step(ctx context.Context, counted store.SearchIndexLevels) (store.SearchIndexStep, error) {
+	index := counted.Index
 	if p.writeOut != nil {
 		return p.compactor.CompactSearchIndex(ctx, index)
+	}
+	if !store.SearchIndexLevelFull(counted.Levels) {
+		return p.joinLarge(ctx, counted)
 	}
 	limit := time.Duration(0)
 	if left := p.giveBacks[index]; left > 0 {
@@ -335,6 +343,29 @@ func (p *searchIndexCompaction) step(ctx context.Context, index string) (store.S
 		slog.Warn(searchIndexGiveBackSyncLine, "index", index, "took", step.Took)
 	}
 	return step, err
+}
+
+// joinLarge joins the newest segments of more than 512 MB. Whether the step ended, was cut off or found nothing to
+// join, the next one waits for store.SearchIndexLargeJoinNew more of them: a second try at once would cost its whole
+// limit again, and two cuts would rest the small segments too. Where the step did not run, the next pass tries it.
+func (p *searchIndexCompaction) joinLarge(ctx context.Context, counted store.SearchIndexLevels) (store.SearchIndexStep, error) {
+	step, err := p.compactor.CompactLargeSegments(ctx, counted.Index, p.large[counted.Index])
+	if err == nil && store.SearchIndexLargeJoinDue(step.LevelsBefore, p.large[counted.Index]) || errors.Is(err, store.ErrSearchIndexStepCut) {
+		p.large[counted.Index] = store.SearchIndexLargeSegments(counted.Levels)
+	}
+	return step, err
+}
+
+// noteLargeSegments keeps the lowest number of segments of more than 512 MB since the last join of such, which is
+// what that join left, whichever process made it. A process that counts for the first time does not know it. It
+// takes the next join for due where eight stand, at the price of one join too many for each start.
+func (p *searchIndexCompaction) noteLargeSegments(index store.SearchIndexLevels) {
+	now := store.SearchIndexLargeSegments(index.Levels)
+	stood, known := p.large[index.Index]
+	if !known {
+		stood = now - store.SearchIndexLargeJoinNew
+	}
+	p.large[index.Index] = min(stood, now)
 }
 
 // noteLargeJoin reads from the counts that old pages of a large join can wait in index: where the number of
