@@ -539,6 +539,7 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 	for range n {
 		s := &r.readiness.Snapshot
 		if s.BaseSHA != g.main {
+			before := s.BaseSHA
 			s.BaseSHA = g.main
 			stamp := time.Now().UTC()
 			for i := range s.PullRequests {
@@ -557,10 +558,17 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set completed=$2 where repo=$1`, r.group.Repo, e.InputFingerprint); err != nil {
 				t.Fatal(err)
 			}
-			// The window's repository row follows the push of main, as the window applies it: the
-			// bot reads a member's stored facts only at the main that row holds (LandingObservations).
-			if _, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha=$2 where lower(repo)=lower($1)`, r.group.Repo, g.main); err != nil {
+			// The window's repository row follows the push of main as the window applies a push
+			// that is no force push (delivery's recordWindowPush): base_sha moves from the main the
+			// landing left to the new one only where the row still holds the old. The bot reads a
+			// member's stored facts only at the main that row holds (LandingObservations).
+			moved, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
+				where repo = $1 and default_branch = $2 and base_sha = $4 and $4 <> ''`, r.group.Repo, s.DefaultBranch, g.main, before)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if moved.RowsAffected() != 1 {
+				t.Fatalf("the window's row of %s moved %d rows from %s to %s; want one, as the window applies the push", r.group.Repo, moved.RowsAffected(), before, g.main)
 			}
 			if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&e.PassAt); err != nil {
 				t.Fatal(err)

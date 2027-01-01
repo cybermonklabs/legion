@@ -741,6 +741,40 @@ func TestAQueueStayLeavesOutAMemberWhoseOwnRunIsUnread(t *testing.T) {
 	}
 }
 
+// TestAStaleStackGitAnswerMovesNoOtherMembersAdmission: #2 and #5 share the head hU, on stacks 5
+// and 8. #5's stack is not up to date at hU, so the git worker gives no answer whether hU, landed on
+// #4's head, merges with main, and #5 waits for that answer. The missing answer is the stale landing
+// of #5's own run, so #5 keeps its own verdict, Not judged on its stack, and is in no admission list,
+// while #2, whose stack is up to date and whose answer is clean, keeps its Free admission.
+// Fails where the missing answer counts as a fact of #5 itself: the head then offers no member.
+func TestAStaleStackGitAnswerMovesNoOtherMembersAdmission(t *testing.T) {
+	t.Parallel()
+	for _, bot := range []*mergewindow.BotFacts{nil, {Takes: map[int]mergewindow.BotTake{2: {Take: true}, 5: {Take: true}}}} {
+		s := window(
+			pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+			pull(2, issueAt("ACME", 30), layerOf(5, "b1"), atHead("hU")),
+			pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+			pull(5, issueAt("ACME", 50), layerOf(8, "b4"), atHead("hU")),
+		)
+		s.Bot = bot
+		k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 5 })
+		s.PullRequests[k].GitConflict = &mergewindow.GitConflict{Head: "hU", Below: headOf(4), Base: s.BaseSHA, Branch: "main", Cause: mergewindow.GitCauseStaleStack}
+		a := answer(s)
+		a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(4), Head: "hU", Protected: s.BaseSHA}] = staleAnswer()
+		e := mergewindow.Evaluate(s, a)
+		_, v := verdictOf(t, e.Heads, 5)
+		if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #5, not up to date") {
+			t.Fatalf("bot facts %v: #5 is %s; want Not judged on its stack", bot != nil, sharedVerdictText(v))
+		}
+		if slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 5 }) {
+			t.Fatalf("bot facts %v: admissions %+v hold #5, whose stack is not up to date", bot != nil, e.Admissions)
+		}
+		if !slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 2 && adm.Kind == mergewindow.Free }) {
+			t.Fatalf("bot facts %v: admissions %+v drop #2, whose stack is up to date and whose git answer is clean", bot != nil, e.Admissions)
+		}
+	}
+}
+
 // staleAnswer is the conflict worker's answer that it could not judge a landing because the
 // layer's own stack is not up to date.
 func staleAnswer() conflicts.Answer {
