@@ -247,18 +247,20 @@ export function useListFocus<Row extends ListRow>({
    *  calls a ref callback with null whenever the callback's identity changes, so this one is
    *  stable - an arrow written into the JSX would be a new callback every render, called with
    *  null each time, and would drop a record the reader is still owed. */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: paneRef is the page's ref object, the same one on every render
-  const holdPane = useCallback((node: HTMLDivElement | null) => {
-    paneRef.current = node;
-    // The column has gone, taking the question the record was made on off the screen and the
-    // focus the scroller held to `document.body` with it. Nothing else reports that: no blur
-    // fires for a node React removes and `body` takes no `focusin`. So this is the drop that
-    // covers the commit a snooze or a withdrawal of the selected question leaves with nothing
-    // shown, before the next question is handed the selection - it is first there, ahead of the
-    // layout effect above - and the only one that covers the Inbox falling below the column's
-    // width, where the selection stands and the column goes.
-    if (node === null) paneReturn.current = null;
-  }, []);
+  const holdPane = useCallback(
+    (node: HTMLDivElement | null) => {
+      paneRef.current = node;
+      // The column has gone, taking the question the record was made on off the screen and the
+      // focus the scroller held to `document.body` with it. Nothing else reports that: no blur
+      // fires for a node React removes and `body` takes no `focusin`. So this is the drop that
+      // covers the commit a snooze or a withdrawal of the selected question leaves with nothing
+      // shown, before the next question is handed the selection - it is first there, ahead of
+      // the layout effect above - and the only one that covers the Inbox falling below the
+      // column's width, where the selection stands and the column goes.
+      if (node === null) paneReturn.current = null;
+    },
+    [paneRef]
+  );
   // Fact (b), stated as itself: wherever the focus lands, the record stands only while that
   // place is inside the column. A focus the column itself takes - the head's Snooze under `h`,
   // a link in the drawn document, the scroller `l` focuses as it writes the record - lands
@@ -280,10 +282,9 @@ export function useListFocus<Row extends ListRow>({
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a
   // record-shaped subscription on, and making one would mean rendering the Inbox twice per `l`.
-  // The handler reads refs alone and nothing of this render, so it never goes stale and the
-  // effect has nothing to depend on: it binds once on mount, unbinds on unmount, and no render
-  // in between churns it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: listScroller, phoneBarFocus, regionRef and paneRef are the page's ref objects, the same ones on every render
+  // The handler reads refs alone and nothing of this render, so it never goes stale, and the
+  // refs it depends on are the page's ref objects, the same ones on every render: it binds once
+  // on mount, unbinds on unmount, and no render in between churns it.
   useEffect(() => {
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
@@ -322,7 +323,7 @@ export function useListFocus<Row extends ListRow>({
     };
     document.addEventListener("focusin", followFocus);
     return () => document.removeEventListener("focusin", followFocus);
-  }, [bulkBarRef]);
+  }, [bulkBarRef, listScroller, paneRef, phoneBarFocus, regionRef]);
   /** The drop a focus that lands nowhere makes, which is the half of fact (b) no `focusin`
    *  reports: React's `onBlur` bubbles from the column's descendants, so a reader whose control
    *  blurs itself, or who clicks the page outside its focusable `main`, has left the column with
