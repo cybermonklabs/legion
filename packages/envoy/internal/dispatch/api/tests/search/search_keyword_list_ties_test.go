@@ -180,7 +180,9 @@ func TestAHiddenRowOfEqualScoreChangesNothingInTheReadersList(t *testing.T) {
 func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testing.T) {
 	t.Parallel()
 	const equal = 6700
+	started := time.Now()
 	database := newKeywordListWorld(t, nil, "HOME", "PRIV")
+	t.Logf("hidden tie setup: %s", time.Since(started))
 	indexes := []string{searchkit.SearchBM25IndexForTest, searchkit.SearchBM25KindIndexForTest("comment")}
 	for _, index := range indexes {
 		apitest.SeedExec(t, database, index+" without joins of its own", `alter index `+index+` set (compaction = 'manual')`)
@@ -188,12 +190,16 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 	seed := func(project string) {
 		t.Helper()
 		for part := range 2 {
+			started := time.Now()
 			apitest.SeedExec(t, database, "equal rows of "+project, `
 				insert into comments (issue_key, author, body, created_at)
 				select $1 || '-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $2::timestamptz + abs(hashint4(n)) % 2000 * interval '1 hour' from generate_series($3::int + 1, $3::int + $4::int) n`,
 				project, keywordRowsEpoch, part*equal/2, equal/2)
+			inserted := time.Now()
 			apitest.DrainSearchItems(t, t.Context(), database)
+			drained := time.Now()
 			spillSearchIndexes(t, database)
+			t.Logf("hidden tie %s part %d: insert %s, drain %s, spill %s", project, part+1, inserted.Sub(started), drained.Sub(inserted), time.Since(drained))
 		}
 	}
 	home := func(wideRows int) searchkit.SearchParametersFieldsForTest {
@@ -214,9 +220,13 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 		}
 		return names
 	}
+	started = time.Now()
 	want := [][]string{newest(core.SearchKeywordListRows), newest(contracts.SearchKindDepth), newest(contracts.SearchKindDepth), newest(contracts.SearchKindDepth)}
+	t.Logf("hidden tie four expected lists: %s", time.Since(started))
 	requireNewest := func(moment string) {
 		t.Helper()
+		started := time.Now()
+		defer func() { t.Logf("hidden tie four reader lists %s: %s", moment, time.Since(started)) }()
 		for at, list := range readLists(t, database, searches, oneList) {
 			requireSameList(t, searches[at].name+", "+moment, list, want[at])
 		}
@@ -225,12 +235,16 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 	seed("PRIV")
 	requireNewest("beside the hidden rows")
 	for _, index := range indexes {
+		started := time.Now()
 		apitest.SeedExec(t, database, "the join of "+index, `select bm25_force_merge($1::text)`, index)
+		t.Logf("hidden tie index join %s: %s", index, time.Since(started))
 	}
 	requireNewest("after the join")
+	started = time.Now()
 	if all := readLists(t, database, []keywordListSearch{{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora", WideRows: 1}}}, oneList)[0]; slices.Equal(all, want[0]) {
 		t.Error("control: the list of a reader of every project holds no hidden row, so the hidden rows are not in the tie")
 	}
+	t.Logf("hidden tie unrestricted reader: %s", time.Since(started))
 }
 
 // TestAKindsScanEndsWhereItsHundredBestAreSettled reads the plan of a search in one project with 1,500
