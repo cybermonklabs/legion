@@ -43,6 +43,7 @@ type GitHubStandIn struct {
 	tokens    []string
 	failures  []PackFailure
 	attempts  int
+	requests  int
 	passwords []string
 }
 
@@ -64,6 +65,7 @@ func NewGitHubStandIn(tb testing.TB, remote string, http2 bool, token string, fa
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, ok := r.BasicAuth()
 		s.mu.Lock()
+		s.requests++
 		if ok {
 			s.passwords = append(s.passwords, password)
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/info/refs") {
@@ -235,6 +237,13 @@ func (s *GitHubStandIn) AttemptCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.attempts
+}
+
+// Requests is the number of requests the stand-in received, with a credential or without.
+func (s *GitHubStandIn) Requests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
 }
 
 func (s *GitHubStandIn) Accept(token string) {

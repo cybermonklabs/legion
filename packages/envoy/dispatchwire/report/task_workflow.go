@@ -90,7 +90,7 @@ type TaskRelease struct {
 type LaunchEnd struct {
 	Attempt   string `json:"attempt" required:"true"`
 	Number    int64  `json:"number" required:"true" minimum:"1"`
-	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result    string `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	BindingID string `json:"binding_id,omitempty"`
 }
 
@@ -180,6 +180,7 @@ type TaskSlot struct {
 	ID                     string                 `json:"id"`
 	Key                    string                 `json:"key"`
 	Role                   string                 `json:"role"`
+	TakeRepository         string                 `json:"take_repository,omitempty"`
 	Serves                 *string                `json:"serves" nullable:"true"`
 	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
 	ReadinessRevision      int64                  `json:"readiness_revision"`
@@ -191,7 +192,7 @@ type TaskSlot struct {
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
-	CancelReason           *string                `json:"cancel_reason"`
+	CancelReason           *string                `json:"cancel_reason" description:"The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status."`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
 	Child                  *TaskChild             `json:"child" nullable:"true"`
@@ -228,7 +229,7 @@ type AttemptLaunch struct {
 	Retired           bool              `json:"retired"`
 	Agent             string            `json:"agent_key,omitempty"`
 	Placement         *Placement        `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
@@ -271,11 +272,14 @@ type TaskAttempt struct {
 	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
 	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
 	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
+	Imported          bool                   `json:"-"`
 	Report            *Receipt               `json:"report,omitempty"`
 	FailureRound      string                 `json:"failure_round,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`
 	RoundState        *TaskRoundState        `json:"round_state,omitempty"`
+	TestedCommit      string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
+	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
 	Current           bool                   `json:"current"`
 	PassStands        bool                   `json:"pass_stands"`
 	Delivered         bool                   `json:"delivered"`
@@ -287,11 +291,11 @@ type TaskAttempt struct {
 
 // TaskRoundState describes an attempt's individual standing in a retained failure round.
 type TaskRoundState struct {
-	Selected string   `json:"selected,omitempty"`
-	Excused  bool     `json:"excused,omitempty"`
-	LeftHead bool     `json:"left_head,omitempty"`
-	Failed   []string `json:"failed,omitempty"`
-	InputsChanged bool `json:"inputs_changed,omitempty"`
+	Selected      string   `json:"selected,omitempty"`
+	Excused       bool     `json:"excused,omitempty"`
+	LeftHead      bool     `json:"left_head,omitempty"`
+	Failed        []string `json:"failed,omitempty"`
+	InputsChanged bool     `json:"inputs_changed,omitempty"`
 }
 
 // ReviewCheckReadiness is the readiness of the checks at one pull request head that a review covers.
@@ -313,13 +317,13 @@ func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
 
 // TaskFailureRound holds the failed input attempts and the checks that owe a report.
 type TaskFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs" nullable:"false"`
-	Members  []string `json:"members" nullable:"false"`
-	Failed   []string `json:"failed" nullable:"false"`
-	Reports  []string `json:"reports" nullable:"false"`
-	Released []string `json:"released" nullable:"false"`
-	Superseded bool `json:"superseded,omitempty"`
+	ID         string   `json:"id"`
+	Inputs     []string `json:"inputs" nullable:"false"`
+	Members    []string `json:"members" nullable:"false"`
+	Failed     []string `json:"failed" nullable:"false"`
+	Reports    []string `json:"reports" nullable:"false"`
+	Released   []string `json:"released" nullable:"false"`
+	Superseded bool     `json:"superseded,omitempty"`
 }
 
 // TaskCheck describes one applicable check and its recorded evidence cursor.
@@ -366,16 +370,16 @@ type TaskDefect struct {
 
 // TaskCIFailure identifies the exact check failure and the fix opened for it.
 type TaskCIFailure struct {
-	Source     string        `json:"source"`
-	Fix        string        `json:"fix"`
-	Round      string        `json:"round"`
-	Repository string        `json:"repository"`
-	Head       string        `json:"head"`
-	Check      string        `json:"check"`
-	Serial     int64         `json:"serial"`
-	LogURL     *string       `json:"log_url"`
-	JobName    *string       `json:"job_name"`
-	Current    *TaskCIResult `json:"current,omitempty"`
+	Source      string        `json:"source"`
+	Fix         string        `json:"fix"`
+	Round       string        `json:"round"`
+	Repository  string        `json:"repository"`
+	Head        string        `json:"head"`
+	Check       string        `json:"check"`
+	Serial      int64         `json:"serial"`
+	LogURL      *string       `json:"log_url"`
+	JobName     *string       `json:"job_name"`
+	Current     *TaskCIResult `json:"current,omitempty"`
 	EventCursor int64         `json:"-"`
 	ResultID    string        `json:"-"`
 }

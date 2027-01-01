@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -58,11 +60,16 @@ var seedWriteTimes = []struct{ table, column string }{
 
 func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Time) {
 	t.Helper()
-	for _, column := range seedWriteTimes {
-		if _, err := database.Pool.Exec(t.Context(), `update `+column.table+` set `+column.column+` = $1 where `+column.column+` > $2`,
-			at, referencesBaseUnstamped); err != nil {
-			t.Fatalf("stamp %s.%s of %s: %v", column.table, column.column, what, err)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		for _, column := range seedWriteTimes {
+			if _, err := tx.Exec(t.Context(), `update `+column.table+` set `+column.column+` = $1 where `+column.column+` > $2`,
+				at, referencesBaseUnstamped); err != nil {
+				return fmt.Errorf("stamp %s.%s: %w", column.table, column.column, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatalf("stamp %s: %v", what, err)
 	}
 }
 
@@ -138,15 +145,15 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	var target, blocked string
 	write("the issue", func() {
-		target = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at"}, "alice").Key
+		target = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at"}, "alice").Key
 	})
 	reference := "dispatch://" + target
 	var child string
 	write("its child", func() {
-		child = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
+		child = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
 	})
 	write("the issue it blocks", func() {
-		blocked = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
+		blocked = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
 	})
 	var design model.Artifact
 	write("the design notes", func() {
@@ -190,7 +197,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		}
 		return id, node
 	}
-	invoke := func(issue, on string, findings ...string) api.LensInvokedForTest {
+	invoke := func(issue, on string, findings ...string) issues.LensInvokedForTest {
 		t.Helper()
 		body := map[string]any{"on": on, "kind": graphstore.LensKindPreMortem}
 		if len(findings) > 0 {
@@ -200,7 +207,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("invoke a lens on %s: status=%d body=%s", on, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.LensInvokedForTest](t, response)
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, response)
 	}
 	mention := func(kind, id string) {
 		t.Helper()
@@ -255,7 +262,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write a risk under %s: status=%d body=%s", onIssue, response.Code, response.Body.String())
 		}
-		mention(graphstore.KindRisk, apitest.DecodeBody[api.RiskWrittenForTest](t, response).ID)
+		mention(graphstore.KindRisk, apitest.DecodeBody[issues.RiskWrittenForTest](t, response).ID)
 	})
 	write("the design notes' later block", func() {
 		blockIDs("design-notes-later")

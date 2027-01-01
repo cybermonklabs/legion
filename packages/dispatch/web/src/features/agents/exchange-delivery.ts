@@ -4,6 +4,7 @@ import type {
   MessageDelivery,
   MessageRead,
   MessageWithTrees,
+  MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -25,9 +26,10 @@ export function newestAttempt(
 
 export function exchangeDelivery(
   agent: Pick<AgentStateRow, "capabilities" | "session_id">,
-  read: MessageRead
+  read: MessageRead | undefined
 ): NonNullable<ReplyTarget["thread"]> {
-  const last = newestAttempt([read.message, ...(read.replies ?? [])]);
+  const last =
+    read === undefined ? undefined : newestAttempt([read.message, ...(read.replies ?? [])]);
   const capabilities = agent.capabilities ?? [];
   const canSteer = capabilities.includes("steer");
   const fallback = canSteer
@@ -60,6 +62,24 @@ export function agentReplyTo(
       ...(node.issue_key === null
         ? {}
         : { to: buildIssuePath({ id: node.id, key: node.issue_key, kind: "message" }) }),
+    },
+  };
+}
+
+export function unreadAgentReplyTo(
+  agent: Pick<AgentStateRow, "capabilities" | "session_id">,
+  reply: MyReplyRow["reply"]
+): AgentReply {
+  return {
+    issueKey: null,
+    target: {
+      actor: reply.author,
+      excerpt: reply.first_line,
+      ...(reply.first_line_tree === undefined ? {} : { excerptTree: reply.first_line_tree }),
+      id: reply.id,
+      parentKind: "message",
+      questionDocument: reply.question_document ?? null,
+      thread: exchangeDelivery(agent, undefined),
     },
   };
 }

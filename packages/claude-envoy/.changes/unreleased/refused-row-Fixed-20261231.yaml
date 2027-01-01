@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message whose line Claude Code cannot store in an idle session comes again by itself. Before, it
+  waited there until something else started a turn.
+time: 2026-12-31T09:00:00Z
+custom:
+  Issue: INFRA-8612

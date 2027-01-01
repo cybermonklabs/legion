@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_PHRASE,
   type SearchAsk,
@@ -60,6 +61,15 @@ describe("searchAnswer: degraded wording", () => {
       "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
     );
     expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
+  });
+
+  test("labels results whose meaning search left part of its search out", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_MEANING_PARTIAL };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain(
+      "Part of the meaning search did not run: some results were found by keyword only."
+    );
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
   });
 
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {
@@ -425,11 +435,27 @@ describe("searchAnswer: a count that stopped at its cap", () => {
 
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (showing 1-1 of 1000+, 9 ms)',
-      "Each kind lists only its best 100 matches, so 300 of the 1000+ can be paged to; narrow the query or name a project to reach the rest.",
+      "The pages reach only the best matches, 300 of the 1000+; narrow the query or name a project to reach the rest.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
       "Next page: offset 1.",
     ]);
     expect(details).toMatchObject({ total: 1000, total_capped: true, reachable: 300 });
+  });
+
+  test("a count that ran out of time shows the hits within reach as the least number of matches", () => {
+    const search: SearchResponse = {
+      ...fakeSearchResponse([hit], { ...page, total: 300 }),
+      total_capped: true,
+    };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 300+, 9 ms)',
+      "The search ran out of time before it counted every match, so there may be more than the 300 that the pages reach; narrow the query or name a project to find them.",
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+      "Next page: offset 1.",
+    ]);
+    expect(details).toMatchObject({ total: 300, total_capped: true, reachable: 300 });
   });
 
   test("an exact count of the same size shows no + and its details carry no total_capped", () => {
@@ -493,6 +519,21 @@ describe("searchAnswer: an answer whose reachable rows outnumber its total", () 
     expect(text.split("\n")[0]).toBe('1 result for "zygquxflux" (showing 1-1 of 2, 9 ms)');
     expect(text).toContain("Next page: offset 1.");
     expect(text).not.toContain("can be paged to");
+  });
+});
+
+test("searchAnswer keeps meaning and reranking notices separate", () => {
+  const search: SearchResponse = {
+    ...fakeSearchResponse([hit], { took_ms: 9 }),
+    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    rerank_fallback: "timed_out",
+  };
+  const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+  expect(text).toContain("Searched by keyword only: meaning search was unavailable");
+  expect(text).toContain("Kept the original result order: reranking timed out.");
+  expect(details).toMatchObject({
+    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    rerank_fallback: "timed_out",
   });
 });
 

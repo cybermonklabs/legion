@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/word.go b/packages/envoy/internal/copyform/word.go
+--- a/packages/envoy/internal/copyform/word.go
++++ b/packages/envoy/internal/copyform/word.go
+@@ -55,7 +55,7 @@
+ 		eventID: e.EventID, topic: e.Topic, source: e.Source, sourceSession: e.SourceSession,
+ 		summary: e.PayloadSummary, holderEpoch: e.HolderEpoch, role: e.Role, traceID: e.TraceID,
+ 	}
+-	owner, name, named, err := copyrules.EventRepository(f.message.Frame.Subject(), text)
++	owner, name, named, err := copyrules.EventRepository(f.message.Frame.Subject(), f.message.Frame.Data())
+ 	switch {
+ 	case err != nil:
+ 		held.repoUnread = true

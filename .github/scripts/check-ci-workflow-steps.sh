@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "${1:-.}" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +23,13 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
 CI_ARTIFACT, PART_ARTIFACT = "bazel-bep${{ env.LEGION_REPORT_SUFFIX }}", "bazel-bep-${{ matrix.part }}"
+TAILNET_SECRET = "BUILD_SERVICE_TAILNET"
+READ_STEP, JOIN_STEP = "Read the build service's private network", "Join the build service's private network"
+TAILNET_STEPS = {READ_STEP, JOIN_STEP}
+TAILNET_GATE = "[[ -z $BUILD_SERVICE ]] || "
+SECRET_READ = re.compile(r"secrets\.BUILD_SERVICE(?![A-Za-z0-9_])", re.IGNORECASE)
+BASE_GATE = "env.LEGION_BASE_SIGNS_IN != 'false'"
+FREE_DISK_STEP = "Free disk space"
 
 
 def job_settings(path, job):
@@ -90,6 +98,22 @@ problems += [
     for index, step in enumerate(ci)
     if index not in mirrored
 ]
+for path in (CI, MAIN_CACHE):
+    doc = yaml.safe_load((root / path).read_text())
+    for job, settings in doc["jobs"].items():
+        for step in settings.get("steps") or []:
+            if TAILNET_SECRET in str(step).upper() and step.get("name") not in TAILNET_STEPS:
+                problems.append(f"{path}: job {job}'s step {label(step)} names {TAILNET_SECRET}, which Bazel would publish")
+            if step.get("name") == READ_STEP and not str(step.get("run") or "").startswith(TAILNET_GATE):
+                problems.append(f"{path}: job {job}'s step {label(step)} runs without the BUILD_SERVICE gate, so a run that cannot sign in would join the private network")
+            env = step.get("env") or {}
+            for value in env.values() if isinstance(env, dict) else [env]:
+                if SECRET_READ.search(str(value)) and BASE_GATE not in str(value) and step.get("name") != FREE_DISK_STEP:
+                    problems.append(f"{path}: job {job}'s step {label(step)} reads BUILD_SERVICE without {BASE_GATE}, so a comparison base that cannot sign in would get it")
+        if TAILNET_SECRET in str({key: value for key, value in settings.items() if key != "steps"}).upper():
+            problems.append(f"{path}: job {job} names {TAILNET_SECRET} outside its steps, which Bazel would publish")
+    if TAILNET_SECRET in str({key: value for key, value in doc.items() if key != "jobs"}).upper():
+        problems.append(f"{path}: the workflow names {TAILNET_SECRET} outside its jobs, which Bazel would publish")
 if problems:
     for problem in problems:
         print(f"::error::{problem}")

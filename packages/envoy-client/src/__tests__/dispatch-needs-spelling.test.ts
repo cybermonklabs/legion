@@ -45,12 +45,13 @@ const server = Bun.serve({
       ...(body.title === undefined ? {} : { title: body.title }),
       ...(body.blocked_by === undefined ? {} : { blocked_by: body.blocked_by }),
     };
-    if (request.method === "POST" && pathname === "/api/v1/issues") {
-      return Response.json(serverAnswer(routeAnswer("POST /api/v1/issues", answer, 201)), {
+    if (request.method === "POST" && pathname === "/api/v2/issues") {
+      return Response.json(serverAnswer(routeAnswer("POST /api/v2/issues", answer, 201)), {
         status: 201,
       });
     }
-    if (pathname === "/api/v1/projects/DSP/architecture-sources") return Response.json([]);
+    if (pathname === "/api/v2/projects/DSP/architecture-sources")
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
 });

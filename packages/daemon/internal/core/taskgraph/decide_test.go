@@ -69,6 +69,15 @@ func TestAnOwnerAloneDefaultAssignsBothTasksToTheArchitect(t *testing.T) {
 	}
 }
 
+func TestAnOwnerAloneDefaultForAnOpeningPullRequestIsTheArchitectsAcceptanceOfIt(t *testing.T) {
+	t.Parallel()
+	got := DefaultGraph([]Role{{Name: "reviewer", Type: "review"}}, true, true)
+	want := []Task{{ID: "acceptance", Role: Role{Name: "acceptance", Agent: "owner"}, MergeOpeningPull: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("owner-alone tasks for an opening pull request = %+v, want the architect's acceptance, which merges it", got)
+	}
+}
+
 func TestGeneratedRolesUseTheirCanonicalSlots(t *testing.T) {
 	t.Parallel()
 	slots := []Slot{
@@ -149,11 +158,11 @@ func TestGroupedReturnUsesEveryConfirmedResultAndNamesTheFailedInput(t *testing.
 	round := FailureRound{ID: "joined-head", Members: []string{"tester", "reviewer", "passing"},
 		Failed: []string{"a"}, Reports: []string{"test-finding", "review-finding", "pass"}}
 	issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
-		Slots: []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}, {Key: "B", Attempt: "b", TeamRun: "holder"}},
+		Slots:         []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}, {Key: "B", Attempt: "b", TeamRun: "holder"}},
 		FailureRounds: []FailureRound{round},
 		FailureAttempts: map[string]FailureAttempt{
-			"a":       {Current: true, Receipt: "a-result", Decision: "pass"},
-			"b":       {Current: true, Receipt: "b-result", Decision: "pass"},
+			"a":        {Current: true, Receipt: "a-result", Decision: "pass"},
+			"b":        {Current: true, Receipt: "b-result", Decision: "pass"},
 			"reviewer": {Receipt: "review-finding", Decision: "fail", Failed: []string{"a"}},
 			"passing":  {Receipt: "pass", Decision: "pass"},
 			"old-test": {Receipt: "old-finding", Decision: "fail", Failed: []string{"a"}},
@@ -201,7 +210,7 @@ func TestGroupedReturnUsesEveryConfirmedResultAndNamesTheFailedInput(t *testing.
 func TestCurrentCIFailureReturnsBeforeTheManualChecksSettle(t *testing.T) {
 	t.Parallel()
 	issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
-		Slots: []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}},
+		Slots:         []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}},
 		FailureRounds: []FailureRound{{ID: "round", Members: []string{"a", "reviewer"}, Failed: []string{"a"}, Reports: []string{"a-result"}}},
 		FailureAttempts: map[string]FailureAttempt{
 			"a":        {Current: true, Receipt: "a-result", Decision: "pass"},

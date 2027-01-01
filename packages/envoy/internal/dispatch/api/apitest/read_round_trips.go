@@ -36,6 +36,7 @@ type ReadStage []string
 
 var (
 	SightGateStages = []ReadStage{{"access.VisibleProjectsSQL"}}
+	SeenAgentsStage = ReadStage{"access.RosterSessionsSQL"}
 )
 
 var (
@@ -103,9 +104,8 @@ func (p *PreparedTexts) Add(trip storetest.RoundTrip) (unprepared []string) {
 }
 
 type SentRead struct {
-	Trips, Documents     []storetest.RoundTrip
-	Unprepared           []string
-	LargestArgumentBytes int
+	Trips, Documents []storetest.RoundTrip
+	Unprepared       []string
 }
 
 func SameReadStage(got, want ReadStage) bool {

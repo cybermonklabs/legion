@@ -56,6 +56,7 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 			{"a hold refusal coded with a code the client does not know", http.StatusConflict, `{"error":"` + canary + `","message":"x"}`, ""},
 			{"a broker error coded with a code the client does not know", http.StatusServiceUnavailable, `{"code":"` + canary + `","error":"x"}`, ""},
 			{"a hold refusal whose message holds a record value", http.StatusConflict, `{"error":"gen_mismatch","message":"` + canary + `"}`, "gen_mismatch"},
+			{"a refusal of an operator whose pod has ended", http.StatusForbidden, `{"error":"service_ended","message":"` + canary + `"}`, "service_ended"},
 			{"a broker error whose text holds a record value", http.StatusServiceUnavailable, `{"code":"DATABASE_UNAVAILABLE","error":"` + canary + `"}`, "DATABASE_UNAVAILABLE"},
 		} {
 			r.once(recordsRead, answer(x.status, x.body))

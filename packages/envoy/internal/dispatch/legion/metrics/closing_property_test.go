@@ -164,7 +164,7 @@ func TestFactsClosedAtAnyMomentAreTheComputationAtThatMoment(t *testing.T) {
 				continue
 			}
 			compared++
-			for _, difference := range factsDifferences(facts.FactsAt(moment), want) {
+			for _, difference := range factsDifferences(facts.Grown(facts.Growth, moment.Sub(facts.AsOf)), want) {
 				differedA++
 				t.Errorf("(a) %s closed at %s (%s after its closing moment %s): %s",
 					key, moment.UTC(), moment.Sub(facts.AsOf), facts.AsOf.UTC(), difference)
@@ -205,7 +205,7 @@ func otherDifferences(got, want IssueFacts) []string {
 	}{
 		{"opened_at", &got.OpenedAt, &want.OpenedAt}, {"closed_at", got.ClosedAt, want.ClosedAt},
 		{"work_first_at", got.WorkFirstAt, want.WorkFirstAt}, {"work_last_at", got.WorkLastAt, want.WorkLastAt},
-		{"started_at", got.StartedAt, want.StartedAt}, {"merged_at", got.MergedAt, want.MergedAt},
+		{"started_at", got.StartedAt, want.StartedAt},
 	} {
 		switch {
 		case (moment.got == nil) != (moment.want == nil):

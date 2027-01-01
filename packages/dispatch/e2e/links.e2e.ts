@@ -181,7 +181,7 @@ async function seedLinkSpec(): Promise<LinkSeed> {
   };
 }
 
-/** The four places a reader reads the spec's links in: the issue's Spec tab, which the reader
+/** The four places a reader reads the spec's links in: the issue's Spec view, which the reader
  *  edits, version 1 of it, the Inbox's reading pane on the approval request of it, and the
  *  comment on the issue's Conversation tab. */
 type LinkView = "the editable spec" | "the past version" | "the reading pane" | "the comment";
@@ -1400,7 +1400,7 @@ test("k-link-click: a pinned new tab has no opener and loads its version after a
     await editor.getByRole("link", { name: "Read the current issue" }).click();
     await expect(page).toHaveURL(destination);
     release.resolve();
-    await expect(tab).toHaveURL(`${destination}/artifacts/spec?v=1`);
+    await expect(tab).toHaveURL(`${destination}/artifacts/spec?v=1#b-replay`);
     expect(await tab.evaluate(() => window.opener === null)).toBe(true);
     await expect(page).toHaveURL(destination);
     await tab.close();

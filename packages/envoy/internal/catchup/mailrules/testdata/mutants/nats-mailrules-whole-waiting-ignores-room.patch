@@ -1,0 +1,14 @@
+# nats-mailrules-whole-waiting-ignores-room: a whole list stores waiting topics without room.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListRefusesWaitingTopicsWithoutRoom
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -243,7 +243,7 @@
+ 				}
+ 				next.Topics = append(next.Topics, topic)
+ 			case r.Whole && !out.NewSession:
+-				if full(topic) {
++				if false {
+ 					continue
+ 				}
+ 				next.Waiting = append(next.Waiting, WaitingTopic{topic, f.At})

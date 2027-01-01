@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -30,3 +31,7 @@ func (*storedByWriterSeam) readForClear(ctx context.Context, kv bus.KeyValue, se
 func (*storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {
 	return r.readStoredByWriter(ctx, sessionID)
 }
+
+type seenRecordBound struct{}
+
+func (seenRecordBound) budget() time.Duration { return lastSeenRecordBudget }

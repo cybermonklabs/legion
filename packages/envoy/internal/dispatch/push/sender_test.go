@@ -19,7 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -79,7 +79,7 @@ func (f *senderTest) config() Config {
 	return Config{
 		DB: f.db, Leases: f.db, Clock: f.clock,
 		WaitingPairs: func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-			rows, err := api.WaitingPairs(ctx, q, logins, now)
+			rows, err := platform.WaitingPairs(ctx, q, logins, now)
 			out := make([]WaitingPair, len(rows))
 			for i, pair := range rows {
 				out[i] = WaitingPair{AskID: pair.AskID, Login: pair.Login, ProjectKey: pair.ProjectKey,
@@ -88,8 +88,19 @@ func (f *senderTest) config() Config {
 			}
 			return out, err
 		},
-		AskWaitsOn: api.AskWaitsOn, Key: f.key, Client: f.service.Client(),
+		Key: f.key, Client: f.service.Client(),
 		CanonicalOrigin: canonical, ServedOrigins: []string{served}, FormerOrigins: []string{former}, EndpointOrigins: []string{f.service.URL()},
+	}
+}
+
+func (c *Config) atWaitsRead(before int, hook func(ctx context.Context, q store.Queryer, read func() ([]WaitingPair, error)) ([]WaitingPair, error)) {
+	inner, reads := c.WaitingPairs, 0
+	c.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
+		read := func() ([]WaitingPair, error) { return inner(ctx, q, logins, now) }
+		if reads++; reads != before+1 {
+			return read()
+		}
+		return hook(ctx, q, read)
 	}
 }
 
@@ -122,7 +133,7 @@ func (f *senderTest) ask(question string) string {
 
 func (f *senderTest) answer(id string) {
 	f.t.Helper()
-	f.exec(`update asks set state = 'answered', answer = '{"text":"yes"}' where id = $1`, id)
+	f.exec(`select by_hand.settle($1, 'answered', '{"text":"yes"}')`, id)
 }
 
 func (f *senderTest) device(origin string, generation int64) pushstore.Subscription {
@@ -148,7 +159,7 @@ func (f *senderTest) put(s pushstore.Subscription) {
 func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) error {
 	return pushstore.Put(ctx, f.db, s, canonical, []string{former},
 		func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
-			pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
+			pairs, err := platform.WaitingPairs(ctx, q, []string{login}, now)
 			if err != nil {
 				return nil, err
 			}
@@ -234,12 +245,12 @@ func TestSenderSendsOnePushForEachWait(t *testing.T) {
 		f.pass()
 		f.requests(2)
 		f.answer(id)
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.pass()
 		f.requests(2)
 		f.answer(id)
 		f.pass()
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.pass()
 		f.requests(4)
 
@@ -515,15 +526,9 @@ func TestSenderKeepsDeliveryWhenWaitReturnsBeforeComparison(t *testing.T) {
 	f.pass()
 	f.ask("Can you check this again?")
 	cfg := f.config()
-	recheck := cfg.AskWaitsOn
-	first := true
-	cfg.AskWaitsOn = func(ctx context.Context, q store.Queryer, ask, login string, now time.Time) (bool, error) {
-		if first {
-			first = false
-			return false, nil
-		}
-		return recheck(ctx, q, ask, login, now)
-	}
+	cfg.atWaitsRead(1, func(context.Context, store.Queryer, func() ([]WaitingPair, error)) ([]WaitingPair, error) {
+		return nil, nil
+	})
 	f.sender = NewSender(cfg)
 	f.pass()
 	f.requests(0)
@@ -533,6 +538,28 @@ func TestSenderKeepsDeliveryWhenWaitReturnsBeforeComparison(t *testing.T) {
 	f.clock.Advance(2 * time.Second)
 	f.pass()
 	f.requests(1)
+}
+
+func TestAPushForAWaitThatReturnedAfterTheFirstReadIsSentOnceTheMembershipIsConfirmed(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	f.pass()
+	f.ask("Is the member still one?")
+	f.reconcile()
+	cfg := f.config()
+	confirmed := 0
+	cfg.ConfirmMembership = func(context.Context, string) error { confirmed++; return nil }
+	f.sender = NewSender(cfg)
+	_, err := f.sender.sendDue(f.ctx, []WaitingPair{})
+	checkTest(t, err)
+	f.requests(0)
+	f.clock.Advance(compareGap)
+	f.send()
+	f.requests(1)
+	if confirmed != 1 {
+		t.Fatalf("the membership was confirmed %d times before the push, want once", confirmed)
+	}
 }
 
 func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) {
@@ -627,15 +654,15 @@ func TestTwoServersSendOnePush(t *testing.T) {
 	release := make(chan struct{})
 	beforeSend := make(chan struct{}, 1)
 	first := f.config()
-	first.AskWaitsOn = func(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
+	first.atWaitsRead(1, func(ctx context.Context, _ store.Queryer, read func() ([]WaitingPair, error)) ([]WaitingPair, error) {
 		beforeSend <- struct{}{}
 		select {
 		case <-release:
-			return api.AskWaitsOn(ctx, q, askID, login, now)
+			return read()
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return nil, ctx.Err()
 		}
-	}
+	})
 	f.start(first)
 	testwait.Receive(t, "first sender reached the pre-send check", beforeSend)
 	cfg := f.config()
@@ -659,11 +686,11 @@ func TestTheNextHolderSendsTheDueDeliveries(t *testing.T) {
 	listen()
 	beforeSend := make(chan struct{}, 1)
 	first := f.config()
-	first.AskWaitsOn = func(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
+	first.atWaitsRead(1, func(ctx context.Context, _ store.Queryer, _ func() ([]WaitingPair, error)) ([]WaitingPair, error) {
 		beforeSend <- struct{}{}
 		<-ctx.Done()
-		return false, ctx.Err()
-	}
+		return nil, ctx.Err()
+	})
 	f.ask("Still due when the holder stops?")
 	heldCtx, held := context.WithCancel(f.ctx)
 	firstDone := make(chan struct{})
@@ -862,6 +889,39 @@ func TestThePushShowsTheIssueAndTheQuestion(t *testing.T) {
 	}
 }
 
+func TestAPushTellsWhatItsPersonSeesWhenItIsSent(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]string{
+		"a project turns private":      `update projects set visibility = 'private' where key = 'HID'`,
+		"another question is answered": `select by_hand.settle(id, 'answered', '{"text":"yes"}') from asks where question = 'In the other project?'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSenderTest(t)
+			f.exec(`insert into people (email) values ('owner@example.test')`)
+			f.exec(`insert into projects (key, name, owner, default_assignee) values ('HID', 'Other fixture', 'owner@example.test', $1)`, subscriberLogin)
+			f.exec(`insert into issues (key, project_key, number, title, created_by, rank) values ('HID-1', 'HID', 1, 'Other plan', '{"kind":"user","id":"author"}', 'U')`)
+			f.exec(`insert into asks (issue_key, author, question) values ('HID-1', '{"kind":"user","id":"author"}', 'In the other project?')`)
+			f.device(canonical, 0)
+			f.pass()
+			f.requests(0)
+			id := f.ask("Which plan?")
+			f.reconcile()
+			f.exec(change)
+			f.exec(`update issues set title = 'New plan' where key = $1`, issueKey)
+			f.exec(`update asks set question = 'Which new plan?' where id = $1`, id)
+			f.send()
+			m := readNotification(t, f.requests(1)[0])
+			if m.AppBadge == nil || *m.AppBadge != 1 || !m.Notification.Data.Complete || !slices.Equal(m.Notification.Data.Waiting, []string{id}) {
+				t.Errorf("the push counts %v questions and lists %v, want only %s", m.AppBadge, m.Notification.Data.Waiting, id)
+			}
+			if m.Notification.Title != "PUSH-1: New plan" || m.Notification.Body != "Which new plan?" {
+				t.Errorf("the push says %q and %q, want the title and the question of its send", m.Notification.Title, m.Notification.Body)
+			}
+		})
+	}
+}
+
 func TestSenderKeepsADeviceAtItsServedOrigin(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
@@ -990,7 +1050,7 @@ func (f *senderTest) sendWhileTheWaitStartsAnew(id string) {
 		f.answer(id)
 		f.reconcile()
 		f.clock.Advance(time.Second)
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.reconcile()
 	})}
 	cfg.Client = &client

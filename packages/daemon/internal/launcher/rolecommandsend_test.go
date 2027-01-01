@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,7 +64,11 @@ func TestACommandOfTheRoleLeavesNoProcessOfItsOwnBehind(t *testing.T) {
 				t.Fatal(err)
 			}
 			left := readPID(t, body)
-			t.Cleanup(func() { _ = syscall.Kill(-left, syscall.SIGKILL) })
+			t.Cleanup(func() {
+				if err := syscall.Kill(left, syscall.SIGKILL); err != nil {
+					t.Errorf("kill the process %d that the control command left: %v", left, err)
+				}
+			})
 			if err := syscall.Kill(left, 0); err != nil {
 				t.Errorf("the control command ended and the process %d it started is gone as well (%v), so nothing of this case can fail", left, err)
 			}
@@ -205,6 +210,25 @@ func TestTheLoginOfARunHoldsItsOwnGeneration(t *testing.T) {
 	}
 }
 
+func TestAStopTellsOfACommandWhoseProcessesItCouldNotEnd(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ ended, want error }{
+		"the stop ended it":        {errors.New("signal: killed"), context.Canceled},
+		"a process of it is there": {fmt.Errorf("%w: end what it left", errCommandLeft), errCommandLeft},
+	} {
+		ctx, stop := context.WithCancel(context.Background())
+		stop()
+		killed := make(chan struct{})
+		err := commandManager(t).awaitRoleCommand(ctx, roleCommand{Argv: []string{"build"}}, func() error {
+			<-killed
+			return tc.ended
+		}, func() { close(killed) })
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: the command ended with %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
 // TestNoCommandStartsForAGenerationWhoseCommandsHaveEnded covers F11: the end of a generation's
 // commands returns when nothing of them runs, so a command that asks afterwards is refused. A
 // command of another generation is not.
@@ -272,4 +296,20 @@ func TestTheEndOfAGenerationWaitsForTheCommandsThatRanBesideIt(t *testing.T) {
 	m.releaseRoleCommand(hold)
 	testwait.Receive(t, "the end of generation 7 after its command ended", active.done)
 	testwait.Receive(t, "the wait of generation 7", waited)
+}
+
+func TestACommandThatIsLeftIsToldBesideAHoldThatFailed(t *testing.T) {
+	t.Parallel()
+	unheld, left := errors.New("no hold"), fmt.Errorf("%w: build", errCommandLeft)
+	if err := endOfUnheld(unheld, left); !errors.Is(err, unheld) || !errors.Is(err, errCommandLeft) {
+		t.Errorf("a command that is left, without a hold: %v, want both errors", err)
+	}
+	if err := endOfUnheld(unheld, context.Canceled); err != unheld {
+		t.Errorf("a command that ended, without a hold: %v, want %v", err, unheld)
+	}
+	for _, ended := range []error{nil, left, context.Canceled} {
+		if err := endOfUnheld(nil, ended); err != ended {
+			t.Errorf("a held command that ended with %v: %v", ended, err)
+		}
+	}
 }

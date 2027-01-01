@@ -13,6 +13,9 @@
 -- true holders. An operator can delete that row while the daemon runs: the next answer that names an
 -- epoch for the role writes it again.
 --
+-- A rollback past this migration first takes keys out of legion.yaml, in the order that
+-- docs/rollbacks/20261228153357_role_epochs.md gives: a release before this one does not start with them.
+--
 -- It carries no way back: a release before this one neither reads nor writes the table, and an
 -- epoch it leaves behind is at most too low, which refuses nothing that this release allows.
 create table role_epochs (

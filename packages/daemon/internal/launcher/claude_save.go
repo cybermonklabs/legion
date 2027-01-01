@@ -146,7 +146,7 @@ func (k *claudeKeeper) acquire(ctx context.Context, conn *ompsessions.Conn) erro
 	if k.claimFence != nil {
 		path := ".legion-claim/" + k.claimFence.Session
 		if _, err := ompsessions.AcquireKeeper(ctx, conn, *k.claimFence,
-			ompsessions.KeeperFiles{Phase: path + "/phase", Records: path + "/records"}, nil, nil); err != nil {
+			ompsessions.KeeperFiles{Phase: path + "/phase", Records: path + "/records"}, nil, nil, k.kept(k.claimFence.Session)); err != nil {
 			return err
 		}
 		if k.placeholder {
@@ -154,7 +154,8 @@ func (k *claudeKeeper) acquire(ctx context.Context, conn *ompsessions.Conn) erro
 		}
 	}
 	opening, err := ompsessions.AcquireKeeper(ctx, conn, *k.fence,
-		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path, Sources: k.sources.path}, k.unsaved, k.captureSources)
+		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path, Sources: k.sources.path},
+		k.unsaved, k.captureSources, k.kept(k.session))
 	if err != nil {
 		return err
 	}
@@ -167,7 +168,10 @@ func (k *claudeKeeper) bind(ctx context.Context, f *keptFile) error {
 	if f.path != "" {
 		return nil
 	}
-	path := k.find()
+	path, err := k.find()
+	if err != nil {
+		return err
+	}
 	if path == "" || k.fence == nil {
 		k.nameTranscript(path)
 		return nil
@@ -213,6 +217,7 @@ func (k *claudeKeeper) startSocket(path string) error {
 	if err != nil {
 		return fmt.Errorf("listen for save requests of Claude Code session %s: %w", k.session, err)
 	}
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
 	if err := os.Chmod(path, 0o600); err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("make the save socket of Claude Code session %s private: %w", k.session, err)
@@ -503,7 +508,7 @@ func (k *claudeKeeper) eachRow(rows []keeperRow, check func(*os.File, keeperRow)
 	if len(rows) == 0 {
 		return nil
 	}
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, k.transcript.path, k.transcript.path, unix.O_RDONLY, 0)
+	file, err := rolefile.OpenFile(k.transcript.path, unix.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -533,7 +538,7 @@ func rowBytes(file *os.File, start, end int64) ([]byte, error) {
 }
 
 func localRange(path string, start, end int64) ([]byte, error) {
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}

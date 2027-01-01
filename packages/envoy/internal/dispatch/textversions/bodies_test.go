@@ -659,7 +659,7 @@ func readLoggedEvents(t *testing.T, database *store.Store, ids ...int64) []event
 	rows, err := database.Pool.Query(t.Context(), `
 		select e.id, e.type, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
 		       e.created_at, e.payload,
-		       case when e.type = any($2::text[]) then `+askBodySQL+` end
+		       case when e.type = any($2::text[]) then `+AskBodySQL+` end
 		  from events e
 		  left join issues i on i.key = e.issue_key
 		  left join artifacts ar on ar.id = e.artifact_id
@@ -693,7 +693,7 @@ func readBatch(t *testing.T, database *store.Store, after, through int64) []even
 	ctx := t.Context()
 	tx, _ := textversionstest.BeginTransaction(t, database)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	read, _, err := newFiller(database.Pool, nil, clock.Real(), 0, versions.HeadForm).readEvents(ctx, tx, after, through)
+	read, _, err := NewFiller(database.Pool, nil, clock.Real(), clock.Real().Sleep, 0, versions.HeadForm).readEvents(ctx, tx, after, through)
 	if err != nil {
 		t.Fatalf("read the events after event %d: %v", after, err)
 	}

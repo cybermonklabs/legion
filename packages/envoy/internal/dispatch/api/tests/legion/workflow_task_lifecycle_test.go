@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -20,9 +21,11 @@ import (
 )
 
 func TestTaskTakenWithoutLaunchCanRetakeAfterInputsChange(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("held"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	produced := *apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
 	heldPath := "/tasks/held/take"
 	originalRequest := apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "held"))
 	held := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take and wait before confirming the held checker",
@@ -31,10 +34,10 @@ func TestTaskTakenWithoutLaunchCanRetakeAfterInputsChange(t *testing.T) {
 		f.Call(t, http.MethodPost, heldPath, f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "held"))), http.StatusConflict)
 	fail := f.Take(t, "fail", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
-	f.ReportReview(t, fail, f.ConfirmAt(t, fail, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
-	newJoin := apitest.TaskSlotIn(t, f.Workflow(t), "join").Attempt
-	if newJoin == "" || newJoin == join {
-		t.Fatalf("the unconfirmed checker held the round open: join is %q, wanted a successor to %s", newJoin, join)
+	failure := f.ReportReview(t, fail, f.ConfirmAt(t, fail, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
+	newJoin := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", produced, []string{failure.ID})
+	if current := apitest.TaskSlotIn(t, f.Workflow(t), "join").Attempt; current != newJoin {
+		t.Fatalf("the unconfirmed checker held the round open: join is %q, wanted the returned attempt %s", current, newJoin)
 	}
 	f.ReportFor(t, newJoin, f.ConfirmAt(t, newJoin, joiner, apitest.TaskWorkflowHead), joiner,
 		report.Facts{Summary: "Joined the corrected work", Verdict: "pass", Commit: apitest.LifecycleNextHead})
@@ -63,6 +66,7 @@ func TestTaskPlanCancellationSettlesItsLastOwedRoundMember(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("owed"))
 	join := f.Take(t, "join", f.Team)
 	f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	produced := *apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
 	fail, owed := f.Take(t, "fail", f.Team), f.Take(t, "owed", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
 	f.ConfirmAt(t, owed, reviewer, apitest.TaskWorkflowHead)
@@ -73,10 +77,10 @@ func TestTaskPlanCancellationSettlesItsLastOwedRoundMember(t *testing.T) {
 
 	plan := map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("fail")}}
 	apitest.WantStatus(t, "select the plan that removes the owed reviewer", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, plan), http.StatusOK)
+	next := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", produced, []string{failure.ID})
 	after := f.Workflow(t)
-	next := apitest.TaskSlotIn(t, after, "join").Attempt
-	if next == "" || next == join || len(after.FailureRounds) != 0 || len(after.Attempts) != 4 {
-		t.Fatalf("cancelling the last owed reviewer did not finish the round and reopen exactly once: %+v", after)
+	if apitest.TaskSlotIn(t, after, "join").Attempt != next || len(after.FailureRounds) != 0 || len(after.Attempts) != 4 {
+		t.Fatalf("after cancellation the holder's return did not finish the round and reopen exactly once: %+v", after)
 	}
 	if skipped := apitest.TaskAttemptIn(t, after, owed); skipped.Report != nil || skipped.PassStands || skipped.Current {
 		t.Fatalf("the cancelled member left a current pass: %+v", skipped)
@@ -190,6 +194,7 @@ func TestReleasedCheckerCanRetakeTheFrozenRoundWithoutReopeningItsInput(t *testi
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("owed"), apitest.ReviewOfJoin("new"))
 	join := f.Take(t, "join", f.Team)
 	f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	produced := *apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
 	fail, owed := f.Take(t, "fail", f.Team), f.Take(t, "owed", f.Team)
 	tester := f.Worker(t, "session-first-check")
 	reviewer := f.Worker(t, "session-owed-reviewer")
@@ -218,10 +223,12 @@ func TestReleasedCheckerCanRetakeTheFrozenRoundWithoutReopeningItsInput(t *testi
 		t.Fatalf("retake used inputs %+v, want the frozen input %s", inputs, join)
 	}
 	second := f.ReportReview(t, replacement, f.ConfirmAt(t, replacement, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
+	want := []string{first.ID, second.ID}
+	slices.Sort(want)
+	next := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", produced, want)
 	after := f.Workflow(t)
-	next := apitest.TaskSlotIn(t, after, "join").Attempt
-	if next == "" || next == join || len(after.FailureRounds) != 0 {
-		t.Fatalf("replacement report did not complete the frozen round: next %q, rounds %+v", next, after.FailureRounds)
+	if apitest.TaskSlotIn(t, after, "join").Attempt != next || len(after.FailureRounds) != 0 {
+		t.Fatalf("the holder's return after the replacement report did not finish the frozen round: next %q, rounds %+v", next, after.FailureRounds)
 	}
 	if findings := apitest.TaskAttemptIn(t, after, next).Findings; !slices.Contains(findings, first.ID) ||
 		!slices.Contains(findings, second.ID) || len(findings) != 2 {
@@ -230,19 +237,22 @@ func TestReleasedCheckerCanRetakeTheFrozenRoundWithoutReopeningItsInput(t *testi
 }
 
 func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"),
 		map[string]any{"id": "notice", "role": "reviewer", "needs": []string{"join"}}, apitest.ReviewOfJoin("unconfirmed"))
 	join := f.Take(t, "join", f.Team)
 	f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	produced := *apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
 	notice, fail, unconfirmed := f.Take(t, "notice", f.Team), f.Take(t, "fail", f.Team), f.Take(t, "unconfirmed", f.Team)
 	worker := f.Worker(t, "session-reviewer")
 	other := f.Worker(t, "session-other")
 	binding := f.ConfirmAt(t, notice, worker, apitest.TaskWorkflowHead)
 	query := "/runs/" + notice + "/launches/1?task=notice"
 	apitest.WantStatus(t, "the bound launch can receive a message", f.Call(t, http.MethodGet, query, worker, nil), http.StatusOK)
-	f.ReportReview(t, fail, f.ConfirmAt(t, fail, other, apitest.TaskWorkflowHead), other, "fail")
-	if next := apitest.TaskSlotIn(t, f.Workflow(t), "join").Attempt; next == "" || next == join {
-		t.Fatalf("failure did not reopen the input while its dependent was running: %q", next)
+	failure := f.ReportReview(t, fail, f.ConfirmAt(t, fail, other, apitest.TaskWorkflowHead), other, "fail")
+	returned := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", produced, []string{failure.ID})
+	if current := apitest.TaskSlotIn(t, f.Workflow(t), "join").Attempt; current != returned {
+		t.Fatalf("the holder's return did not reopen the input while its dependent was running: got %q, want %s", current, returned)
 	}
 	apitest.WantStatus(t, "refuse to start a new launch on the changed input", f.Call(t, http.MethodPut,
 		"/runs/"+unconfirmed+"/launches/1", f.Daemon, map[string]any{
@@ -261,6 +271,7 @@ func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
 }
 
 func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 	current := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
@@ -344,6 +355,123 @@ func TestOwnerPlanGroupSurvivesTheMountedWorkflowRead(t *testing.T) {
 	}
 }
 
+func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.T) {
+	t.Parallel()
+	type planFields struct {
+		Source  string `json:"source"`
+		Group   string `json:"plan_group"`
+		Version *int   `json:"version"`
+		Tasks   []struct {
+			ID      string `json:"id"`
+			BlockID string `json:"block_id"`
+		} `json:"tasks"`
+	}
+	for _, arm := range []struct {
+		name, group, source string
+		named               int
+		started, stepped    bool
+		laterOwner          bool
+	}{
+		{name: "default", group: "default", source: "default", named: 1},
+		{name: "owner", group: "owner", source: "owner", named: 1},
+		{name: "started", group: "default", source: "owner", named: 1, started: true},
+		{name: "stepped", group: "default", source: "owner", named: 1, stepped: true},
+		{name: "another version", group: "default", source: "owner", named: 2},
+		{name: "no version", group: "default", source: "owner"},
+		{name: "another generation", group: "default", source: "owner", named: 1, laterOwner: true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskWorkflowRig(t)
+			doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", ":::plan_task{#build}\nBuild the change.\n:::\n")
+			path := "/plans/" + uuid.NewString()
+			ownerGeneration, defaultPath := 1, path
+			if arm.laterOwner {
+				ownerGeneration, defaultPath = 2, "/plans/"+uuid.NewString()
+			}
+			owner := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "select the owner's plan before the default steps",
+				f.Call(t, http.MethodPut, path, f.Daemon, map[string]any{
+					"source": "owner", "generation": ownerGeneration, "artifact_id": doc.ID, "version": 1,
+					"plan_group": "owner", "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}},
+				}), http.StatusOK))
+			if arm.started {
+				if len(owner.Tasks) != 1 || owner.Tasks[0].BlockID == "" {
+					t.Fatalf("the owner's plan holds the tasks %+v, want build with its block", owner.Tasks)
+				}
+				apitest.WantStatus(t, "take the owner's task", f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(owner.Tasks[0].BlockID)+"/take", f.Daemon,
+					apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), f.Revision(t, "build"))), http.StatusOK)
+			}
+			if arm.stepped {
+				f.WriteStep(t, f.Issue, uuid.NewString(), apitest.TourStepStart())
+			}
+			body := map[string]any{"source": "default", "generation": 1, "plan_group": arm.group, "tasks": []map[string]any{apitest.JoinedTask()}}
+			if arm.named != 0 {
+				body["passes_over_version"] = arm.named
+			}
+			written := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "write the default steps of the group "+arm.group,
+				f.Call(t, http.MethodPut, defaultPath, f.Daemon, body), http.StatusOK))
+			read := apitest.DecodeBody[struct {
+				Plan *planFields `json:"plan"`
+			}](t, apitest.WantStatus(t, "read the selected plan as a person",
+				f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+			wantGroup, wantVersion := arm.group, 0
+			if arm.source == "owner" {
+				wantGroup, wantVersion = "owner", 1
+			}
+			for _, plan := range []*planFields{&written, read.Plan} {
+				if plan == nil || plan.Source != arm.source || plan.Group != wantGroup || (plan.Version == nil) != (wantVersion == 0) ||
+					plan.Version != nil && *plan.Version != wantVersion {
+					t.Fatalf("after the default steps of the group %s, the plan is %+v; want the source %s, the group %s and the version %d",
+						arm.group, plan, arm.source, wantGroup, wantVersion)
+				}
+			}
+		})
+	}
+}
+
+func TestAnOwnerAloneIssueOpenedFromAPullRequestRecordsItsOwnersAcceptanceOfIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo, number = "acme/widgets", 73
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+	rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`))
+	})
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	ownerAlone := func(task map[string]any) map[string]any {
+		return map[string]any{"source": "default", "generation": 1, "plan_group": "owner-alone", "tasks": []map[string]any{task}}
+	}
+	acceptance := func() map[string]any {
+		return map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "repository": repo, "pull_request": number, "merges": true}
+	}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, ownerAlone(acceptance())), http.StatusBadRequest, "PLAN_INPUT")
+	imported := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "external": "acme/widgets#73"}, "alice")
+	rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "import the issue opened from the pull request", imported, http.StatusCreated)).Key
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, ownerAlone(map[string]any{
+		"id": "acceptance", "role": "acceptance", "agent": "owner",
+	})), http.StatusBadRequest, "PLAN_INPUT")
+	apitest.WantStatus(t, "record the owner's acceptance that merges the opening pull request", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
+		ownerAlone(acceptance())), http.StatusOK)
+	read := apitest.DecodeBody[struct {
+		Plan *struct {
+			Group string `json:"plan_group"`
+			Tasks []struct {
+				ID          string `json:"id"`
+				Agent       string `json:"agent"`
+				PullRequest int    `json:"pull_request"`
+				Merges      *bool  `json:"merges"`
+			} `json:"tasks"`
+		} `json:"plan"`
+	}](t, apitest.WantStatus(t, "read the selected plan as a person", rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if read.Plan == nil || read.Plan.Group != "owner-alone" || len(read.Plan.Tasks) != 1 || read.Plan.Tasks[0].ID != "acceptance" ||
+		read.Plan.Tasks[0].Agent != "owner" || read.Plan.Tasks[0].PullRequest != number || read.Plan.Tasks[0].Merges == nil || !*read.Plan.Tasks[0].Merges {
+		t.Fatalf("the selected plan is %+v; want the owner-alone group with the owner's acceptance alone, which merges #%d", read.Plan, number)
+	}
+}
+
 func TestFixedTaskPlanAcceptsEmptyAttestsLikeOmittedAttests(t *testing.T) {
 	f := testserver.NewTaskWorkflowRig(t)
 	task := apitest.JoinedTask()
@@ -368,8 +496,10 @@ func TestFixedTaskPlanAcceptsEmptyAttestsLikeOmittedAttests(t *testing.T) {
 }
 
 func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"running", "closed"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			owed := map[string]any{"id": "owed", "role": "reviewer"}
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), owed)
 			revision := f.Revision(t, "owed")
@@ -441,14 +571,16 @@ func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
 }
 
 func TestReaddedTaskWaitsForRoundThatStillOwesItsCancelledAttempt(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("owed"), apitest.ReviewOfJoin("last"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	produced := *apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
 	fail, owed, last := f.Take(t, "fail", f.Team), f.Take(t, "owed", f.Team), f.Take(t, "last", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
 	owedBinding := f.ConfirmAt(t, owed, reviewer, apitest.TaskWorkflowHead)
 	lastBinding := f.ConfirmAt(t, last, reviewer, apitest.TaskWorkflowHead)
-	f.ReportReview(t, fail, f.ConfirmAt(t, fail, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
+	failure := f.ReportReview(t, fail, f.ConfirmAt(t, fail, reviewer, apitest.TaskWorkflowHead), reviewer, "fail")
 	apitest.WantStatus(t, "remove one of two outstanding reviews", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
 		"source": "default", "generation": 2, "tasks": []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("last")},
 	}), http.StatusOK)
@@ -465,10 +597,10 @@ func TestReaddedTaskWaitsForRoundThatStillOwesItsCancelledAttempt(t *testing.T) 
 		t.Fatalf("the refused re-add changed the selected workflow: %+v", after)
 	}
 	f.ReportReview(t, last, lastBinding, reviewer, "pass")
+	nextJoin := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", produced, []string{failure.ID})
 	settled := f.Workflow(t)
-	nextJoin := apitest.TaskSlotIn(t, settled, "join").Attempt
-	if len(settled.FailureRounds) != 0 || nextJoin == "" || nextJoin == join {
-		t.Fatalf("the remaining reviewer did not settle the round without the cancelled task: %+v", settled)
+	if len(settled.FailureRounds) != 0 || apitest.TaskSlotIn(t, settled, "join").Attempt != nextJoin {
+		t.Fatalf("the holder's return did not settle the round without the cancelled task: %+v", settled)
 	}
 	f.ReportFor(t, nextJoin, f.ConfirmAt(t, nextJoin, joiner, apitest.TaskWorkflowHead), joiner,
 		report.Facts{Summary: "Joined the corrected work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})

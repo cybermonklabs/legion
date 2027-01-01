@@ -1,12 +1,19 @@
 package core
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net/url"
+	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -51,7 +58,72 @@ func (s *Server) ReadPipelinePopulation(ctx context.Context, settings delivery.D
 	); err != nil {
 		return pipelinePopulation{}, err
 	}
+	if pop.leadTimes.missesProject {
+		viewer, _ := ViewerFrom(ctx)
+		if err := pop.leaveOutUnseenRuns(ctx, s.Deps.Store.Pool, viewer, settings.DeployRepo); err != nil {
+			return pipelinePopulation{}, err
+		}
+	}
 	return pop, nil
+}
+
+func (p *pipelinePopulation) leaveOutUnseenRuns(ctx context.Context, q store.Queryer, viewer model.Viewer, repository string) error {
+	var numbers []int
+	var branches, heads, keys []string
+	for _, run := range p.checks.Runs {
+		keys = append(keys, issuesOfBranch(run)...)
+		if run.PRNumber != nil {
+			numbers = append(numbers, *run.PRNumber)
+			continue
+		}
+		heads = append(heads, run.HeadSHA)
+		if run.HeadBranch != nil && *run.HeadBranch != "" {
+			branches = append(branches, *run.HeadBranch)
+		}
+	}
+	pulls := map[string][]int{}
+	if len(heads) > 0 {
+		rows, err := q.Query(ctx, `select number, head_ref, head_sha from pull_request_heads
+			where lower(repo) = lower($1) and (head_ref = any($2) or head_sha = any($3))`, repository, distinct(branches), distinct(heads))
+		if err != nil {
+			return fmt.Errorf("read the pull requests of runs that name none: %w", err)
+		}
+		var number int
+		var branch, head string
+		if _, err := pgx.ForEachRow(rows, []any{&number, &branch, &head}, func() error {
+			numbers = append(numbers, number)
+			pulls[branch], pulls[head] = append(pulls[branch], number), append(pulls[head], number)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the pull requests of runs that name none: %w", err)
+		}
+	}
+	sights, err := PullRequestSights(ctx, q, viewer, repository, distinct(numbers))
+	if err != nil {
+		return err
+	}
+	hidden, err := HiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	p.checks.Runs, p.checks.Jobs = runsWhere(p.checks.Runs, p.checks.Jobs, func(run delivery.DeliveryRun) bool {
+		ran := pulls[run.HeadSHA]
+		if run.PRNumber != nil {
+			ran = []int{*run.PRNumber}
+		} else if run.HeadBranch != nil {
+			ran = slices.Concat(ran, pulls[*run.HeadBranch])
+		}
+		return len(ran) > 0 && !slices.ContainsFunc(ran, func(number int) bool {
+			sight, told := sights[number]
+			return !told || sight.Hidden
+		}) && !slices.ContainsFunc(issuesOfBranch(run), func(key string) bool { return hidden[key] })
+	})
+	return nil
+}
+
+func distinct[T cmp.Ordered](values []T) []T {
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 func deliveryPipelineCompute(settings delivery.DeliverySettings, pop pipelinePopulation, at, now time.Time) deliveryPipelineResponse {

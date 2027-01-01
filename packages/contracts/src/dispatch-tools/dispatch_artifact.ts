@@ -66,7 +66,7 @@ export function dispatch_artifact() {
           "Store this text as Markdown. Use a .md or .markdown name, or a name without an extension. Ignore trailing numeric extensions. " +
             "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
             `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
-            "If Dispatch would change other text, it refuses the upload and shows the first difference. " +
+            "If Dispatch would change other text, it refuses the upload and lists each line that differs. " +
             "Resend the displayed text only if the refusal shows it in full. If it says the text is cut, edit the original and resend the full text. " +
             "To keep the original bytes, upload with --path as a non-Markdown file."
         )

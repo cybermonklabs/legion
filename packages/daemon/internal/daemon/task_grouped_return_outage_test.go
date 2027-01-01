@@ -426,14 +426,19 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 		if t.Failed() {
 			snapshot := readTypedPlan(t, client, r.key)
 			t.Logf("Check sets and pulls after the observation failed: checks %+v, pulls %+v", snapshot.Checks, snapshot.PullRequests)
-			results, err := client.IssueResultsAt(t.Context(), r.key, joined)
-			t.Logf("Effective results at corrected join %s: %+v (%v)", joined, results, err)
 		}
 	}()
 	recordAttestationCheck(r, joined, "pass")
 	check := awaitAttestationCheck(r, client, joined, "yes", "")
 	tested := tester.submit(t, client, report.Facts{Summary: "The exact corrected join passes its check.", Commit: joined, Body: "{}"})
 	tester.worker.endTurn()
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to show the verified corrected pull head", func() bool {
+		view = readTypedPlan(t, client, r.key)
+		return slices.ContainsFunc(view.PullRequests, func(pull dispatch.WorkflowPull) bool {
+			return pull.Repository == liveRepo && pull.Number == setup.pull && pull.State == "open" &&
+				pull.Head == joined && pull.RepositoryID > 0 && pull.PullID > 0
+		})
+	})
 	reviewed := reviewer.submit(t, client, report.Facts{Summary: "Corrected A and retained B pass review.", Commit: joined, Verdict: "pass", Body: "{}"})
 	reviewer.worker.endTurn()
 	view = readTypedPlan(t, client, r.key)

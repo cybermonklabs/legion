@@ -20,11 +20,13 @@ answers=testdata/engine-answers.json
 fixture=$pmdoc/$answers
 outputs=(
   testdata/fixtures.json
+  testdata/plan-with-pull-request.json
   testdata/splices.json
   testdata/task-form-near.json
   testdata/task-form-live.json
   testdata/task-form-paste.json
   testdata/typed-fence-lines.json
+  testdata/browser-attributes.json
   "$answers"
 )
 scratch=$(mktemp -d)

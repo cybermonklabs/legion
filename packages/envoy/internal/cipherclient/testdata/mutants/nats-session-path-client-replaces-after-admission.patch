@@ -3,9 +3,9 @@
 # must fail: TestReplacedSessionsGoWithEachTradeUntilAnAdmission
 --- a/packages/envoy/internal/cipherclient/brokerclient.go
 +++ b/packages/envoy/internal/cipherclient/brokerclient.go
-@@ -596,7 +596,7 @@
- 	if c.paths != "" {
+@@ -683,7 +683,7 @@
  		form.Set(oauthwire.FormPaths, c.paths)
+ 		form.Set(oauthwire.FormMember, "true")
  	}
 -	if c.replaces != "" && !c.admitted.Load() {
 +	if c.replaces != "" {

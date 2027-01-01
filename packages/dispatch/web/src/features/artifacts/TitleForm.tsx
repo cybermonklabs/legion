@@ -11,10 +11,12 @@ import {
 
 import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText } from "../../theme/shell-classes";
+import { dangerText, pressClearance } from "../../theme/shell-classes";
+import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
+  readonly checking?: boolean;
   readonly formLabel: string;
   readonly onCancel: () => void;
   readonly pending: boolean;
@@ -40,6 +42,7 @@ type TitleControl =
 
 function TitleFields({
   busyLabel,
+  checking = false,
   formLabel,
   onCancel,
   onSubmit,
@@ -59,10 +62,11 @@ function TitleFields({
     readonly titleBox: Ref<HTMLInputElement>;
   }): ReactNode {
   const [draft, setDraft] = useState("");
+  const busy = pending || checking;
   return (
     <form
       aria-label={formLabel}
-      className="flex w-full min-w-0 flex-wrap items-center gap-2"
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={
         onSubmit ??
         ((event) => {
@@ -89,7 +93,7 @@ function TitleFields({
       </div>
       <Button
         onClick={armHeldClick}
-        pending={pending}
+        pending={busy}
         refused={
           refusal !== null && refusalShownBy !== undefined
             ? { id: refusalShownBy, words: refusal }
@@ -98,7 +102,7 @@ function TitleFields({
         type="submit"
         variant="primary"
       >
-        {pending ? busyLabel : submitLabel}
+        {busy ? busyLabel : submitLabel}
       </Button>
       <Button onClick={onCancel} pending={pending} variant="link">
         Cancel
@@ -114,15 +118,15 @@ function TitleFields({
 
 export function TitleForm({
   children,
-  idle,
   open,
   opener,
+  unanswered,
   ...fields
 }: {
   readonly children?: ReactNode;
-  readonly idle: ReactNode;
   readonly open: boolean;
   readonly opener?: () => HTMLElement | null;
+  readonly unanswered?: string;
 } & TitleFieldsProps &
   TitleControl): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
@@ -140,8 +144,12 @@ export function TitleForm({
       className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
       ref={strip}
     >
-      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : idle}
-      {children}
+      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : children}
+      {unanswered === undefined ? null : (
+        <div className="w-full">
+          <LandedWithoutAnswer what={unanswered} />
+        </div>
+      )}
     </div>
   );
 }

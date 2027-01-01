@@ -128,7 +128,7 @@ function Deploys({
   rowHeight,
   rows = DEPLOYS,
   size,
-  stackColumn,
+  stackColumns,
   trailingWidth,
 }: {
   columns?: ColumnDef<Deploy>[];
@@ -150,7 +150,7 @@ function Deploys({
   rowHeight?: number;
   rows?: Deploy[];
   size?: ControlSize;
-  stackColumn?: string;
+  stackColumns?: readonly string[];
   trailingWidth?: number;
 }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -206,7 +206,7 @@ function Deploys({
         renderFilter={renderFilter}
         scrollTestId={`${layoutKey}-scroll`}
         size={size}
-        stackColumn={stackColumn}
+        stackColumns={stackColumns}
         trailingWidth={trailingWidth}
       >
         {({ group, index, measure, row }) =>
@@ -230,17 +230,16 @@ function Deploys({
               <DataTableCells
                 highlight={row.id === highlighted ? selectedCardBg : undefined}
                 row={row}
-                trailing={
-                  trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
-                    <button
-                      onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
-                      type="button"
-                    >
-                      Roll back {row.id}
-                    </button>
-                  )
-                }
-              />
+              >
+                {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
+                  <button
+                    onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
+                    type="button"
+                  >
+                    Roll back {row.id}
+                  </button>
+                )}
+              </DataTableCells>
             </tr>
           )
         }
@@ -459,7 +458,7 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const eu = within(table).getByRole("button", { name: "Collapse eu" });
   expect(eu).toHaveAttribute("aria-expanded", "true");
   expect(eu).toHaveTextContent(/^eu$/);
-  expect(eu.querySelector("svg")).toHaveAttribute("data-icon", "chevron-down");
+  expect(eu.querySelector("svg")).toHaveClass("rotate-90");
   expect(eu.closest("td")).toHaveAttribute("colspan", "5");
   expect(within(table).getByText("2 deploys")).toBeInTheDocument();
   await user.click(eu);
@@ -467,7 +466,7 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const folded = within(table).getByRole("button", { name: "Expand eu" });
   expect(folded).toHaveAttribute("aria-expanded", "false");
   expect(folded).toHaveTextContent(/^eu$/);
-  expect(folded.querySelector("svg")).toHaveAttribute("data-icon", "chevron-right");
+  expect(folded.querySelector("svg")).not.toHaveClass("rotate-90");
   await user.click(folded);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 });
@@ -660,8 +659,8 @@ test("a header cell draws the filter its caller gives it, not one of its own", a
 });
 
 // If this test fails because it is brittle, delete it.
-test("the column the caller names stacks its controls in a box under 640 px", async () => {
-  draw(<Deploys stackColumn="service" />, 390);
+test("a column the caller names stacks its controls in a box under 640 px", async () => {
+  draw(<Deploys stackColumns={["service"]} />, 390);
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const controls = (name: RegExp) =>
@@ -756,6 +755,19 @@ test("a group's heading names the caller's title, with the caller's slot beside 
 
   await user.click(toggle);
   expect(listed(table)).toEqual(["d2"]);
+});
+
+test("a group's heading toggle is the shared disclosure, with its triangle before the title", async () => {
+  draw(<Deploys groupOrder={(_column, a, b) => a.localeCompare(b)} grouping={["region"]} />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  const toggle = within(table).getByRole("button", { name: "Collapse eu" });
+  expect(toggle).toHaveAttribute("data-design-focus", "");
+  expect(toggle).toHaveAttribute("data-list-group-toggle", "");
+  expect(toggle.className).not.toContain("bar-control");
+  expect(toggle.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(toggle.firstElementChild?.classList.contains("rotate-90")).toBe(true);
+  expect(toggle.textContent).toBe("eu");
 });
 
 test("the pager counts in the caller's nouns and offers the caller's page sizes", async () => {

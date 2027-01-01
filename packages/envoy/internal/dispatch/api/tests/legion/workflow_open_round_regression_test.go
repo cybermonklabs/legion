@@ -14,6 +14,7 @@ import (
 )
 
 func TestTaskCIFailureReassignsAReportedFixWhileItsReviewIsOwed(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
@@ -104,6 +105,7 @@ func TestTaskReviewFailureAfterCIReportReopensTheFinishedFix(t *testing.T) {
 }
 
 func TestTaskRetakeTransfersActiveCIFixAndItsFindings(t *testing.T) {
+	t.Parallel()
 	contributor := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	joinTask := apitest.JoinedTask()
 	joinTask["needs"] = []string{"work"}
@@ -169,32 +171,45 @@ func TestTaskRetakeKeepsTheClosedRoundFindingAfterInputReplacement(t *testing.T)
 	joinTask := apitest.JoinedTask()
 	joinTask["needs"] = []string{"work"}
 	reviewTask := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work", "join"}}
-	f := testserver.NewTaskSettlementFixture(t, contributor, joinTask, reviewTask)
+	f := testserver.NewTaskSettlementFixture(t, contributor, joinTask, reviewTask, apitest.ReviewOfJoin("peer"))
 	work := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-implementer")
-	reportWork := func(id, head string) {
+	reportWork := func(id, head string) report.Receipt {
 		t.Helper()
-		f.ReportFor(t, id, f.Confirm(t, id, f.Team, implementer), implementer,
+		return f.ReportFor(t, id, f.Confirm(t, id, f.Team, implementer), implementer,
 			report.Facts{Summary: "Work for the join", Commit: head, Body: "{}"})
 	}
-	reportWork(work, strings.Repeat("a", 40))
+	workReceipt := reportWork(work, strings.Repeat("a", 40))
 	join := f.Take(t, "join", f.Team)
 	f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	joinReceipt := *apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
+	peer := f.Take(t, "peer", f.Team)
+	peerReviewer := f.Worker(t, "session-peer-reviewer")
+	peerBinding := f.ConfirmAt(t, peer, peerReviewer, apitest.TaskWorkflowHead)
 	review := f.Take(t, "review", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
 	receipt := f.ReportFor(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, report.Facts{
 		Summary: "Both changes need work", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}", FailedTasks: []string{"work", "join"},
 	})
+	passed := f.ReportReview(t, peer, peerBinding, peerReviewer, "pass")
+	settled := f.Workflow(t)
+	if len(settled.FailureRounds) != 1 || !slices.Contains(settled.FailureRounds[0].Reports, passed.ID) {
+		t.Fatalf("the confirmed peer's passing report did not settle in the same round: %+v", settled.FailureRounds)
+	}
+	findings := []string{receipt.ID}
+	pendingJoin := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", joinReceipt, findings)
+	newWork := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", workReceipt, findings)
 	closed := f.Workflow(t)
-	newWork, pendingJoin := apitest.TaskSlotIn(t, closed, "work").Attempt, apitest.TaskSlotIn(t, closed, "join").Attempt
-	if len(closed.FailureRounds) != 0 || newWork == work || pendingJoin == join ||
-		!slices.Equal(apitest.TaskAttemptIn(t, closed, pendingJoin).Findings, []string{receipt.ID}) {
-		t.Fatalf("the completed review did not reopen both named tasks with its exact finding: %+v", closed)
+	pending := apitest.TaskAttemptIn(t, closed, pendingJoin)
+	if len(closed.FailureRounds) != 0 || apitest.TaskSlotIn(t, closed, "work").Attempt != newWork ||
+		apitest.TaskSlotIn(t, closed, "join").Attempt != pendingJoin || pending.Previous != join ||
+		!slices.Equal(pending.Inputs, []workflowstore.AttemptInput{{Attempt: work}}) || !slices.Equal(pending.Findings, findings) {
+		t.Fatalf("the signed returns did not close the round with the original join input and exact finding: %+v", pending)
 	}
 	reportWork(newWork, strings.Repeat("b", 40))
 	replacement := f.Take(t, "join", f.Team)
 	after := apitest.TaskAttemptIn(t, f.Workflow(t), replacement)
-	if after.ID == pendingJoin || !slices.Equal(after.Findings, []string{receipt.ID}) ||
+	if after.ID == pendingJoin || after.Previous != pendingJoin || !slices.Equal(after.Findings, findings) ||
 		!slices.Equal(after.Inputs, []workflowstore.AttemptInput{{Attempt: newWork}}) {
 		t.Fatalf("retaking the unopened join lost the original finding or kept its old input: %+v", after)
 	}

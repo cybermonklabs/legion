@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -62,16 +63,16 @@ func (l leaseHolder) takeOver() error {
 		select pg_terminate_backend(pid) from pg_locks
 		where locktype = 'advisory' and granted and objsubid = 2
 		  and database = (select oid from pg_database where datname = current_database())
-		  and classid = $1::oid and objid = hashtext($2)::oid`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+		  and classid = $1::oid and objid = hashtext($2)::oid`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
 		return err
 	}
-	_, err := l.conn.Exec(testwait.Context(l.t), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease)
+	_, err := l.conn.Exec(testwait.Context(l.t), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease)
 	return err
 }
 
 func (l leaseHolder) giveBack() {
 	l.t.Helper()
-	if _, err := l.conn.Exec(l.t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+	if _, err := l.conn.Exec(l.t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
 		l.t.Fatalf("give the lease back: %v", err)
 	}
 }
@@ -312,14 +313,13 @@ func TestARunThatLosesItsLeaseWhileItReadsTheLimitsAsksForNothing(t *testing.T) 
 			return
 		}
 		go func() {
-			waits := testwait.Holds(time.Minute, testwait.Poll, func() bool {
+			if err := testwait.InHelper(t.Name(), "the run to read the limits after its claim", func() bool {
 				var waiting bool
 				err := next.conn.QueryRow(t.Context(), `select exists (select 1 from pg_locks
 					where relation = 'github_rate_limits'::regclass and not granted)`).Scan(&waiting)
 				return err == nil && waiting
-			})
-			if !waits {
-				lost <- errors.Join(errors.New("nothing read the limits after the claim"), lock.Rollback(t.Context()))
+			}); err != nil {
+				lost <- errors.Join(err, lock.Rollback(t.Context()))
 				return
 			}
 			lost <- errors.Join(next.takeOver(), lock.Rollback(t.Context()))

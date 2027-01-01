@@ -145,15 +145,18 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
   const id = (name: string) => (desktop ? name : `${name}-${at.suffix}`);
   const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
     {
-      alt: at.viewport === "phone"
-        ? "The phone's project table with Key and Status selected in Columns."
-        : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
+      alt:
+        at.viewport === "phone"
+          ? "The phone's project table with Key and Status selected in Columns."
+          : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
       id: id("issues-list"),
       ready: issuesTableReady,
       route: "/projects/CORE/issues",
       steps: async (page) => {
-        const row = page.getByRole("table", { name: "Project issues table" })
-          .locator('[data-list-part="status"] svg[data-status-glyph]').first();
+        const row = page
+          .getByRole("table", { name: "Project issues table" })
+          .locator('[data-list-part="status"] svg[data-status-glyph]')
+          .first();
         await expect(row).toBeVisible();
         if (at.viewport === "phone") {
           await showStatusColumns(page);
@@ -270,7 +273,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   shots: [
     {
       id: "inbox",
-      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.",
+      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open on the right as a card with its document below it.",
       route: "/",
       viewport: "desktop",
       theme: "light",
@@ -280,9 +283,11 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
         const pane = page.getByTestId("inbox-pane");
         await expect(pane).toContainText("Local testing workflow");
-        await expect(
-          pane.locator("[data-dispatch-ask-block] article[data-testid^=ask-]")
-        ).toBeVisible();
+        await expect(pane.locator("[data-ask-card-head]")).toContainText("CORE-1");
+        await expect(pane.locator("article[data-testid^=ask-]")).toBeVisible();
+        await expect(pane.locator("[data-dispatch-ask-block]")).toContainText(
+          "Which sign-in path?"
+        );
       },
     },
     {

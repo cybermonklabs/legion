@@ -304,7 +304,7 @@ func (s *Service) reportLogin() {
 			s.answer.logAt(slog.LevelError, "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it",
 				"detail", answer.refuse, "levels", levelList(s.offered))
 		} else {
-			s.answer.logAt(slog.LevelInfo, "natscallout: the hub accepted the NATS auth service", "level", answer.level, "levels", levelList(s.offered))
+			s.answer.logAt(slog.LevelInfo, "natscallout: the hub accepted the NATS auth service", "accepted_level", answer.level, "levels", levelList(s.offered))
 		}
 	}
 }

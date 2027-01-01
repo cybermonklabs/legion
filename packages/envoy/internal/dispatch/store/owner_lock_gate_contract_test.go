@@ -90,7 +90,7 @@ func stageOwnerLockGateCall(t *testing.T, database *Store) stagedOwnerLockGateCa
 		<-finished
 		_ = caller.Rollback(context.Background())
 	})
-	if err, early := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), conn.PgConn().PID(), answered); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(holder), conn.PgConn().PID(), answered); early {
 		t.Fatalf("the real old body answered before its helper-lookup latch: %v", err)
 	}
 	var virtualXID string

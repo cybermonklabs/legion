@@ -142,9 +142,17 @@ func TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps(t *testing.T) {
 		t.Errorf("the pinned replica got %q, want %q", pinned.sent, want)
 	}
 
+	t.Run("a statement that is still listed once it has answered", func(t *testing.T) {
+		t.Parallel()
+		pinned, other := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-1", []string{"left-insert"}, []string{"answered"})
+		store := settleStore(pinned, other)
+		if err := store.settle(ctx); err != nil || store.quorum != 2 {
+			t.Fatalf("settle = %v with quorum %d, want success and quorum 2", err, store.quorum)
+		}
+	})
 	t.Run("a statement that survives its kill", func(t *testing.T) {
 		t.Parallel()
-		pinned, other := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-1", []string{"left-insert"}, []string{"left-insert"})
+		pinned, other := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-1", slices.Repeat([][]string{{"left-insert"}}, 1+readsAfterKill)...)
 		store := settleStore(pinned, other)
 		if err := store.settle(ctx); err == nil || !strings.Contains(err.Error(), "left-insert") || store.quorum != 0 {
 			t.Fatalf("settle = %v with quorum %d, want a refusal naming left-insert", err, store.quorum)

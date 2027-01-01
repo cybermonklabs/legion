@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message that reaches a Claude Code session without a terminal, as in a Legion pod, just after a
+  turn no longer waits up to 5 seconds before the next turn starts.
+time: 2026-12-27T17:20:00Z
+custom:
+  Issue: INFRA-8612

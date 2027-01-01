@@ -110,7 +110,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 					t.Fatalf("index the document's reference to %s: %v", link.issue, err)
 				}
 			}
-			if _, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil {
+			if _, _, err := reconcileExcerpts(ctx, service); err != nil {
 				t.Fatalf("reconcile the reference excerpts: %v", err)
 			}
 			if isOwed(t, database, notes) {

@@ -13,6 +13,7 @@ import {
   failureNoticeFields,
   type LedgerChange,
   type LedgerSnapshot,
+  type LedgerState,
   LedgerStateSchema,
   releasedOnResume,
 } from "../delivery-ledger";
@@ -45,6 +46,8 @@ function createHost(followed: string[]) {
     sessionID: () => host.session,
     writeSessionID: () => host.writeSession ?? host.session,
     followedSubjects: () => host.followed,
+    relayed: [] as string[],
+    relayedSubjects: () => host.relayed,
     noticeSessions: [] as string[],
     async showFailureNotice(
       addressed: string,
@@ -180,6 +183,34 @@ describe("the frames a session was shown", () => {
     ]);
   });
 
+  test("recorded while an earlier write runs are written as the host leaves the session", async () => {
+    const writing = Promise.withResolvers<void>();
+    const landing = Promise.withResolvers<void>();
+    host.writeWith = () => {
+      host.writeWith = () => undefined;
+      writing.resolve();
+      return landing.promise;
+    };
+
+    const earlier = ledger.recordDelivered({ event_id: "evt-first" });
+    await settled("first delivery-ledger write to start", writing.promise);
+    const queued = ledger.recordDelivered({ event_id: "evt-second" });
+    const left = ledger.leave();
+    host.session = "ses-other";
+    landing.resolve();
+    await Promise.all([earlier, queued]);
+    expect(await left).toBe(true);
+
+    expect(host.writes.map((write) => write.delivered.map((entry) => entry.event_id))).toEqual([
+      ["evt-first"],
+      ["evt-second"],
+    ]);
+    expect(host.writes[1]?.snapshot().ledger.map((entry) => entry.event_id)).toEqual([
+      "evt-first",
+      "evt-second",
+    ]);
+  });
+
   test("whose write the host refuses answers false, and the next write carries the record", async () => {
     host.writeWith = () => {
       host.writeWith = () => undefined;
@@ -230,12 +261,140 @@ describe("the topics the ledger persists", () => {
     expect(host.writes.at(-1)?.snapshot().state).toEqual({ topics: [AGENT, ISSUE] });
   });
 
+  test("are written again where the host saved another list, until it saves them as they are", async () => {
+    const saves: LedgerState[] = [{ topics: [AGENT], unfollowed: [ISSUE] }];
+    const lists: LedgerChange["state"][] = [];
+    const own = createDeliveryLedger({
+      host: {
+        ...host,
+        followedSubjects: () => [AGENT, ISSUE],
+        write: async ({ state }) => {
+          lists.push(state);
+          return saves.shift();
+        },
+      },
+    });
+    for (let list = 0; list < 3; list += 1) await own.followedChanged();
+
+    expect(lists).toEqual([{ topics: [AGENT, ISSUE] }, { topics: [AGENT, ISSUE] }]);
+  });
+
+  test.each([true, false])(
+    "are written as the host leaves behind a running write, and the change answers whether they landed: %s",
+    async (lands) => {
+      const writing = Promise.withResolvers<void>();
+      const landing = Promise.withResolvers<void>();
+      host.writeWith = () => {
+        host.writeWith = () =>
+          lands ? undefined : Promise.reject(new Error("the records are closed"));
+        writing.resolve();
+        return landing.promise;
+      };
+      host.followed = [AGENT, ISSUE];
+      const earlier = ledger.followedChanged();
+      await settled("first delivery-ledger write to start", writing.promise);
+      host.followed = [AGENT, TEAM];
+      const waiting = ledger.followedChanged([ISSUE]);
+      const left = ledger.leave();
+      host.session = undefined;
+      landing.resolve();
+
+      expect(await Promise.all([earlier, waiting, left])).toEqual([true, lands, lands]);
+      expect(host.writes.map(({ state }) => state)).toEqual([
+        { topics: [AGENT, ISSUE] },
+        { topics: [AGENT, TEAM], unfollowed: [ISSUE] },
+      ]);
+    }
+  );
+
+  test("are written as the host leaves while an unfollow that they have undone is still being written", async () => {
+    host.followed = [AGENT, ISSUE];
+    await ledger.followedChanged();
+    const writing = Promise.withResolvers<void>();
+    const landing = Promise.withResolvers<void>();
+    host.writeWith = () => {
+      host.writeWith = () => undefined;
+      writing.resolve();
+      return landing.promise;
+    };
+    host.followed = [AGENT];
+    const unfollowing = ledger.followedChanged([ISSUE]);
+    await settled("the write of the unfollow to start", writing.promise);
+    host.followed = [AGENT, ISSUE];
+    const following = ledger.followedChanged();
+    const left = ledger.leave();
+    host.session = undefined;
+    landing.resolve();
+
+    expect(await Promise.all([unfollowing, following, left])).toEqual([true, true, true]);
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
+  });
+
+  test("are not written as the host leaves a session that never followed anything", async () => {
+    expect(await ledger.leave()).toBe(true);
+    expect(host.writes).toEqual([]);
+  });
+
+  test("answer that they are not saved where the host has no session open", async () => {
+    host.session = undefined;
+    expect(await ledger.followedChanged()).toBe(false);
+  });
+
   test("are not written once a restore has moved the ledger to another session's record", async () => {
     const writing = ledger.followedChanged();
     ledger.restore({ ledger: [] });
     await writing;
 
     expect(host.writes).toEqual([]);
+  });
+});
+
+describe("the names the agent asked for that the ledger persists", () => {
+  test("are written for followed topics alone, also where only a name changed", async () => {
+    const asked: string[] = [];
+    ledger = createDeliveryLedger({
+      host: { ...host, followedSubjects: () => host.followed, askedSubjects: () => asked },
+      now: () => clock.now,
+    });
+    host.followed = [ISSUE, TEAM];
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [ISSUE, TEAM] });
+
+    asked.push(TEAM, ROLE);
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [ISSUE, TEAM], asked: [TEAM] });
+
+    ledger.restore({ ledger: [], state: { topics: [ISSUE, TEAM], asked: [TEAM] } });
+    const writes = host.writes.length;
+    await ledger.followedChanged();
+    expect(host.writes).toHaveLength(writes);
+  });
+});
+
+describe("a name whose topic the ledger leaves out", () => {
+  const following = async () => {
+    ledger = createDeliveryLedger({
+      host: { ...host, followedSubjects: () => host.followed, askedSubjects: () => [ISSUE, TEAM] },
+      now: () => clock.now,
+    });
+    host.followed = [ISSUE, TEAM];
+    await ledger.followedChanged();
+  };
+
+  test("goes with a follow that is undone as the session is left", async () => {
+    await following();
+    await ledger.leave([TEAM]);
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [ISSUE], asked: [ISSUE] });
+  });
+
+  test("goes with an unfollow that is saved ahead of its call", async () => {
+    await following();
+    await ledger.unfollow([TEAM]);
+    expect(host.writes.at(-1)?.state).toEqual({
+      topics: [ISSUE],
+      asked: [ISSUE],
+      unfollowed: [TEAM],
+    });
   });
 });
 
@@ -262,6 +421,25 @@ describe("the person's unfollows the ledger persists", () => {
     await ledger.followedChanged();
     expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
     expect(ledger.state()).toEqual({ topics: [AGENT, ISSUE] });
+  });
+
+  test("stay owed when a subagent that followed another topic ends, and only that topic goes with it", async () => {
+    await ledger.followedChanged([ISSUE]);
+    host.relayed = [AGENT, TEAM];
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT], unfollowed: [ISSUE, TEAM] });
+    expect(ledger.state()).toEqual({ topics: [AGENT], unfollowed: [ISSUE] });
+
+    host.relayed = [];
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT], unfollowed: [ISSUE] });
+  });
+
+  test("name no topic that a subagent and the session itself follow", async () => {
+    host.followed = [AGENT, TEAM];
+    host.relayed = [TEAM];
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, TEAM] });
   });
 
   test("come back from a restore, and a client of the earlier release still reads the state", async () => {
@@ -315,6 +493,47 @@ describe("the person's unfollows the ledger persists", () => {
     ledger.restore({ state: { topics: [AGENT] }, ledger: [] });
     expect(ledger.state()).toEqual({ topics: [AGENT] });
   });
+});
+
+describe("an unfollow while the start has not brought the follows back", () => {
+  const saved = { topics: [AGENT, ISSUE, TEAM], unfollowed: ["notifications.team.beta"] };
+
+  test("is saved as a change of the saved lists, though the host follows nothing yet", async () => {
+    ledger.restore({ state: saved, ledger: [] });
+    host.followed = [];
+    expect(await ledger.unfollow([ISSUE], ["team.gamma"])).toBe(true);
+    const state = {
+      topics: [AGENT, TEAM],
+      unfollowed: [ISSUE, "notifications.team.beta"],
+      unreleasedShortKeys: ["team.gamma"],
+    };
+    expect(host.writes.map((write) => write.state)).toEqual([state]);
+    expect(ledger.state()).toEqual(state);
+  });
+
+  test("answers that it is not saved where no session is open", async () => {
+    host.session = undefined;
+    expect(await ledger.unfollow([ISSUE])).toBe(false);
+    expect(host.writes).toEqual([]);
+  });
+});
+
+test("a session that is left saves its topics without the follows that the switch undoes", async () => {
+  host.followed = [AGENT, ISSUE, TEAM];
+  await ledger.followedChanged();
+  expect(await ledger.leave([TEAM])).toBe(true);
+  expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
+});
+
+test("a follow in one spelling ends the debt of an unfollow in the other one", async () => {
+  const other = "notifications.dispatch.issue.DSP.DSP-1.>";
+  host.followed = [AGENT];
+  await ledger.followedChanged([other]);
+  expect(ledger.state().unfollowed).toEqual([other]);
+  expect(releasedOnResume([other], { topics: [ISSUE], unfollowed: [other] })).toEqual([]);
+  host.followed = [AGENT, ISSUE];
+  await ledger.followedChanged();
+  expect(ledger.state()).toEqual({ topics: [AGENT, ISSUE] });
 });
 
 describe("a resume", () => {

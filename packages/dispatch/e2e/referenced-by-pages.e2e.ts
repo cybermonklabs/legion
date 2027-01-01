@@ -6,8 +6,7 @@
  *  rows it was asked for, also when it is closed and opened again during that read, and offers
  *  Retry, which reads up to them, when a page of that read fails; and a count newer than the pages
  *  held, which Show more names, whose press past the held rows reads the pages again and goes
- *  when they hold no further row. The time each step of the click takes is
- *  e2e/referenced-by-clocks.e2e.ts's.
+ *  when they hold no further row.
  *
  *  @stack real The server decides which of the issue's links the first page holds, for the surface
  *  that asks and the person reading: filtered and grouped by source as each surface draws them,

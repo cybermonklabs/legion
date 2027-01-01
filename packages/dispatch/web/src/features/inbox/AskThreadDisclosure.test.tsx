@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import type { AskRead } from "../../api/types";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -150,6 +151,64 @@ async function deferredQuote() {
     throw error;
   }
 }
+
+test("Write a reply says whether its box is open, and Enter held down opens it once", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk({ question: QUESTION });
+  const cached = thread(ask);
+  const card = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={async () => cached}
+      initialThread={cached}
+      thread="collapsed"
+    />
+  );
+  try {
+    const toggle = await card.view.findByRole("button", { name: "Write a reply" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    act(() => toggle.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).not.toBeNull();
+    expect(toggle).toHaveFocus();
+  } finally {
+    act(cleanup);
+  }
+});
+
+test("where the page shows no tooltips, a failed read of the replies says what failed, and Retry is described by it", async () => {
+  const ask = answeredAsk({ question: QUESTION });
+  const card = (tooltips: boolean) => {
+    const drawn = (
+      <AskCard
+        ask={ask}
+        getAskThread={async () => {
+          throw new Error("Thread unavailable");
+        }}
+        thread="collapsed"
+      />
+    );
+    return renderCard(tooltips ? drawn : <NoTooltips>{drawn}</NoTooltips>).view;
+  };
+  const name = "Replies unavailable — retry";
+  try {
+    const page = card(false);
+    const retry = await page.findByRole("button", { name });
+    expect(page.getByText("Thread unavailable")).toBeVisible();
+    expect(retry).toHaveAccessibleDescription("Thread unavailable");
+    expect(retry).not.toHaveAttribute("title");
+    act(cleanup);
+    const elsewhere = card(true);
+    expect(await elsewhere.findByRole("button", { name })).toHaveAttribute(
+      "title",
+      "Thread unavailable"
+    );
+    expect(elsewhere.queryByText("Thread unavailable")).toBeNull();
+  } finally {
+    act(cleanup);
+  }
+});
 
 for (const by of ["pointer", "Enter", "Space", "touch"] as const) {
   test(`a reader who stays on Retry keeps the deferred quote landing after ${by}`, async () => {

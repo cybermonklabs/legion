@@ -440,6 +440,7 @@ func TestServerKeepWarmLifecycle(t *testing.T) {
 				"DISPATCH_AZURE_EMBED_KEY":               testAzureKey,
 				"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT":  "eval-embed-v-4-0",
 				"SSL_CERT_FILE":                          certFile,
+				"DISPATCH_PPROF_PORT":                    "0",
 			}
 			if enabled {
 				env["DISPATCH_EMBED_KEEP_WARM_INTERVAL"] = "1s"
@@ -457,12 +458,12 @@ func TestServerKeepWarmLifecycle(t *testing.T) {
 					t.Fatal("keep-warm call ended before shutdown")
 				default:
 				}
-			} else {
-				select {
-				case got := <-calls:
-					t.Fatalf("keep-warm is off but called %q", got)
-				case <-time.After(2500 * time.Millisecond):
-				}
+			}
+			if started := process.startedJobs(t); slices.Contains(started, jobs[jobEmbedderKeepWarm].name) != enabled {
+				t.Errorf("the server started the jobs %q, want its keep-warm among them: %t", started, enabled)
+			}
+			if warming := process.goroutinesIn(t, functionName(embed.KeepWarm)); (len(warming) != 0) != enabled {
+				t.Errorf("%d goroutines of the server run its keep-warm, which is on: %t:\n%s", len(warming), enabled, strings.Join(warming, "\n\n"))
 			}
 			process.Terminate(t)
 			if enabled {

@@ -12,9 +12,9 @@ import {
 } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
+import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
@@ -29,6 +29,7 @@ import { useIssuePalette } from "./useIssuePalette";
 
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
+  standingDetailsControl,
   ({ root }) => root.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
@@ -100,6 +101,12 @@ export function IssueHeader({
     updateIssue.isError &&
     !statusPickOnly(updateIssue.variables?.input) &&
     !writes.parentSaveFailed;
+  const pinFailure = writeFailure(
+    writes.pin,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
 
   return (
     <header
@@ -111,7 +118,8 @@ export function IssueHeader({
     >
       {}
       <div
-        className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
+        // biome-ignore lint/plugin/literal-style: the title's line and shade lie over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15)
+        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-6 min-[761px]:pb-0 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -151,7 +159,7 @@ export function IssueHeader({
         writes={writes}
       />
       {}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden min-[761px]:px-7">
+      <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"
@@ -164,10 +172,8 @@ export function IssueHeader({
         {}
         <RefusalLine
           failed={writes.pin.isError}
-          message={
-            stoppedNote(writes.pin, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => writes.pinGuard.retryLast(writes.pin)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => writes.pinGuard.retryLast(writes.pin) : undefined}
           pending={writes.pin.isPending}
         />
         {writes.titleRefusal !== null ? (
@@ -205,7 +211,7 @@ function RefusalLine({
 }: {
   failed: boolean;
   message: string;
-  onRetry: () => void;
+  onRetry: (() => void) | undefined;
   pending: boolean;
 }): ReactNode {
   const [drawn, setDrawn] = useState(failed);

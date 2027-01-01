@@ -201,7 +201,7 @@ func roomURL(base *url.URL, artifact string) string {
 		room.Scheme = "wss"
 	}
 	room.Path = strings.TrimSuffix(base.Path, "/") + "/ws/doc/" + url.PathEscape(artifact)
-	room.RawQuery = schemapage.Query()
+	room.RawQuery = schemapage.QueryTyping()
 	return room.String()
 }
 

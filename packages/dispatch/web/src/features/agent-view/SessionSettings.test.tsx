@@ -406,6 +406,7 @@ test("the line draws the session's reply through the renderer, with a working li
       notice={undefined}
       status={{
         reply: {
+          author: { id: "session-1", kind: "session" },
           body: "Model set to **openai/model-c**, see [the notes](https://example.test/notes).",
           id: "r1",
           questionDocument: null,

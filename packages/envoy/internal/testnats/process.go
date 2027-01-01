@@ -4,13 +4,16 @@ package testnats
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -293,20 +296,16 @@ type HubProcess struct {
 	dir    string
 	url    string
 
+	name, webSocketURL string
+
 	mu      sync.Mutex
 	process *Process
 	monitor string
 }
 
-func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
+func newHubProcess(t testing.TB, binary string) *HubProcess {
 	t.Helper()
-	ip := testport.LoopbackIP()
-	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip)})
-	if err != nil {
-		t.Fatalf("reserve the hub process's address: %v", err)
-	}
-	t.Cleanup(func() { _ = syscall.Close(reservation) })
-	address := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+	address := reserveHubAddress(t)
 	h := &HubProcess{
 		binary: binary,
 		dir:    t.TempDir(),
@@ -315,9 +314,126 @@ func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, stati
 	if err := os.WriteFile(filepath.Join(h.dir, "address"), []byte(address), 0o600); err != nil {
 		t.Fatalf("write the hub process's address: %v", err)
 	}
+	return h
+}
+
+func reserveHubAddress(t testing.TB) string {
+	t.Helper()
+	ip := testport.LoopbackIP()
+	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip)})
+	if err != nil {
+		t.Fatalf("reserve the hub process's address: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(reservation) })
+	return net.JoinHostPort(ip.String(), strconv.Itoa(port))
+}
+
+func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
+	t.Helper()
+	h := newHubProcess(t, binary)
 	h.launch(t, CalloutConfig(keys, static...))
 	awaitSeed(t, h.url, keys.ServiceSeed)
 	return h, h.url
+}
+
+// StartCalloutHubProcesses starts a hub of three servers, n1 to n3, each a process of its own that also
+// takes WebSocket clients. Each server dials those after it, at the address that through makes of the
+// one where the other listens for its routes, so a relay there carries every route of n3. A server also
+// tells the others of each new route, and they dial the address that it gives: each gives one where
+// nothing listens, since a route made that way would pass by the relay. Each also has a route to itself,
+// which it drops: JetStream starts in no cluster whose server has none.
+func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, through func(server, address string) string, static ...StaticUser) []*HubProcess {
+	t.Helper()
+	hubs := make([]*HubProcess, 3)
+	listens, routes := make([]string, len(hubs)), make([]string, len(hubs))
+	for i := range hubs {
+		hubs[i] = newHubProcess(t, binary)
+		hubs[i].name, hubs[i].webSocketURL = memberName(i), "ws://"+reserveHubAddress(t)
+		listens[i] = reserveHubAddress(t)
+		routes[i] = fmt.Sprintf("%q", "nats-route://"+through(hubs[i].name, listens[i]))
+	}
+	for i, h := range hubs {
+		h.launch(t, fmt.Sprintf("server_name: %q\ndebug: true\ncluster { name: \"envoy-test\", listen: %q, no_advertise: true, advertise: \"127.0.0.1:1\", routes: [ %s ] }\nwebsocket { listen: %q, no_tls: true }\n%s",
+			h.name, listens[i], strings.Join(routes[i:], ", "), strings.TrimPrefix(h.webSocketURL, "ws://"), CalloutConfig(keys, static...)))
+	}
+	for _, h := range hubs {
+		testwait.Eventually(t, h.name+" to have a route to each other server", func() bool { return len(h.RoutedTo(t)) == len(hubs)-1 })
+		awaitSeed(t, h.url, keys.ServiceSeed)
+	}
+	return hubs
+}
+
+func (h *HubProcess) Name() string { return h.name }
+
+func (h *HubProcess) URL() string { return h.url }
+
+func (h *HubProcess) WebSocketURL() string { return h.webSocketURL }
+
+// Log is what the server has logged so far, each line with its clock time.
+func (h *HubProcess) Log() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.process.output.String()
+}
+
+// RoutedTo answers the names of the servers to which h has a route now.
+func (h *HubProcess) RoutedTo(t testing.TB) map[string]bool {
+	t.Helper()
+	var list natsserver.Routez
+	h.readMonitor(t, "/routez", &list)
+	names := map[string]bool{}
+	for _, route := range list.Routes {
+		names[route.RemoteName] = true
+	}
+	return names
+}
+
+// HasClient reports whether a client whose name begins with name is connected to h now.
+func (h *HubProcess) HasClient(t testing.TB, name string) bool {
+	t.Helper()
+	var list natsserver.Connz
+	h.readMonitor(t, "/connz", &list)
+	return slices.ContainsFunc(list.Conns, func(conn *natsserver.ConnInfo) bool { return strings.HasPrefix(conn.Name, name) })
+}
+
+func (h *HubProcess) readMonitor(t testing.TB, path string, into any) {
+	t.Helper()
+	response, err := http.Get(h.MonitorURL() + path)
+	if err != nil {
+		t.Fatalf("read %s of %s: %v", path, h.name, err)
+	}
+	defer response.Body.Close()
+	if err := json.NewDecoder(response.Body).Decode(into); err != nil {
+		t.Fatalf("read %s of %s: %v", path, h.name, err)
+	}
+}
+
+// Freeze stops the process where it is, with its connections open, until the caller calls goOn or the
+// test ends. It returns once every thread of the process stands still, since one that still runs could
+// answer a question that comes right after the signal.
+func (h *HubProcess) Freeze(t testing.TB) (goOn func()) {
+	t.Helper()
+	h.mu.Lock()
+	process := h.process.cmd.Process
+	h.mu.Unlock()
+	if err := process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatalf("stop %s where it is: %v", h.name, err)
+	}
+	var state syscall.WaitStatus
+	_, err := syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	for errors.Is(err, syscall.EINTR) {
+		_, err = syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	}
+	if err != nil || !state.Stopped() {
+		t.Fatalf("%s does not stand still: status %#x, %v", h.name, uint32(state), err)
+	}
+	goOn = sync.OnceFunc(func() {
+		if err := process.Signal(syscall.SIGCONT); err != nil {
+			t.Errorf("have %s go on: %v", h.name, err)
+		}
+	})
+	t.Cleanup(goOn)
+	return goOn
 }
 
 func (h *HubProcess) MonitorURL() string {
@@ -373,7 +489,7 @@ func ServeHub() error {
 	if err != nil {
 		return fmt.Errorf("create the hub: %w", err)
 	}
-	log := &logCapture{}
+	log := &logCapture{also: os.Stderr}
 	srv.SetLoggerV2(log, opts.Debug, opts.Trace, false)
 	returned := make(chan struct{})
 	defer func() {

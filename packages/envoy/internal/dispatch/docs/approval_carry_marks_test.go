@@ -22,6 +22,12 @@ const (
 	gainedMarks = ` subject="production" program="dispatch"`
 )
 
+// carryVerdict judges a carry over every case, as decideCarry does for a person's approval.
+// decideCarry names its cases itself, because a parent's approval carries over fewer of them.
+func carryVerdict(input carryInput) (string, bool, error) {
+	return carryVerdictOver(input, carryCases[:])
+}
+
 func checksDocument(first, words, second string) string {
 	return "Checks\n\n" +
 		":::check{#c-first " + first + "}\n" + words + "\n:::\n\n" +
@@ -103,6 +109,81 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	}
 }
 
+const (
+	renamedRun   = `surface="cli" run="go test ./first -run TestRenamed" when="before_merge"`
+	queueNote    = "Queue the pull request once both checks pass.\n"
+	queueSection = "## Queue\n\nQueue the pull request once both checks pass.\n\nKeep it queued across drafts.\n"
+)
+
+func runsDocument(before, first, words, second, after string) string {
+	return "Checks\n\n" + before +
+		":::check{#c-first " + first + "}\n" + words + "\n:::\n\n" +
+		":::check{#c-second " + second + "}\nThe second check passes.\n:::\n" + after
+}
+
+func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
+	t.Parallel()
+	const reworded = "The first check passes twice."
+	queueFirst := runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, "")
+	sectionFirst := runsDocument(queueSection+"\n", firstCheck, firstWords, secondCheck, "")
+	for _, row := range []struct {
+		name     string
+		approved string
+		version  string
+		carries  bool
+	}{
+		{"a check's run names a renamed test", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, secondCheck, ""), true},
+		{"both checks' runs change", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, `surface="api" run="go test ./second -run TestMoved" when="before_merge"`, ""), true},
+		{"the queue instructions move below the checks", queueFirst, runsDocument("", firstCheck, firstWords, secondCheck, "\n"+queueNote), true},
+		{"a queue section, its heading and two paragraphs, moves below the checks", sectionFirst, runsDocument("", firstCheck, firstWords, secondCheck, "\n"+queueSection), true},
+		{"a run changes and the queue instructions move", queueFirst, runsDocument("", renamedRun, firstWords, secondCheck, "\n"+queueNote), true},
+		{"the run and the check's words change", queueFirst, runsDocument(queueNote+"\n", renamedRun, reworded, secondCheck, ""), false},
+		{"the run changes and the check gains a negative control", queueFirst, runsDocument(queueNote+"\n", renamedRun+` negative_control="Break it and watch this fail."`, firstWords, secondCheck, ""), false},
+		{"the run and when change", queueFirst, runsDocument(queueNote+"\n", `surface="cli" run="go test ./first -run TestRenamed" when="after_merge"`, firstWords, secondCheck, ""), false},
+		{"the run and surface change", queueFirst, runsDocument(queueNote+"\n", `surface="browser" run="go test ./first -run TestRenamed" when="before_merge"`, firstWords, secondCheck, ""), false},
+		{"the run changes and the check gains a mark", queueFirst, runsDocument(queueNote+"\n", renamedRun+gainedMarks, firstWords, secondCheck, ""), true},
+		{"a run changes and a third check is added", queueFirst, runsDocument(queueNote+"\n", renamedRun, firstWords, secondCheck, "\n:::check{#c-third "+secondCheck+"}\nThe third check passes.\n:::\n"), false},
+		{"a run changes and the second check is removed", queueFirst, "Checks\n\n" + queueNote + "\n:::check{#c-first " + renamedRun + "}\n" + firstWords + "\n:::\n", false},
+		{"the queue instructions are reworded", queueFirst, runsDocument("Queue the pull request once every check passes.\n\n", firstCheck, firstWords, secondCheck, ""), false},
+		{"a queue paragraph is added", queueFirst, runsDocument(queueNote+"\nKeep it queued across drafts.\n\n", firstCheck, firstWords, secondCheck, ""), false},
+		{"the queue instructions are removed", queueFirst, runsDocument("", firstCheck, firstWords, secondCheck, ""), false},
+		{"the queue instructions move and are held twice", queueFirst, runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, "\n"+queueNote), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service, artifactID := seededChecksDocument(t, row.approved)
+			if stored := storedVersionMarkdown(t, database, artifactID, 1); stored != row.approved {
+				t.Fatalf("version 1 = %q, want the approved text %q byte for byte", stored, row.approved)
+			}
+			approveStoredVersion(t, database, artifactID, 1, "alice")
+
+			edited, err := pmdoc.Parse(row.version)
+			if err != nil {
+				t.Fatalf("parse the version's text: %v", err)
+			}
+			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return edited })
+			if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != 2 {
+				t.Fatalf("the latest version is %d after the named version, want 2", named)
+			}
+			if stored := storedVersionMarkdown(t, database, artifactID, 2); stored != row.version {
+				t.Fatalf("version 2 = %q, want the row's text %q byte for byte", stored, row.version)
+			}
+
+			reviews, approvals := carriedReviews(t, database, artifactID)
+			if !row.carries {
+				if reviews != 1 || approvals != 0 {
+					t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
+				}
+				return
+			}
+			if reviews != 2 || approvals != 1 {
+				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version 2", reviews, approvals)
+			}
+			requireCarriesVersion(t, database, artifactID, 2, 1)
+		})
+	}
+}
+
 const checkAndAskDocument = "Checks\n\n" +
 	":::check{#c-first " + firstCheck + "}\n" + firstWords + "\n:::\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
@@ -110,7 +191,7 @@ const checkAndAskDocument = "Checks\n\n" +
 func seededCheckAndAskDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database, service, artifactID := seededChecksDocument(t, checkAndAskDocument)
-	service.SettleNow(artifactID)
+	armSettlement(service, artifactID)
 	testwait.Until(t, "settlement to index the block", func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&rows); err != nil {
