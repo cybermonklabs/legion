@@ -174,8 +174,19 @@ type AuthorityRule struct {
 	Where       AuthorityWhere
 	Value       string
 	Absent      bool
+	Anyone      bool
 	Scopes      Scopes
 	Alternative ScopeRule
+}
+
+// AnyoneChanges states of each field of a body that a caller whom the row admits may change it,
+// whatever the scopes of its token are.
+func AnyoneChanges(fields ...string) []AuthorityRule {
+	rules := make([]AuthorityRule, 0, len(fields))
+	for _, field := range fields {
+		rules = append(rules, AuthorityRule{Where: AuthorityWhere{In: PartBody, Name: field}, Anyone: true})
+	}
+	return rules
 }
 
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
@@ -286,6 +297,10 @@ type RouteRow struct {
 	Freshness              Freshness
 	Deadline               time.Duration
 	GoingExempt            string
+
+	By     CaseChoice
+	Cases  Cases
+	DryRun Cases
 }
 
 func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
@@ -300,13 +315,17 @@ func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
 }
 
 type ApiRoute struct {
-	RouteRow      `dispatch:"private"`
-	Version       ApiVersion
-	Successor     Successor
-	TestHook      TestHookMark
+	RouteRow  `dispatch:"private"`
+	Version   ApiVersion
+	Successor Successor
+	TestHook  TestHookMark
+	Entries   []CaseEntry `json:"-" dispatch:"private"`
+
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
 	OfRow         RowAddress `json:"-" dispatch:"private"`
+	Called        RowAddress `json:"-" dispatch:"private"`
+	SwitchReads   string     `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }

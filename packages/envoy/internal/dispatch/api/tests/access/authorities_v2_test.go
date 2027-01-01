@@ -83,7 +83,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	change.Versions, change.Method, change.Pattern, change.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widgets/{id}", core.KindItemForTest
 	change.Scope = core.ScopeDeploymentForTest
 	change.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	change.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}, Scopes: person}}
+	change.Authorities = append(core.AnyoneChanges("title"), core.AuthorityRuleForTest{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}, Scopes: person})
 	inbox := testserver.MadeUpRow()
 	inbox.Versions, inbox.Query, inbox.List = core.OnlyV2ForTest, widgetInboxQuery{}, core.ListBoundsForTest{}
 	inbox.Authorities = []core.AuthorityRuleForTest{
