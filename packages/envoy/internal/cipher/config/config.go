@@ -1397,7 +1397,7 @@ type Config struct {
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
 	//
-	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
+	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
 	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
 	// paths are set again after a restore of the login's database: no session is admitted, no token
@@ -1410,7 +1410,7 @@ type Config struct {
 	// an older one. The broker refuses to start where native is offered and it has no install line,
 	// where new sessions get native and it is not offered to every session, and where session ids are
 	// named and native is not offered; with restore, only a value that is wrong on its own is refused.
-	// A broker without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy
+	// A broker without BROKER_NATS_URLS takes the first four too, for the tokens that it gives out: each copy
 	// that gives out tokens needs the same four values, since a new session's token names a path before
 	// the hub has stored one.
 	//

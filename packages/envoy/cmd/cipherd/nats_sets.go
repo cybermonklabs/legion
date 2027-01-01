@@ -92,7 +92,7 @@ func (s *natsSets) answerNewServers(ctx context.Context, nats config.NATSCallout
 		}
 	}
 	if ctx.Err() == nil {
-		deps.Log.Error("broker: the NATS auth service does not answer the new servers, and no program gets in there; today's servers go on",
+		deps.Log.Error("broker: the NATS auth service does not answer the new servers, and nobody gets in there; today's servers go on",
 			slog.Any("error", err))
 	}
 }
