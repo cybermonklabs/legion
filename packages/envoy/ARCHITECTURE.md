@@ -2717,7 +2717,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   A leader can also name an older record of a group than the newest, or none.
-  So each process remembers the record with the highest number that it has read of each group, from either store and over all its connections (`rolestore.Seen`, `roles.GroupMemory`), and follows no lower one: a group with two sides would have two holders of a role.
+  So each process remembers the record with the highest number that it has read of each group, from either store and over all its connections (`rolestore.Seen`, `roles.GroupMemory`), also in a read that failed before its end, and follows no lower one: a group with two sides would have two holders of a role.
   For the same reason a process that has read both of two different records under one number, at once or one after the other, follows neither until it reads a higher number.
   A new process has nothing to compare, and follows what the leader names.
   One that starts while one of the two stores is silent cannot know of another record under the same number there.
@@ -2738,6 +2738,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  A group's record of this release also has to be one that this release can read (`roles.IsGroupRecord`), so that none without a number hides the good one under it.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
   Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.

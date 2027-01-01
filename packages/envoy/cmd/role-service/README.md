@@ -183,7 +183,7 @@ Move no group before a release of the service fills that bucket: until then the 
 
 Each record has a `number`: the present time in seconds since 1970 (`date +%s`), or one more than the last number if that is higher.
 The higher number is the newer record, and nothing else orders two of them.
-A record without a number counts as a spoiled one.
+A record of this version without a number, or with any other fault, counts as a spoiled one: the last good record under it counts.
 
 Write it with `nats kv create` or `nats kv update`, which name the revision that they replace.
 The service takes a record that `nats kv put` wrote for one that the hub was made to store.
@@ -463,7 +463,7 @@ The engine has these series, and each replica reports its own:
 ### An older record of a group
 
 A damaged NATS server can name an older record of a group than the newest, or none.
-Each process remembers the record with the highest `number` that it has read of each group, from either bucket and over all its connections, also where it could not follow that one.
+Each process remembers the record with the highest `number` that it has read of each group, from either bucket and over all its connections, also where it could not follow that one and where the bucket failed before the read ended.
 Where the leader of one of the two streams names a lower number, or none, nobody follows it, since two sides would then serve the group, and the other bucket counts.
 The log says `the leader names an older record of a group than this process has read, or none`, with the record's `number` and with the number that the process has read as `remembered`.
 A process that has just started has read nothing, and believes what the leader names.
