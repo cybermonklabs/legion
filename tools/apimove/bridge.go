@@ -10,6 +10,90 @@ func isTestBridge(d *decl) bool {
 	return strings.HasPrefix(d.file.name, "bridge_") && strings.HasSuffix(d.file.name, "_testhooks.go")
 }
 
+func (p *pkg) testBridgeUsesServer(d *decl) bool {
+	if d.name() == "ServerGateDaemonWriterForTest" {
+		return false
+	}
+	for _, name := range []string{"CallerKindFacts", "RouteRegistry"} {
+		if strings.HasPrefix(d.name(), name) || d.name() == "New"+name+"ForTest" {
+			return false
+		}
+	}
+	server := p.types.Scope().Lookup("server")
+	if server == nil {
+		return false
+	}
+	for node := range ast.Preorder(d.node) {
+		if expr, ok := node.(ast.Expr); ok && bridgeServerType(p.info.TypeOf(expr), server) {
+			return true
+		}
+	}
+	return false
+}
+
+func bridgeServerType(t types.Type, server types.Object) bool {
+	if t == nil {
+		return false
+	}
+	switch t := types.Unalias(t).(type) {
+	case *types.Named:
+		return t.Obj() == server
+	case *types.Pointer:
+		return bridgeServerType(t.Elem(), server)
+	case *types.Slice:
+		return bridgeServerType(t.Elem(), server)
+	case *types.Signature:
+		for _, args := range []*types.Tuple{t.Params(), t.Results()} {
+			for i := range args.Len() {
+				if bridgeServerType(args.At(i).Type(), server) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (f *fragmentRewrite) wrapCoreTestServerReturn(r *ast.ReturnStmt) {
+	if f.pkg != "api" || !isTestBridge(f.d) || !f.movingServer() || len(r.Results) != 1 {
+		return
+	}
+	value := r.Results[0]
+	if !f.serverPointer(types.Unalias(f.p.info.TypeOf(value))) || f.dest[f.ownerOf(value)] != "core" {
+		return
+	}
+	core := qualified(f.qualify("core"), "Server")
+	f.edit(value.Pos(), value.Pos(), "func(state *"+core+") *server { if state == nil { return nil }; return &server{Server: state} }(")
+	f.edit(value.End(), value.End(), ")")
+}
+
+func (f *fragmentRewrite) adaptCoreTestAlias(id *ast.Ident, obj types.Object, owner *decl) bool {
+	if f.pkg != "api" || !isTestBridge(f.d) || f.dest[owner] != "core" || !f.movingServer() {
+		return false
+	}
+	node := f.d.node
+	if group, ok := node.(*ast.GenDecl); ok && len(group.Specs) == 1 {
+		node = group.Specs[0]
+	}
+	spec, ok := node.(*ast.ValueSpec)
+	if !ok || len(spec.Values) != 1 || spec.Values[0] != id {
+		return false
+	}
+	fn, ok := obj.(*types.Func)
+	if !ok || fn.Signature().Params().Len() == 0 || !f.serverPointer(fn.Signature().Params().At(0).Type()) {
+		return false
+	}
+	core := f.qualify("core")
+	target := qualified(core, f.renamed(obj))
+	state := qualified(core, "Server")
+	text := f.forwardingClosure(fn.Signature(), 1, "server", func(recv string, args []string) string {
+		arg := "func() *" + state + " { if " + recv + " == nil { return nil }; return " + recv + ".Server }()"
+		return target + "(" + strings.Join(append([]string{arg}, args...), ", ") + ")"
+	})
+	f.edit(id.Pos(), id.End(), text)
+	return true
+}
+
 // testBridgeTarget finds what an alias, getter or method adapter lends. Types in
 // an adapter's signature are dependencies of the adapter, not its owner.
 func (p *pkg) testBridgeTarget(bridge *decl) *decl {
@@ -44,6 +128,9 @@ func (p *pkg) testBridgeTarget(bridge *decl) *decl {
 	targets := values
 	if len(targets) == 0 {
 		targets = typesUsed
+		if len(targets) == 0 {
+			return p.anonymousBridgeTarget(bridge)
+		}
 	}
 	if len(targets) != 1 {
 		return nil
@@ -52,4 +139,39 @@ func (p *pkg) testBridgeTarget(bridge *decl) *decl {
 		return target
 	}
 	return nil
+}
+
+func (p *pkg) anonymousBridgeTarget(bridge *decl) *decl {
+	function, ok := p.types.Scope().Lookup(bridge.name()).(*types.Func)
+	if !ok || function.Signature().Params().Len() != 1 {
+		return nil
+	}
+	ptr, ok := types.Unalias(function.Signature().Params().At(0).Type()).(*types.Pointer)
+	if !ok {
+		return nil
+	}
+	shape, ok := types.Unalias(ptr.Elem()).(*types.Struct)
+	if !ok {
+		return nil
+	}
+	var target *decl
+	for _, name := range p.types.Scope().Names() {
+		variable, ok := p.types.Scope().Lookup(name).(*types.Var)
+		if !ok {
+			continue
+		}
+		list, ok := variable.Type().Underlying().(*types.Slice)
+		if !ok || !types.Identical(list.Elem(), shape) {
+			continue
+		}
+		d := p.declOf(variable)
+		if d == nil || isTestBridge(d) || isMoveTest(d) {
+			continue
+		}
+		if target != nil && target != d {
+			return nil
+		}
+		target = d
+	}
+	return target
 }

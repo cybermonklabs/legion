@@ -264,6 +264,8 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 			piece.preserveFieldVisibility(node)
 		case *ast.CallExpr:
 			piece.adaptArguments(node)
+		case *ast.ReturnStmt:
+			piece.wrapCoreTestServerReturn(node)
 		case *ast.SelectorExpr:
 			return piece.selection(node)
 		case *ast.Ident:
@@ -373,6 +375,9 @@ func (f *fragmentRewrite) identifier(id *ast.Ident) {
 	if d == nil {
 		return
 	}
+	if f.adaptCoreTestAlias(id, obj, d) {
+		return
+	}
 	name := f.renamed(obj)
 	switch {
 	case d == f.server && obj.Name() == "server" && f.movingServer():
@@ -437,7 +442,10 @@ func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
 		dest := f.dest[owner]
 		if selection.Kind() == types.MethodExpr {
 			if f.retainingMethodIdentity() || dest == "core" {
-				receiver := f.wrapperType(dest)
+				receiver := "server"
+				if dest != "core" || f.pkg != "api" || !isTestBridge(f.d) {
+					receiver = f.wrapperType(dest)
+				}
 				f.edit(sel.X.Pos(), sel.X.End(), "(*"+receiver+")")
 				if name != sel.Sel.Name {
 					f.edit(sel.Sel.Pos(), sel.Sel.End(), name)

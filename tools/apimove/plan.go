@@ -100,6 +100,9 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 					unit.fixed = "api"
 				}
 			}
+			if isTestBridge(d) && p.testBridgeUsesServer(d) {
+				unit.fixed = "api"
+			}
 			for _, name := range names[d] {
 				row := table[movePlacementKey{filepath.Base(d.file.name), name}]
 				if row == nil {
@@ -280,7 +283,7 @@ func groupMoveDecls(p *pkg) ([]*moveUnit, map[*decl]*moveUnit, []string) {
 	}
 	var warnings []string
 	for _, d := range p.decls {
-		if !isTestBridge(d) || parent[d] == nil {
+		if !isTestBridge(d) || parent[d] == nil || p.testBridgeUsesServer(d) {
 			continue
 		}
 		target := p.testBridgeTarget(d)

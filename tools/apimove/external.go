@@ -231,6 +231,7 @@ func (rw *rewriter) externalFile(root, filename string, src []byte, targets map[
 		return true
 	})
 
+	fixtures := rw.externalServerFixtures(root, filename, parsed, imports[rw.p.path], bindings)
 	uses := map[string][]*ast.SelectorExpr{}
 	for _, old := range imports[rw.p.path] {
 		if old.alias == "_" {
@@ -238,6 +239,10 @@ func (rw *rewriter) externalFile(root, filename string, src []byte, targets map[
 		}
 		keep := false
 		for _, sel := range selectors[old.alias] {
+			if fixtures.coreTypes[sel] {
+				uses["core"] = append(uses["core"], sel)
+				continue
+			}
 			target, moved := targets[sel.Sel.Name]
 			if !moved || target.pkg == "api" {
 				keep = true
@@ -251,7 +256,14 @@ func (rw *rewriter) externalFile(root, filename string, src []byte, targets map[
 			delete(importNames, old.alias)
 		}
 	}
-	if len(uses) == 0 {
+	if fixtures.usesCore() {
+		uses["core"] = uses["core"]
+	}
+	for _, arg := range fixtures.stateArgs {
+		pos := r.offset(arg.End())
+		r.replace(pos, pos, ".Server")
+	}
+	if len(uses) == 0 && len(fixtures.stateArgs) == 0 {
 		return nil, nil
 	}
 	if len(imports["C"]) != 0 {
@@ -300,7 +312,7 @@ func (rw *rewriter) externalFile(root, filename string, src []byte, targets map[
 				if rename.spec == nil || rename.alias == "_" {
 					rename = imp
 				}
-				if imp.alias != "_" && !slices.ContainsFunc(uses[dst], func(sel *ast.SelectorExpr) bool {
+				if imp.alias != "_" && (dst != "core" || !fixtures.shadowed(imp.alias, bindings)) && !slices.ContainsFunc(uses[dst], func(sel *ast.SelectorExpr) bool {
 					return bindings.shadowed(imp.alias, sel.Pos())
 				}) {
 					alias = imp.alias
@@ -327,8 +339,14 @@ func (rw *rewriter) externalFile(root, filename string, src []byte, targets map[
 				}
 			}
 		}
+		if dst == "core" {
+			fixtures.apply(&r, alias)
+		}
 		for _, sel := range uses[dst] {
 			final := targets[sel.Sel.Name].name
+			if fixtures.coreTypes[sel] {
+				final = "Server"
+			}
 			if local {
 				if bindings.shadowed(final, sel.Pos()) || importNames[final] {
 					return nil, fmt.Errorf("%s: %s shadows the moved package declaration", fset.PositionFor(sel.Pos(), false), final)
