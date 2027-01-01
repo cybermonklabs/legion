@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -248,7 +248,7 @@ type crossProjectWait struct {
 	otherArchitect  testserver.TourCaller
 	id              string
 	declaration     workflowstore.WorkflowWaitDeclaration
-	acknowledgement apiMoveLegion.WorkflowWaitAcknowledgementForTest
+	acknowledgement legion.WorkflowWaitAcknowledgementForTest
 }
 
 func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned crossProject) crossProjectWait {
@@ -285,7 +285,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		otherArchitect:  otherArchitect,
 		id:              uuid.NewString(),
 		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
-		acknowledgement: apiMoveLegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
+		acknowledgement: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
 	}
 	before := wait.State(t, owned)
 	path := f.Path + "/workflow/waits/" + wait.id
@@ -597,7 +597,7 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRoute
 }
 
 func unversionedRoute(route core.ApiRouteForTest) string {
-	return route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))
+	return route.RowAddress().Method + " " + route.RowAddress().Pattern
 }
 
 func olderBuildReadsTheGraph(t *testing.T) {

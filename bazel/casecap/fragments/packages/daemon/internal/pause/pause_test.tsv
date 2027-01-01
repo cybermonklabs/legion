@@ -1,6 +1,6 @@
 ["TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed"]	300
-["TestAPauseStopsAKeyedClaimNamesItInItsRow"]	300
-["TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey"]	300
+["TestAPauseKeepsAKeyedClaimAndItsRolesOwnClaim"]	300
+["TestAPauseKeepsALiveClaimOfAnotherProjectsIssue"]	300
 ["TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork"]	300
 ["TestAPauseWithNoReasonIsRefused"]	300
 ["TestAProjectPauseTakesTheFactLockInTheFactsClass"]	300

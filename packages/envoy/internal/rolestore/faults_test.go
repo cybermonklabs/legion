@@ -56,7 +56,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 	const broken = 2
 	r := start(t)
-	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream}
+	streams := []string{leasesStream, groupsStream, copyStream, presenceStream, projectsStream}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000
@@ -228,7 +228,7 @@ func TestTheStoresDoNotOpenOnAnAnswerThatIsNotTheStreamsOwn(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+bus.Stream)
 	relay.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+native.RoleMailboxStream)
 	for url, want := range map[string]error{member.URL(): bus.ErrNotFromLeader, relay.URL(): bus.ErrOtherAnswer} {
-		stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, url), &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+		stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, url), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
 		if err == nil {
 			end()
 		}

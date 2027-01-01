@@ -11,7 +11,7 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped and before the earlier image is pinned, in its place among the ways back of a
+-- database stopped and before the earlier image is pinned, in a
 -- rollback to a release that does not hold this migration.
 -- It deletes from outbox_kinds, which the way back of
 -- 20261207062440_drop_outbox_kinds puts back and the way back of 20261203030347_outbox_kinds drops:

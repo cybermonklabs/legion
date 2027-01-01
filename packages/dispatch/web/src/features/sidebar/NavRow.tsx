@@ -27,6 +27,7 @@ interface NavRowProps {
   onNavigate: (() => void) | undefined;
   count?: number | undefined;
   detail?: string;
+  projectKey?: string;
   description?: string;
   tooltip?: string;
   status?: string;
@@ -48,6 +49,7 @@ export function NavRow({
   label,
   onNavigate,
   pending,
+  projectKey,
   replace = false,
   shortcut = "Enter",
   status,
@@ -85,6 +87,9 @@ export function NavRow({
         {description ? <span className="sr-only">{description}</span> : null}
         {detail ? (
           <TruncatedText className="min-w-0 grow basis-16 text-text-muted">{detail}</TruncatedText>
+        ) : null}
+        {projectKey ? (
+          <span className="min-w-0 wrap-anywhere text-text-muted">{projectKey}</span>
         ) : null}
         {count === undefined ? null : (
           <span className="ml-auto flex">
