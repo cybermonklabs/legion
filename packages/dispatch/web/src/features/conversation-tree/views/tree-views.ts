@@ -1,4 +1,14 @@
+import type { CheckBlock, CheckResult } from "../../../api/types";
 import { parseDispatchReference } from "../../refs/routes";
+import {
+  type CheckState,
+  checkStanding,
+  namedCommit,
+  newestFirst,
+  type StatementState,
+  stateAtCommit,
+  statementState,
+} from "../../verification/check-state";
 import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
 import { type NodeState, nodeAddress } from "../conversation-wire";
 
@@ -67,9 +77,28 @@ export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
 export interface VerificationEntry {
   readonly requirement: string;
   readonly checks: readonly string[];
+  readonly state: StatementState;
 }
 
-export function verificationEntries(tree: AssembledTree): readonly VerificationEntry[] {
+export interface CheckReading {
+  readonly state: CheckState;
+  readonly results: readonly CheckResult[];
+  readonly count: number;
+  readonly block?: CheckBlock;
+}
+
+export interface VerificationReading {
+  readonly commit: string | undefined;
+  readonly statements: readonly VerificationEntry[];
+  readonly loose: readonly string[];
+  readonly checks: ReadonlyMap<string, CheckReading>;
+}
+
+const SERVING = new WeakMap<AssembledTree, ReadonlyMap<string, readonly string[]>>();
+
+export function servingChecks(tree: AssembledTree): ReadonlyMap<string, readonly string[]> {
+  const known = SERVING.get(tree);
+  if (known !== undefined) return known;
   const checksOf = new Map<string, string[]>();
   const add = (requirement: string, check: string): void => {
     const checks = checksOf.get(requirement) ?? [];
@@ -85,10 +114,70 @@ export function verificationEntries(tree: AssembledTree): readonly VerificationE
       add(check.parent, check.id);
     }
   }
-  return rowsOf(tree, "requirement").map((row) => ({
-    checks: checksOf.get(row.id) ?? [],
-    requirement: row.id,
-  }));
+  SERVING.set(tree, checksOf);
+  return checksOf;
+}
+
+const NO_RESULT: CheckReading = { count: 0, results: [], state: "no-result" };
+
+function readingOf(block: CheckBlock | undefined, commit: string | undefined): CheckReading {
+  if (block === undefined) return NO_RESULT;
+  const results = newestFirst(block.results ?? []);
+  return {
+    block,
+    count: Math.max(block.result_count ?? 0, results.length),
+    results,
+    state: stateAtCommit(checkStanding(block), commit),
+  };
+}
+
+function readVerification(tree: AssembledTree, blocks: readonly CheckBlock[]): VerificationReading {
+  const byRef = new Map(blocks.map((block) => [block.ref, block]));
+  const commit = namedCommit(blocks);
+  const checks = new Map<string, CheckReading>();
+  for (const row of rowsOf(tree, "check")) {
+    const block = row.address === undefined ? undefined : byRef.get(row.address);
+    checks.set(row.id, readingOf(block, commit));
+  }
+  const serving = servingChecks(tree);
+  const served = new Set<string>();
+  const statements = rowsOf(tree, "requirement").map((row) => {
+    const ids = serving.get(row.id) ?? [];
+    for (const id of ids) served.add(id);
+    const states = ids.map((id) => ({ atCommit: (checks.get(id) ?? NO_RESULT).state }));
+    return { checks: ids, requirement: row.id, state: statementState(states) };
+  });
+  const loose = [...checks.keys()].filter((id) => !served.has(id));
+  return { checks, commit, loose, statements };
+}
+
+export function verificationEntries(
+  tree: AssembledTree,
+  blocks: readonly CheckBlock[]
+): VerificationReading {
+  return readVerification(tree, blocks);
+}
+
+const STATEMENTS = new WeakMap<
+  readonly CheckBlock[],
+  WeakMap<AssembledTree, ReadonlyMap<string, VerificationEntry>>
+>();
+
+export function statementReadingOf(
+  tree: AssembledTree,
+  blocks: readonly CheckBlock[],
+  id: string
+): VerificationEntry | undefined {
+  const byTree = STATEMENTS.get(blocks) ?? new WeakMap();
+  STATEMENTS.set(blocks, byTree);
+  let known = byTree.get(tree);
+  if (known === undefined) {
+    known = new Map(
+      readVerification(tree, blocks).statements.map((entry) => [entry.requirement, entry])
+    );
+    byTree.set(tree, known);
+  }
+  return known.get(id);
 }
 
 export interface PlanStep {

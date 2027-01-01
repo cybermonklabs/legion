@@ -68,7 +68,9 @@ test("in a long conversation each requirement nobody rejected is in the Spec onc
     for (const id of group.requirements)
       expect(tree.rows.get(id)?.parent ?? null).toBe(group.source);
   }
-  expect(verificationEntries(tree).map((entry) => entry.requirement)).toEqual(standing);
+  expect(verificationEntries(tree, []).statements.map((entry) => entry.requirement)).toEqual(
+    standing
+  );
 });
 
 test("a decision lists every requirement below its answer, through a rejected proposal and the reply under it, and leaves rejected ones out", () => {
