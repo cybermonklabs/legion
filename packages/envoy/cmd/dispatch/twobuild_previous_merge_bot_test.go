@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,10 +25,12 @@ const previousMergeBotGroup = "dddddddddddddddddddddddddddddddddddddddd"
 // TestThePreviousReleasesMergeBotRecordsAHeadThatLeftTheQueueOnThisSchema: the release before runs
 // its merge bot in print mode over this tree's schema, as it does beside this build while a release
 // rolls out and alone after a roll back. Its merge window's read of the merge queue records #7 of
-// acme/window in the queue at its head (merge_bot_queue_reads). #7 then merges and leaves the queue:
-// the window's next read records the queue empty, and an outcome step of the bot reads those queue
-// reads and records that #7 landed in its group (merge_bot_outcomes). The release logs no store error
-// of its bot, and no store error that names a table of the bot, on the way.
+// acme/window in the queue at its head (merge_bot_queue_reads). #7 then merges and leaves the queue,
+// and GitHub sends the signed pull_request delivery that says so (action dequeued) to the listener,
+// which publishes it where the release's delivery intake reads it. The window reads the queue again
+// and records it empty, and an outcome step of the bot reads those queue reads and records that #7
+// landed in its group (merge_bot_outcomes). The release logs no store error of its bot, and no store
+// error that names a table of the bot, on the way.
 //
 // The bot takes its outcome step at most once each 7 minutes, by a claim in merge_bot_marks. The test
 // moves that claim back an hour while it waits, so the bot's next step, a second later under
@@ -81,9 +85,17 @@ func TestThePreviousReleasesMergeBotRecordsAHeadThatLeftTheQueueOnThisSchema(t *
 		return fmt.Sprintf("%d reads that hold #7, %v", reads, err), err == nil && reads > 0
 	})
 
-	// #7 merges: GitHub answers it merged at its head, and the queue is empty.
+	// The listener takes GitHub's signed deliveries and publishes them where the release's delivery
+	// intake reads them, as in production.
+	envoybustest.ProvisionURL(t, b.nats, 1)
+	listener := startRulesListener(t, b.nats)
+	previous.awaitLoggedLine(t, logLine("dispatch delivery: took the intake's hold", "name", consumernames.DispatchDeliveryDurable))
+
+	// #7 merges: GitHub answers it merged at its head, its merge queue is empty, and GitHub delivers
+	// that #7 left the queue, which has the window read the queue again.
 	github.answerPull(true)
 	github.queued.Store(false)
+	listener.postGitHubWebhook(t, "pull_request", previousBotDequeued())
 	testwait.Until(t, "the release before's read of the empty merge queue after its last read that held #7", func() (string, bool) {
 		storeErrors.require(t)
 		var reads int
@@ -136,6 +148,25 @@ func (g *previousBotGitHub) answerPull(merged bool) {
 		pull["merged_at"] = time.Now().UTC().Format(time.RFC3339)
 	}
 	g.pulls.answerPull(7, pull)
+}
+
+// previousBotDequeued is the body of GitHub's pull_request delivery that #7 left acme/window's merge
+// queue because the queue merged it: action dequeued, reason MERGE, and #7 merged at windowOffHead.
+func previousBotDequeued() map[string]any {
+	repository := map[string]any{"id": 1, "name": windowOffName, "full_name": windowOffRepo, "owner": map[string]any{"login": windowOffOwner}}
+	queue := map[string]any{"login": "github-merge-queue[bot]"}
+	now := time.Now().UTC().Format(time.RFC3339)
+	return map[string]any{
+		"action": "dequeued", "number": 7, "reason": "MERGE", "repository": repository, "sender": queue,
+		"installation": map[string]any{"id": 1},
+		"pull_request": map[string]any{
+			"id": 7007, "number": 7, "state": "closed", "draft": false, "title": "ACME-1: Window test", "body": "Dispatch: ACME-1",
+			"user": map[string]any{"login": "octocat"}, "html_url": "https://github.com/" + windowOffRepo + "/pull/7",
+			"merged": true, "merge_commit_sha": previousMergeBotGroup, "merged_at": now, "merged_by": queue, "updated_at": now,
+			"head": map[string]any{"sha": windowOffHead, "ref": "feature", "repo": repository},
+			"base": map[string]any{"sha": windowOffBase, "ref": "main", "repo": repository},
+		},
+	}
 }
 
 func (g *previousBotGitHub) serve(w http.ResponseWriter, r *http.Request) {

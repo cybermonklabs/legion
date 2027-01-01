@@ -2157,6 +2157,13 @@ _CURRENT_BINARIES = [
         ],
         "command": "envoy-dispatch",
     },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+        "command": "envoy-listener",
+    },
 ]
 
 _CURRENT_ENV = {
@@ -2165,6 +2172,7 @@ _CURRENT_ENV = {
 }
 
 _CURRENT_DATA = [
+    "//packages/envoy/cmd/listener",
     ":dispatch_test_current",
     ":dispatch_twobuild_plain",
 ]
