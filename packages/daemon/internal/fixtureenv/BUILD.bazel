@@ -15,6 +15,7 @@ go_test(
     name = "fixtureenv_test",
     size = "small",  # keep
     srcs = ["fixtureenv_test.go"],
+    args = ["-test.timeout=1h"],  # keep
     data = ["//bazel/sh:deadline.sh"],  # keep
     deadline = 30,  # keep
     tools = [

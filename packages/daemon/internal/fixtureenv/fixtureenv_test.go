@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +29,8 @@ func TestMain(m *testing.M) {
 }
 
 const deadlineScript = "bazel/sh/deadline.sh"
+
+const timeoutPastTheDeadline = "-test.timeout=1h"
 
 func deadlineExports(t *testing.T) []string {
 	t.Helper()
@@ -107,5 +110,11 @@ func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 	}
 	if got, bounded := shared.OuterBudget(); !bounded || got != time.Duration(budget)*time.Second {
 		t.Errorf("after TestMain's Guard, testwait.OuterBudget() = %s, %t; want LEGION_DEADLINE_BUDGET's %ds, true", got, bounded, budget)
+	}
+	if !slices.Contains(os.Args, timeoutPastTheDeadline) {
+		t.Fatalf("%s passes no %s, so its Go timeout ends before LEGION_DEADLINE_END without testwait.Run's cut, and this test cannot see the cut; the binary's arguments: %q", target, timeoutPastTheDeadline, os.Args)
+	}
+	if got, bounded := t.Deadline(); !bounded || got.After(want.Add(time.Second)) {
+		t.Errorf("t.Deadline() = %s, %t; want at most %s, a second past LEGION_DEADLINE_END: %s passes %s, and testwait.Run cuts the Go timeout to what is left until LEGION_DEADLINE_END", got, bounded, want.Add(time.Second), target, timeoutPastTheDeadline)
 	}
 }
