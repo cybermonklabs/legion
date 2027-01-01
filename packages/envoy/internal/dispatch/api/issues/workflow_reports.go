@@ -132,6 +132,11 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
 	r, writer, target := write.request, write.writer, write.RunReportTarget
 	ctx := r.Context()
+	if write.readGitHub {
+		if err := s.RecheckBrokerWriter(r, writer.Caller); err != nil {
+			return nil, nil, core.RefuseWrite(ctx, core.WriteCredentialOf(ctx), err)
+		}
+	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -171,11 +176,6 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	}
 	if daemonOnly && !writer.ProvesProjectDaemon(write.executingProject()) {
 		return nil, nil, legionkit.ErrReportDaemon
-	}
-	if write.readGitHub {
-		if err := s.RecheckBrokerWriter(r, tx, writer.Caller); err != nil {
-			return nil, nil, core.RefuseWrite(ctx, core.WriteCredentialOf(ctx), err)
-		}
 	}
 	answer, err := run(&write)
 	if err != nil {
