@@ -1138,7 +1138,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 
 func listedAncestorReopen(stored record.Issue, summary intake.DispatchIssue) bool {
 	return summary.HasAncestorReopen() && stored.Parent == nil && stored.Readmittable() &&
-		stored.StoppedBy == "" && stored.Behind(summary.AncestorReopenSeq)
+		stored.StoppedBy == ""
 }
 
 // listedMemberReopen is a closed member of a tree, under the parent it had, that Dispatch's parent-status
