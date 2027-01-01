@@ -822,6 +822,12 @@ func (q *taskIssueQueue) readStopNoticeHistory(ctx context.Context, recipient re
 	if !recipient.Behind(seq - 1) {
 		return 0, true, nil
 	}
+	if claim.IsTreeRoot(recipient.Key, recipient.Tree) {
+		// The workflow spends a notice that reaches a done tree root (workflow's stopReached), and a
+		// listing re-admits an independent root only after the issue worker takes that root's notice
+		// (listingPassesOwnStop). A notice that waited for the root's move back would hold both for ever.
+		return 0, false, nil
+	}
 	if _, raises := stopNoticeRaisesHold(recipient, by); raises {
 		return 0, false, nil
 	}
@@ -846,7 +852,7 @@ func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, move
 			return err
 		}
 		current, err := q.work.records.Issue(ctx, tx, recipient.Key)
-		if err != nil || current == nil || !current.Behind(moved) {
+		if err != nil || current == nil || !current.Behind(moved) || claim.IsTreeRoot(current.Key, current.Tree) {
 			return err
 		}
 		if _, raises := stopNoticeRaisesHold(*current, by); raises {
