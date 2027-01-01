@@ -2,94 +2,203 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const startRuns = 20
 
-// TestStartToFirstRequest measures parent R19 (4) for envoy session list: the time from exec to
-// the fake listener's receipt of the first request, for envoy as the release builds it and for
-// today's envoy ps (the script that ENVOY_R19_TODAY names, with its http-url beside it). Both read
-// one envoy.json that names the listener and a literal token, and both print JSON, since the
-// script's table needs column, which a build Job does not have. Each runs 20 times, interleaved
-// and in alternating order, on this host, and the test logs both medians. It measures and holds
-// no bound; without ENVOY_R19_TODAY it skips.
+// oldScriptInput names the old script this test measures against, for its skip and its failure.
+const oldScriptInput = "ENVOY_R19_TODAY, the path of scripts/envoy of sjawhar/dotfiles at 4e960e1ed1cf with its " +
+	"http-url beside it (gh api 'repos/sjawhar/dotfiles/contents/scripts/envoy?ref=4e960e1ed1cf' -H " +
+	"'Accept: application/vnd.github.raw', and the same for scripts/http-url)"
+
+// TestStartToFirstRequest is c-requests part (4). For each envoy leaf that has an old form in the
+// migration table, it takes the first row whose first new form is that leaf, and runs the new form
+// (envoy as the release builds it) and the old form (the script ENVOY_R19_TODAY names) 20 times
+// each, interleaved and in alternating order, on this host, against one recording fake listener.
+// It measures from process start to the listener's receipt of the first request, or to exit when
+// the call sends none. The Go command's median must be no more than the old form's for each leaf.
+// Without ENVOY_R19_TODAY it skips, and names the missing input; with ENVOY_STARTUP_MEASURE=1 (the
+// measurement run) it fails instead.
 func TestStartToFirstRequest(t *testing.T) {
 	today := os.Getenv("ENVOY_R19_TODAY")
 	if today == "" {
-		t.Skip("ENVOY_R19_TODAY names no script of today's envoy to measure against")
-	}
-	arrivals := make(chan time.Time, 1)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		select {
-		case arrivals <- time.Now():
-		default:
+		if os.Getenv("ENVOY_STARTUP_MEASURE") == "1" {
+			t.Fatalf("ENVOY_STARTUP_MEASURE=1, and the measurement has no old form: set %s", oldScriptInput)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set(listenerwire.SessionsTotalHeader, "1")
-		fmt.Fprint(w, `[{"session_id":"00000000-0000-4000-8000-000000000001","state":"live","machine_id":"host-a","host":"host-a","dir":"/work","port":9021,"title":"a session","capabilities":[],"topics":[],"roles":[],"updated_at":1767139200000,"last_seen":1767139200000,"delivery":"push"}]`)
-	}))
-	defer listener.Close()
+		t.Skipf("the old form is not given: set %s", oldScriptInput)
+	}
+	if info, err := os.Stat(today); err != nil || info.Mode()&0o111 == 0 {
+		t.Fatalf("ENVOY_R19_TODAY=%q is no executable file (%v): set %s", today, err, oldScriptInput)
+	}
+	cases := startupCases(migration)
+	if len(cases) == 0 {
+		t.Fatal("UNKNOWN: the migration table names no leaf with an old form, so nothing was measured")
+	}
+	fake := newFirstRequestListener(t)
 	dir := t.TempDir()
 	config := filepath.Join(dir, "envoy.json")
-	if err := os.WriteFile(config, []byte(`{"envoy":{"enabled":true,"url":"`+listener.URL+`","token":"start-measure-token"}}`), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte(`{"envoy":{"enabled":true,"url":"`+fake.URL+`","token":"start-measure-token"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "ENVOY_CONFIG_FILE=" + config}
-	commands := []struct {
-		name string
-		argv []string
-	}{
-		{"envoy session list", []string{buildWithoutCgo(t, cmdtest.Command{Name: "envoy"}), "session", "list", "--json"}},
-		{"today's envoy ps", []string{today, "ps", "--json"}},
+	message := filepath.Join(dir, "message.txt")
+	if err := os.WriteFile(message, []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	took := make([][]time.Duration, len(commands))
-	for run := range startRuns {
-		for step := range commands {
-			i := (step + run) % len(commands)
-			took[i] = append(took[i], startToFirstRequest(t, commands[i].argv, env, arrivals))
-		}
-	}
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "ENVOY_CONFIG_FILE=" + config,
+		"MACHINE_ID=host-a", "ENVOY_MACHINE_ID=host-a"}
+	bin := buildWithoutCgo(t, cmdtest.Command{Name: "envoy"})
 	host, _ := os.Hostname()
-	t.Logf("host %s, %s/%s, %d CPUs, listener %s", host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), listener.URL)
-	for i, c := range commands {
-		t.Logf("%s (%q): median %v of %d runs; runs in order %v", c.name, c.argv[1:], median(took[i]), len(took[i]), took[i])
+	t.Logf("host %s, %s/%s, %d CPUs, listener %s, %d leaves", host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU(), fake.URL, len(cases))
+	for _, c := range cases {
+		argv := [][]string{
+			append([]string{bin}, placeholders(c.newForm, config, message)...),
+			append([]string{today}, placeholders(c.oldForm, config, message)...),
+		}
+		took := [2][]time.Duration{}
+		for run := range startRuns {
+			for step := range 2 {
+				i := (step + run) % 2
+				took[i] = append(took[i], fake.measure(t, argv[i], env))
+			}
+		}
+		goMedian, oldMedian := median(took[0]), median(took[1])
+		t.Logf("%s: envoy %s median %v; old envoy %s median %v; runs %v and %v",
+			c.leaf, strings.Join(argv[0][1:], " "), goMedian, strings.Join(argv[1][1:], " "), oldMedian, took[0], took[1])
+		if goMedian > oldMedian {
+			t.Errorf("%s: the Go command's median %v is more than the old form's %v", c.leaf, goMedian, oldMedian)
+		}
 	}
 }
 
-func startToFirstRequest(t *testing.T, argv, env []string, arrivals chan time.Time) time.Duration {
-	t.Helper()
-	select {
-	case <-arrivals:
-	default:
+type startupRow = clikit.MigrationRow
+
+type startupCase struct {
+	leaf, newForm, oldForm string
+}
+
+// startupCases gives, for each leaf that a row's first new form names, the first such row of the
+// table whose old form is a call of envoy.
+func startupCases(table []startupRow) []startupCase {
+	var cases []startupCase
+	for _, row := range table {
+		old, ok := strings.CutPrefix(row.Old, "envoy ")
+		if !ok || len(row.New) == 0 {
+			continue
+		}
+		newForm := strings.TrimPrefix(row.New[0], "envoy ")
+		leaf := formLeaf(newForm)
+		if slices.ContainsFunc(cases, func(c startupCase) bool { return c.leaf == leaf }) {
+			continue
+		}
+		cases = append(cases, startupCase{leaf: leaf, newForm: newForm, oldForm: old})
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = env
+	return cases
+}
+
+// formLeaf gives the command path of a form: its words up to the first flag or placeholder.
+func formLeaf(form string) string {
+	var path []string
+	for _, word := range strings.Fields(form) {
+		if strings.HasPrefix(word, "-") || strings.ToUpper(word) == word {
+			break
+		}
+		path = append(path, word)
+	}
+	return strings.Join(path, " ")
+}
+
+// placeholders gives the words of a form with each placeholder of the table filled.
+func placeholders(form, config, message string) []string {
+	values := map[string]string{
+		"SESSION": sessionB, "TOPIC": "notifications.team.example", "WORD...": "hello", "TEXT": "hello",
+		"PATH": message, "ROLE": "example-lead", "FILE": config, "ID": "host-a", "SUBSTR": "work",
+	}
+	var words []string
+	for _, word := range strings.Fields(form) {
+		if value, ok := values[word]; ok {
+			word = value
+		}
+		words = append(words, word)
+	}
+	return words
+}
+
+// firstRequestListener is the recording fake listener: it notes when each call's first request
+// arrives, and the example rig's fake listener answers it.
+type firstRequestListener struct {
+	*httptest.Server
+	mu    sync.Mutex
+	first time.Time
+}
+
+func newFirstRequestListener(t *testing.T) *firstRequestListener {
+	rig := exampleRig(t)
+	target, err := url.Parse(rig.Listener.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	l := &firstRequestListener{}
+	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.mu.Lock()
+		if l.first.IsZero() {
+			l.first = time.Now()
+		}
+		l.mu.Unlock()
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(l.Close)
+	return l
+}
+
+// measure runs argv and gives the time from its start to its first request, or to its exit when
+// it sent none.
+func (l *firstRequestListener) measure(t *testing.T, argv, env []string) time.Duration {
+	t.Helper()
+	l.mu.Lock()
+	l.first = time.Time{}
+	l.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env, cmd.Stdin = env, strings.NewReader("hello\n")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	start := time.Now()
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("%q: %v: %s", argv, err, out.String())
+	err := cmd.Start()
+	if err != nil {
+		t.Fatalf("%q: %v", argv, err)
 	}
-	select {
-	case at := <-arrivals:
-		return at.Sub(start)
-	default:
-		t.Fatalf("%q sent the listener no request: %s", argv, out.String())
-		return 0
+	err = cmd.Wait()
+	exited := time.Now()
+	l.mu.Lock()
+	first := l.first
+	l.mu.Unlock()
+	if first.IsZero() {
+		if err != nil {
+			t.Fatalf("%q sent no request and failed: %v: %s", argv, err, out.String())
+		}
+		return exited.Sub(start)
 	}
+	return first.Sub(start)
 }
 
 func median(durations []time.Duration) time.Duration {
@@ -100,4 +209,30 @@ func median(durations []time.Duration) time.Duration {
 		return sorted[n/2]
 	}
 	return (sorted[n/2-1] + sorted[n/2]) / 2
+}
+
+// TestStartupCasesNameEachLeafWithAnOldForm checks startupCases against a table written here: it
+// takes each leaf once, from its first row, and skips rows with no new form or an old form that
+// does not call envoy.
+func TestStartupCasesNameEachLeafWithAnOldForm(t *testing.T) {
+	table := []startupRow{
+		{Old: "bun envoy-send.ts SESSION WORD...", New: []string{"envoy session send SESSION --message-file -"}},
+		{Old: "envoy help"},
+		{Old: "envoy ps", New: []string{"envoy session list"}},
+		{Old: "envoy ps --json", New: []string{"envoy session list --json"}},
+		{Old: "envoy send TOPIC WORD...", New: []string{"envoy topic publish TOPIC --message TEXT", "envoy session send SESSION --message TEXT"}},
+		{Old: "envoy config-check FILE", New: []string{"envoy config check --config FILE"}},
+	}
+	got := fmt.Sprint(startupCases(table))
+	want := fmt.Sprint([]startupCase{
+		{"session list", "session list", "ps"},
+		{"topic publish", "topic publish TOPIC --message TEXT", "send TOPIC WORD..."},
+		{"config check", "config check --config FILE", "config-check FILE"},
+	})
+	if got != want {
+		t.Fatalf("startupCases = %s, want %s", got, want)
+	}
+	if words := placeholders("send --message-file PATH SESSION", "/c", "/m"); !slices.Equal(words, []string{"send", "--message-file", "/m", sessionB}) {
+		t.Fatalf("placeholders = %q", words)
+	}
 }
