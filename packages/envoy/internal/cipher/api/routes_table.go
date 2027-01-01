@@ -1113,11 +1113,17 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
-		// End one pod of a service, or every token of one Google service account up to now, at the NATS hub.
-		// The end and the row that has the connections cut are stored in one transaction. From then on the auth
-		// service refuses each token of the pod, whatever its age, or each token of the account that was made
-		// at or before the end, as service_ended, and the hub's connections by them are cut within 10 seconds.
-		// The other pods of the service go on. The same request again answers the pod's first end, and ends an
+		// End one pod of a service, or every token of one Google service account up to now, on every route of
+		// the broker and at the NATS hub. The broker's database takes the end first, with the end of the machine
+		// logins that came from it and of the enrollments that run in the pod. The login's database takes it
+		// next, in one transaction with the row that has the connections cut. From then on each token of the
+		// pod, whatever its age, or each token of the account that was made at or before the end, is refused as
+		// service_ended, with the broker tokens that were traded for it, and the hub's connections by them are
+		// cut within 10 seconds. The answer is 200 only when both databases have confirmed the end. Otherwise it
+		// is 503 DATABASE_UNAVAILABLE, which says what is not confirmed, and the operator sends the request
+		// again. The answer counts the machine logins and the enrollments that the request ended, and names the
+		// panes that an ended account registered, which go on. The other pods of the service go on. The same
+		// request again answers the pod's first end, and ends an
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
 		// its good pods would stay out with the bad one until each has a new token. A body that names both or
 		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A

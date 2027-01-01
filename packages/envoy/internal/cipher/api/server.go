@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -829,7 +830,8 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 // document has not been read, is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
 // (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set, or for that
 // discovery document, ends before the request's deadline (identityKeysContext), so an issuer that
-// does not answer is that 503 too, never the 401 of a check whose request ended first.
+// does not answer is that 503 too, never the 401 of a check whose request ended first. A sound token whose pod or
+// account the operator has ended is 403 service_ended, whether a setting lists the account or not.
 func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Caller, bool) {
 	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")
@@ -849,7 +851,7 @@ func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identi
 			writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", none.Reason)
 			return identity.Caller{}, false
 		}
-		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry)
+		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry) && !s.refuseServiceEnded(w, r, callerOrigin(verified))
 	}
 	writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's token names no issuer this broker trusts for its API callers")
 	return identity.Caller{}, false
@@ -920,6 +922,9 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if account.Person != "" {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT",
 			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
+		return caller{}, false
+	}
+	if s.refuseServiceEnded(w, r, serviceends.Origin{Pod: account.PodUID}) {
 		return caller{}, false
 	}
 	return caller{service: account}, true
