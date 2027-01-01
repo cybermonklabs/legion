@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -91,6 +93,10 @@ func requireNotDeadlocked(t *testing.T, what string, err error) {
 	switch {
 	case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
 		t.Errorf("%s deadlocked (SQLSTATE %s): %v", what, pgerrcode.DeadlockDetected, err)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			t.Logf("DEADLOCK detail %s\nwhere %s\nposition %s", pe.Detail, pe.Where, pe.InternalQuery)
+		}
 	case err != nil:
 		t.Errorf("%s: %v", what, err)
 	}

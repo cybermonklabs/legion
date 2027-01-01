@@ -140,6 +140,18 @@ func runCrossing(t *testing.T, pool *store.Pool, held crossingWriter, at stateme
 	}
 }
 
+func logLocksOf(t *testing.T, pool *store.Pool, when string, pids ...uint32) {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select format('%s %s %s granted=%s rel=%s %s/%s/%s page=%s tup=%s | %s', l.pid, l.locktype, l.mode, l.granted, l.relation::regclass, l.classid, l.objid, l.objsubid, l.page, l.tuple, left(regexp_replace(a.query, '\s+', ' ', 'g'), 220))
+		from pg_locks l join pg_stat_activity a using (pid) where l.pid = any($1::int[]) and (not l.granted or l.locktype in ('advisory', 'tuple') or l.mode = 'RowShareLock' or l.mode = 'RowExclusiveLock') and l.relation::regclass::text !~ '_(pkey|idx|key)$' is not false order by l.pid, l.granted, l.locktype`, pids)
+	if err != nil {
+		t.Logf("locks: %v", err)
+		return
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	t.Logf("LOCKS %s (%v):\n%s", when, err, strings.Join(lines, "\n"))
+}
+
 func crossBehindALock(t *testing.T, pool *store.Pool, held string, first, second crossingWriter) bool {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -160,9 +172,12 @@ func crossBehindALock(t *testing.T, pool *store.Pool, held string, first, second
 	}
 	go func() { secondDone <- second.run(ctx, secondPool) }()
 	secondErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: pool}, firstPID, secondPID, secondDone)
+	logLocksOf(t, pool, "before the release", firstPID, secondPID)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the held lock: %v", err)
 	}
+	time.Sleep(60 * time.Millisecond)
+	logLocksOf(t, pool, "60 ms after the release", firstPID, secondPID)
 	requireNotDeadlocked(t, first.name, testwait.Receive(t, first.name+" to end", firstDone))
 	if !ended {
 		secondErr = testwait.Receive(t, second.name+" to end", secondDone)
