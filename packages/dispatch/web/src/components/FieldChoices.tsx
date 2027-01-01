@@ -74,6 +74,14 @@ function useListed(field: PickManyField | PickOneField): Listed {
   };
 }
 
+function showRow(id: string | undefined, list: Element | null, head: HTMLElement | null): void {
+  const row = id === undefined ? null : document.getElementById(id);
+  if (row === null) return;
+  const box = list === null ? null : nearestClip(list);
+  if (box !== null) box.style.scrollPaddingTop = `${head?.offsetHeight ?? 0}px`;
+  row.scrollIntoView({ block: "nearest" });
+}
+
 export function FieldChoices({
   close,
   field,
@@ -98,6 +106,9 @@ export function FieldChoices({
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
   const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
   const startQuery = searchable ? typed : undefined;
+  const input = useRef<HTMLInputElement>(null);
+  const head = useRef<HTMLLabelElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const {
     active,
     keys: walk,
@@ -108,26 +119,21 @@ export function FieldChoices({
   } = useListbox({
     labelOf,
     normalize: listed.normalize,
-    onMark: (value) =>
-      document.getElementById(optionId(value))?.scrollIntoView({ block: "nearest" }),
+    onMark: (value) => showRow(optionId(value), list.current, head.current),
     onPick: (value) => pick(value),
     options: listed.options,
     startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
     startQuery,
   });
-  const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
   const heldRow = useRef<Element | null>(null);
   const shown = useRef<string | undefined>(undefined);
   shown.current = active === undefined ? undefined : optionId(active);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
-    const showActive = () => {
-      if (shown.current !== undefined)
-        document.getElementById(shown.current)?.scrollIntoView({ block: "nearest" });
-    };
-    showActive();
     const view = list.current === null ? null : nearestClip(list.current);
+    const room = view?.style.scrollPaddingTop ?? "";
+    const showActive = () => showRow(shown.current, list.current, head.current);
+    showActive();
     if (view === null) return;
     const placed = new ResizeObserver(showActive);
     const acts = ["keydown", "pointerdown", "touchmove", "wheel"] as const;
@@ -138,7 +144,10 @@ export function FieldChoices({
     placed.observe(view);
     for (const type of acts)
       document.addEventListener(type, acted, { capture: true, passive: true });
-    return acted;
+    return () => {
+      acted();
+      view.style.scrollPaddingTop = room;
+    };
   }, []);
   useLayoutEffect(() => {
     const held = heldRow.current;
@@ -188,6 +197,7 @@ export function FieldChoices({
     <div className="pb-1" id={listId}>
       {searchable ? (
         <FieldSearch
+          headRef={head}
           inline
           input={{
             "aria-activedescendant": active === undefined ? undefined : optionId(active),

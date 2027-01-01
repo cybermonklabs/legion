@@ -5104,6 +5104,102 @@ test("a Filter row's chosen value near the list's end is in sight again after th
   await expect.poll(async () => (await labelSight(chosen)).words).toBe("in sight");
 });
 
+async function openBoardLabelsByKey(
+  page: Page,
+  search: string,
+  style?: string
+): Promise<{ readonly chosen: Locator; readonly field: Locator }> {
+  await page.goto(`/projects/CORE/issues?${search}`);
+  if (style !== undefined) await page.addStyleTag({ content: style });
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const panel = await openFilterPanel(page);
+  await panel.getByRole("button", { name: "Filter by label" }).focus();
+  await page.keyboard.press("Enter");
+  const field = page.getByRole("combobox", { name: "Search labels" });
+  await expect(field).toBeFocused();
+  return { chosen: page.getByRole("option", { selected: true }), field };
+}
+
+function painted(target: Locator): Promise<boolean> {
+  return target.evaluate((mark) => {
+    const box = mark.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return hit !== null && mark.contains(hit);
+  });
+}
+
+function wholeRowsUnder(field: Locator): Promise<number> {
+  return field.evaluate((box) => {
+    const list = document.getElementById(box.getAttribute("aria-controls") ?? "");
+    let scroller = list?.parentElement ?? null;
+    while (scroller !== null && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement;
+    }
+    if (list === null || scroller === null) throw new Error("the list is in no scroller");
+    const top = (box.closest("label") ?? box).getBoundingClientRect().bottom;
+    const bottom = scroller.getBoundingClientRect().bottom;
+    return [...list.querySelectorAll("[role='option']")].filter((row) => {
+      const drawn = row.getBoundingClientRect();
+      return drawn.top >= top && drawn.bottom <= bottom;
+    }).length;
+  });
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key in a 510 px high window, then the window made 1600 high and 510 again.
+  test(`at ${width} px a Filter row opened by key keeps its focused search field and its chosen value near the list's end both in sight after the window grows and shrinks back`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 510, width });
+    await seedFortyLabels();
+    const { chosen, field } = await openBoardLabelsByKey(page, "label=area-40");
+    await expect(chosen).toHaveText(/area-40/u);
+    await page.setViewportSize({ height: 1600, width });
+    await expect
+      .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+      .toEqual({ chosen: true, field: true });
+    await page.setViewportSize({ height: 510, width });
+    await expect(field).toBeFocused();
+    await expect
+      .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+      .toEqual({ chosen: true, field: true });
+  });
+}
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key, and ArrowUp pressed past the rows in sight.
+test("ArrowUp to the row just above a Filter row's rows in sight brings it into sight below the search field, not under it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 510, width: 1280 });
+  await seedFortyLabels();
+  const { field } = await openBoardLabelsByKey(page, "label=area-40");
+  const whole = await wholeRowsUnder(field);
+  expect(whole, "UNKNOWN: no row stands whole under the search field").toBeGreaterThan(0);
+  for (let press = 0; press < whole; press += 1) await page.keyboard.press("ArrowUp");
+  const active = page.locator(`[id="${await field.getAttribute("aria-activedescendant")}"]`);
+  await expect(active).toHaveText(/area-\d+/u);
+  await expect
+    .poll(async () => ({ active: await painted(active), field: await painted(field) }))
+    .toEqual({ active: true, field: true });
+});
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key with 32 px text in a 320 px wide window.
+test("with 32 px text in a 320 px wide window, a Filter row's search field and its chosen value both stand in sight, with room for rows under the field", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 640, width: 320 });
+  await seedFortyLabels();
+  const { chosen, field } = await openBoardLabelsByKey(
+    page,
+    "label=area-40",
+    "html { font-size: 32px }"
+  );
+  await expect
+    .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+    .toEqual({ chosen: true, field: true });
+  expect(await wholeRowsUnder(field)).toBeGreaterThan(0);
+});
+
 // SLOW(>=2s): an issue labelled docs seeded, then the Board opened on two labels and one taken off.
 test("a label the Board's address names and the project no longer holds is a ticked row of the Labels list, which takes it off alone", async ({
   page,
