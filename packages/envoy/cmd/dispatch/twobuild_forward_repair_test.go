@@ -255,7 +255,7 @@ func readForwardRepairPublications(t *testing.T, conn *pgx.Conn) forwardRepairPu
 	if err := conn.QueryRow(context.Background(), `
 		select count(*) filter (where published_at is not null),
 		       count(*) filter (where `+unpublishedEventPredicate+`)
-		from events
+		from event_delivery
 	`).Scan(&state.Published, &state.Unpublished); err != nil {
 		t.Fatalf("count published and unpublished events: %v", err)
 	}

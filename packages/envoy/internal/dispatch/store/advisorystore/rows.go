@@ -64,10 +64,6 @@ type Key struct {
 	First, Second KeyPart
 }
 
-func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput || k.Second.Form == HashInputSlot
-}
-
 func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
@@ -277,10 +273,7 @@ const (
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
 	pullRequestLinkReadKey   = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 	pullRequestLinkReadSQL   = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
-	pullRequestLinkReadsSQL  = `
-	select pg_advisory_xact_lock(key)
-	from (select distinct ` + pullRequestLinkReadKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+
 	pullRequestLinkReadPairsSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
@@ -653,7 +646,7 @@ var (
 		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

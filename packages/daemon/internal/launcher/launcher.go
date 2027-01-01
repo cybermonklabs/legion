@@ -842,6 +842,7 @@ type child struct {
 	runEnded     chan struct{}
 	endRun       context.CancelFunc
 	runOrdered   <-chan struct{}
+	ends         time.Duration // how long the agent program may take to end before it is killed
 	forcedExit   *int
 	beside       *besidePrograms
 	waited       func() error
@@ -851,6 +852,7 @@ type child struct {
 	status       *os.File
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
+	sessions     string // the launcher's own URL of the session database through proxy
 	keeper       *claudeKeeper
 	newWorkspace time.Time
 	missedSince  time.Time
@@ -1240,12 +1242,16 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
+		agent, err := resolveAgentExecutable(command, env)
+		if err != nil {
+			return abandon(err)
+		}
 		made, err := keeper.newWorkspace(ctx, env, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
 		login = NewAgentLogin(m, command)
-		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
+		active := &child{generation: command.Generation, agent: agent, dir: dir, proxy: proxy, sessions: clientURL, keeper: keeper, taskScope: command.TaskScope,
 			login: login, newWorkspace: made,
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
@@ -1277,7 +1283,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		_ = m.state()
 		return result
 	}
-	process, err := m.command(command, env)
+	process, err := m.command(command, env, false)
 	if err != nil {
 		return abandon(err)
 	}
@@ -1434,13 +1440,15 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 	m.requests[id] = request{body: body, result: result}
 }
 
-func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProcess, error) {
+// command is the process of a start. preloads says that role-init starts Oh My Pi itself, with no shim that would
+// give it the preload.
+func (m *manager) command(start shimwire.LauncherStart, env []string, preloads bool) (*roleProcess, error) {
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
 			launch:  m.cfg.roleInitLaunch,
-			MicroVM: m.cfg.MicroVM,
+			MicroVM: m.cfg.MicroVM, Preloads: preloads,
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err
