@@ -587,7 +587,7 @@ type Store struct {
 	guardRequests  guardRequests
 	direct         directReads
 
-	storeTestHooks
+	testHooks storeTestHooks
 }
 
 type openOpts struct {
@@ -600,7 +600,7 @@ type openOpts struct {
 	verdictApp     string
 	unreadable     *metrics.Counter
 
-	storeTestHooks
+	testHooks storeTestHooks
 }
 
 // Option configures Open.
@@ -724,7 +724,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		logger:         logger,
 		clock:          o.clock,
 		verify:         o.verify,
-		storeTestHooks: o.storeTestHooks,
+		testHooks:      o.testHooks,
 		ttl:            o.ttl,
 		mergeWindowApp: o.mergeWindowApp,
 		mergeBotApp:    o.mergeBotApp,
@@ -2997,7 +2997,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 				return State{}, 0, false, err
 			}
 		}
-		s.beforeSwap(key)
+		s.testHooks.beforeSwap(key)
 		revision, err := update(key, buf, entry.Revision())
 		if err == nil && refused != nil {
 			s.logger.Error("ci record refused a settlement's mark past its bound",

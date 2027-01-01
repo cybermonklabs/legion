@@ -186,7 +186,7 @@ go_control_run_test(
     patch = "faults/lost-store-made-unasked.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
+    test = ":topology_test_shard_1",
 )
 
 # keep

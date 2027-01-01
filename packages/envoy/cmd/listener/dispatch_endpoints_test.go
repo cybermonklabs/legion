@@ -503,6 +503,21 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		})
 	}
 
+	t.Run("where the bucket of the records is missing", func(t *testing.T) {
+		t.Parallel()
+		rig := newEndpointsRig(t)
+		if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+			t.Fatalf("delete the known-session bucket: %v", err)
+		}
+		rig.deps.known = recordsWithNoBucket(t, rig.url)
+		rig.serve(t)
+		got := rig.ask(t, roles, nil)
+		requireRefusal(t, "the roles where the bucket of the records is missing", got, listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+		if text, _ := got["error"].(string); !strings.Contains(text, bus.KnownSessionBucket) {
+			t.Errorf("the roles where the bucket of the records is missing answer %q, want the name of the bucket %s", text, bus.KnownSessionBucket)
+		}
+	})
+
 	t.Run("while the copy of the records refills", func(t *testing.T) {
 		t.Parallel()
 		const registered, running = "ses_endpoint_registered_unread", "ses_endpoint_running_unread"
@@ -514,12 +529,7 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		rig.stop(t, running)
 		rig.standIn(t, running)
 		rig.serve(t)
-		held := make(chan struct{})
-		release := sync.OnceFunc(func() { close(held) })
-		t.Cleanup(release)
-		replaceWatcher(t, rig.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
-			return heldScanKV{KeyValue: kv, release: held}
-		})
+		serve := closeRecords(t, rig.known)
 		get := func(path string) func() int {
 			return func() int {
 				recorder := httptest.NewRecorder()
@@ -548,8 +558,7 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		}
 		requireRefusal(t, "the roles while the copy of the records refills", rig.ask(t, roles, nil),
 			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
-		release()
-		testwait.Eventually(t, "the copy of the records to answer again", rig.known.Opened)
+		serve()
 		for what, route := range routes {
 			if got := route.ask(); got != route.then {
 				t.Errorf("%s answers %d once the copy is refilled, want %d", what, got, route.then)

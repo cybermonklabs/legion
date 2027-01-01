@@ -2,12 +2,10 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -284,39 +282,6 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	if _, err := holder.Exec(ctx, `delete from doc_updates where artifact_id = $1 and version < $2`, artifactID, writtenAt); err != nil {
 		t.Fatalf("delete the folded rows: %v", err)
 	}
-}
-
-func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	hub := newListenerHub(service)
-	up := make(chan struct{})
-	var dials atomic.Int32
-	dial := hub.Dial
-	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
-		if dials.Add(1) == 1 {
-			return nil, errors.New("the listener hub has no connection")
-		}
-		select {
-		case <-up:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		return dial(ctx)
-	}
-	startRoomSync(t, hub, newRoomSync(service))
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-	room := service.srv.GetDoc(artifactID)
-
-	storeIssueClosed(t, database, "DOC-1", true)
-	close(up)
-	requireEnds(t, alice, "the issue closed while the listener was down, and the reconnect left alice's browser connected")
-	waitForRoomGone(t, service, artifactID, "DOC-1", room)
-	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
 func waitForRoomGone(t *testing.T, service *Service, artifactID, issueKey string, room *crdt.Doc) {

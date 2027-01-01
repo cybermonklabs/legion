@@ -394,6 +394,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 			return d.Owing == reconcile.OwedLane && slices.Contains(lanes, strings.Trim(d.Declared, `"`))
 		}), lacked...)
 	}
+	if err == nil && len(lanes) > 0 {
+		var ofLanes []reconcile.Difference
+		ofLanes, err = reconcile.CheckLanes(held.work, held, bus.Stream, lanes)
+		differences = append(differences, ofLanes...)
+	}
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {

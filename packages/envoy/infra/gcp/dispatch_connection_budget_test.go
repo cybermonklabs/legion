@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -187,8 +188,8 @@ func TestDispatchPreviewCountsTheMigrateJobAtTheAPIEntrysDemand(t *testing.T) {
 	}{
 		{"demand above perPod fits exactly", []string{"all"}, roles.All, &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, false},
 		{"demand above perPod one short", []string{"all"}, roles.All, &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, true},
-		{"demand below perPod fits exactly", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, false},
-		{"demand below perPod one short", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, true},
+		{"demand below perPod fits exactly", []string{"rooms", "api"}, rolestest.Of(roles.API, roles.Rooms), nil, false, false},
+		{"demand below perPod one short", []string{"rooms", "api"}, rolestest.Of(roles.API, roles.Rooms), nil, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var sizes store.PoolSizes
@@ -420,8 +421,8 @@ func TestTheConnectionBudgetCountsTheOldPodsOfAScaleDown(t *testing.T) {
 // registers, naming the field.
 func TestTheConnectionBudgetCountsEachRoleEntrysOldPods(t *testing.T) {
 	t.Parallel()
-	apiDemand := store.ConnectionsFor(roles.Of(roles.API, roles.Rooms), store.PoolSizes{})
-	workerDemand := store.ConnectionsFor(roles.Of(roles.Worker), store.PoolSizes{})
+	apiDemand := store.ConnectionsFor(rolestest.Of(roles.API, roles.Rooms), store.PoolSizes{})
+	workerDemand := store.ConnectionsFor(rolestest.Of(roles.Worker), store.PoolSizes{})
 	for _, row := range []struct {
 		name                   string
 		previous               map[string]int

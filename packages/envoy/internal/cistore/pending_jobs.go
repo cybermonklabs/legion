@@ -93,7 +93,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		if err != nil {
 			return err
 		}
-		s.beforeSwap(key)
+		s.testHooks.beforeSwap(key)
 		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return s.create(ctx, kv, key, buf, pendingJobsWriter)

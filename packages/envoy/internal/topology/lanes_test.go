@@ -132,4 +132,14 @@ func TestLanesOfALogThatCannotTakeThem(t *testing.T) {
 	_, err = reconcile.CheckLanes(testwait.Context(t), led, bus.Stream, lanes)
 	require.ErrorIs(t, err, bus.ErrNotFromLeader)
 	require.ErrorContains(t, err, bus.Stream)
+
+	h.modernStreamMade(t, h.modern, jetstream.StreamConfig{
+		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Replicas: 3, Storage: jetstream.FileStorage, Retention: jetstream.InterestPolicy,
+	})
+	testnats.AwaitStreamCopies(t, h.admin, bus.Stream, 3)
+	updates := 0
+	_, _, err = reconcile.ApplyLanes(testwait.Context(t), h.ledFor(t, time.Minute, &updates), bus.Stream, lanes)
+	require.ErrorContains(t, err, bus.NotificationsRetentionEnvVar)
+	require.False(t, reconcile.IsMomentary(err), "%v", err)
+	require.Zero(t, updates)
 }
