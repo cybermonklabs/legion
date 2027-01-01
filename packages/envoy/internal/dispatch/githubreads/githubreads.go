@@ -19,7 +19,6 @@ const (
 	WebhookRedelivery  Read = "webhook_redelivery"
 	ArchitectureImport Read = "architecture_import"
 	DeliveryReconcile  Read = "delivery_reconcile"
-	CIReconcile        Read = "ci_reconcile"
 )
 
 const CauseLimit = 1024

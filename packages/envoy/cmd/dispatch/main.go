@@ -112,7 +112,7 @@ func runDispatch(startup *startupState) {
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
-		startup.stopping.wait(jobs[jobCIReconcile].name+", "+jobs[jobCIVerify].name, stopGitHubLoops)
+		startup.stopping.wait(jobs[jobCIVerify].name, stopGitHubLoops)
 		startup.stopping.wait(jobs[jobGitHubRatePublisher].name, startup.stopGitHubRate)
 	}()
 	startup.startDelivery()

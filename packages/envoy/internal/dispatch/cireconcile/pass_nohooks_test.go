@@ -10,22 +10,7 @@ import (
 
 const needsPassHooks = "this test sets a hook of the CI reconcile: run it with -tags testhooks"
 
-func setAfterExpiryCheck(t testing.TB, _ *Reconciler, _ func()) {
-	t.Helper()
-	t.Fatal(needsPassHooks)
-}
-
-func setAfterHeadsListed(t testing.TB, _ *Reconciler, _ func([]unreadHead)) {
-	t.Helper()
-	t.Fatal(needsPassHooks)
-}
-
 func setAfterHeadLocked(t testing.TB, _ *Reconciler, _ func(string, int, string)) {
-	t.Helper()
-	t.Fatal(needsPassHooks)
-}
-
-func setBeforeClear(t testing.TB, _ *Reconciler, _ func(unreadHead)) {
 	t.Helper()
 	t.Fatal(needsPassHooks)
 }

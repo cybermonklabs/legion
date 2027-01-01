@@ -24,8 +24,8 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 	if err := attempts.Record(ctx, WebhookRedelivery, false, failure); err != nil {
 		t.Fatalf("record the failed attempt: %v", err)
 	}
-	if err := attempts.Record(ctx, CIReconcile, true, Failure{}); err != nil {
-		t.Fatalf("record the CI reconcile's attempt: %v", err)
+	if err := attempts.Record(ctx, DeliveryReconcile, true, Failure{}); err != nil {
+		t.Fatalf("record the delivery reconcile's attempt: %v", err)
 	}
 	failed := readAttempts(t, attempts)
 	if got := failed[WebhookRedelivery]; got.Succeeded || got.Cause != failure.Public() || got.At.IsZero() {
@@ -43,7 +43,7 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 	if !got.Succeeded || got.Cause != "" || got.At.Before(failed[WebhookRedelivery].At) {
 		t.Fatalf("the newest attempt reads %+v, want succeeded with no cause, no earlier than %s", got, failed[WebhookRedelivery].At)
 	}
-	if other := newest[CIReconcile]; !other.Succeeded || other.Cause != "" {
+	if other := newest[DeliveryReconcile]; !other.Succeeded || other.Cause != "" {
 		t.Fatalf("the other read's row reads %+v, want it as it was recorded", other)
 	}
 }
@@ -131,8 +131,8 @@ func TestRecordingAGitHubReadAttemptNotifiesItsChannel(t *testing.T) {
 		read      Read
 		succeeded bool
 	}{
-		{"the first attempt of a read", CIReconcile, false},
-		{"the next attempt of the same read", CIReconcile, true},
+		{"the first attempt of a read", DeliveryReconcile, false},
+		{"the next attempt of the same read", DeliveryReconcile, true},
 		{"the first attempt of another read", ArchitectureImport, true},
 	} {
 		if err := attempts.Record(ctx, write.read, write.succeeded, Failure{}); err != nil {

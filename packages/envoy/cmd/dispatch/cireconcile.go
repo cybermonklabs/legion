@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -23,19 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-type registeredInstance struct{ id atomic.Pointer[string] }
-
-func (r *registeredInstance) set(id string) { r.id.Store(&id) }
-
-func (r *registeredInstance) get() string {
-	if id := r.id.Load(); id != nil {
-		return *id
-	}
-	return ""
-}
-
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
+	counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
 	requests *cistore.VerifyWatch, recordClock clock.Clock) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
@@ -72,10 +60,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Open:         open,
 		VerdictAppID: verdict,
 		Logger:       slog.Default(),
-		Pace:         cireconcile.RequestPace,
 		VerifyPace:   cireconcile.VerifyRequestPace,
-		PassTimeout:  interval,
-		Instance:     instance.get,
 	}, nil
 }
 

@@ -31,8 +31,6 @@ type proofWriter struct {
 	afterLookup   func()
 	deleteRequest func(context.Context, contracts.CIVerifyRequest) error
 	afterCarriage func(cirecord.Carriage)
-	afterCarries  func(cirecord.Carriage)
-	afterClear    func(bool)
 }
 
 func (w *proofWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
@@ -66,28 +64,12 @@ func (w *proofWriter) DoneVerifying(ctx context.Context, request contracts.CIVer
 	return w.Writer.DoneVerifying(ctx, request)
 }
 
-func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cirecord.Carriage, error) {
-	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
-	if err == nil && w.afterCarries != nil {
-		w.afterCarries(carriage)
-	}
-	return carriage, err
-}
-
 func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cirecord.HeadRecord, error) {
 	record, err := w.Writer.ReadHead(owner, repo, number, sha)
 	if err == nil && w.afterCarriage != nil {
 		w.afterCarriage(record.Carriage)
 	}
 	return record, err
-}
-
-func (w *proofWriter) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cirecord.VerifyStop, stream int64) (bool, error) {
-	cleared, err := w.Writer.ClearVerifyStop(ctx, head, stop, stream)
-	if err == nil && w.afterClear != nil {
-		w.afterClear(cleared)
-	}
-	return cleared, err
 }
 
 func (h *harness) interposeProofWriter() *proofWriter {

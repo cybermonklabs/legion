@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,18 +9,12 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -32,55 +24,6 @@ const (
 	ciReconcileHeadSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 	ciReconcileVerdictApp = "5341243"
 )
-
-func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
-	_, natsURL := testnats.Start(t)
-	ci := makeCIStateBucket(t, natsURL)
-	t.Cleanup(ci.StopWatch)
-	github := startCIReconcileGitHub(t)
-	_, pemText := githubtest.Key(t)
-
-	bucket := ciStateBucket(t, natsURL)
-	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	if entry, err := bucket.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("the CI bucket holds a record of %s before the process starts (%v, %v), so a record read later need not be the pass's", key, entry, err)
-	}
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: natsURL,
-		Env: map[string]string{
-			"DISPATCH_APP_CLIENT_ID":                   "Iv1.cireconcile",
-			"DISPATCH_APP_PEM_B64":                     pemText,
-			"DISPATCH_GITHUB_API_BASE":                 github.URL,
-			"DISPATCH_VERDICT_APP_ID":                  ciReconcileVerdictApp,
-			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
-			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
-			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
-		},
-	})
-	process.waitHealthy(t)
-	const userAgent = "ci-reconcile-test"
-	request := asUser(dispatchTestLogin)
-	request.Set("User-Agent", userAgent)
-	if answer := process.send(t, http.MethodGet, "/api/v1/whoami", "", request); answer.status != http.StatusOK {
-		t.Fatalf("GET /api/v1/whoami while the process serves = %s, want 200", answer)
-	}
-	process.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "ci-reconcile"))
-	waitForCIReconcilePasses(t, process, "a pass that took the one unread head up and read it whole", func(passes []map[string]string) bool {
-		for _, pass := range passes {
-			if pass["heads_unread"] == "1" && pass["heads_recorded"] == "0" && pass["heads"] == "1" && pass["requests"] == "2" &&
-				pass["heads_failed"] == "0" && pass["rate_limited"] == "false" {
-				return true
-			}
-		}
-		return false
-	})
-	awaitCIReconcileHeadRecord(t, bucket, key)
-	process.awaitLoggedLine(t, logLine(githubrate.Msg))
-	process.awaitLoggedLine(t, logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200"))
-}
 
 func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	t.Parallel()
@@ -138,50 +81,6 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	}
 }
 
-func ciReconcilePasses(process *dispatchProcess) []map[string]string {
-	var passes []map[string]string
-	for _, line := range process.linesMatching(logLine("ci reconcile pass")) {
-		fields := map[string]string{}
-		for name := range line.Attrs {
-			fields[name], _ = line.Field(name)
-		}
-		passes = append(passes, fields)
-	}
-	return passes
-}
-
-func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what string, enough func([]map[string]string) bool) []map[string]string {
-	t.Helper()
-	var passes []map[string]string
-	testwait.Until(t, what, func() (fmt.Stringer, bool) {
-		passes = ciReconcilePasses(process)
-		return process.Output, enough(passes)
-	})
-	return passes
-}
-
-func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string) {
-	t.Helper()
-	testwait.Until(t, "the CI bucket's record of the one head holding build's run, the tester verdict and the check suite", func() (string, bool) {
-		entry, err := bucket.Get(key)
-		if err != nil {
-			return fmt.Sprintf("no record of %s: %v", key, err), false
-		}
-		var state cirecord.State
-		if err := json.Unmarshal(entry.Value(), &state); err != nil {
-			return fmt.Sprintf("the record of %s does not decode: %v", key, err), false
-		}
-		build, tester := state.Checks["build"], state.Checks["tester"]
-		suite := false
-		for _, s := range state.Suites {
-			suite = suite || (s.ID == "21" && s.Status == "completed" && s.Conclusion == "success")
-		}
-		held := uint64(build.CheckRunID) == 11 && build.Status == "completed" && build.Conclusion == "success" &&
-			uint64(tester.CheckRunID) == 12 && tester.Status == "completed" && tester.Conclusion == "success" && suite
-		return fmt.Sprintf("checks %+v, suites %+v", state.Checks, state.Suites), held
-	})
-}
-
 func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	t.Helper()
 	eventAt := time.Now().Add(-time.Hour)
@@ -223,7 +122,7 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 		})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("the CI reconcile pass listed a repository's open pull requests")
+		t.Error("Dispatch listed a repository's open pull requests")
 		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {

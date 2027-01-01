@@ -55,7 +55,7 @@ func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
 }
 
 func NewCheckStatePullRequestForTest(f core.CheckStatePullRequestFieldsForTest) *checkStatePullRequest {
-	return &checkStatePullRequest{IsFormer: f.IsFormer, Number: f.Number, RowRepo: f.RowRepo, WholeRead: f.WholeRead}
+	return &checkStatePullRequest{IsFormer: f.IsFormer, Number: f.Number, RowRepo: f.RowRepo}
 }
 
 func NewCheckStateSubjectForTest(f CheckStateSubjectFieldsForTest) *CheckStateSubject {

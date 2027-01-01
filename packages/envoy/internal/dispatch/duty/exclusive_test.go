@@ -625,7 +625,7 @@ func recordedPasses(t *testing.T, database *store.Store, name string) int {
 
 func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 	t.Parallel()
-	const name = "ci-reconcile"
+	const name = "delivery-reconcile"
 	database := storetest.Open(t)
 	elsewhere := storetest.Open(t)
 	elsewhereLeases := leasesOf(t, elsewhere)

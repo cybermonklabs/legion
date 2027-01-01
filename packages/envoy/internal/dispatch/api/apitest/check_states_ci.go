@@ -324,3 +324,14 @@ func (r *ListenerCIRig) Holds(key string) bool {
 	}
 	return true
 }
+
+func (r *ListenerCIRig) StatusAlone(owner, repo string, number int, sha, context, state string) {
+	r.T.Helper()
+	record, err := json.Marshal(cirecord.State{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		Checks: map[string]cirecord.Check{}, Suites: map[string]cirecord.Suite{}, RunsWhole: true,
+		Statuses: map[string]cirecord.Status{context: {Context: context, State: state, CreatedAt: CiRunCompletedAt, URL: "https://example.test/status"}}})
+	if err != nil {
+		r.T.Fatalf("encode the status of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	r.Put(owner, repo, number, sha, string(record))
+}

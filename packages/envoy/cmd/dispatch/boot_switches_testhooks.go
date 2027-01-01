@@ -90,13 +90,6 @@ func (s bootTestSettings) beforeDeliveryReconcile(ctx context.Context, reconcile
 	}
 }
 
-func (s bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick {
-	if s.CIReconcileAtStart {
-		return duty.TickAtStart
-	}
-	return tick
-}
-
 func (s bootTestSettings) beforeArchitectureImport(ctx context.Context, importer *architecture.Importer, leases duty.Leases, interval time.Duration) {
 	if s.ArchitectureImportAtStart || interval > 0 {
 		architecture.RunFirstPass(ctx, importer, leases, interval)

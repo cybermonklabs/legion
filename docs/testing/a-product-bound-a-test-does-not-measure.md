@@ -89,9 +89,6 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The exchange's keys deadline is 3 s on the wall clock, which an armed request deadline does not extend, so such a test also sets `oauth.ExchangeConfig.KeysWaitArm` to the test's arm.
   A test of the exchange keys deadline or of a Dispatch read that must not wait the 3 s keeps the arm unset and shortens the bound itself with `oauth.ExchangeConfig.KeysReadLimit`, `oauth.ExchangeConfig.DispatchReadLimit` or, for the hold's ask before the read, `hold.Config.AskTimeout`: only tests set these fields, and the shortened bound still ends on the wall clock.
 
-- The in-process legacy CI-polling fixture also sets `boot.CIReconcilePassDeadline` to `clock.DeadlineAt(testwait.GiveUpAt(t))`: its record writes inherit the pass context, so a writer clock cannot extend the pass's deadline.
-  The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
-
 - A server test that counts the CI repair's reads of GitHub gives its server a `DISPATCH_TEST_CI_REPAIR_PASS_LIMIT` that no pass reaches, such as a minute.
   A repair pass otherwise ends one delivery reconcile interval after it starts.
   With a test's short interval on a busy machine, that end can fall between GitHub's answer and its storing, and the next pass then reads the same object again.

@@ -1,0 +1,22 @@
+kind: Removed
+body: |-
+  Dispatch no longer runs the CI reconcile, the loop that read the CI of open heads from GitHub on a
+  timer, in either CI serving mode. The CI verify loop stays: it reads only the commits that the webhook
+  listener asks for, so leave `ENVOY_CI_VERIFY` as it is. `envoy-dispatch ci-lane legacy` still restores
+  the readers of the listener's CI record, and no longer restores the CI reconcile: a result whose event
+  was lost can stay wrong there until a later event, a listener's request or a CI backfill has its commit
+  read. To poll GitHub again, run `envoy-dispatch ci-lane legacy` and then roll every Dispatch process
+  back to the release before this one. `/healthz` no longer lists `github.ci_reconcile`, the metric
+  `envoy_dispatch_ci_unread_undated_heads` is gone, and while the legacy readers answer
+  `envoy_dispatch_ci_oldest_unread_head_seconds` has no sample. A results read asks for no whole read of
+  a head any more. The lease `ci-reconcile` is gone, so a process that runs `worker` needs 50 lease
+  connections, 1 fewer, and a process that runs all roles opens at most 141 database connections. The
+  `ci_reconcile_passes` table and the route `GET /api/v2/ci-reconcile-passes` stay for the release
+  before; no process of this one writes a pass. The test-only settings
+  `DISPATCH_TEST_CI_RECONCILE_AT_START`, `DISPATCH_TEST_CI_RECONCILE_INTERVAL` and
+  `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` are gone. Where another entry of this release describes the
+  CI reconcile's pass or one of these settings, it holds only for builds before this change. This release
+  adds no migration.
+time: 2027-01-01T07:45:00Z
+custom:
+  Issue: ci-polling-pass

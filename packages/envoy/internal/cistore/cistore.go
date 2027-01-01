@@ -500,8 +500,8 @@ func (s State) head() contracts.CIHead {
 // HoldsEverySuite reports whether the record holds, for each check suite of GitHub Actions
 // (contracts.GithubActionsAppID) that a run in Checks or Runs is of, the suite's facts or the
 // listed mark (HoldsSuite). An Actions run that names no suite fails it, since no fact of its
-// suite can be found: a whole read of the head writes the run again with its suite. Dispatch's
-// settler and its CI reconcile both read a head's record by it.
+// suite can be found: a whole read of the head writes the run again with its suite. The
+// listener and Dispatch's CI verify both read a head's record by it.
 func (s State) HoldsEverySuite() bool {
 	for run := range s.eachRun() {
 		if run.AppID == contracts.GithubActionsAppID && !s.HoldsSuite(run.SuiteID) {
@@ -633,7 +633,7 @@ func WithClock(c clock.Clock) Option {
 }
 
 // WithVerify turns on the listener's verify-before-announce (ENVOY_CI_VERIFY=on): the summary
-// loop publishes a head's settlement only after Dispatch's CI reconcile has read the head from
+// loop publishes a head's settlement only after Dispatch's CI verify has read the head from
 // GitHub after the loop asked (verify.go).
 func WithVerify(on bool) Option {
 	return func(o *openOpts) {

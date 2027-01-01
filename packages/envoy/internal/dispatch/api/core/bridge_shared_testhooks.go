@@ -128,10 +128,9 @@ var CallerRuleRefusalCodeForTest = CallerRuleRefusalCode
 type CapabilityStepAnswerForTest = CapabilityStepAnswer
 
 type CheckStatePullRequestFieldsForTest struct {
-	IsFormer  bool
-	Number    int
-	RowRepo   string
-	WholeRead string
+	IsFormer bool
+	Number   int
+	RowRepo  string
 }
 
 func CheckStatesHooksAfterComputeForTest(v *CheckStatesHooks) *func(issue string) {

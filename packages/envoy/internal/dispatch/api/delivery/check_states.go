@@ -342,9 +342,6 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
-		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
-			return false, err
-		}
 		heads = len(computed.heads)
 		settled, err = c.publish(ctx, issue, giveWay, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
@@ -446,14 +443,8 @@ type checkStatesComputed struct {
 	recheckJoined     bool
 	ciReadErr         error
 	expiries          []checkStateExpiry
-	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
 	offCI             *checksVersion
-}
-
-type checkStateWholeReads struct {
-	repo, head string
-	reads      ciWholeReads
 }
 
 type checkStateExpiry struct {
@@ -581,13 +572,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		default:
 			var expiry ciExpiry
-			var whole ciWholeReads
-			cis, expiry, whole, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
+			cis, expiry, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
 			if len(expiry.byPR) > 0 {
 				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.Repo, head: subject.Head, byPR: expiry.byPR})
-			}
-			if len(whole.ask) > 0 || len(whole.clear) > 0 {
-				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.Repo, head: subject.Head, reads: whole})
 			}
 		}
 		if !ciReadSettles(err) {
@@ -822,32 +809,6 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 			}
 			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
 				computed.expiresAt = pr.earliest
-			}
-		}
-	}
-	return nil
-}
-
-func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
-	var asks []delivery.CIWholeRead
-	for _, subject := range wholeReads {
-		for _, row := range subject.reads.ask {
-			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
-		}
-	}
-	if len(asks) > 0 {
-		if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			return delivery.RequestCIWholeReads(ctx, tx, asks)
-		}); err != nil {
-			return err
-		}
-	}
-	for _, subject := range wholeReads {
-		for _, row := range subject.reads.clear {
-			if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head, row.asks)
-			}); err != nil {
-				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
 			}
 		}
 	}

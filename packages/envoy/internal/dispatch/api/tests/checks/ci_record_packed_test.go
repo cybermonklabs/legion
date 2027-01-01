@@ -279,9 +279,6 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 	if !reflect.DeepEqual(recorded.Suites, truth.Suites) {
 		h.t.Fatalf("%s: the record gives the suites %+v, want %+v", step, recorded.Suites, truth.Suites)
 	}
-	if checkkit.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
-		h.t.Fatalf("%s: the record holds the suites %v, short of a suite of GitHub's runs %+v, so each results read asks a whole read", step, recorded.HeldSuites, truth.HeldSuites)
-	}
 	platform := map[string]string{}
 	for _, job := range ciPackedJobs {
 		platform[job] = ciPackedPlatform
@@ -359,9 +356,9 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			recorded := checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: st, Held: true})})
 			head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
 			answers, _ := checkkit.CiSelectRecordedForTest(recorded, cichecks.Map{}, []string{"test"}, true, head)
-			if got := answers["test"]; recorded.RunsWhole || recorded.HeldSuites[10] || got.Case != cichecks.CaseReadFailed {
-				t.Fatalf("a record without the runs an earlier build trimmed reads whole %t, holds suite 10 %t and answers %+v, want no answer until the head is read whole",
-					recorded.RunsWhole, recorded.HeldSuites[10], got)
+			if got := answers["test"]; recorded.RunsWhole || got.Case != cichecks.CaseReadFailed {
+				t.Fatalf("a record without the runs an earlier build trimmed reads whole %t and answers %+v, want no answer",
+					recorded.RunsWhole, got)
 			}
 		})
 	}

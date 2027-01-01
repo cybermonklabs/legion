@@ -6,13 +6,7 @@ import "github.com/sjawhar/envoy/internal/contracts"
 
 type passHooks struct{}
 
-func (passHooks) runAfterExpiryCheck() {}
-
-func (passHooks) runAfterHeadsListed([]unreadHead) {}
-
 func (passHooks) runAfterHeadLocked(string, int, string) {}
-
-func (passHooks) runBeforeClear(unreadHead) {}
 
 func (passHooks) runBeforeAnswerWait(int) {}
 

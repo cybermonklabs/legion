@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
-  `envoy-dispatch ci-lane serve --generation N` stops the CI reconcile after the full backfill of that
-  activation. The verification and reconcile-history routes remain available.
-  `envoy-dispatch ci-lane legacy` restores the CI reconcile without clearing the event record.
-  `/healthz` reports whether the CI reconcile is running.
+  `envoy-dispatch ci-lane serve --generation N` switches Dispatch to its stored CI evidence after the
+  full backfill of that activation. The verification and reconcile-history routes remain available.
+  `envoy-dispatch ci-lane legacy` restores the legacy readers without clearing the event record.
   In event mode the merge window takes checks and statuses from Dispatch's stored CI evidence.
   A gap makes each check it touches unread. In legacy mode it still reads listener settlements.
   `DISPATCH_REVIEWER_APP_ID` is no longer read: a start where it is set logs a warning, and the

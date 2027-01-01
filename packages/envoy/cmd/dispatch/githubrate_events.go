@@ -36,7 +36,6 @@ var dispatchGitHubCallers = []string{
 	apidelivery.CheckStatesGitHubCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
-	string(githubreads.CIReconcile),
 	cievents.RepairCaller,
 	string(githubreads.WebhookRedelivery),
 	cireconcile.VerifyCaller,

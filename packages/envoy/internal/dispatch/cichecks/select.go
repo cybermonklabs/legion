@@ -37,8 +37,8 @@ const (
 	SuiteMissing SuiteState = iota
 	// SuiteKnown is a suite whose facts the record holds.
 	SuiteKnown
-	// SuiteListed is a suite that the CI reconcile's listing of the head's workflow runs did not
-	// give: a later delivery can fill it, and no whole read is asked again for it.
+	// SuiteListed is a suite that a listing of the head's workflow runs did not give: a later
+	// delivery can fill it.
 	SuiteListed
 )
 
@@ -194,7 +194,7 @@ type choice struct {
 func (s *selection) answer(name string) Answer {
 	if !s.head.RunsWhole {
 		return Answer{Case: CaseReadFailed, Detail: fmt.Sprintf(
-			"The listener's CI record of %s does not hold every check run of the head, so Dispatch decides nothing from it until the CI reconcile reads the head whole.",
+			"The listener's CI record of %s does not hold every check run of the head, so Dispatch decides nothing from it.",
 			s.head.Place)}
 	}
 	own := s.choose(name)
@@ -612,7 +612,7 @@ func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64
 		parts = append(parts, "the CI record holds no facts of "+joinAnd(missing))
 	}
 	if len(listed) > 0 {
-		parts = append(parts, "the CI reconcile's listing of the head's workflow runs did not give "+joinAnd(listed))
+		parts = append(parts, "a listing of the head's workflow runs did not give "+joinAnd(listed))
 	}
 	return fmt.Sprintf("The workflow and the event of the runs named %s at %s, are not known, so none decides there yet: %s.",
 		name, s.head.Place, strings.Join(parts, "; "))

@@ -74,8 +74,7 @@ const (
 
 	// VerifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
 	// requests (githubrate.WithCaller), the verify requests' and the read requests' alike, which
-	// answer tags: the rate reading and the GitHub series on /metrics count them apart from the
-	// reconcile pass's own (githubreads.CIReconcile).
+	// answer tags: the rate reading and the GitHub series on /metrics count them under it.
 	VerifyCaller = "ci_verify"
 	// actionsSuiteQuiet is how long the verify loop still holds its answer after the newest change
 	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
@@ -1074,10 +1073,6 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	if err := ctx.Err(); err != nil {
 		return evidence, nil, err
 	}
-	r.pace(ctx, c)
-	if err := ctx.Err(); err != nil {
-		return evidence, nil, err
-	}
 	if at := r.limited(ctx, scopes(pull.scope)...); at != nil {
 		return evidence, at, nil
 	}
@@ -1300,7 +1295,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	}
 	var c counts
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
-	r.readRequestCalls.Add(int64(c.restRequests))
 	if !read.stopped && read.err == nil {
 		decided = true
 		r.verifyMu.Lock()
@@ -1319,7 +1313,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		fail(read.what, read.err)
 		return true
 	}
-	r.readRequestsRead.Add(1)
 	r.doneReading(ctx, writer, request)
 	result.answered = !result.storageFailed && !read.changed
 	if read.changed {
@@ -1327,8 +1320,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 			append(fields, "requests", c.restRequests)...)
 		return true
 	}
-	// Its requests are on this line too: a process that answers read requests and runs no pass
-	// writes no pass line to count them on.
 	r.Logger.Info("ci verify read a held head from GitHub", append(fields, "requests", c.restRequests)...)
 	return true
 }

@@ -83,8 +83,6 @@ type CiHeadKeyForTest = CiHeadKey
 
 var CiHeadKeyOfForTest = ciHeadKeyOf
 
-var CiListsUnheldSuiteForTest = ciListsUnheldSuite
-
 var CiMappedResultForTest = ciMappedResult
 
 const CiNeverSupersededForTest = CiNeverSuperseded

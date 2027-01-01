@@ -193,7 +193,7 @@ for (const [shape, text] of [
   ],
   [
     "a list item whose sentence breaks after a comma",
-    "- A pass reads every repository it covers (`cireconcile.covered`): each project's default repository,\n  and each one an issue names as its own `repo`.\n",
+    "- A pass reads every repository it covers (`repos.covered`): each project's default repository,\n  and each one an issue names as its own `repo`.\n",
   ],
   [
     "a sentence that breaks after a clause, in a paragraph of two",

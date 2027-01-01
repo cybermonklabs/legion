@@ -1,15 +1,9 @@
 package main
 
-import (
-	"time"
-
-	"github.com/sjawhar/envoy/clock"
-)
+import "time"
 
 type checksBootConfig struct {
 	VerdictAppID              string
-	CIReconcileInterval       time.Duration
-	CIReconcilePassDeadline   clock.Deadline
 	CIRepairPassLimit         time.Duration
 	ForwardMergeManualResults bool
 }

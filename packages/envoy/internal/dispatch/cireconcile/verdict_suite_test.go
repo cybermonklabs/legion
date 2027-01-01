@@ -40,7 +40,7 @@ func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T
 			h.github.setCheckSuites(gitHubRepository, headSHA, suite, verdictCompleted)
 			settlements := h.subscribe()
 
-			h.pass()
+			h.readHead()
 
 			settled := h.settlement(settlements, "after the pass read the head")
 			if settled.SHA != headSHA || settled.Passed.Count != 1 || len(settled.CheckRuns) != 1 || settled.CheckRuns[0].Name != "ci-ok" || settled.Failed.Count != 0 {
@@ -65,9 +65,9 @@ func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T
 	}
 }
 
-func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
+func TestAReadLeavesOutNonHoldingSuites(t *testing.T) {
 	t.Parallel()
-	t.Run("the pass records Actions' and unnamed suites and every run", func(t *testing.T) {
+	t.Run("the read records Actions' and unnamed suites and every run", func(t *testing.T) {
 		t.Parallel()
 		h := windowHarness(t, "900")
 		h.listHead()
@@ -89,7 +89,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		)
 		settlements := h.subscribe()
 
-		h.pass()
+		h.readHead()
 
 		h.settlement(settlements, "from the pass")
 		state, _ := h.settledRecord()
@@ -100,7 +100,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 			t.Errorf("the record holds checks %v, want every run %v", got, want)
 		}
 	})
-	t.Run("a pass over the window App's suite after its run settled publishes nothing", func(t *testing.T) {
+	t.Run("a read over the window App's suite after its run settled publishes nothing", func(t *testing.T) {
 		t.Parallel()
 		h := windowHarness(t, "900")
 		h.listHead()
@@ -149,7 +149,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		if requests := h.readRequests(); len(requests) != 0 {
 			t.Fatalf("the head read was not answered: %+v", requests)
 		}
-		h.noSettlement(after, "after a pass over the window App's completed suite")
+		h.noSettlement(after, "after a read over the window App's completed suite")
 		state, revision, ok := h.record()
 		if !ok {
 			t.Fatal("the record is gone after the pass")
@@ -190,7 +190,7 @@ func TestOnlyTheVerdictAppsVerdictIsRecorded(t *testing.T) {
 				checkRun(3, "tester", "completed", "failure", otherApp, "2026-11-05T03:01:02Z"),
 			)
 
-			h.pass()
+			h.readHead()
 
 			state, _, ok := h.record()
 			if !ok {
@@ -220,7 +220,7 @@ func TestARunTheVerdictRuleLeavesOutStillCountsInItsSuite(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
 	settlements := h.subscribe()
 
-	h.pass()
+	h.readHead()
 
 	settled := h.settlement(settlements, "after the pass read a suite of one recorded and one left-out run")
 	if len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].Name != "build" {

@@ -242,7 +242,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOnInLegacyMode(t *
 		}
 		checks := []displaymodel.CheckBlock{apitest.StateCheckBlock("k-ci", row.runs[0].job)}
 		head := *checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: owner + "/" + repo, Sha: sha, Checks: checks, PullRequests: prs})
-		answers, _, _, err := delivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
+		answers, _, err := delivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
 		if err != nil {
 			t.Fatalf("%s: the read answered %v", row.name, err)
 		}

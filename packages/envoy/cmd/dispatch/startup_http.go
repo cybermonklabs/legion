@@ -243,7 +243,7 @@ func (state *startupState) serve() {
 	announcer, issuerHealth, signIn := state.announcer, state.issuerHealth, state.signIn
 	exitAfterIntakes, leases, runner := state.exitAfterIntakes, state.leases, &state.runner
 	appCtx := state.appCtx
-	registered, ciInstance := &state.registered, state.ciInstance
+	registered := &state.registered
 	serving := state.serving
 	intakes, waitFill := state.intakes, state.waitFill
 	waitCancel := state.waitCancel
@@ -256,7 +256,7 @@ func (state *startupState) serve() {
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
-		}, ciReconcileActive: state.ciPollingActive.Load}
+		}}
 	}
 	var release *readiness.Build
 	if !boot.MigrateStep {
@@ -297,7 +297,6 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
-	ciInstance.set(registration.ID)
 	state.embeddingStopped = state.startEmbeddingQueue()
 	runner.startJob(jobSearchCoverageReport, func() {
 		embedqueue.RunReport(ctx, embedqueue.ReportDeps{

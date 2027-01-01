@@ -97,11 +97,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 77, 0},
 		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 141, 51},
+		{roles.Of(roles.Worker), 140, 50},
 		{roles.Of(roles.API, roles.Rooms), 77, 0},
-		{roles.Of(roles.API, roles.Worker), 142, 51},
-		{roles.Of(roles.Rooms, roles.Worker), 141, 51},
-		{roles.All, 142, 51},
+		{roles.Of(roles.API, roles.Worker), 141, 50},
+		{roles.Of(roles.Rooms, roles.Worker), 140, 50},
+		{roles.All, 141, 50},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -180,8 +180,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 109 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 109", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 108 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 108", got)
 	}
 }
 
