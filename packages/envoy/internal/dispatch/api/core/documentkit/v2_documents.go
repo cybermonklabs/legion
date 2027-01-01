@@ -24,7 +24,7 @@ var (
 )
 
 var (
-	DocumentPreconditionRefusal = apicode.Refusal{Condition: apicode.DocumentPreconditionUnmet, Code: apicode.PreconditionFailed}
+	DocumentPreconditionRefusal = apicode.Refusal{Condition: apicode.RevisionMoved, Code: apicode.PreconditionFailed}
 	SpecFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 

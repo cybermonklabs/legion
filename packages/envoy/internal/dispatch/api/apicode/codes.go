@@ -323,7 +323,7 @@ var (
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest, "A log's after or before does not have the form of the log's position, or after is beyond the last position written; the error names the parameter and the position.")
 	//carry:part legion_codes.go
 
-	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest, "An edit of a comment's body names no ETag in If-Match, or names *. Name the ETag of the body the edit was made over.")
+	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusPreconditionRequired, "The write takes effect only over the state its caller read, and the request names no revision of that state: for example an edit of a comment's body with no ETag in If-Match, or with *. The error names the operation and the revision it needs. Nothing is written.")
 
 	//carry:part projects_codes.go
 

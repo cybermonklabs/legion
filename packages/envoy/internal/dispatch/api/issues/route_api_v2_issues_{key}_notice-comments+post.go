@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, OwnProjectOnly: true, Replay: core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
 		NoCommand: "program-only:daemon notices",
 		Refusals: conversationkit.UnanchoredCommentRefusals(
-			apicode.Refusal{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
+			apicode.Refusal{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},
 			apicode.Refusal{Condition: apicode.NoticeCallerNotDaemon, Code: apicode.NoticeDaemonRequired},
 			apicode.Refusal{Condition: apicode.NoticeRefusalMalformed, Code: apicode.NoticeArtifactRefusalInvalid},
 			apicode.Refusal{Condition: apicode.NoticeRenderingFailed, Code: apicode.NoticeRenderFailed}),
