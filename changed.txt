@@ -1,0 +1,5 @@
+packages/envoy-client/src/host/session-transport.ts
+packages/pi-envoy/.changes/unreleased/INFRA-8612-new-death-Fixed-20270101-200000.yaml
+packages/pi-envoy/ARCHITECTURE.md
+packages/pi-envoy/extensions/envoy.ts
+packages/pi-envoy/src/host-records-native.test.ts
