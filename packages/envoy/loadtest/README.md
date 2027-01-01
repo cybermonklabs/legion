@@ -669,6 +669,23 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Preparation records elapsed time, retained pool payload and whether counts came from kept tables or a bounded vector count.
      Pool payload is not process peak memory, and synthetic all-issue scaling bounds are not forecasts for a production-shaped copy.
 
+   - `--edit-documents FILE` (`loadgen run`, `replay-plan` and `mix-targets`: `-edit-documents FILE`) makes the load's new document versions as expensive to read as production's.
+     After a new version the server reads each comment, ask and message in the document's scope, so an edit of a document with 2,000 of them costs more than one of a document with none.
+     Without the file the edits take any document that the load may edit, and the report says that they do not follow production's.
+
+     Make the file for the mix's hour once that UTC day has ended.
+     `loadgen edit-documents -sql` prints a read-only query.
+     Run it on production's data with `psql -X -At -v ON_ERROR_STOP=1 -v hour=2026-12-29T00:00:00Z`, and save its output.
+     Then run `loadgen edit-documents -hour 2026-12-29T00:00:00Z -rows <output> -out <file>`.
+     The file holds counts for each edited document, and no id, key or title.
+
+     For each document of production with a later version in the hour, the load takes the copy's document with the nearest number of texts in the same class, and edits it as often.
+     An hour with fewer than 200 new versions of specs gives the specs of its whole day, at the hour's share.
+     The uploads to an issue or a project take the hour's shares of files, new documents and new versions.
+     The run does not start where the copy has no document of a class, or where the plan's mean is more than 10% from production's for specs or for all documents.
+     `loadgen mix-targets` makes the same check on a finished copy, without any load.
+     *REPORT.md* gives production's, the plan's and the run's own shares and means; the run's own fail nothing.
+
    - Uploads to an issue, document edits, comments and issue changes take their content from the copy's writes of the mix's day (a seed's: its write-target window).
      An upload sends a file, a new document or a document's neighbouring version; comments preserve copied references and safe session replies, and redirect session mentions to registered sessions of the run.
      These uploads, edits and comments send a fresh `Idempotency-Key` for each request, as the client does.

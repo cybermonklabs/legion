@@ -80,6 +80,7 @@ type reportRun struct {
 	OneProject            *mixOneProject             `json:"one_project,omitempty"`
 	Uploads               *mixUploadCounts           `json:"uploads,omitempty"`
 	WriteKinds            map[string][]mixWriteKind  `json:"write_kinds,omitempty"`
+	EditDocuments         *editDocumentsRecord       `json:"edit_documents,omitempty"`
 	Differences           *mixDifferences            `json:"differences,omitempty"`
 	CopyRecordSHA256      string                     `json:"copy_record_sha256"`
 	Multiples             reportMultiples            `json:"multiples"`
