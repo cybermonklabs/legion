@@ -22,6 +22,7 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
+  IssueTimeline,
 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
@@ -1265,6 +1266,49 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function movesChild(
+  event: DispatchEvent
+): event is Extract<DispatchEvent, { type: "child.added" | "child.removed" | "child.status" }> {
+  return (
+    event.type === "child.added" || event.type === "child.removed" || event.type === "child.status"
+  );
+}
+
+function timelinesListing(keys: readonly string[]): RefreshTarget {
+  return {
+    queryKey: ["issue"],
+    matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "timeline",
+    when: (data) =>
+      (data as IssueTimeline | undefined)?.child_issues.some((child) =>
+        keys.includes(child.key)
+      ) === true,
+  };
+}
+
+function changesTimeline(event: DispatchEvent): boolean {
+  if (movesChild(event)) return true;
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "document.retired":
+    case "issue.pull_request_attribution_changed":
+    case "issue.pull_request_closed":
+    case "pull_request.finalized":
+      return true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return (
+        changesSteps(event) || changes?.has("due_date") === true || changes?.has("title") === true
+      );
+    }
+    default:
+      return changesSteps(event);
+  }
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1375,7 +1419,7 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
   },
   {
     queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    matchesKey: (key) => key.length === 3 && (key[2] === "steps" || key[2] === "timeline"),
     discardData: true,
   },
 ];
@@ -1494,11 +1538,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     ];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
+    const issue = event.payload.issue;
     return [
       {
         matchesKey: (key) => key[4] !== "every",
-        queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)),
+        queryKey: doneIssuesKey(event.project || issueProject(issue)),
       },
+      { exact: true, queryKey: ["issue", issue, "timeline"] },
     ];
   }
   if (event.type === "priority.updated") {
@@ -1599,6 +1645,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
+  if (changesTimeline(event)) {
+    targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
+  }
+  if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;

@@ -12,7 +12,7 @@ import { useDelayedFocus } from "../../../components/reader-acts";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearanceAround } from "../../../theme/shell-classes";
 import { PageButton } from "../PageButton";
-import { CONTROL_LABELS } from "../page-words";
+import { FAILED_READ_WORDS } from "./failed-read-words";
 
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
 
@@ -82,7 +82,7 @@ export function FailedReadLine({
         {message}
       </p>
       <PageButton onClick={() => onRetry()} pending={retrying}>
-        {CONTROL_LABELS.retry}
+        {FAILED_READ_WORDS.retry}
       </PageButton>
     </div>
   );

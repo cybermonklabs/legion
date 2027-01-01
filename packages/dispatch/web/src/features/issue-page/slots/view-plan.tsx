@@ -161,6 +161,14 @@ export function ViewPlanSlot({
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
+  const landTask =
+    address.task !== undefined &&
+    task === address.task &&
+    taskIds.has(task) &&
+    otherTask === undefined &&
+    view.root.children.some((node) => documentOfNode(node.id, artifacts)?.blockId === task)
+      ? task
+      : undefined;
   return (
     <NoTooltips>
       {}
@@ -169,7 +177,6 @@ export function ViewPlanSlot({
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
           context={view.context}
-          due={issue.due_date ?? undefined}
           emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
           filtered={address.filter !== ""}
           filtering={view.filtering}
@@ -177,6 +184,7 @@ export function ViewPlanSlot({
           holdsEscape={address.filter !== ""}
           isClosed={isClosed}
           issue={issue}
+          landTask={landTask}
           namesLine={names}
           onEditing={onEditing}
           plan={plan}
@@ -186,10 +194,10 @@ export function ViewPlanSlot({
           reveal={savedSteps || address.task !== undefined ? undefined : reveal}
           root={view.root}
           rootRow={view.rootRow}
-          stepsRead={stepsRead.data}
         >
           {(steps) => {
-            if (!answered || (!steps && task === undefined && !fromSteps)) return null;
+            const chartOpens = task === undefined ? !fromSteps : landTask !== undefined;
+            if (!answered || (!steps && chartOpens)) return null;
             const cards = view.root.children.flatMap((node) => {
               const document = documentOfNode(node.id, artifacts);
               if (document === undefined || document.artifact.id !== planId) return [];

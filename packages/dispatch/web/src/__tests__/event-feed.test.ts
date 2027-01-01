@@ -2028,6 +2028,7 @@ test("closing a pull request does not refresh verification results", () => {
     { queryKey: ["events", "CORE-1"] },
     { matchesKey: expect.any(Function), queryKey: ["issues", "project", "CORE"] },
     { queryKey: ["issues", "query"], when: expect.any(Function) },
+    { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
@@ -2423,7 +2424,7 @@ test("an event reads the count of a tab again only when it can move an issue bet
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
-  "a %s refreshes Done for the issue's project without a reload",
+  "a %s refreshes its issue's timeline and Done for the issue's project without a reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
@@ -2431,11 +2432,79 @@ test.each(["step.recorded", "plan.recorded"] as const)(
     const read = (...rest: unknown[]) => [...doneIssuesKey("CORE"), ...rest];
     const withFacts = [read("page", {}, 50, 0), read("facts", "CORE-1")];
     const withoutFacts = [read("every", {}), [...doneIssuesKey("OTHER"), "page", {}, 50, 0]];
-    for (const key of [...withFacts, ...withoutFacts]) client.setQueryData(key, {});
+    const timelines = [
+      ["issue", "CORE-1", "timeline"],
+      ["issue", "CORE-1", "timeline", "more"],
+    ];
+    for (const key of [...withFacts, ...withoutFacts, ...timelines]) client.setQueryData(key, {});
     refreshQueries(client, eventRefreshTargets(incoming, "alice"));
     const again = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated;
     expect(withFacts.map(again)).toEqual([true, true]);
     expect(withoutFacts.map(again)).toEqual([false, false]);
+    expect(timelines.map(again), "the issue's timeline alone reads again").toEqual([true, false]);
+  }
+);
+
+const TIMELINE_KEY = { exact: true, queryKey: ["issue", "CORE-1", "timeline"] };
+
+test.each([
+  ["a pull request that opens", () => eventsByType["issue.pull_request_attribution_changed"]],
+  ["a pull request that merges or closes", () => eventsByType["pull_request.finalized"]],
+  ["a pull request Dispatch closes", () => eventsByType["issue.pull_request_closed"]],
+  ["a new document", () => eventsByType["artifact.created"]],
+  ["a document version", () => eventsByType["artifact.version"]],
+  ["a renamed document", () => eventsByType["artifact.renamed"]],
+  ["a removed document", () => eventsByType["artifact.removed"]],
+  ["a restored document", () => eventsByType["artifact.restored"]],
+  ["a retired document", () => eventsByType["document.retired"]],
+  ["a task that moves", () => eventsByType["workflow.task.changed"]],
+  ["the issue closing", () => eventsByType["issue.closed"]],
+  ["the issue opening again", () => event("issue.updated", { changed: ["status"], key: "CORE-1" })],
+  ["a new due date", () => event("issue.updated", { changed: ["due_date"], key: "CORE-1" })],
+  ["a new title", () => event("issue.updated", { changed: ["title"], key: "CORE-1" })],
+] as const)("%s refreshes the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).toContainEqual(TIMELINE_KEY);
+});
+
+test.each([
+  ["a change of labels", () => event("issue.updated", { changed: ["labels"], key: "CORE-1" })],
+  ["a comment", () => eventsByType["comment.created"]],
+] as const)("%s does not refresh the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
+});
+
+test.each(["child.added", "child.removed", "child.status"] as const)(
+  "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
+  (type) => {
+    const targets = eventRefreshTargets(eventsByType[type], "alice");
+    expect(targets).toContainEqual(TIMELINE_KEY);
+    const listing = targets.filter(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(listing).toHaveLength(1);
+    const lists = (keys: readonly string[] | undefined) =>
+      listing[0]?.when?.(
+        keys === undefined ? undefined : { child_issues: keys.map((key) => ({ key })) },
+        undefined as never
+      );
+    expect([
+      listing[0]?.matchesKey?.(["issue", "ROOT-1", "steps"]),
+      lists(["CORE-2", "CORE-1"]),
+      lists(["CORE-9"]),
+      lists(undefined),
+    ]).toEqual([false, true, false, false]);
+  }
+);
+
+test.each(["child.added", "child.removed", "child.status"] as const)(
+  "a %s reads again a timeline that lists the child it names but not the child's parent, as past the cap on listed descendants",
+  (type) => {
+    const listing = eventRefreshTargets(eventsByType[type], "alice").find(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(listing?.when?.({ child_issues: [{ key: "CORE-2" }] }, undefined as never)).toBe(true);
   }
 );
 

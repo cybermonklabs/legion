@@ -1,0 +1,1016 @@
+import type {
+  IssueTimeline,
+  TimelineChildIssue,
+  TimelineOutput,
+  TimelineTask,
+} from "@legion/contracts/dispatch-api-v2";
+import { DisclosureButton } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
+import {
+  type FocusEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
+import { issueTimelineQuery } from "../../../api/queries";
+import { focusLost } from "../../../components/focus-place";
+import { LoadingLine } from "../../../components/LoadingLine";
+import { useReadAgainFocus } from "../../doc/read-again-focus";
+import { SegmentedControl } from "../../../components/SegmentedControl";
+import { pageGanttPlanned } from "../../../theme/classes";
+import { ENTRY_CONTROLS } from "../../shell/roving";
+import { useMediaQuery } from "../../shell/useDialog";
+import { pageChrome } from "../page-marks";
+import { GanttChart, type GanttPart } from "../plan-filter/GanttChart";
+import { useMinute } from "../plan-filter/gantt-clock";
+import {
+  childTask,
+  childTaskKey,
+  type GanttBars,
+  type GanttLayout,
+} from "../plan-filter/gantt-rows";
+import { axisOf, dayEnd, wallClock } from "../plan-filter/gantt-time";
+import { planOrder } from "../plan-filter/plan-order";
+import { FailedReadLine } from "../slots/failed-read-line";
+import { FAILED_READ_RETRY } from "../tree-focus";
+import {
+  agentsStrip,
+  CLOSED_LOOK,
+  DOCUMENT_LOOK,
+  type Frame,
+  foldParts,
+  LATE_LOOK,
+  outputsParts,
+  PR_OPEN_LOOK,
+  PR_WAITS_LOOK,
+  QUIET_LINE_LOOK,
+  ROLE_LOOK,
+  type RowParts,
+  SENT_BACK_LOOK,
+  STOPPED_LOOK,
+  taskParts,
+} from "./TimelineRows";
+import { TaskNameReads, useTaskNames } from "./task-names";
+import {
+  agentsAtOnce,
+  changedAfter,
+  DAY,
+  type Fold,
+  finishOf,
+  firstZoom,
+  foldRuns,
+  forecasts,
+  freedBy,
+  instant,
+  isChild,
+  lateChain,
+  mostAtOnce,
+  needArrows,
+  type OutputColumn,
+  openNeeds,
+  outputColumns,
+  outputTimes,
+  pullRequestMarks,
+  ROLES,
+  ranAtOnce,
+  SINCE_SPANS,
+  type Since,
+  type Span,
+  sendsBack,
+  taskCounts,
+  taskTimes,
+  timelineTasks,
+  timeWindow,
+  undatedTasks,
+  waitingOn,
+  waitsFor,
+  type Zoom,
+} from "./timeline-arithmetic";
+import {
+  childGroups,
+  childTimes,
+  closeDays,
+  longInStatus,
+  STATUS_LIMIT,
+} from "./timeline-children";
+import { TIMELINE_WORDS } from "./timeline-words";
+
+export interface TimelineProps {
+  readonly holdsEscape?: boolean;
+  readonly issueKey: string;
+  readonly land?: string | undefined;
+  readonly onFocusRow?: (task: TimelineTask) => void;
+  readonly onLand?: (row: HTMLElement, key: string) => void;
+  readonly only?: ReadonlySet<string> | undefined;
+  readonly order?: readonly string[] | undefined;
+  readonly taskText?: (task: TimelineTask) => string | undefined;
+}
+
+interface ChartPlace {
+  readonly detailed: string | undefined;
+  readonly finishOpen: boolean;
+  readonly focused: string | undefined;
+  readonly foldOf: (key: string) => string | undefined;
+  readonly height: number;
+  readonly issueKey: string;
+  readonly keyOpen: boolean;
+  readonly land: string | undefined;
+  readonly opened: ReadonlySet<string>;
+  readonly shut: ReadonlySet<string>;
+  readonly since: Since;
+  readonly zoom: Zoom;
+}
+
+const TIMELINE_ROW = "[data-timeline-task]";
+
+function rowPlaces(row: HTMLElement): readonly HTMLElement[] {
+  return [row, ...row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS)];
+}
+
+export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
+  const read = useQuery(issueTimelineQuery(issueKey));
+  const readingAgain = read.data === undefined && read.isFetched && !read.isError;
+  const section = useRef<HTMLElement | null>(null);
+  const place = useRef<ChartPlace | undefined>(undefined);
+  const placing = useRef(false);
+  const heldFocus = useRef(false);
+  const heldRun = useRef<string | null>(null);
+  const sectionBox = useCallback((element: HTMLElement | null) => {
+    section.current = element;
+    if (element === null) return;
+    heldFocus.current = false;
+    return () => {
+      heldFocus.current = element.contains(document.activeElement);
+      section.current = null;
+    };
+  }, []);
+  const failedBox = useCallback((element: HTMLDivElement | null) => {
+    if (element === null || !heldFocus.current) return;
+    heldFocus.current = false;
+    if (focusLost()) {
+      element.querySelector<HTMLElement>(FAILED_READ_RETRY)?.focus({ preventScroll: true });
+    }
+  }, []);
+  const focus = useReadAgainFocus({
+    attribute: "data-timeline-task",
+    holder: section,
+    land: (element) => {
+      const held = heldRun.current;
+      const run =
+        held === null
+          ? null
+          : element
+              .closest(TIMELINE_ROW)
+              ?.querySelector<HTMLElement>(`[data-timeline-run="${CSS.escape(held)}"]`);
+      placing.current = true;
+      (run ?? element).focus({ preventScroll: true });
+      placing.current = false;
+    },
+    places: rowPlaces,
+    readingAgain,
+    rows: section,
+    standIn: (key) => {
+      const fold = place.current?.foldOf(key);
+      return fold === undefined
+        ? null
+        : (section.current?.querySelector<HTMLElement>(
+            `[data-timeline-task="${CSS.escape(fold)}"]`
+          ) ?? null);
+    },
+  });
+  const focusIn = (event: FocusEvent<HTMLElement>) => {
+    focus.onFocus(event);
+    if (event.target !== event.currentTarget) {
+      heldRun.current = event.target.getAttribute("data-timeline-run");
+    }
+  };
+  if (read.data !== undefined || readingAgain) {
+    const held = place.current?.issueKey === issueKey ? place.current.height : undefined;
+    return (
+      <section
+        aria-label={TIMELINE_WORDS.chart}
+        className="min-w-0 text-page-ink outline-none"
+        data-timeline=""
+        onBlur={focus.onBlur}
+        onFocus={focusIn}
+        ref={sectionBox}
+        style={read.data === undefined && held !== undefined ? { minHeight: held } : undefined}
+        tabIndex={-1}
+      >
+        {read.data === undefined ? (
+          <>
+            <div aria-busy="true" aria-label={TIMELINE_WORDS.tasks} role="tree" tabIndex={-1} />
+            <LoadingLine className="text-sm" {...pageChrome}>
+              {TIMELINE_WORDS.loading}
+            </LoadingLine>
+          </>
+        ) : (
+          <TimelineChart
+            place={place}
+            placing={placing}
+            read={read.data}
+            section={section}
+            {...shown}
+          />
+        )}
+      </section>
+    );
+  }
+  return read.isError ? (
+    <div className="contents" ref={failedBox}>
+      <FailedReadLine
+        failure={read.errorUpdateCount}
+        message={TIMELINE_WORDS.unreadable}
+        onRetry={() => void read.refetch()}
+        retrying={read.isFetching}
+      />
+    </div>
+  ) : (
+    <div aria-busy="true" aria-label={TIMELINE_WORDS.tasks} role="tree" tabIndex={-1} />
+  );
+}
+
+const ZOOM_PARTS = [
+  { label: TIMELINE_WORDS.zooms.all, value: "all" },
+  { label: TIMELINE_WORDS.zooms.two_weeks, value: "two_weeks" },
+  { label: TIMELINE_WORDS.zooms.four_days, value: "four_days" },
+] as const satisfies readonly { label: string; value: Zoom }[];
+const SINCE_PARTS = [
+  { label: TIMELINE_WORDS.since.off, short: TIMELINE_WORDS.show_all_short, value: "off" },
+  { label: TIMELINE_WORDS.since.day, value: "day" },
+  { label: TIMELINE_WORDS.since.three_days, value: "three_days" },
+  { label: TIMELINE_WORDS.since.week, value: "week" },
+] as const satisfies readonly { label: string; short?: string; value: Since }[];
+function keyOf(
+  tasks: readonly TimelineTask[],
+  outputs: readonly TimelineOutput[],
+  columns: readonly OutputColumn[] | undefined,
+  planned: boolean,
+  late: boolean,
+  now: number,
+  closes: boolean,
+  idle: boolean
+): readonly { readonly look: string; readonly words: string }[] {
+  const runs = tasks.flatMap((task) => task.runs);
+  const every = [
+    ...tasks.flatMap((task) => task.outputs),
+    ...(columns === undefined ? outputs : []),
+  ];
+  const pulls = every.flatMap((output) =>
+    output.kind === "pull_request" ? [pullRequestMarks(output, now)] : []
+  );
+  const sentBack = runs.some((run) => run.result === "failed" && sendsBack(run));
+  return [
+    ...ROLES.map((role) => ({
+      look: ROLE_LOOK[role],
+      shown: runs.some((run) => run.role === role),
+      words: TIMELINE_WORDS.roles[role],
+    })),
+    {
+      look: `w-1.5! h-2.5! ${CLOSED_LOOK}`,
+      shown: closes,
+      words: TIMELINE_WORDS.closed_key,
+    },
+    {
+      look: `${ROLE_LOOK.review} ${SENT_BACK_LOOK}`,
+      shown: sentBack,
+      words: TIMELINE_WORDS.sent_back_key,
+    },
+    {
+      look: STOPPED_LOOK.implement,
+      shown: runs.some((run) => run.result === "stopped"),
+      words: TIMELINE_WORDS.stopped_key,
+    },
+    {
+      look: `h-px! ${QUIET_LINE_LOOK}`,
+      shown: runs.length > 0 || idle,
+      words: TIMELINE_WORDS.no_step,
+    },
+    {
+      look: `border ${pageGanttPlanned}`,
+      shown: planned,
+      words: TIMELINE_WORDS.still_expected_key,
+    },
+    { look: LATE_LOOK, shown: late, words: TIMELINE_WORDS.makes_late_key },
+    {
+      look: PR_WAITS_LOOK,
+      shown: pulls.some((marks) => marks.waits !== undefined),
+      words: TIMELINE_WORDS.pr_waits_key,
+    },
+    {
+      look: PR_OPEN_LOOK,
+      shown: pulls.some((marks) => marks.open !== undefined),
+      words: TIMELINE_WORDS.pr_open_key,
+    },
+    {
+      look: `w-[7px]! rounded-full ${PR_OPEN_LOOK}`,
+      shown:
+        pulls.some((marks) => marks.merged !== undefined) ||
+        columns?.some((column) => column.merged > 0) === true,
+      words: TIMELINE_WORDS.merged_key,
+    },
+    {
+      look: `w-[7px]! ${DOCUMENT_LOOK}`,
+      shown:
+        every.some((output) => output.kind === "document") ||
+        columns?.some((column) => column.merged === 0 && column.documents > 0) === true,
+      words: TIMELINE_WORDS.document_key,
+    },
+  ].filter((entry) => entry.shown);
+}
+
+interface ChildItem {
+  readonly child: TimelineChildIssue;
+  readonly key: string;
+}
+
+interface ChildFold {
+  readonly children: readonly TimelineChildIssue[];
+  readonly group: "finished" | "not_started";
+  readonly key: string;
+}
+
+interface OutputsItem {
+  readonly bare: true;
+  readonly key: string;
+}
+
+type Row = ChildFold | ChildItem | Fold | OutputsItem | TimelineTask;
+
+const OUTPUTS_ROW = "+outputs";
+
+const WAITING_FOLD = "+#not_started";
+const FINISHED_FOLD = "+#finished";
+
+function without(held: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(held);
+  next.delete(key);
+  return next;
+}
+
+function childItem(child: TimelineChildIssue): ChildItem {
+  return { child, key: childTaskKey(child.key) };
+}
+
+function foldedTasks(read: IssueTimeline): readonly TimelineTask[] {
+  return (read.folded_agent_spans ?? []).map((span, index) => ({
+    done_at: null,
+    estimate_minutes: null,
+    in_plan: false,
+    key: `+folded ${index}`,
+    label: "",
+    needs: [],
+    outputs: [],
+    runs: [
+      {
+        agent: "",
+        attempt: 1,
+        ended_at: span.to,
+        result: span.to === null ? null : "passed",
+        role: span.role,
+        session_id: `+folded ${index}`,
+        started_at: span.from,
+      },
+    ],
+  }));
+}
+
+const NARROW_CONTROLS_QUERY = "(width < 40rem)";
+const MOST_TICKS = 12;
+
+function TimelineChart({
+  holdsEscape = false,
+  land,
+  onFocusRow,
+  onLand,
+  only,
+  order,
+  place,
+  placing,
+  read,
+  section,
+  taskText,
+}: Omit<TimelineProps, "issueKey"> & {
+  readonly place: RefObject<ChartPlace | undefined>;
+  readonly placing: RefObject<boolean>;
+  readonly read: IssueTimeline;
+  readonly section: RefObject<HTMLElement | null>;
+}): ReactNode {
+  const [kept] = useState(() =>
+    place.current?.issueKey === read.issue_key ? place.current : undefined
+  );
+  const ratio = read.estimate_ratio ?? null;
+  const closed = instant(read.closed_at);
+  const minute = useMinute(closed === undefined);
+  const now = closed ?? minute;
+  const [zoom, setZoom] = useState<Zoom>(
+    () => kept?.zoom ?? firstZoom(read.tasks, read.outputs, now)
+  );
+  const [since, setSince] = useState<Since>(kept?.since ?? "off");
+  const narrow = useMediaQuery(NARROW_CONTROLS_QUERY);
+  const [keyOpen, setKeyOpen] = useState(kept?.keyOpen ?? false);
+  const keyId = `timeline-key-${read.issue_key}`;
+  const [room, setRoom] = useState(600);
+  const [finishOpen, setFinishOpen] = useState(kept?.finishOpen ?? false);
+  const finishId = `timeline-finish-${read.issue_key}`;
+  const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  const clock = useMemo(() => wallClock(timeZone), [timeZone]);
+  const day = useMemo(() => {
+    const format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone });
+    return (at: number) => format.format(at);
+  }, [timeZone]);
+  const days = useMemo(() => {
+    const format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone });
+    return (from: number, to: number) => format.formatRange(from, to);
+  }, [timeZone]);
+  const hours = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, {
+        hour: "2-digit",
+        hourCycle: "h23",
+        minute: "2-digit",
+        timeZone,
+      }),
+    [timeZone]
+  );
+  const all = useMemo(() => timelineTasks(read), [read]);
+  const planned = useMemo(
+    () => (closed === undefined ? forecasts(all, now, ratio) : new Map<string, Span>()),
+    [all, closed, now, ratio]
+  );
+  const needsOf = useMemo(() => openNeeds(all), [all]);
+  const waitedOn = useMemo(() => waitingOn(all), [all]);
+  const undated = useMemo(
+    () => (closed === undefined ? undatedTasks(all) : undefined),
+    [all, closed]
+  );
+  const waits = useMemo(() => waitsFor(all, planned, now), [all, now, planned]);
+  const { names, noteName } = useTaskNames();
+  const tasks = useMemo(() => {
+    const shown =
+      only === undefined ? all : all.filter((task) => task.in_plan && only.has(task.key));
+    const keys =
+      order ??
+      planOrder(
+        shown.map((task) => ({
+          dependsOn: task.needs,
+          estimate: task.estimate_minutes ?? undefined,
+          key: task.key,
+          label: task.label,
+        }))
+      ).flatMap((entry) =>
+        entry.kind === "row" ? [entry.row.key] : entry.rows.map(({ key }) => key)
+      );
+    const place = new Map(keys.map((key, index) => [key, index]));
+    const rank = (task: TimelineTask) =>
+      task.in_plan ? (place.get(task.key) ?? keys.length) : keys.length + 1;
+    return [...shown].sort((one, other) => rank(one) - rank(other));
+  }, [all, only, order]);
+  const outputs = only === undefined ? read.outputs : [];
+  const own = useMemo(() => tasks.filter((task) => !isChild(task)), [tasks]);
+  const children = useMemo(
+    () => (only === undefined ? read.child_issues : []),
+    [only, read.child_issues]
+  );
+  const groups = useMemo(() => childGroups(children, now), [children, now]);
+  const closes = useMemo(() => closeDays(groups.finished, clock), [clock, groups.finished]);
+  const childTasks = useMemo(() => {
+    const byIssue = new Map<string, TimelineTask[]>();
+    for (const task of all) {
+      if (task.issue_key === undefined) continue;
+      byIssue.set(task.issue_key, [...(byIssue.get(task.issue_key) ?? []), task]);
+    }
+    return byIssue;
+  }, [all]);
+  const childRows = useMemo(
+    () => new Map(groups.moving.map((child) => [childTaskKey(child.key), childTask(child, all)])),
+    [all, groups.moving]
+  );
+  const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
+  const finish = useMemo(
+    () => (closed === undefined ? finishOf(all, planned, due, now, ratio) : undefined),
+    [all, closed, due, now, planned, ratio]
+  );
+  const late = useMemo(
+    () => (finish?.lateness === "late" ? lateChain(all, planned, due, now) : new Set<string>()),
+    [all, due, finish, now, planned]
+  );
+  const span = timeWindow(
+    [...own.flatMap(taskTimes), ...outputs.flatMap(outputTimes), ...childTimes(groups, now)],
+    [
+      ...own.flatMap((task) => planned.get(task.key)?.to ?? []),
+      ...(due === undefined || closed !== undefined ? [] : [due]),
+    ],
+    now,
+    zoom
+  );
+  const axis = useMemo(
+    () => axisOf(span.from, span.to, MOST_TICKS, clock),
+    [clock, span.from, span.to]
+  );
+  const reach = SINCE_SPANS[since];
+  const most = mostAtOnce(all, now);
+  const ran = ranAtOnce(all, now);
+  const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
+  const historyFailed = ratio === null && read.signs_incomplete === true;
+  const frame: Frame = {
+    axis,
+    closed: closed !== undefined,
+    cut: reach === undefined ? undefined : now - reach,
+    day,
+    finish: finish === undefined ? undefined : { at: finish.at, late: finish.lateness === "late" },
+    freed,
+    historyFailed,
+    issueKey: read.issue_key,
+    late,
+    most,
+    names,
+    now,
+    ratio,
+    room,
+    when: (at) => `${day(at)} ${hours.format(at)}`,
+  };
+  const between =
+    finish === undefined || day(finish.early) === day(finish.last)
+      ? undefined
+      : TIMELINE_WORDS.finish_between(days(finish.early, finish.last));
+  const dueDay = due === undefined ? "" : day(due - 1);
+  const finishDetail = [
+    ...(ratio === null
+      ? [historyFailed ? TIMELINE_WORDS.finish_history_failed : TIMELINE_WORDS.finish_no_history]
+      : [
+          TIMELINE_WORDS.finish_history(
+            ratio.project,
+            ratio.median,
+            TIMELINE_WORDS.finish_range(ratio.tasks, ratio.q25, ratio.q75)
+          ),
+          ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
+        ]),
+    ran === 0 ? TIMELINE_WORDS.finish_one_at_once : TIMELINE_WORDS.finish_at_once(most),
+  ].join(" ");
+  const counts = taskCounts(all, now);
+  const owned = counts.done + counts.underWay + counts.notStarted;
+  const omittedChildren = read.omitted_child_issues;
+  const longChildren = groups.moving.filter((child) => longInStatus(child, now)).length;
+  const ownCounts = TIMELINE_WORDS.counts(counts.done, counts.underWay, counts.notStarted);
+  const countsLine = [
+    ...(owned === 0
+      ? []
+      : [children.length === 0 ? ownCounts : `${TIMELINE_WORDS.tasks}: ${ownCounts}`]),
+    ...(read.omitted_tasks > 0 ? [TIMELINE_WORDS.omitted(read.omitted_tasks)] : []),
+    ...(children.length === 0
+      ? []
+      : [
+          TIMELINE_WORDS.children_counts(
+            groups.finished.length,
+            groups.moving.length,
+            groups.waiting.length
+          ),
+        ]),
+    ...(longChildren === 0
+      ? []
+      : [TIMELINE_WORDS.children_long(longChildren, groups.moving.length, STATUS_LIMIT / DAY)]),
+    ...(omittedChildren > 0 ? [TIMELINE_WORDS.children_omitted(omittedChildren)] : []),
+    ...(children.some((child) => child.spans === null) ? [TIMELINE_WORDS.child_times_failed] : []),
+  ].join(" ");
+  const columnsEnd = Math.min(axis.to, now);
+  const columns =
+    outputs.length === 0 || columnsEnd <= axis.from
+      ? undefined
+      : outputColumns(
+          outputs,
+          axis.from,
+          columnsEnd,
+          (room * (columnsEnd - axis.from)) / (axis.to - axis.from)
+        );
+  const stripTasks = [...own, ...childRows.values(), ...foldedTasks(read)];
+  const agents = agentsAtOnce(stripTasks, axis.from, Math.min(now, axis.to), now);
+  const box = useRef<HTMLDivElement | null>(null);
+  const [focused, setFocused] = useState<string | undefined>(kept?.focused);
+  const [detailed, setDetailed] = useState<string | undefined>(kept?.detailed);
+  const keyed = useRef(false);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => kept?.opened ?? new Set());
+  const [shut, setShut] = useState<ReadonlySet<string>>(() => kept?.shut ?? new Set());
+  useLayoutEffect(() => {
+    place.current = {
+      detailed,
+      finishOpen,
+      focused,
+      foldOf: (key) =>
+        rows.find(
+          (row) =>
+            ("tasks" in row && row.tasks.some((task) => task.key === key)) ||
+            ("children" in row && row.children.some((child) => childItem(child).key === key))
+        )?.key,
+      height: section.current?.getBoundingClientRect().height ?? 0,
+      issueKey: read.issue_key,
+      keyOpen,
+      land,
+      opened,
+      shut,
+      since,
+      zoom,
+    };
+  });
+  const [reveal, setReveal] = useState<string | undefined>(undefined);
+  const folds = useMemo(() => foldRuns(own, now), [now, own]);
+  const landFold =
+    land === undefined
+      ? undefined
+      : folds.find((row) => "tasks" in row && row.tasks.some((task) => task.key === land))?.key;
+  useLayoutEffect(() => {
+    if (landFold === undefined) return;
+    setOpened((held) => (held.has(landFold) ? held : new Set(held).add(landFold)));
+    setShut((held) => (held.has(landFold) ? without(held, landFold) : held));
+  }, [landFold]);
+  const unfolded = (key: string) => !shut.has(key) && (opened.has(key) || key === landFold);
+  const rows = useMemo((): readonly Row[] => {
+    const childFolds: readonly ChildFold[] = [
+      ...(groups.waiting.length === 0
+        ? []
+        : [{ children: groups.waiting, group: "not_started" as const, key: WAITING_FOLD }]),
+      ...(groups.finished.length === 0
+        ? []
+        : [{ children: groups.finished, group: "finished" as const, key: FINISHED_FOLD }]),
+    ];
+    const shown = (key: string) => !shut.has(key) && (opened.has(key) || key === landFold);
+    return [
+      ...folds.flatMap((row): readonly Row[] =>
+        "tasks" in row && shown(row.key) ? [row, ...row.tasks] : [row]
+      ),
+      ...groups.moving.map(childItem),
+      ...childFolds.flatMap((fold): readonly Row[] =>
+        shown(fold.key) ? [fold, ...fold.children.map(childItem)] : [fold]
+      ),
+      ...(outputs.length === 0 ? [] : [{ bare: true as const, key: OUTPUTS_ROW }]),
+    ];
+  }, [folds, groups, landFold, opened, outputs.length, shut]);
+  const rowOf = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
+  useEffect(() => {
+    const keyDown = (event: KeyboardEvent) => {
+      const inChart = event.target instanceof Node && box.current?.contains(event.target) === true;
+      if (event.key !== "Tab" && !inChart) return;
+      keyed.current = true;
+      setTimeout(() => {
+        keyed.current = false;
+      });
+    };
+    window.addEventListener("keydown", keyDown, true);
+    return () => window.removeEventListener("keydown", keyDown, true);
+  }, []);
+  const toggle = (key: string) => {
+    const fold = rowOf.get(key);
+    if (fold === undefined || !("tasks" in fold || "children" in fold)) return;
+    if (unfolded(key)) {
+      setOpened((held) => without(held, key));
+      setShut((held) => new Set(held).add(key));
+      return;
+    }
+    setShut((held) => without(held, key));
+    setOpened((held) => new Set(held).add(key));
+    const first = "tasks" in fold ? fold.tasks[0] : fold.children[0];
+    setReveal(
+      first === undefined ? undefined : "tasks" in fold ? first.key : childTaskKey(first.key)
+    );
+  };
+  useLayoutEffect(() => {
+    if (reveal === undefined) return;
+    setReveal(undefined);
+    setFocused(reveal);
+    placing.current = true;
+    box.current
+      ?.querySelector<HTMLElement>(`[data-timeline-task="${CSS.escape(reveal)}"]`)
+      ?.focus({ preventScroll: true });
+    placing.current = false;
+  }, [placing, reveal]);
+  useLayoutEffect(() => {
+    const track = box.current?.querySelector<HTMLElement>("[data-plan-track]");
+    if (track === null || track === undefined) return;
+    const measure = () => setRoom(track.getBoundingClientRect().width || 600);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(measure);
+    seen.observe(track);
+    return () => seen.disconnect();
+  }, []);
+  const taskOf = (key: string): TimelineTask | undefined => {
+    const row = rowOf.get(key);
+    return row === undefined ||
+      "child" in row ||
+      "children" in row ||
+      "tasks" in row ||
+      "bare" in row
+      ? undefined
+      : row;
+  };
+  const focusRow = (key: string) => {
+    setFocused(key);
+    if (keyed.current && !placing.current) flushSync(() => setDetailed(key));
+    const task = taskOf(key);
+    if (task !== undefined) onFocusRow?.(task);
+  };
+  const enter = (key: string) => {
+    const row = rowOf.get(key);
+    if (row === undefined) return;
+    if ("tasks" in row || "children" in row) {
+      toggle(key);
+      return;
+    }
+    setDetailed((held) => (held === key ? undefined : key));
+  };
+  const leave = useCallback(() => setDetailed(undefined), []);
+  const landed = useRef(kept?.land);
+  useLayoutEffect(() => {
+    if (land === undefined) landed.current = undefined;
+  }, [land]);
+  const landRow = useCallback(
+    (row: HTMLElement, key: string) => {
+      if (landed.current === key) return;
+      landed.current = key;
+      setFocused(key);
+      setDetailed(key);
+      onLand?.(row, key);
+    },
+    [onLand]
+  );
+  const layoutRows = useMemo(
+    () =>
+      rows.map((row): GanttBars => {
+        const task =
+          "child" in row || "children" in row || "tasks" in row || "bare" in row ? undefined : row;
+        const bar = task === undefined ? undefined : planned.get(task.key);
+        const shows =
+          task !== undefined &&
+          bar !== undefined &&
+          instant(task.done_at) === undefined &&
+          bar.to > bar.from;
+        return {
+          kind: "row",
+          row: { dependsOn: [], key: row.key, label: "" },
+          ...(shows ? { late: late.has(row.key), planned: bar } : {}),
+        };
+      }),
+    [late, planned, rows]
+  );
+  const arrows = useMemo(
+    () =>
+      needArrows(own, planned).map((arrow) => ({
+        from: arrow.from,
+        fromAt: arrow.at,
+        rest: arrow.last,
+        to: arrow.to,
+        toAt: arrow.start,
+      })),
+    [own, planned]
+  );
+  const layout: GanttLayout = useMemo(
+    () => ({
+      arrows,
+      axis,
+      ...(due === undefined || closed !== undefined ? {} : { due }),
+      ...(finish === undefined
+        ? {}
+        : {
+            finish: {
+              at: finish.at,
+              late: finish.lateness === "late",
+              words: TIMELINE_WORDS.finish_edge(day(finish.at)),
+            },
+          }),
+      now,
+      rows: layoutRows,
+    }),
+    [arrows, axis, closed, day, due, finish, layoutRows, now]
+  );
+  const marks = (key: string): Readonly<Record<string, string>> => {
+    const row = rowOf.get(key);
+    const base = { "data-timeline-task": key };
+    if (row === undefined) return base;
+    if ("children" in row) {
+      return {
+        ...base,
+        "aria-expanded": String(unfolded(key)),
+        "data-timeline-children": row.group,
+        "data-timeline-fold": "",
+      };
+    }
+    if ("tasks" in row) {
+      return { ...base, "aria-expanded": String(unfolded(key)), "data-timeline-fold": "" };
+    }
+    if ("child" in row) return { ...base, "data-timeline-child": row.child.key };
+    if ("bare" in row) return { ...base, "data-timeline-outputs": "" };
+    return frame.cut !== undefined && !changedAfter(taskTimes(row), frame.cut)
+      ? { ...base, "data-timeline-quiet": "" }
+      : base;
+  };
+  const cache = new Map<string, RowParts | undefined>();
+  const partsOf = (key: string): RowParts | undefined => {
+    if (cache.has(key)) return cache.get(key);
+    const row = rowOf.get(key);
+    const built = ((): RowParts | undefined => {
+      if (row === undefined) return undefined;
+      if ("children" in row) {
+        return foldParts({
+          closes: row.group === "finished" ? closes : undefined,
+          count: row.children.length,
+          frame,
+          onToggle: () => toggle(key),
+          open: unfolded(key),
+          words:
+            row.group === "not_started"
+              ? TIMELINE_WORDS.children_not_started(row.children.length)
+              : TIMELINE_WORDS.children_finished(
+                  row.children.length,
+                  closes[0] === undefined ? undefined : day(closes[0].from),
+                  closes.at(-1) === undefined ? undefined : day((closes.at(-1) as Span).from)
+                ),
+        });
+      }
+      if ("tasks" in row) {
+        return foldParts({
+          count: row.tasks.length,
+          frame,
+          onToggle: () => toggle(key),
+          open: unfolded(key),
+        });
+      }
+      if ("bare" in row) {
+        return outputsParts({ columns, frame, outputs });
+      }
+      if ("child" in row) {
+        const task = childRows.get(key) ?? childTask(row.child, all);
+        return taskParts({
+          changed: frame.cut !== undefined && changedAfter(taskTimes(task), frame.cut),
+          child: row.child,
+          childTasks: childTasks.get(row.child.key) ?? [],
+          detailed: detailed === key,
+          frame,
+          needs: [],
+          needsOf,
+          planned: undefined,
+          task,
+          undated: undefined,
+          waitedOn: 0,
+          waits: undefined,
+        });
+      }
+      return taskParts({
+        changed: frame.cut !== undefined && changedAfter(taskTimes(row), frame.cut),
+        detailed: detailed === key,
+        frame,
+        needs: needsOf.get(key) ?? [],
+        planned: planned.get(key),
+        task: row,
+        text: taskText?.(row),
+        undated: undated?.get(key),
+        waitedOn: waitedOn.get(key) ?? 0,
+        waits: waits.get(key),
+      });
+    })();
+    cache.set(key, built);
+    return built;
+  };
+  const draw = (part: GanttPart): ReactNode => partsOf(part.row.key)?.[part.kind] ?? null;
+  const key = keyOf(
+    stripTasks,
+    outputs,
+    columns,
+    own.some((task) => planned.has(task.key)),
+    own.some((task) => late.has(task.key)),
+    now,
+    closes.length > 0,
+    groups.moving.length > 0
+  );
+  const strips =
+    agents.slices.length === 0 || stripTasks.every((task) => task.runs.length === 0)
+      ? []
+      : [{ key: "agents", ...agentsStrip(agents, frame) }];
+  if (own.length === 0 && outputs.length === 0 && children.length === 0) return null;
+  return (
+    <>
+      <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
+        <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
+          {TIMELINE_WORDS.time_shown}
+          <SegmentedControl
+            label={TIMELINE_WORDS.time_shown}
+            onChange={setZoom}
+            parts={ZOOM_PARTS}
+            size="compact"
+            value={zoom}
+          />
+        </span>
+        <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
+          {narrow ? TIMELINE_WORDS.changed_short : TIMELINE_WORDS.changed}
+          <SegmentedControl
+            label={TIMELINE_WORDS.changed}
+            narrow={narrow}
+            onChange={setSince}
+            parts={SINCE_PARTS}
+            size="compact"
+            value={since}
+          />
+        </span>
+      </div>
+      <div className="mb-2 empty:hidden">
+        {countsLine === "" ? null : (
+          <p className="m-0 text-sm" data-timeline-counts="" {...pageChrome}>
+            {countsLine}
+          </p>
+        )}
+        {finish === undefined ? null : (
+          <>
+            <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
+              <DisclosureButton
+                aria-controls={finishId}
+                data-timeline-finish-button=""
+                dense
+                onClick={() => setFinishOpen((held) => !held)}
+                open={finishOpen}
+              >
+                {TIMELINE_WORDS.finish(day(finish.at))}
+                {between === undefined ? null : ` ${between}`}.
+                {finish.lateness === "may_be_late"
+                  ? ` ${TIMELINE_WORDS.finish_may_be_late(dueDay)}`
+                  : null}
+                {finish.lateness === "late" ? (
+                  <>
+                    {" "}
+                    <span className="whitespace-nowrap text-page-failed">
+                      {TIMELINE_WORDS.finish_late(dueDay)}
+                    </span>
+                  </>
+                ) : null}
+              </DisclosureButton>
+              {finish.unestimated + finish.undated === 0
+                ? null
+                : ` ${TIMELINE_WORDS.finish_uncounted(finish.unestimated, finish.undated)}`}
+            </p>
+            <p
+              className="m-0 max-w-prose text-xs text-page-muted"
+              data-timeline-finish-detail=""
+              hidden={!finishOpen}
+              id={finishId}
+              {...pageChrome}
+            >
+              {finishDetail}
+            </p>
+          </>
+        )}
+      </div>
+      <div className="mb-1 text-xs font-semibold text-page-quiet min-[762px]:hidden">
+        <DisclosureButton
+          aria-controls={keyId}
+          data-timeline-key-button=""
+          dense
+          onClick={() => setKeyOpen((held) => !held)}
+          open={keyOpen}
+        >
+          {TIMELINE_WORDS.key}
+        </DisclosureButton>
+      </div>
+      <ul
+        aria-label={TIMELINE_WORDS.key}
+        className={`m-0 mb-1 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-page-quiet ${
+          keyOpen ? "" : "max-[761px]:hidden"
+        }`}
+        data-timeline-key=""
+        id={keyId}
+      >
+        {key.map(({ look, words }) => (
+          <li className="flex items-center gap-2" key={words} {...pageChrome}>
+            <i aria-hidden="true" className={`inline-block h-[7px] w-3.5 ${look}`} />
+            {words}
+          </li>
+        ))}
+      </ul>
+      <div className="relative isolate min-w-0" ref={box}>
+        <GanttChart
+          heading={TIMELINE_WORDS.tasks}
+          holdsEscape={holdsEscape}
+          land={land}
+          layout={layout}
+          nowWords={frame.closed ? TIMELINE_WORDS.closed : TIMELINE_WORDS.now}
+          onEnterRow={enter}
+          onFocusRow={focusRow}
+          onLand={landRow}
+          onLeave={leave}
+          onShowAll={() => setZoom("all")}
+          open={detailed}
+          reveal={focused ?? land}
+          rowMarks={marks}
+          strips={strips}
+          timeZone={timeZone}
+        >
+          {draw}
+        </GanttChart>
+      </div>
+      <TaskNameReads issue={read.issue_key} noteName={noteName} tasks={all} />
+    </>
+  );
+}
