@@ -336,11 +336,12 @@ func TestAnIssueAndABlockThePersonMayNotReadReachNeitherModelInARequestOfTheirOw
 		return path
 	}
 
-	ask([]string{first}, shownBlock, "The ferry leaves at noon.")
+	read := ask([]string{first}, shownBlock, "The ferry leaves at noon.")
 	if heard := strings.Join(prose.Heard(), "\n"); !strings.Contains(heard, "The ferry leaves at noon.") {
 		t.Fatalf("control: the prose model was not given the readable selection of the first request:\n%s", heard)
 	}
 	readable := len(prose.Heard())
+	w.Stop(t, read)
 
 	hidden := ask([]string{vault.Key}, vaultBlock, "The vault opens at dawn.")
 	after := prose.Heard()
