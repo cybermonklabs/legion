@@ -74,6 +74,7 @@ _CONTROLS = [
     ("began-by-rests-on", "TestMissingRow/rests-on-one-before-began", "rests-on-one-before-began: the missing row counts as lost: false, want true"),
     ("began-unreadable", "TestMissingRow/began-unreadable", "began-unreadable: the missing row counts as lost: false, want true"),
     ("comparison-kept-over-lead-change", "TestCompareStartsAgainUnderAnotherLead", "the numbers were asked for under [{Leadership:{Server:one"),
+    ("finer-digits-compared", "TestNumber/same-stored-time-with-finer-digits", "same-stored-time-with-finer-digits: the number shows \"sign\", want \"no loss\""),
     ("first-list-starts-at-zero", "TestLiveFirstRow/after-a-bucket-loss", "after a bucket loss the next copy names 0 as the one before it, want 3"),
     ("look-highest-only", "TestCompareFindsTheOldestLostNumber/lower-number-lost-beside-a-right-higher-one", "lower-number-lost-beside-a-right-higher-one: the comparison shows \"no loss\" at 0, want a sign at 5"),
     ("miss-not-read-again", "TestASingleReadBelievesNoWrongAnswer", "a read by number that found nothing once gives message 0"),

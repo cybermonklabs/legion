@@ -237,11 +237,11 @@ A lost `loss.log` key is rebuilt with the value that the newest copy names.
 While the leader lists an entry above that copy and does not give it out, no lost key is rebuilt, and `Take` ends with `ErrLossUnproven`.
 Before that, the owner compares the highest number that the eight places name under this value.
 The same message there gives `through` and `at`, and `before` is the value that the newest copy of the stream before the recovery names.
-Without such a copy `before` is empty, and `through` is 0, since the form holds no number without the value before.
+Without such a copy `before` is empty, and the proven number stands all the same.
 Another message or none means that the log has lost its end since, so the key gets a new value, and the next owner keeps it although the newest copy still names the one before.
 A message that has ended by its age gives `through` 0.
 The note names the message by the digest that `signkey` compares.
-A new owner that never held the message at its place writes the digest of the position instead, which matches no message.
+A new owner that never held the message at its place writes its stored time alone.
 A hole of the log is judged by the same look: mail that ended by its age gives `stood_still`, and a hole inside the log waits.
 `Runner.Lost` takes the same report from the old-log pass for one session's mark.
 

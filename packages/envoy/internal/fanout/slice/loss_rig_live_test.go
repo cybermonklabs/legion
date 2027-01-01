@@ -42,7 +42,7 @@ func (r *running) reads(seq uint64) {
 	r.r.t.Helper()
 	testwait.Until(r.r.t, fmt.Sprintf("the slice to read message %d", seq), func() (int64, bool) {
 		read := r.Counts().Read
-		return read, r.from.Place.LogSeq+uint64(read) >= seq
+		return read, lookStart(r.from.Place).Seq+uint64(read) >= seq
 	})
 }
 
