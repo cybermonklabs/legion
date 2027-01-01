@@ -6,36 +6,42 @@ import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { z } from "zod";
 
-const manifestHeader = z
-  .object({
-    type: z.literal("controller.feed"),
-    payload: z.object({ parts: z.unknown() }).passthrough(),
-    project: z.string().min(1),
-  })
-  .passthrough();
+const manifestHeader = /* @__PURE__ */ lazySchema("manifestHeader", () =>
+  z
+    .object({
+      type: z.literal("controller.feed"),
+      payload: z.object({ parts: z.unknown() }).passthrough(),
+      project: z.string().min(1),
+    })
+    .passthrough()
+);
 
-const manifestShape = manifestHeader.extend({
-  id: z.number().int().positive(),
-  project: z.string().min(1),
-  actor: z.object({ kind: z.literal("system"), id: z.literal("controller-feed") }),
-  payload: z.object({
-    project: z.string(),
-    parts: z.object({
-      changes: z.number().int().positive(),
-      text_bytes: z.number().int().positive(),
+const manifestShape = /* @__PURE__ */ lazySchema("manifestShape", () =>
+  manifestHeader.extend({
+    id: z.number().int().positive(),
+    project: z.string().min(1),
+    actor: z.object({ kind: z.literal("system"), id: z.literal("controller-feed") }),
+    payload: z.object({
+      project: z.string(),
+      parts: z.object({
+        changes: z.number().int().positive(),
+        text_bytes: z.number().int().positive(),
+      }),
     }),
-  }),
-});
+  })
+);
 
 type FeedManifest = { envelope: InboundEnvelope; event: z.infer<typeof manifestShape> };
 export type ControllerFeed = { role: string; manifest?: FeedManifest };
 
 export const CONTROLLER_FEED_WRITTEN_ENTRY = "envoy-controller-feed-written";
 
-const ControllerFeedWrittenData = z.object({
-  session_id: z.string(),
-  digest: z.string().regex(/^[a-f0-9]{64}$/),
-});
+const ControllerFeedWrittenData = /* @__PURE__ */ lazySchema("ControllerFeedWrittenData", () =>
+  z.object({
+    session_id: z.string(),
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+);
 
 export function readWrittenControllerFeeds(
   entries: readonly unknown[],
