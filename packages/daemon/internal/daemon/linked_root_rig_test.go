@@ -79,6 +79,7 @@ type rootHistory struct {
 	endsUndelivered       string
 	failureReadOnReopen   bool
 	unlistedWithoutALink  bool
+	standsWithoutALink    bool
 	closeUnreadWhereBound bool
 	endsBound             string
 	placeHeld             bool
@@ -165,9 +166,9 @@ var rootHistories = []rootHistory{
 	{name: "label removed, edit, park", steps: []rootStep{{unlabels: true}, editRoot, parkRoot}, ends: "stopped"},
 	{name: "label removed, edit, a person's close", steps: []rootStep{{unlabels: true}, editRoot, otherClose}, ends: "stopped"},
 	{name: "a person's close, edit, todo", steps: []rootStep{otherClose, editRoot, todoRoot}, ends: "runs"},
-	{name: "park, todo, a person's in_progress, edit", steps: []rootStep{parkRoot, todoRoot, begunByPerson, editRoot}, ends: "runs"},
+	{name: "park, todo, a person's in_progress, edit", steps: []rootStep{parkRoot, todoRoot, begunByPerson, editRoot}, ends: "runs", standsWithoutALink: true},
 	{name: "park, todo, a session's in_progress, edit", steps: []rootStep{parkRoot, todoRoot, begunBySome, editRoot}, ends: "runs"},
-	{name: "close, todo, a person's in_progress, edit", steps: []rootStep{provenClose, todoRoot, begunByPerson, editRoot}, ends: "runs"},
+	{name: "close, todo, a person's in_progress, edit", steps: []rootStep{provenClose, todoRoot, begunByPerson, editRoot}, ends: "runs", standsWithoutALink: true},
 	{name: "close, todo, a session's in_progress, edit", steps: []rootStep{provenClose, todoRoot, begunBySome, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, todoRoot, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, a session's todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, sessionTodo, editRoot}, ends: "runs"},
