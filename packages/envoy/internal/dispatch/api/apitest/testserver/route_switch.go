@@ -317,7 +317,7 @@ func (request TourRequest) With(t *testing.T, served core.ApiRouteForTest, field
 }
 
 func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) string {
-	if served.By.Pick == nil || len(served.By.Finds) > 0 {
+	if served.By.Pick == nil || served.By.LooksUp() {
 		return ""
 	}
 	request := httptest.NewRequest(asked.Method, asked.Target, nil)
