@@ -81,9 +81,8 @@ func TestLegionSeedKeepsTheLastChangeThroughLateAndRepeatedRows(t *testing.T) {
 // of the project, one session at least two, the daemon's session none; each issue a session filed
 // has one `issue.created`, the create route's payload, and its stored filing; the runs and the
 // plans read back through the workflow store, with the tuple counts the rows keep; and the
-// admission page the facts consumer reads (metrics.ReadIssues over the open rows and the filings
-// a pass computes with them) is the page the sizes lay out, by arithmetic, over most of the
-// project's observations.
+// admission page (metrics.ReadIssues over the open rows and the filings that name them) is the
+// page the sizes lay out, by arithmetic, over most of the project's observations.
 // If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()

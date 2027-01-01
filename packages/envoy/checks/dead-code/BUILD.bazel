@@ -14,10 +14,10 @@ _PENDING = [
     "internal/dispatch/legion",
     "internal/dispatch/legion/metrics",
     "internal/dispatch/legion/statetoken",
-    "internal/dispatch/legionfacts",
     "internal/dispatch/processes",
     "internal/dispatch/roles",
     "internal/dispatch/rolesend",
+    "internal/dispatch/workflowstore",
     # keep: dead-only-search
     "internal/dispatch/asof",
     "internal/dispatch/embed",

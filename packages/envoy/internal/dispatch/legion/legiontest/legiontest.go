@@ -1,10 +1,9 @@
 // Package legiontest seeds one project's Legion history into a Dispatch database and answers
-// what it wrote. The per-issue facts (dispatch://INFRA-2915) are counted over hundreds of issues
-// at once, and a check of them can count nothing until a history that size exists. It is an
-// ordinary package rather than a _test.go file, as store/storetest is, so every package whose
-// tests need such a history can import it (Go cannot share test-only code across packages), and
-// a command can write the same history through Write, as cybermonklabs/legion#3976's loader of
-// its eval checks does.
+// what it wrote. The per-issue facts are counted over hundreds of issues at once, and a check of
+// them can count nothing until a history that size exists. It is an ordinary package rather than a
+// _test.go file, as store/storetest is, so every package whose tests need such a history can import
+// it (Go cannot share test-only code across packages), and a command can write the same history
+// through Write.
 //
 // Write stores the rows a running Legion leaves behind: the project and its issues, an event of
 // each role's session, the handoffs, and the observations of the phase, the slot, each role's
@@ -105,9 +104,9 @@ const person = `{"kind":"user","id":"alice"}`
 //
 // The other fields are off where zero, and a Spec that sets none of them writes the history every
 // golden file of this change was recorded over, row for row. They shape the history a check of
-// the eval registry's Legion measures reads (dispatch://INFRA-2916, k6 and k17), which needs a
-// window before the project's first observation and one after it, finished issues that sat
-// parked, merged pull requests and filings of every class.
+// the eval registry's Legion measures reads, which needs a window before the project's first
+// observation and one after it, finished issues that sat parked, merged pull requests and filings
+// of every class.
 type Spec struct {
 	Project string
 	Trees   int
@@ -322,11 +321,9 @@ const (
 	oneTreeChecked    = oneTreeTrees + 1
 )
 
-// SeedOneTree writes the history the checks of main's pass and main's four reads of events run
-// over (legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
+// SeedOneTree writes the history the check of main's four reads of events runs over (legion/metrics'
 // TestEachFactsReadAnswersMainsRows): Seed's nine trees with every shape a Spec turns on, joined
-// into one tree of at least 54 issues, so that a pass after an event on any issue of it computes
-// every issue of it, and each read that pass sends answers all of them at once.
+// into one tree of at least 54 issues, so that each read answers all of them at once.
 //
 // The nine trees are Spec.Trees' seven, the oldest three of which the sampler never saw
 // (Spec.Unobserved), then Spec.PlannedTree's and Spec.CheckedTree's, which it never saw either,
@@ -380,12 +377,10 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 	})
 }
 
-// OneTreeCases is what WriteOneTreeCases wrote over SeedOneTree's history: the issue an event
-// drives a check's narrow pass by, and every issue a case wrote an event on.
+// OneTreeCases is what WriteOneTreeCases wrote over SeedOneTree's history: the issue no case
+// writes on, and every issue a case wrote an event on.
 type OneTreeCases struct {
-	// Child is the first tree's open child, which no case writes on. A check writes an event on it
-	// to drive a narrow pass, which computes every issue of the one tree (legionfacts'
-	// treeScopeKeys).
+	// Child is the first tree's open child, which no case writes on.
 	Child string
 	// Keys is every issue a case wrote an event on, sorted.
 	Keys []string
@@ -1021,12 +1016,11 @@ func (s *seeding) roleEvent(issue, role, kind, payload string, at time.Time) {
 // (metrics' queuedSpans).
 //
 // The child's hand-over falls strictly between its filing and its first worker event so that a
-// move of work onto the child gains it hours, as the verification's k21 drives one
-// (dispatch://INFRA-2916). A session whose newest title comes to name the child, such as the
-// root's architect retitled, makes its filing and its hand-over the child's own worker events, so
-// the child's work then starts at the filing. Its hours in `triage` before the hand-over stay out
-// of the workflow, and it gains the hours from the hand-over to its first worker event. A
-// hand-over at that event would leave the move nothing to gain.
+// move of work onto the child gains it hours. A session whose newest title comes to name the
+// child, such as the root's architect retitled, makes its filing and its hand-over the child's own
+// worker events, so the child's work then starts at the filing. Its hours in `triage` before the
+// hand-over stay out of the workflow, and it gains the hours from the hand-over to its first
+// worker event. A hand-over at that event would leave the move nothing to gain.
 //
 // The write is there because before a project's first observation the metrics read where an
 // issue was out of the workflow from its statuses alone, from a `triage` status write to the next
@@ -1345,8 +1339,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	}
 	// The observations go in as every insert into legion_observations does: under the observations'
 	// lock (legion.QueueLockObservations), held to its own transaction's commit, since a history
-	// loaded into a serving database lands beside the Legion state intake's writes, and the Legion
-	// facts consumer pages the table by id.
+	// loaded into a serving database lands beside the Legion state intake's writes.
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		var locks advisorystore.Batch

@@ -105,11 +105,10 @@ type Issue struct {
 	CreatedAt time.Time
 	ClosedAt  *time.Time
 
-	// Tree is the issue's tree root as the daemon named it, from the `tree` field
-	// dispatch://INFRA-980 adds to each issue of `GET /legion/v1/state`, where a read carried
-	// one. Every issue of the project carries the newest one Dispatch recorded, whether or
-	// not the window's observation read covered the issue (readObservations, fillReportedTrees).
-	// Empty is "no read named one", which is every daemon before that change: TreeRoot then
+	// Tree is the issue's tree root as the daemon named it, from the `tree` field of each issue of
+	// `GET /legion/v1/state`, where a read carried one. Every issue of the project carries the
+	// newest one Dispatch recorded, whether or not the window's observation read covered the issue
+	// (readObservations, fillReportedTrees). Empty is "no read named one": TreeRoot then
 	// walks the parent chain. Nothing reads a slot to decide a root.
 	Tree string
 
@@ -133,8 +132,7 @@ type Issue struct {
 	// RunTuples is how many tuples the issue's runs hold, every value tuple and relation of each
 	// run of each of its steps, the runs Runs leaves out included, counted in the statement that
 	// reads Runs (workflowstore.IssuesSteps), so it counts the tuples of exactly the runs this
-	// population read. A stored row keeps it (legionfacts' run_tuples), which tells a row that
-	// read every run write from one that missed one.
+	// population read.
 	RunTuples int64
 
 	// Plans is each version of the plan of each run of the issue, oldest first: what the fallback timeline reads
@@ -144,8 +142,7 @@ type Issue struct {
 
 	// PlanTuples is how many tuples the issue's plan nodes hold, every value tuple and relation,
 	// counted in the statement that reads Plans (workflowstore.IssuesPlans), so it counts the
-	// tuples of exactly the plans this population read. A stored row keeps it (legionfacts'
-	// plan_tuples), which tells a row that read every plan write from one that missed one.
+	// tuples of exactly the plans this population read.
 	PlanTuples int64
 
 	// Observed is every value a read found changed, by legion_observations field (legion's
@@ -210,9 +207,8 @@ type Population struct {
 	// Admission is the daemon's admission block as the newest good read recorded it, read in the
 	// one snapshot the reported set and the scope's observations are read in (readReported), so
 	// a reader that numbers the waiting line from it reads the block of the moment the issues'
-	// phases and slots are of (dispatch://INFRA-1077's b1d6bd0512, "one answer reads one
-	// snapshot"). It is nil where no read recorded one, where the newest good read no longer
-	// carried it (its newest row is `null`), and where the row holds a value of another shape.
+	// phases and slots are of. It is nil where no read recorded one, where the newest good read no
+	// longer carried it (its newest row is `null`), and where the row holds a value of another shape.
 	Admission *legion.Admission
 
 	// askTurns is every ask turn the read gathered, before the tree rule picked the ones that
@@ -258,9 +254,8 @@ func ReadProject(ctx context.Context, pool *store.Pool, project string, now time
 // (classify). The facts of the keys asked for are the same whatever the scope adds around them.
 //
 // Its phase work is read for the issues its tree walks can ask about alone (placedKeys,
-// legion.PhaseWorkOf), by the issues' own rows, and never over the whole log: a pass of the
-// facts consumer makes this read for each project it computes, and the whole log's read cost it
-// about 730 ms a call at ten times INFRA's rate (dispatch://INFRA-2916, round 15's cost design).
+// legion.PhaseWorkOf), by the issues' own rows, and never over the whole log: the read of one
+// project's few issues would otherwise cost what the whole log costs.
 // Each issue it reads carries the answer the whole log gives it (legion.PhaseWorkOf), and every
 // question the computation asks of an issue it did not read has the same answer either way
 // (placedKeys), so the facts and the filings are the ones ReadProject computes.
@@ -279,9 +274,8 @@ func ReadIssues(ctx context.Context, pool *store.Pool, project string, keys, fil
 // issues and the daemon's report of them read whole (readers.readWhole) in place of the walk of
 // the keys' trees: the population holds every issue of the project, and its scope, its phase work
 // and the facts and filings computed from it are ReadIssues'. It is the read a computation of so
-// many keys takes that the walk of their trees would cost more than the two whole reads
-// (legionfacts' readsWhole): each issue the walk reaches costs it several index probes, and a
-// whole read of the project's issues one scan.
+// many keys takes that the walk of their trees would cost more than the two whole reads: each issue
+// the walk reaches costs it several index probes, and a whole read of the project's issues one scan.
 func ReadIssuesWhole(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept) (*Population, error) {
 	return read(ctx, pool, project, now, kept, narrowReaders(pool, project, keys, filed).readWhole(project))
 }
@@ -507,8 +501,7 @@ func (p *Population) readIssueRows(ctx context.Context, q store.Queryer, project
 // the columns the walks keep of each issue (`issue.*`): a lateral subquery with `limit 1`, which
 // Postgres does not pull up into a join, so it stays a nested loop whose inner side probes the
 // primary key once for each row of its outer side, whatever the statistics say of a recursive
-// term's rows, as legionfacts' sessionIssues probes issues (feeds.go). A key the project does not
-// hold answers no row, which ends the walk there.
+// term's rows. A key the project does not hold answers no row, which ends the walk there.
 func issueProbe(key string) string {
 	return `(select issue.key, issue.parent_key, issue.created_at, issue.closed_at from issues issue
 		where issue.key = ` + key + ` and issue.project_key = $1 limit 1)`
@@ -873,14 +866,12 @@ func (p *Population) placedKeys(scope []string) []string {
 }
 
 // TreeLinksOf is every issue of the whole tree of each of keys by the issue above it, and "" for
-// an issue nothing stands above: the links the Legion facts consumer climbs and descends to state
-// which stored rows a change to keys can move (legionfacts' rowsTouchedBy and leftTrees). The
-// issues are the scope of keys (treeScopeKeys), each seed, every issue above it by the one tree
-// step (legion.TreeAbove), each issue reported in the tree a seed's climb names where the project
-// holds no issue of that key, and every issue below a reached issue by that step, so a climb from a
-// key and a descent from any issue of its tree read no link this map lacks. A key the project does
-// not hold, and an issue the project does not hold above a key, have no entry, so a walk that
-// reaches one stops.
+// an issue nothing stands above. The issues are the scope of keys (treeScopeKeys), each seed, every
+// issue above it by the one tree step (legion.TreeAbove), each issue reported in the tree a seed's
+// climb names where the project holds no issue of that key, and every issue below a reached issue by
+// that step, so a climb from a key and a descent from any issue of its tree read no link this map
+// lacks. A key the project does not hold, and an issue the project does not hold above a key, have
+// no entry, so a walk that reaches one stops.
 //
 // It is one statement, the walk of the scope in the database (scopeWalk), so it reads the rows of
 // the trees of keys and none of the rest of the project, and it sends none where keys is empty.
@@ -909,10 +900,8 @@ func TreeLinksOf(ctx context.Context, q store.Queryer, project string, keys []st
 
 // ProjectTreeLinks is every issue of the project by the issue above it by the one tree step
 // (legion.TreeAbove), and "" for an issue nothing stands above: the links TreeLinksOf answers for
-// the trees of its keys, of every tree of the project. It is what the Legion facts consumer reads
-// where its keys are so many that the walk of their trees would cost more than two whole reads
-// (legionfacts' readsWhole). An issue the project does not hold has no entry, so a walk that
-// reaches one stops.
+// the trees of its keys, of every tree of the project. An issue the project does not hold has no
+// entry, so a walk that reaches one stops.
 //
 // It makes two reads, one for each fact the step reads: what the daemon reports of every issue
 // of the project (legion.ReadCurrent's Reported), and the project's issues with the parent link
@@ -1226,7 +1215,7 @@ func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []str
 // (readReported), and commits it, so the timelines and the trees answer one moment. The reported
 // set is read first and alone, because the scope is chosen from it, and it is the short read — on
 // the test Postgres at 3,000 issues of 6 fields, 26 ms beside the history's 531 ms over 180,000
-// rows (dispatch://INFRA-1077's b1d6bd0512) — while the history runs beside read's other reads.
+// rows — while the history runs beside read's other reads.
 //
 // Where the computation keeps what it read (keeping), it reads in the same transaction the rows
 // written since the consumer's last computation, or the newest id where the consumer holds no
@@ -1251,9 +1240,8 @@ func (p *Population) readSampled(ctx context.Context, tx pgx.Tx, project string,
 
 // readObservations reads every change Dispatch recorded of the issues, whenever it recorded it:
 // an observation older than the window is what says what the issue's phase was when the window
-// opened. The field is kept as Dispatch wrote it, so a field a later daemon adds (the `tree` of
-// dispatch://INFRA-980) is read the day Dispatch records it and is absent, not wrong, until
-// then.
+// opened. The field is kept as Dispatch wrote it, so a field a later daemon adds is read the day
+// Dispatch records it and is absent, not wrong, until then.
 //
 // Its bound: it reads the rows of its answer, every observation of the scope's issues, each once,
 // through legion_observations_point, with at most one index search per key, and no row of an

@@ -561,6 +561,8 @@ A reader that needs every write therefore reads the tables `workflow_nodes` and 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
 - An issue with a route sends its waking events to that role or session.
+  Dispatch reads the route when it publishes the event, normally up to about 125 ms after the commit, and later when it tries again.
+  So a role set as the route right after a person created the issue can get `issue.created` too.
 - Every session that follows an ask gets its answer, edits, resolution, and replies on its own
   inbox topic.
 - A person's reply to a comment reaches every session that wrote a comment in its thread, and

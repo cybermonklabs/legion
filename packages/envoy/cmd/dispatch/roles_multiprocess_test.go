@@ -61,8 +61,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
@@ -1304,8 +1302,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + envoybustest.DispatchLegionStateDurable, fenced: true, durable: envoybustest.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
-	{name: legionfacts.Lease, wake: events.EventsChannel,
-		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
 	{name: conversations.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
@@ -1748,9 +1744,7 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 		return countLease(p, leaseRan, row.name) > 0
 	})
 	before := countLease(p, leaseRan, row.name)
-	if row.wake == events.EventsChannel {
-		commitUnownedEvent(testwait.Context(r.t), r.t, r.database)
-	} else if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
+	if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
 		r.t.Fatalf("wake %s: %v", row.name, err)
 	}
 	testwait.Eventually(r.t, row.name+" pass after the wake", func() bool {
@@ -2336,7 +2330,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
-	{job: jobLegionFacts, wait: 2 * time.Second, seed: (*workerAloneRig).seedFacts, check: (*workerAloneRig).checkFacts},
 	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
@@ -2470,7 +2463,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		defer r.cancel()
 		row.check(&r)
 	}
-	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep || job == jobLegionFacts }
+	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep }
 	t.Run("startup and live work", func(t *testing.T) {
 		for _, row := range workerAloneWork {
 			if row.job == jobGitHubReadsCopy || usesEventGap(row.job) {
@@ -2520,10 +2513,8 @@ type workerAloneRig struct {
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
 	compactionHead                                                     int64
-	facts                                                              legiontest.Fixture
 	lowTx                                                              pgx.Tx
 	low, high                                                          int64
-	highAt                                                             time.Time
 	outboxIDs                                                          []int64
 	subs                                                               []*natsgo.Subscription
 	redelivery                                                         int64
@@ -3266,15 +3257,7 @@ func (r *workerAloneRig) seedSuggestion() {
 		values ('issue', 'ACME-5', 'session', 'worker-alone', 'related', 0, 'issue', 'ACME-6', 'ACME-6', now() - interval '2 minutes')`)
 }
 
-func (r *workerAloneRig) seedFacts() {
-	r.facts = legiontest.Seed(r.t, r.db.Pool, legiontest.Spec{Trees: 3})
-	if len(r.facts.PhaseWork) == 0 {
-		r.t.Fatal("the Legion fixture has no issues with phase work")
-	}
-}
-
 func (r *workerAloneRig) openEventGap() {
-	r.scan(`select clock_timestamp()`, nil, &r.highAt)
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 	var err error
@@ -3318,19 +3301,18 @@ func (r *workerAloneRig) openEventGap() {
 }
 
 const workerAloneCursorSQL = `select coalesce((select event_id from suggestion_outcome_cursor), 0),
-	coalesce((select position from issue_facts_cursor where name = 'events'), 0),
 	exists (select from write_suggestions where actor_id = 'sweep-witness' and swept)`
 
 func (r *workerAloneRig) checkHeldCursors() {
-	r.waitFor("both worker jobs to pass while the lower event is still open", func() bool {
-		var suggestions, facts int64
+	r.waitFor("the suggestion outcome sweep to pass while the lower event is still open", func() bool {
+		var suggestions int64
 		var suggestionsRan bool
-		r.scan(workerAloneCursorSQL, nil, &suggestions, &facts, &suggestionsRan)
-		if suggestions >= r.low || facts >= r.low {
-			r.t.Fatalf("cursors passed uncommitted event %d (later event %d is committed): suggestion=%d Legion facts=%d",
-				r.low, r.high, suggestions, facts)
+		r.scan(workerAloneCursorSQL, nil, &suggestions, &suggestionsRan)
+		if suggestions >= r.low {
+			r.t.Fatalf("the suggestion cursor passed uncommitted event %d (later event %d is committed): suggestion=%d",
+				r.low, r.high, suggestions)
 		}
-		return suggestionsRan && r.factsPassedSince(r.highAt)
+		return suggestionsRan
 	})
 	var higherVisible, lowerVisible bool
 	var outcome string
@@ -3343,32 +3325,10 @@ func (r *workerAloneRig) checkHeldCursors() {
 	}
 }
 
-func (r *workerAloneRig) factsPassedSince(since time.Time) bool {
-	for _, line := range r.p.linesMatching(logLine("dispatch: Legion facts pass", "failed", "false")) {
-		raw, _ := line.Field("started")
-		started, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			r.t.Fatalf("the Legion facts pass line %q has no started time (%q): %v", line.Raw, raw, err)
-		}
-		if started.After(since) {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *workerAloneRig) checkSuggestion() {
 	r.waitSQL(`select event_id >= $1 from suggestion_outcome_cursor`, r.high)
 	r.waitSQL(`select exists (select from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6'
 		and outcome = 'acted_on' and outcome_detail = 'the suggested issue was updated directly')`)
-}
-
-func (r *workerAloneRig) checkFacts() {
-	r.waitSQL(`select coalesce((select position >= $1 from issue_facts_cursor where name = 'events'), false)`, r.high)
-	r.waitSQL(`select
-		(select count(*) from issue_facts where project_key = $1 and issue_key = any($2::text[])) = cardinality($2::text[])
-		and exists (select from issue_facts_computed where project_key = $1 and computed_build = $3)`,
-		r.facts.Project, r.facts.PhaseWork, workerAloneBuild)
 }
 
 func (r *workerAloneRig) checkDeliveryChangesAge() {

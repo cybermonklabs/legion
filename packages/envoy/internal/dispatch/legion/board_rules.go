@@ -2,16 +2,12 @@ package legion
 
 // board_rules.go holds the column table a Legion card stands in, and the two rules a Legion card
 // carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
-// the issue waits — which read that table. Three readers place an issue by phase: the board
+// the issue waits — which read that table. Two readers place an issue by phase: the board
 // route, which draws its cards in the columns and writes the reason on a card
-// (internal/dispatch/api/legion/legion_board.go), the metrics, which key each issue's hours by the same
-// columns (internal/dispatch/legion/metrics), and the per-issue facts, which compute the reason
-// for an issue with no card at all (internal/dispatch/legionfacts/facts.go). Each reads the table
-// here (Columns, and PhaseColumns, which is read off it) and the rules beside it: a table or a
-// rule stated in the route alone is one the metrics or the facts state a second time, and one
-// rule stated twice is a card and a metric or a fact that disagree about the same issue. The slot
-// rule (SlotUse) has one reader today, the board route, and it stands here beside the other for
-// the same reason: a second reader of it would state nothing of its own.
+// (internal/dispatch/api/legion/legion_board.go), and the metrics, which key each issue's hours by
+// the same columns (internal/dispatch/legion/metrics). Each reads the table here (Columns, and
+// PhaseColumns, which is read off it): a table or a rule stated twice is a card and a metric that
+// disagree about the same issue.
 //
 // Every rule here takes plain values — a phase, a column, the roles in a turn, a slot — so a
 // reader that builds no card can call it. The two observations a card rule reads are decoded
