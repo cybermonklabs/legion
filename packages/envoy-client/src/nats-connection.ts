@@ -25,7 +25,7 @@ import {
   TRADE_DEADLINE_MS,
 } from "./nats-credential";
 
-export const NATS_PING_INTERVAL_MS = 10_000;
+export const NATS_PING_INTERVAL_MS = 11_000;
 export const NATS_MAX_PINGS_OUT = 2;
 
 export const NATS_DIAL_TIMEOUT_MS = 10_000;
