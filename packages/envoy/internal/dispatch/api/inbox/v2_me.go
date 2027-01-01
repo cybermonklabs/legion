@@ -641,7 +641,7 @@ var markProjects = `
 		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
 		union
-		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])
+		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[]) and ` + store.ProjectThreadPartSQL("user_threads") + `
 	) named
 	where project_key is not null`
 
@@ -951,7 +951,7 @@ var pagedMarksOf = map[string]pagedMarks{
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
-		from: `from user_threads where login = $1`,
+		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
 	"ask": {
