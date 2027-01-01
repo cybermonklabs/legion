@@ -512,7 +512,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 		if granted {
 			return
 		}
-		if w.step != nil && !w.step.limit.stop() {
+		if w.step != nil && !w.step.limit.stop() && err != nil {
 			err = fmt.Errorf("%w: %s", errHoldEnded, err.Error())
 		}
 		if tx != nil {
@@ -553,12 +553,6 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 			return nil, turnLock{}, err
 		}
 		defer release()
-		within = bounded
-	}
-	if w.step != nil {
-		bounded, end := context.WithCancelCause(within)
-		defer end(nil)
-		w.step.limit = &holdLimit{end: end}
 		within = bounded
 	}
 	if err := w.takeKnown(within, tx, known, inLine, busy); err != nil {
