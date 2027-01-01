@@ -863,6 +863,7 @@ prepare_run() {
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
   copy_visibility_check prepare public "nothing was frozen"
   prepare_unwritten_wait
+  prepare_keyword_option_wait
   PREPARE_COPY_CHECK=null
   [ -z "${OPT[copy-check-sql]:-}" ] || prepare_copy_check "${OPT[copy-check-sql]}"
   scratch_freeze
@@ -1642,6 +1643,37 @@ prepare_unwritten_wait() {
   restore_delete
 }
 
+prepare_keyword_option_wait() {
+  local what="prepare: the finished copy" log=$RUN_DIR/logs/keyword-option.log sql pods pod started runs servers=0 with_job=0 began waited=null reading=ready
+  sql=$(<"$here/readiness-keyword-option.sql")
+  pods=$(dispatch_pods_started) && [ -n "$pods" ] ||
+    die "$what: its Dispatch pods could not be listed, so whether one sets compaction on the keyword indexes is unknown and nothing was frozen"
+  while IFS='|' read -r pod _ started; do
+    runs=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>>"$log" </dev/null |
+      awk -v job="$KEYWORD_OPTION_JOB" 'index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, job) ? "true" : "false" } END { print runs }') && [ -n "$runs" ] ||
+      die "$what: the log of $pod holds no line 'dispatch: jobs', so whether it sets compaction on the keyword indexes is unknown and nothing was frozen; $log holds what kubectl said"
+    servers=$((servers + 1))
+    [ "$runs" = false ] || with_job=$((with_job + 1))
+  done <<<"$pods"
+  sql_pod_up "$what"
+  if ((with_job > 0)); then
+    note "$what: $with_job of its $servers Dispatch servers run the job $KEYWORD_OPTION_JOB, so prepare waits at most $KEYWORD_OPTION_SECONDS s until compaction is manual on every keyword index of search_items"
+    began=$(now)
+    copy_ready_wait keyword-option "$sql" "$KEYWORD_OPTION_SECONDS" "$what"
+    waited=$(($(now) - began))
+  else
+    reading=$(sql_pod_psql 60 dispatch -c "$sql" 2>>"$log") || {
+      restore_delete
+      die "$what: reading the option compaction of the keyword indexes failed; $log says why"
+    }
+    note "$what: none of its $servers Dispatch servers runs the job $KEYWORD_OPTION_JOB, by their line 'dispatch: jobs', so prepare waits for no option of a keyword index"
+  fi
+  restore_delete
+  PREPARE_KEYWORD_OPTION=$(jq -cn --arg j "$KEYWORD_OPTION_JOB" --argjson s "$servers" --argjson w "$with_job" --argjson t "$waited" --arg r "$reading" \
+    '{job: $j, servers: $s, servers_with_job: $w, waited_s: $t, lacking: (if $r == "ready" then null else ($r | ltrimstr("pending:")) end)}') ||
+    die "$what: recording the option of the keyword indexes failed"
+}
+
 SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
 SCRATCH_RAW_SETTINGS_SQL="select json_object_agg(name, json_build_array(setting, current_setting(name))) from pg_settings"
 SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
@@ -2009,7 +2041,7 @@ prepare_ship() {
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
-    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson cc "$PREPARE_COPY_CHECK" --argjson mig "$PREPARE_MIGRATED" --argjson sq "$PREPARE_SCOPE_QUESTIONS" '
+    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson cc "$PREPARE_COPY_CHECK" --argjson mig "$PREPARE_MIGRATED" --argjson sq "$PREPARE_SCOPE_QUESTIONS" --argjson ko "$PREPARE_KEYWORD_OPTION" '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -2026,7 +2058,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, copy_check: $cc, migrations_after_scrub: $mig, scope_questions: $sq}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, copy_check: $cc, migrations_after_scrub: $mig, scope_questions: $sq, keyword_index_option: $ko}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"

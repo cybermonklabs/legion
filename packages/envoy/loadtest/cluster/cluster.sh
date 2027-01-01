@@ -1162,7 +1162,10 @@
 #       upkeep's first count has not ended (common.sh upkeep_counted_check). It also waits until the
 #       copy's search_items_unwritten is empty, where the database has one, and refuses a copy on
 #       which it is not within 30 minutes, and one with a long text that has no stored words in
-#       search_items_bm25_terms. Then, as the last read,
+#       search_items_bm25_terms. Where a Dispatch of the copy runs the job that sets compaction = manual
+#       on the keyword indexes of search_items, by its line 'dispatch: jobs', it waits at most 90 minutes
+#       for the option on all of them and refuses a copy without it; prepare.json's keyword_index_option
+#       says whether it waited. Then, as the last read,
 #       --copy-check-sql FILE, a read-only file that prints ITEM|WHAT|OF|DIFFER lines of counts, once on
 #       dispatch in the SQL pod, with the psql variable percent at --copy-check-percent, 1 to 100
 #       (copy-check; prepare.json's copy_check: result, the file's sha256, percent, psql's exit and the
@@ -2543,6 +2546,7 @@ SEARCH_INDEX_HEAD_DEFINITION='USING gin (project_key, kind, search) WITH (fastup
 PREPARE_SCOPE_COUNTS_SQL="select concat_ws(' ', (select count(*) from public.document_scope_questions), count(*), count(q.artifact_id)) from public.artifacts a left join public.document_scope_questions q on q.artifact_id = a.id where a.kind = 'doc'"
 PREPARE_UNWRITTEN_SQL="select case when count(*) = 0 then 'ready' else 'pending:public.search_items_unwritten holds ' || count(*) || ' rows, which the copy''s search worker has not cleared' end from public.search_items_unwritten"
 PREPARE_UNWRITTEN_SECONDS=1800
+KEYWORD_OPTION_JOB="search index write-out" KEYWORD_OPTION_SECONDS=5400
 PREPARE_STORED_WORDS_SQL="select case when count(*) = 0 then 'ready' else 'pending:' || count(*) || ' rows of public.search_items have a long text and no stored words in public.search_items_bm25_terms' end from public.search_items s where octet_length(s.text) > public.search_items_bm25_min_bytes() and not exists (select from public.search_items_bm25_terms t where t.kind = s.kind and t.id = s.id)"
 PREPARE_STORED_WORDS_SECONDS=3600
 PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_LIFE_DEFAULT=12h PREPARE_M1_MARGIN_SECONDS=300
@@ -4876,6 +4880,12 @@ start_tables_worker() {
     die "$CMD: search_items_unwritten did not come down to 500 rows after the search worker's start, or the one keyword list lacks its stored words or its index, so no other server was started and no load starts; see $log"
 }
 
+dispatch_pods_started() {
+  kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    jq -r --arg l "$DEPLOYMENT_LABEL" '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, (.metadata.labels[$l] // ""),
+      ([.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // "")] | join("|")'
+}
+
 replay_start_tables() {
   local name=$1 dir=$RUN_DIR/steps/$1 args=(-scope-questions -out "/work/steps/$1/$START_TABLES_FILE")
   if keyword_list_one; then
@@ -5689,7 +5699,7 @@ COPY_ID="" COPY_SOURCE_RANKING=""
 # COPY_DEADLOCK_INSTANCE is the scratch instance whose deadlock_timeout copy_run raises while it multiplies.
 COPY_DEADLOCK_INSTANCE=""
 COPY_MULTIPLY_FLAGS="" PREPARE_INDEX_BUILDS=1
-COPY_SCOPE_QUESTIONS_SQL="" PREPARE_SCOPE_QUESTIONS=null
+COPY_SCOPE_QUESTIONS_SQL="" PREPARE_SCOPE_QUESTIONS=null PREPARE_KEYWORD_OPTION=null
 
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
