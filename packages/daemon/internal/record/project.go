@@ -899,7 +899,7 @@ func hasQueuedRootPlace(issue Issue, lifecycle treelifecycle.Lifecycle, gate Tre
 	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || ran(issue, lifecycle, gate) || issue.AwaitingPerson() {
 		return false
 	}
-	return issue.Status == "todo" || issue.MembersOwed && issue.ActiveReadmission()
+	return issue.Status == "todo"
 }
 
 // ActiveReadmission reports whether the issue's current generation is a re-admission at an active status
