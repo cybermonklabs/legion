@@ -76,6 +76,7 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id string, caller model.
 		  r.id::text,
 		  coalesce(r.line = 'ask', false)
 		from chain join going_runs r on r.id = chain.id and r.author_login = $2
+		where coalesce(r.finished_at, r.created_at) > now() - interval '7 days'
 		order by chain.back desc
 	`, args...)
 	if err != nil {
