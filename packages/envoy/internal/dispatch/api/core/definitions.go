@@ -332,25 +332,27 @@ const ForwardPathGoneRule = "internal/dispatch/api/core/definitions.go:300 settl
 const ForwardPathControllerRule = "internal/dispatch/api/core/definitions.go:300 settles unsent a send the guarded route refused 409 because the recipient holds a controller role (cmd/listener/api.go:982-989)"
 
 func carriedSideQuestion(claimBound string) string {
-	return `agent_answer is null and side_question_unavailable_at is not null and side_question_sent_at is null
+	return `agent_answer is null and side_question_writer is not null
 		and created_at + ` + sideQuestionIntentDay + ` > now()
-		and (question_owed or side_question_claimed_at + ` + claimBound + ` <= now() or ` + sideQuestionSettledByAnOlderRelease + `)`
+		and (` + strings.ReplaceAll(SideQuestionClaimable, "$3::interval", claimBound) + ` or ` + sideQuestionSettledByAnOlderRelease + `)`
 }
 
 // CarryOwedSideQuestions sends, after a way back to an earlier release, each side question this
-// release owes: one whose send failed for want of the routine route, unanswered, unsent, and inside
-// its intent day (model.IntentMaxRetryAge after its creation), whether it is still owed or the
-// earlier release's sweep settled it unsent. It reads the writer and the question from this
-// release's own copy (side_question_writer, side_question_text), which that sweep leaves as they
-// were when it clears writer and agent_question, and sends the question on the send route of the
-// earlier release's listener (dispatchenvoy.SendInput.EarlierRelease). Before the send it reads the
+// release owes: one it committed with a copy of its writer and question (side_question_writer,
+// side_question_text) that no send has settled, unanswered and inside its intent day
+// (model.IntentMaxRetryAge after its creation), whether it is still owed, its claimed send never
+// returned, or the earlier release's sweep settled it unsent. It reads the writer and the question
+// from that copy, which that sweep leaves as it was when it clears writer and agent_question, and
+// sends the question on the send route of the earlier release's listener
+// (dispatchenvoy.SendInput.EarlierRelease). Before the send it reads the
 // writer session's roles from that listener, and sends nothing to a session that holds a controller
 // role; it settles that question unsent, as this release's guarded route and ResumeSideQuestion do.
 // It reads the roles again after the send, since the earlier release's send route has no guard, and
 // answers unproven where that read shows or cannot rule out a controller role. A send the listener
-// delivered sets side_question_sent_at and logs the definition, the recipient session and the
-// answer. A send the listener kept logs the same and leaves the question owed, so that each later run
-// lists it again until a send of it is delivered. A send refused because the listener knows no
+// delivered settles the question as this release's forward path does, which clears the copy, and
+// logs the definition, the recipient session and the answer. A send the listener kept logs the same
+// and leaves the question owed with its copy, so that each later run lists it again until a send of
+// it is delivered. A send refused because the listener knows no
 // registration of the writer session (dispatchenvoy.ErrSessionGone) settles it unsent, as
 // ResumeSideQuestion does. Any other failed send, or a failed read of the roles before the send,
 // leaves the question owed, whatever the earlier release's listener answered, since the refusal of
