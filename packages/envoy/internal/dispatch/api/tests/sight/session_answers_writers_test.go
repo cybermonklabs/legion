@@ -2240,7 +2240,7 @@ func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {
 
 func profileSessionAnswersCPU(t *testing.T) {
 	t.Helper()
-	target := os.Getenv("LEGION_CASE_CAP_TARGET")
+	target := os.Getenv("TEST_TARGET")
 	writers := strings.HasSuffix(target, ":session_answers_writers_test") &&
 		t.Name() == "TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole"
 	attempts := strings.HasSuffix(target, ":session_answers_attempts_test") &&
@@ -2265,4 +2265,5 @@ func profileSessionAnswersCPU(t *testing.T) {
 		t.Fatalf("start the session answers CPU profile: %v", err)
 	}
 	t.Cleanup(pprof.StopCPUProfile)
+	t.Logf("answer-cpu-profile target=%s parent=%s", target, t.Name())
 }

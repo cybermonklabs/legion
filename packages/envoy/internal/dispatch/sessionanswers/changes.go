@@ -220,7 +220,7 @@ func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon
 var positionPlanCalls atomic.Uint64
 
 func capturePositionPlan(ctx context.Context, db queryRower, unsettled bool, args []any) {
-	target := os.Getenv("LEGION_CASE_CAP_TARGET")
+	target := os.Getenv("TEST_TARGET")
 	if !strings.HasSuffix(target, ":session_answers_writers_test") &&
 		!strings.HasSuffix(target, ":session_answers_attempts_test") {
 		return
