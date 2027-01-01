@@ -121,6 +121,10 @@ func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) [
 	}
 	var writes []fenceWrite
 	for _, entry := range route.Entries {
+		if route.Body.Kind == core.BodyUploadForAPI {
+			writes = append(writes, fenceWrite{row: entry.Route, path: testserver.AddressOf(route, entry.Route, fenceWalkPath(entry.Route, fixture)), body: map[string]any{}})
+			continue
+		}
 		write := fenceWrite{row: entry.Route, path: path, body: map[string]any{}}
 		if entry.DryRun {
 			write.path += "?dry_run=true"

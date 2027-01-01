@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(agentUploadRow)
+
+func agentUploadRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI}, Versions: core.OnlyV2ForAPI, ProjectOf: core.ProjectPathSessionForAPI,
 		Sight: core.SightPathForAPI,
@@ -31,7 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
 		Replay: core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
 		Refusals: UploadBodyRefusals(core.SessionIDMalformedRefusal, documentkit.DocumentPreconditionRefusal, core.OwnerBusyRefusal,
-			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
+			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
+			apicode.Refusal{Condition: apicode.UploadPastSizeBound, Code: apicode.CapExceededTooLarge}),
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}
