@@ -430,16 +430,15 @@ start_envoy() {
   if [ -n "$ci_delivery" ]; then
     provision_ci_streams >"$evidence/logs/ci-streams.log" 2>&1 ||
       fail "the CI streams or Dispatch durables did not provision; see logs/ci-streams.log"
-    ci_settings=(ENVOY_GITHUB_CI_COPIES=on ENVOY_CI_LANE=on)
+    ci_settings=(--env ENVOY_GITHUB_CI_COPIES=on --env ENVOY_CI_LANE=on)
   fi
-  setting_flags "ENVOY_API_TOKEN=$(<"$work/envoy-token")" \
-    "ENVOY_GITHUB_WEBHOOK_SECRET=$(<"$work/webhook-secret")" \
-    "${dispatch_identity_listener_env[@]}" "${ci_settings[@]}"
   start_held listener port_listener ENVOY_LISTEN_FD --host "$listener_host" --env 'PORT={port}' \
+    --setting "ENVOY_API_TOKEN=$(<"$work/envoy-token")" \
+    --setting "ENVOY_GITHUB_WEBHOOK_SECRET=$(<"$work/webhook-secret")" \
     --env "LEGION_E2E_RUN=$work" --env "ENVOY_LISTEN_HOST=$listener_host" \
     --env "ENVOY_MACHINE_ID=legion-sna-$$" --env "NATS_URLS=nats://$nats_host:$port_nats" \
     --env ENVOY_WEBHOOKS=github --env "ENVOY_VERDICT_APP_ID=$verdict_app_id" \
-    "${setting_flags[@]}" -- "$work/envoy-listener"
+    "${ci_settings[@]}" -- env "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to be healthy" \
     curl -fsS --max-time 5 "http://$listener_host:$port_listener/healthz"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" listener_answers
