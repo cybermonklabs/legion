@@ -357,6 +357,61 @@ func TestAReceiptWithoutAnAnswerGoesOutAtTheNextWord(t *testing.T) {
 	})
 }
 
+func owing(t *testing.T, service *holdermailtest.Service, ids ...string) *Reader {
+	for i, id := range ids {
+		keep(service, uint64(i+1), id, bodyOf(id, ""))
+	}
+	r := startReader(t, service, newHost(holder))
+	r.Push(push(7))
+	synctest.Wait()
+	service.Does(func() { service.Unsettled = true })
+	for _, id := range ids {
+		require.False(t, r.Done(t.Context(), holder, reviewer, id))
+	}
+	service.Does(func() { service.Unsettled = false })
+	require.Empty(t, service.Receipts())
+	return r
+}
+
+func TestAReceiptThatNobodyCanJudgeHoldsNoOtherBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := newService()
+		r := owing(t, service, "a", "b", "c")
+		service.Does(func() { service.Unjudged = "a" })
+		r.Push(push(7))
+		synctest.Wait()
+		require.Equal(t, []string{"b", "c"}, service.Receipts())
+		service.Does(func() { service.Unjudged = "" })
+		r.Push(push(7))
+		synctest.Wait()
+		require.Equal(t, []string{"b", "c", "a"}, service.Receipts())
+	})
+}
+
+func TestASilentServiceIsAskedForOneOwedReceiptInARead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := newService()
+		r := owing(t, service, "a", "b", "c")
+		service.Does(func() { service.Silent = true })
+		r.Push(push(7))
+		time.Sleep(judgeWait + callWait)
+		synctest.Wait()
+		require.Equal(t, 2, service.Unanswered(), "the question for one receipt, and the page")
+	})
+}
+
+func TestARepeatedReceiptNamesThePlaceAtWhichItsCopyStandsNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := newService()
+		r := owing(t, service, "a", "b")
+		service.Does(func() { service.Copies[0].Seq, service.Copies[1].Seq = 8, 9 })
+		r.Push(push(7))
+		synctest.Wait()
+		require.Empty(t, service.Copies, "a receipt for the old place ends nothing")
+		require.Equal(t, []string{"a", "b"}, service.Receipts())
+	})
+}
+
 func TestAMessageThatTheHolderCannotTakeEndsAtTheService(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, h := newService(), newHost(holder)

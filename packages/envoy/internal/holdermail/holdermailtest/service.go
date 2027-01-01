@@ -15,7 +15,8 @@ import (
 //
 // Session holds the role with Epoch, and an Epoch of 0 says that the service has lost its leases. A
 // Silent service answers no call but Holders, and an Unsettled one answers that nobody can say now.
-// A session sees the copy Hidden only with rights in the project OTHER. During runs once, after the
+// A session sees the copy Hidden only with rights in the project OTHER, and nobody can judge the copy
+// Unjudged. During runs once, after the
 // next page is read and before it is answered.
 type Service struct {
 	mu sync.Mutex
@@ -31,15 +32,17 @@ type Service struct {
 	Silent    bool
 	Unsettled bool
 
-	Hidden string
+	Hidden   string
+	Unjudged string
 
 	During func()
 
-	asked    []uint64
-	looked   []int
-	receipts []string
-	refusals []string
-	listed   []string
+	asked      []uint64
+	looked     []int
+	receipts   []string
+	refusals   []string
+	listed     []string
+	unanswered int
 }
 
 // New is a service whose role is held by session with epoch.
@@ -73,6 +76,13 @@ func (s *Service) Receipts() []string { return said(s, &s.receipts) }
 // Refusals names each copy that was refused, with the kind of its reason.
 func (s *Service) Refusals() []string { return said(s, &s.refusals) }
 
+// Unanswered is the number of calls that a Silent service left without an answer.
+func (s *Service) Unanswered() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unanswered
+}
+
 // Listed is the place from which the holders were asked for each time.
 func (s *Service) Listed() []string { return said(s, &s.listed) }
 
@@ -85,6 +95,7 @@ func said[T any](s *Service, list *[]T) []T {
 func (s *Service) refuses(ctx context.Context, by native.VerifiedDelegatedCaller, held native.HeldRole) (string, error) {
 	switch {
 	case s.Silent:
+		s.unanswered++
 		s.mu.Unlock()
 		<-ctx.Done()
 		s.mu.Lock()
@@ -127,6 +138,13 @@ func (s *Service) Catchup(ctx context.Context, by native.VerifiedDelegatedCaller
 			break
 		}
 		looked++
+		if c.Copy == s.Unjudged {
+			if page.Next == ask.After {
+				return native.RoleCatchupAnswer{Result: native.RoleCatchupResultUnavailable, RetryAfterMs: 1000}, nil
+			}
+			page.More = true
+			break
+		}
 		if c.Copy != s.Hidden || slices.Contains(by.Scope.Projects, "OTHER") {
 			page.Copies = append(page.Copies, c)
 		}
@@ -141,6 +159,9 @@ func (s *Service) end(ctx context.Context, by native.VerifiedDelegatedCaller, as
 	defer s.mu.Unlock()
 	if refused, err := s.refuses(ctx, by, ask.HeldRole); refused != "" || err != nil {
 		return native.RoleEndAnswer{Result: refused, RetryAfterMs: 1000}, err
+	}
+	if ask.Copy == s.Unjudged {
+		return native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: 1000}, nil
 	}
 	*ended = append(*ended, word)
 	s.Copies = slices.DeleteFunc(s.Copies, func(c native.RoleMailCopy) bool { return c.Copy == ask.Copy && c.Seq == ask.Seq })
