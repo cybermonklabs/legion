@@ -40,6 +40,7 @@ import { answerAskInput, keptAnswerText } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
+import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { useAskSubmitGuard } from "./second-press";
@@ -274,7 +275,8 @@ export function ApprovalRequestReview({
   const submitGuard = useAskSubmitGuard(
     ask.id,
     held || reading,
-    versionHeld ? undefined : ask.edited_at
+    versionHeld ? undefined : ask.edited_at,
+    drawnVersions(ask.approval)
   );
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);

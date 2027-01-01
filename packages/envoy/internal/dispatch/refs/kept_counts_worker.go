@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // KeptCounts is one process's worker of the ask's kept count. Each unit of its work is one
@@ -384,7 +383,7 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 // raises, so its message tells the two apart).
 func keptCountTimedOut(err error) bool {
 	state := store.ReadSQLState(err)
-	return state.Is(sqlstate.TransactionTimeout) ||
+	return state.Is(store.TransactionTimeout) ||
 		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
 }
 

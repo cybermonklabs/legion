@@ -28,7 +28,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
 		return nil
 	}
-	var cuts []eventCut
+	var cuts []EventCut
 	var plans []recordedPlan
 	for i := range events {
 		event, reader := &events[i], viewer
@@ -57,7 +57,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 				projectChildEventParent(event, reader)
 			}
 		default:
-			cut, cuttable, err := eventCutOf(event)
+			cut, cuttable, err := EventCutOf(event)
 			if err != nil {
 				return err
 			}
@@ -84,7 +84,7 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
-	cut, cuttable, err := eventCutOf(event)
+	cut, cuttable, err := EventCutOf(event)
 	if err != nil || !cuttable {
 		return actorHidden, err
 	}
@@ -154,10 +154,23 @@ func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
 	}
 	plan, err := decodeStoredPlan(payload)
 	if err != nil {
-		return recordedPlan{}, fmt.Errorf("decode plan event %d: %w", event.ID, err)
+		return recordedPlan{}, &UndecodablePlanError{eventID: event.ID, err: err}
 	}
 	return recordedPlan{event: event, storedPlan: plan}, nil
 }
+
+// UndecodablePlanError is a stored plan.recorded that no read can decode, unlike a read that failed and may
+// succeed later.
+type UndecodablePlanError struct {
+	eventID int64
+	err     error
+}
+
+func (e *UndecodablePlanError) Error() string {
+	return fmt.Sprintf("decode plan event %d: %v", e.eventID, e.err)
+}
+
+func (e *UndecodablePlanError) Unwrap() error { return e.err }
 
 // storedPlan is a plan as an event or a kept answer holds it: projected leaves every member that it doesn't cut as it
 // was stored.
@@ -260,7 +273,7 @@ func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key st
 }
 
 func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
-	if !contracts.DispatchWorkflowActorScoped(event.Type) || !hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
+	if !contracts.DispatchWorkflowActorScoped(event.Type) || !HidesDispatchActor(event.Actor, event.Project, func(project string) bool {
 		return slices.Contains(viewer.Sees, project)
 	}) {
 		return false
@@ -269,7 +282,7 @@ func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
 	return true
 }
 
-func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
+func HidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
 	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
 	if actor.Project != nil {
 		attribution.Project = *actor.Project
@@ -283,7 +296,7 @@ func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool
 // VisibleActor is actor as the request's caller may see it in a row of the project source: an agent of a
 // private project that the caller does not see is shown as Dispatch itself.
 func VisibleActor(ctx context.Context, source string, actor model.Actor) model.Actor {
-	if ViewerHidesRows(ctx) && hidesDispatchActor(actor, source, ReferenceSeen(ctx)) {
+	if ViewerHidesRows(ctx) && HidesDispatchActor(actor, source, ReferenceSeen(ctx)) {
 		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 	}
 	return actor
@@ -294,7 +307,7 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 		return authors
 	}
 	sees := ReferenceSeen(ctx)
-	hidden := func(actor model.Actor) bool { return hidesDispatchActor(actor, source, sees) }
+	hidden := func(actor model.Actor) bool { return HidesDispatchActor(actor, source, sees) }
 	if !slices.ContainsFunc(authors, hidden) {
 		return authors
 	}
@@ -302,7 +315,7 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 	return slices.DeleteFunc(slices.Clone(authors), hidden)
 }
 
-func visibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
+func VisibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
 	version.Authors = VisibleVersionAuthors(ctx, project, version.Authors)
 	return version
 }
@@ -320,7 +333,7 @@ func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) mo
 	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
 	var copied bool
 	for i, version := range artifact.Versions {
-		visible := visibleArtifactVersion(ctx, artifact.Project, version)
+		visible := VisibleArtifactVersion(ctx, artifact.Project, version)
 		if len(visible.Authors) == len(version.Authors) {
 			continue
 		}
