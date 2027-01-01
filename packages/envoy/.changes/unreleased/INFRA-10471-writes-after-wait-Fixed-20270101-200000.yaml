@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After a wait, the removal of a subscriber repeats the checks of its caller, of the issue or document
+  and of the session that it made before it, and only then stores the request.
+  After each wait, the steps and the runs of an issue repeat the check of the issue before they ask for
+  anything else, and name the conversations of the runs as they are then.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-10471

@@ -10,13 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -99,13 +97,10 @@ func (s *Server) getIssueRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if conversations {
-		after, open, err := s.openStepConversations(read.viewing, w, read.conversations)
-		if err == nil && after != read.viewing {
-			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
-				return
-			}
-			read, err = s.readIssueRuns(after, key, false)
-		}
+		open, err := s.openStepConversations(w, r.WithContext(read.viewing), read.conversations, func(ctx context.Context) (stepConversations, error) {
+			read, err = s.readIssueRuns(ctx, key, true)
+			return read.conversations, err
+		})
 		if err != nil {
 			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 			return

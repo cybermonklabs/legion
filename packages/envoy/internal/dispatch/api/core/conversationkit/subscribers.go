@@ -184,19 +184,27 @@ var UnsubscribeUnprovenRefusal = apicode.Refusal{
 	Condition: apicode.UnsubscribeUnproven, Code: apicode.OAuthScopeRequired,
 }
 
-func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
+// Remover is who asks for the end of a subscription. One with ownSessionsAlone is refused a session that acts for another
+// person.
+type Remover struct {
+	model.Actor
+	ownSessionsAlone bool
+}
+
+func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (Remover, bool) {
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
-		return model.Actor{}, false
+		return Remover{}, false
 	}
 	if human {
-		return s.ActingPerson(w, r)
+		person, ok := s.ActingPerson(w, r)
+		return Remover{Actor: person}, ok
 	}
 	asTheSession, noted, sessionErr := s.ResolveBearerSession(r, caller, named)
 	switch {
 	case core.CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		core.NoteActorSession(r, noted, named)
-		return asTheSession, true
+		return Remover{Actor: asTheSession}, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.ActingPersonFrom(r, caller)
 		if err == nil {
@@ -204,12 +212,13 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return model.Actor{}, false
+			return Remover{}, false
 		}
-		return s.ActSessionFromBody(w, r, acting, named)
+		acting, ok = s.ActSessionFromBody(w, r, acting, named)
+		return Remover{Actor: acting, ownSessionsAlone: true}, ok
 	default:
 		s.WriteHandlerError(w, r, errRemoverNotAdmitted)
-		return model.Actor{}, false
+		return Remover{}, false
 	}
 }
 
@@ -264,11 +273,12 @@ func namesNoTopicToRemove(err error) bool {
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
 }
 
-func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, refusal error) error {
-	_, seen, err := s.SeesAgent(ctx, w, sessionID)
+func (s *Server) refuseSubscriber(ctx context.Context, remover Remover, sessionID string, seen bool, refusal error) error {
 	switch {
-	case err != nil || seen:
-		return err
+	case seen && remover.ownSessionsAlone:
+		return core.PathSessionPersonRefusal(ctx, s.Database(), remover.Actor, sessionID)
+	case seen:
+		return nil
 	case refusal == nil || namesNoTopicToRemove(refusal):
 		return errNotSubscribed()
 	default:
@@ -323,11 +333,14 @@ func (s *Server) recordUnsubscribeRequest(
 	return request, nil
 }
 
+// UnsubscribeSession asks the program of the path's session to end its subscription to own. requireOwner repeats the checks
+// of own after the last wait, and answers the request itself where one of them fails.
 func (s *Server) UnsubscribeSession(
 	w http.ResponseWriter,
 	r *http.Request,
-	actor model.Actor,
+	remover Remover,
 	own core.Owner,
+	requireOwner func(http.ResponseWriter, *http.Request) bool,
 	subjects ...EventSubject,
 ) {
 	if webcaps.RequestPredatesUnsubscribeRequests(r) {
@@ -338,11 +351,20 @@ func (s *Server) UnsubscribeSession(
 	}
 	sessionID := r.PathValue("session_id")
 	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
-	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
+	after, seen, err := s.SeesAgentsAfterWait(r.Context(), w, sessionID)
+	if err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
-	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
+	r = r.WithContext(after)
+	if !requireOwner(w, r) {
+		return
+	}
+	if err := s.refuseSubscriber(r.Context(), remover, sessionID, seen[sessionID], refusal); err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return
+	}
+	request, err := s.recordUnsubscribeRequest(r.Context(), remover.Actor, own, sessionID, listed, refusal)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
@@ -355,7 +377,7 @@ func (s *Server) UnsubscribeSession(
 				apirefusal.LogFields(refusal)...)...)
 	}
 	if len(listed) > 0 {
-		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
+		if err := s.unlistUnlessReported(ctx, remover.Actor, own, request.ID, sessionID, listed); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
 				append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
 					apirefusal.LogFields(err)...)...)

@@ -35,9 +35,13 @@ func (s *Server) issueSubscribers(w http.ResponseWriter, r *http.Request, key st
 	}
 	after, subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if ok && after != r.Context() {
-		ok = (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue)
+		ok = s.requireIssueAfterWait(w, r.WithContext(after))
 	}
 	return subscribers, ok
+}
+
+func (s *Server) requireIssueAfterWait(w http.ResponseWriter, r *http.Request) bool {
+	return (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r, routing.ProjectPathIssue)
 }
 
 var errNoSeenIssue = errors.New("api: an issue's subscriber removal reached its handler with no issue its caller rule held the caller to")

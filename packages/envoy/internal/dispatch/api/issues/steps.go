@@ -352,35 +352,35 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
-		after, sessions, err := s.stepConversationSessions(r.Context(), w, key, read.Tasks)
-		if err == nil && after != r.Context() {
-			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
-				return
-			}
-			read, err = s.ReadIssueSteps(after, key)
+		var open []string
+		recorded, err := s.conversationsOfTasks(r.Context(), key, read.Tasks)
+		if err == nil {
+			open, err = s.openStepConversations(w, r, recorded, func(ctx context.Context) (stepConversations, error) {
+				if read, err = s.ReadIssueSteps(ctx, key); err != nil {
+					return stepConversations{}, err
+				}
+				return s.conversationsOfTasks(ctx, key, read.Tasks)
+			})
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		read.ConversationSessions = sessions
+		read.ConversationSessions = open
 	}
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) (after context.Context, open []string, err error) {
-	if named, err := s.namesConversations(ctx); err != nil || !named {
-		return ctx, nil, err
+func (s *Server) conversationsOfTasks(ctx context.Context, key string, tasks []model.StepTask) (stepConversations, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || viewer.Restricted {
+		return stepConversations{}, err
 	}
 	handoffs, err := s.readHandoffSummaries(ctx, key)
 	if err != nil {
-		return ctx, nil, err
+		return stepConversations{}, err
 	}
-	recorded, err := s.recordedStepConversations(ctx, s.Deps.Store.Pool, stepSessions(StepRecordsOf(tasks), handoffs))
-	if err != nil {
-		return ctx, nil, err
-	}
-	return s.openStepConversations(ctx, w, recorded)
+	return s.recordedStepConversations(ctx, s.Deps.Store.Pool, stepSessions(StepRecordsOf(tasks), handoffs))
 }
 
 type stepConversations struct {
@@ -401,12 +401,8 @@ func stepSessions(runs []model.StepRecord, handoffs []model.HandoffSummary) []st
 			sessions = append(sessions, *handoff.StepSession)
 		}
 	}
-	return sessions
-}
-
-func (s *Server) namesConversations(ctx context.Context) (bool, error) {
-	viewer, err := s.RequestViewer(ctx)
-	return err == nil && !viewer.Restricted, err
+	slices.Sort(sessions)
+	return slices.Compact(sessions)
 }
 
 func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer, sessions []string) (stepConversations, error) {
@@ -443,10 +439,11 @@ func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer,
 	return recorded, nil
 }
 
-func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWriter, recorded stepConversations) (after context.Context, open []string, err error) {
+func (s *Server) openStepConversations(w http.ResponseWriter, r *http.Request, recorded stepConversations, again func(context.Context) (stepConversations, error)) ([]string, error) {
+	ctx := r.Context()
 	if len(recorded.rootless) == 0 {
 		slices.Sort(recorded.rooted)
-		return ctx, recorded.rooted, nil
+		return recorded.rooted, nil
 	}
 
 	roster := s.RouteRosterOrUnknown(ctx)
@@ -460,32 +457,42 @@ func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWrite
 	}
 	after, visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
-		return after, nil, err
+		return nil, err
 	}
-	if after != ctx {
-		if named, err := s.namesConversations(after); err != nil || !named {
-			return after, nil, err
-		}
-		if recorded, err = s.recordedStepConversations(after, s.Deps.Store.Pool, recorded.sessions); err != nil {
-			return after, nil, err
-		}
+	var readable []string
+	if after == ctx {
+		readable, err = s.sessionsWithReadableContent(ctx, slices.Collect(maps.Keys(visible.Seen)))
+	} else {
+		recorded, readable, err = s.conversationsAfterWait(r.WithContext(after), again, visible.Seen)
 	}
-	readable, err := s.sessionsWithReadableContent(after, slices.Collect(maps.Keys(visible.Seen)))
 	if err != nil {
-		return after, nil, err
+		return nil, err
 	}
 	live, waited := s.sessionsWithLiveReplay(after, readable)
 	if waited {
-		if after, err = s.CallerAfterWait(after); err != nil {
-			return after, nil, err
+		after, seen, err := s.SeesAgentsAfterWait(after, w, live...)
+		if err == nil {
+			recorded, live, err = s.conversationsAfterWait(r.WithContext(after), again, seen)
 		}
-		if named, err := s.namesConversations(after); err != nil || !named {
-			return after, nil, err
+		if err != nil {
+			return nil, err
 		}
 	}
-	open = append(recorded.rooted, live...)
+	open := append(recorded.rooted, live...)
 	slices.Sort(open)
-	return after, slices.Compact(open), nil
+	return slices.Compact(open), nil
+}
+
+func (s *Server) conversationsAfterWait(r *http.Request, again func(context.Context) (stepConversations, error), seen map[string]bool) (recorded stepConversations, readable []string, err error) {
+	if err := (&apiaccess.Server{Server: s.Server}).SeenRowRefusal(r, routing.ProjectPathIssue); err != nil {
+		return recorded, nil, err
+	}
+	if recorded, err = again(r.Context()); err != nil {
+		return recorded, nil, err
+	}
+	named := slices.DeleteFunc(recorded.sessions, func(session string) bool { return !seen[session] })
+	readable, err = s.sessionsWithReadableContent(r.Context(), named)
+	return recorded, readable, err
 }
 
 func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) (live []string, waited bool) {

@@ -29,9 +29,13 @@ func (s *Server) documentSubscribers(w http.ResponseWriter, r *http.Request) ([]
 	}
 	after, subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 	if ok && after != r.Context() {
-		ok = (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathArtifact)
+		ok = s.requireDocumentAfterWait(w, r.WithContext(after))
 	}
 	return subscribers, ok
+}
+
+func (s *Server) requireDocumentAfterWait(w http.ResponseWriter, r *http.Request) bool {
+	return (&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r, routing.ProjectPathArtifact)
 }
 
 func (s *Server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
