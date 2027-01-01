@@ -42,7 +42,8 @@ with open(out, 'w') as keep:
         got = rt.search(port, x, 0, wait=120); state, text = get('/_nearest')
         try: plans = json.loads(text) if got['status'] == 200 and state == 200 else None; one = dict(n=x['n'], age=(NOW - datetime.datetime.fromisoformat(x['as_of'].replace('Z', '+00:00'))).total_seconds() / 86400, project=x.get('project'), asis=read(plans['as it is']), all=read(plans['all the copies'])) if plans else None
         except Exception as e: one = None; text = f'{type(e).__name__} {e}'[:90] if isinstance(e, ValueError) else type(e).__name__
-        if not one: code = re.search(r'SQLSTATE \w{5}', text); bad.append(x['n']); print(f"NEAREST {x['n']}: FAILED, the search {got['status']}, the plans {state} {code.group(0) if code else text[:60] if state == 200 else ''}", flush=True); continue
+        if not one and not bad and state != 200: print('NEAREST, the settings before the first that failed:', json.dumps(json.loads(get('/_before')[1]))[:900], flush=True)
+        if not one: code = re.search(r'SQLSTATE \w{5}', text) or re.search(r'no search by meaning is held', text); part = re.search(r'^(as it is|all the copies)', text); arg = re.search(r'parameter \$\d+', text); said = ' '.join(m.group(0) for m in (part, arg) if m); bad.append(x['n']); print(f"NEAREST {x['n']}: FAILED, the search {got['status']}, the plans {state} {code.group(0) if code else text[:60] if state == 200 else ''} {said}", flush=True); continue
         held.append(one); keep.write(json.dumps(one) + '\n'); keep.flush()
 at = lambda v, q: sorted(v)[max(0, -(-int(q * len(v) * 1000) // 1000) - 1)] if v else 0
 AGES = (('up to a day', 0, 1), ('a week', 1, 7), ('a month', 7, 31), ('older', 31, 1e9))

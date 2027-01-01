@@ -20,6 +20,14 @@ func main() {
 	}
 	database, err := store.Open(ctx, os.Getenv("DSN_MADE"))
 	stop("open the database", err)
+	if os.Getenv("PARTS") != "" { // what the servers of a release do each minute before they build graphs
+		made := reflect.ValueOf(database).MethodByName("EnsureMeaningVectorPartitions").Call([]reflect.Value{reflect.ValueOf(ctx)})
+		err, _ := made[0].Interface().(error)
+		stop("give each project that is not private a partition of its vectors", err)
+		database.Pool.Close()
+		fmt.Println("BOOT made the partitions of the vectors")
+		return
+	}
 	built, err := database.BuildSearchIndexes(ctx)
 	stop("build the search indexes", err)
 	dropped, err := database.RetireIndexes(ctx)

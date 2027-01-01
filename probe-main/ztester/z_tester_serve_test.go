@@ -152,7 +152,7 @@ func (z *zTrace) explained(ctx context.Context, database *store.Store, kept zKep
 }
 
 var (
-	zReach  = regexp.MustCompile(`f\.place = \S+::bigint \* 5 / 4 \+ 100`)
+	zReach  = regexp.MustCompile(`f\.place = (\S+)::bigint \* 5 / 4 \+ 100`)
 	zBeyond = "where (select reach.half < 'infinity' from reach)"
 )
 
@@ -170,7 +170,7 @@ func (z *zTrace) explainNearest(ctx context.Context, database *store.Store) (map
 	if kinds == 0 || len(zReach.FindAllString(kept.sql, -1)) != kinds {
 		return nil, fmt.Errorf("the statement has %d reads of every vector and %d reaches", kinds, len(zReach.FindAllString(kept.sql, -1)))
 	}
-	whole := strings.ReplaceAll(zReach.ReplaceAllString(kept.sql, "f.place = 1000000000"), zBeyond, "where false and (select reach.half < 'infinity' from reach)")
+	whole := strings.ReplaceAll(zReach.ReplaceAllString(kept.sql, "f.place = ${1}::bigint * 5 / 4 + 1000000000"), zBeyond, "where false and (select reach.half < 'infinity' from reach)")
 	found := map[string]json.RawMessage{}
 	for name, sql := range map[string]string{"as it is": kept.sql, "all the copies": whole} {
 		plan, err := z.explained(ctx, database, zKept{sql, kept.args, kept.before}, "explain (analyze, buffers, verbose, format json) ")
