@@ -3091,6 +3091,13 @@ func (q *taskIssueQueue) deferAdmissionRead(issue string) {
 	wake(q.work.issueReconcileWake)
 }
 
+func (q *taskIssueQueue) deferReads(hint intake.IssueHint, err error) {
+	q.deferRead(hint)
+	if err != nil {
+		q.deferAdmissionRead(hint.Issue)
+	}
+}
+
 func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 	listed, err := q.work.dispatch.ListIssues(ctx, q.work.dispatchProject, nil)
 	if err != nil {
