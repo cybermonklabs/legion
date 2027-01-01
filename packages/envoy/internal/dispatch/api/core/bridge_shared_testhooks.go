@@ -352,7 +352,7 @@ var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
 var EncodeJSONForTest = EncodeJSON
 
-var EncodeListAnswerForTest = EncodeListAnswer
+var EncodeListAnswerForTest = encodeListAnswer
 
 var EncodeLiveEventForTest = EncodeLiveEvent
 
