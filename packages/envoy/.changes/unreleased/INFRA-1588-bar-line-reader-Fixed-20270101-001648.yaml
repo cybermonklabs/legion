@@ -1,0 +1,5 @@
+kind: Fixed
+body: A command-bar run takes the first line that POST /api/v2/going-lines read for its words only when its own reader read it, as a run goes only to its asker. The person at their own sign-in, however they signed in, takes what they read there, and a personal token takes only what it read itself. Before, a run of the person's personal token took the line their sign-in or another token had read.
+time: 2027-01-01T00:16:48Z
+custom:
+  Issue: INFRA-1588

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -59,10 +60,10 @@ func (s *Server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, s.goingLine(r.Context(), person.ID, words, chip))
+	core.WriteJSON(w, http.StatusOK, s.goingLine(r.Context(), person, words, chip))
 }
 
-func (s *Server) goingLine(ctx context.Context, login, words string, chip *goingrun.Context) goingLine {
+func (s *Server) goingLine(ctx context.Context, reader model.Actor, words string, chip *goingrun.Context) goingLine {
 	if text.IsIssueKey(words) {
 		return goingLine{Line: question.LineSearch, Decided: true}
 	}
@@ -82,16 +83,16 @@ func (s *Server) goingLine(ctx context.Context, login, words string, chip *going
 		}
 		return result.Answers, nil
 	}
-	request := changeplan.Request{Words: words, Person: login, Now: s.Clock().Now()}
+	request := changeplan.Request{Words: words, Person: reader.ID, Now: s.Clock().Now()}
 	if chip != nil {
 		request.Issue, request.Project, request.Path, request.Block, request.Session = chip.Issue, chip.Project, chip.Path, chip.Block, chip.Session
 	}
-	return s.readFirstLine(ctx, decide, request)
+	return s.readFirstLine(ctx, reader, decide, request)
 }
 
-func (s *Server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
+func (s *Server) readFirstLine(ctx context.Context, reader model.Actor, decide changeplan.Decide, request changeplan.Request) goingLine {
 	reading, found := changeplan.ReadLine(ctx, decide, request, s.SurviveChange)
-	s.GoingLines.Keep(request.Person, request.Words, going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session},
+	s.GoingLines.Keep(reader, request.Words, going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session},
 		found, s.Clock().Now())
 	line, decided := question.FirstLine(reading)
 	return goingLine{Line: line, Decided: decided, FileSecond: question.FileSecond(reading)}

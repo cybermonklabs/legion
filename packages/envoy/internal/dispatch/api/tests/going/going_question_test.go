@@ -619,7 +619,7 @@ func TestTheFirstLineIsAskWhenAReadingOfTheWordsPanics(t *testing.T) {
 			}
 			return map[string]agentloop.Decision{}, nil
 		}
-		got := api.ServerReadFirstLineForTest((&api.ServerForTest{Server: &core.Server{}}), t.Context(), decide, changeplan.Request{Words: "is the gate shut"})
+		got := api.ServerReadFirstLineForTest((&api.ServerForTest{Server: &core.Server{}}), t.Context(), model.Actor{}, decide, changeplan.Request{Words: "is the gate shut"})
 		if want := (apiMoveGoing.GoingLineForTest{Line: question.LineAsk}); got != want {
 			t.Errorf("when the reading of %s panics the first line is %+v, want %+v", name, got, want)
 		}
