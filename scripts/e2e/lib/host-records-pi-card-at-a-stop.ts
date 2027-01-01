@@ -297,9 +297,9 @@ const WITH_JOBS = "async:\n  enabled: true\n";
  * The same card, and the agent works on it for a while. The Stop cuts off the turn that ran, and Oh My Pi starts a turn for the card. The Stop is
  * answered although that turn runs on, and a second Stop ends that turn. The card stands in the conversation once.
  */
-async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, storage: "file" | "sql", from: "a-person" | "an-agent", besideAJob = false): Promise<void> {
+async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, storage: "file" | "sql", from: "a-person" | "an-agent", besideAJob = false, pressesAgain = true): Promise<void> {
   const { door, model, relay, rig, selection } = scenarios;
-  const at = join(dir, `${storage}-the-agent-works-on-the-card-of-${from}`);
+  const at = join(dir, `${storage}-the-agent-works-on-the-card-of-${from}${pressesAgain ? "" : "-without-a-second-stop"}`);
   const gate: DispatchGate = await openDispatchGate(rig, selection.placement, at);
   const host: PiHost = scenarios.pi(at, { storage, ...(besideAJob ? { tools: ["bash"] } : {}) });
   if (besideAJob) host.files["agent/config.yml"] = WITH_JOBS;
@@ -316,9 +316,11 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const queued = (await host.state()).queued as number;
     const ofTheBusyTurn = door.requests(busy).at(-1)!;
     let refusedTakes: number | null = null;
+    let personsId: string | undefined;
     if (from === "a-person") {
       gate.become("signed-out");
       const { id } = await scenarios.personMail(host, words);
+      personsId = id;
       await orRefuse("The refused take made no card", () =>
         host.programLog().split("\n").some((line) => line.includes("it arrives as a card") && line.includes(id))
       );
@@ -348,17 +350,20 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const first = await pressed;
     // The turn that Dispatch shows the person now. Its request is held, so it still runs.
     const shown = await relay.heldTurn(host).then(({ frame }) => frame.turnId as string, () => null);
-    const second = shown === null ? null : await presses(shown);
+    const second = shown === null || !pressesAgain ? null : await presses(shown);
     const running = second === null ? undefined : door.requests(words).findLast((each) => each.at <= second.pressedAt);
     const isCut = second !== null && (await soon(() => (running?.abortedAt ?? 0) >= second.pressedAt, ANSWERED_WITHIN_MS));
     // A second copy of the card can wait behind the turn, so nothing holds the agent while the row looks for one.
     for (const each of [words, NO_TURN_TO_READ_IT]) model.release(each);
     await Bun.sleep(QUIET_MS);
-    const rowsAtTheEnd = (await scenarios.rows(host, words)).length;
+    const rowsOfTheCard = await scenarios.rows(host, words);
+    const rowsAtTheEnd = rowsOfTheCard.length;
     const seen = {
       storage,
       from,
       rowsAtTheEnd,
+      rowsSaid: rowsOfTheCard.map((each) => ({ isCard: each.card, said: rowText(each).slice(0, 120) })),
+      pressesAgain,
       jobRuns,
       jobRunsAfterwards: job === undefined ? null : job.runs(),
       runs: (await runsOf(host)).slice(runsBefore),
@@ -387,6 +392,9 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const faults: string[] = [];
     if (first.answer.outcome !== "stopped" || first.answeredAfterMs > ANSWERED_WITHIN_MS) faults.push("The Stop has no answer in time");
     if (rowsAtTheEnd > 1) faults.push(`The card stands in the conversation ${rowsAtTheEnd} times`);
+    const isTakenBack = personsId !== undefined && first.answer.withdrawn?.includes(personsId) === true;
+    if (rowsAtTheEnd === 0 && seen.busyTurnCutAfterMs !== null && !isTakenBack) faults.push("The card is not in the conversation");
+    if (first.answer.outcome === "stopped" && seen.busyTurnCutAfterMs === null && !hasItsTurn) faults.push("The Stop says stopped, and the turn that it met runs on");
     const isHeld = text(ofTheCard()?.input.messages.findLast((each: Json) => each.role === "user")?.content);
     const isDriven = seen.busyTurnCutAfterMs !== null && hasItsTurn && [words, NO_TURN_TO_READ_IT].some((each) => isHeld.includes(each));
     if (isDriven && shown === null) faults.push("Dispatch shows no turn to stop while the agent works on the card");
@@ -396,7 +404,6 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     if (seen.busyTurnCutAfterMs === null) throw new Refusal(`The stand-in saw no end of the turn that the Stop met: ${said}`);
     if (!hasItsTurn) throw new Refusal(`The card started no turn: ${said}`);
     if (!isDriven) throw new Refusal(`The stand-in did not hold the card's turn: ${said}`);
-    assert.equal(rowsAtTheEnd, 1, `The card is not in the conversation: ${said}`);
   } finally {
     job?.release("late");
     for (const each of [words, NO_TURN_TO_READ_IT, ...(held === undefined ? [] : [held])]) model.release(each);
@@ -407,12 +414,13 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
 
 async function eachCardThatWorksOn(scenarios: PiScenarios, dir: string, storages: readonly ("file" | "sql")[], besideAJob: boolean): Promise<void> {
   const errors: unknown[] = [];
-  for (const from of ["a-person", "an-agent"] as const)
-    for (const storage of storages)
+  const each = (["a-person", "an-agent"] as const).flatMap((from) => storages.map((storage) => ({ from, storage, pressesAgain: true })));
+  // A second Stop could take a waiting copy away, so one case ends with the card's own turn.
+  for (const { from, storage, pressesAgain } of [...each, { from: "an-agent", storage: storages[0]!, pressesAgain: false }] as const)
       try {
-        await stopMeetsACardThatWorksOn(scenarios, dir, storage, from, besideAJob);
+        await stopMeetsACardThatWorksOn(scenarios, dir, storage, from, besideAJob, pressesAgain);
       } catch (error) {
-        errors.push(new (error instanceof Refusal ? Refusal : Error)(`${storage}, ${from}: ${error instanceof Error ? error.message : String(error)}`));
+        errors.push(new (error instanceof Refusal ? Refusal : Error)(`${storage}, ${from}${pressesAgain ? "" : ", no second Stop"}: ${error instanceof Error ? error.message : String(error)}`));
       }
   const failures = errors.filter((error) => !(error instanceof Refusal));
   if (failures.length > 0) assert.fail([...failures, ...errors.filter((each) => !failures.includes(each))].map(String).join("\n"));
