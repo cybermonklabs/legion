@@ -150,6 +150,7 @@ type Bot struct {
 
 	rulesNoticed  map[string]string
 	rulesFailures map[string]rulesFailure
+	stopsNoticed  map[string]OperatorStop
 
 	stagingLogs stagingLogState
 
