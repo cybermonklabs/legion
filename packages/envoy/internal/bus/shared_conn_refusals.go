@@ -223,6 +223,17 @@ func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg
 	return askDefinitely(ctx, nc, msg, func(nc *nats.Conn) string { return nc.NewInbox() + "." })
 }
 
+// CreateDefinitely is AskDefinitely for msg, a JetStream consumer create with the action "create" under
+// any API prefix. A server before 2.10 reads no action, so a second copy of the create could update the
+// consumer: on a connection to such a server CreateDefinitely sends nothing, and its error matches
+// ErrNoDefiniteAnswer.
+func CreateDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
+	if version := nc.ConnectedServerVersion(); !natsServerMinVersion(version, 2, 10, 0) {
+		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
+	}
+	return AskDefinitely(ctx, nc, msg)
+}
+
 // PullDefinitely is AskDefinitely for msg, a JetStream pull request, with a reply subject of the form a
 // JetStream fetch subscribes (nats.Conn.NewInbox), so a grant faces the pull's reply subscription as it
 // faces a fetch's.
