@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -28,12 +29,19 @@ import (
 )
 
 const (
-	goingRunStreamIdle   = 5 * time.Minute
-	goingRunStreamCheck  = 15 * time.Second
-	goingRunCallerCheck  = 200 * time.Millisecond
-	goingStoppedByPerson = "STOPPED: its person stopped it"
-	goingEndFrame        = "end"
+	goingRunStreamIdle      = 5 * time.Minute
+	goingRunStreamCheck     = 15 * time.Second
+	goingRunCallerCheck     = 200 * time.Millisecond
+	goingStoppedByPerson    = "STOPPED: its person stopped it"
+	goingSupersededByPerson = "SUPERSEDED: its person's next message replaced it"
+	goingEndFrame           = "end"
 )
+
+var goingStopReasons = map[string]string{
+	"":                    goingStoppedByPerson,
+	goingCancelStopped:    goingStoppedByPerson,
+	goingCancelSuperseded: goingSupersededByPerson,
+}
 
 func NewGoingRunEventSignal() *core.GoingRunEventSignal {
 	return &core.GoingRunEventSignal{Runs: map[string]*core.GoingRunWaiters{}}
@@ -285,16 +293,24 @@ func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string
 }
 
 type stopGoingRunStateInput struct {
-	State string `json:"state"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty" enum:",stopped,superseded"`
 }
 
 func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
+	input := core.V2Body[stopGoingRunStateInput](r)
+	reason, known := goingStopReasons[input.Reason]
+	if !known {
+		core.WriteError(w, r, apicode.InvalidBody, fmt.Sprintf("reason %q is no reason of a stop: %s (the person stopped the run, the reason of a stop that names none) or %s (the person's next message replaced the run)",
+			input.Reason, goingCancelStopped, goingCancelSuperseded))
+		return
+	}
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
+	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, reason); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {

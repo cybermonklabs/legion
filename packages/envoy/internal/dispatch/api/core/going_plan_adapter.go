@@ -182,11 +182,12 @@ var goingRowParts = map[string]string{
 	"rows.row": goingPartShape, "rows.tool": goingPartShape, "rows.class": goingPartShape, "rows.state": goingPartShape,
 	"rows.needs": goingPartShape, "rows.created": goingPartShape, "rows.item": goingPartShape, "rows.issue": goingPartShape,
 	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape, "rows.also": goingPartShape,
+	"rows.unchanged":      goingPartShape,
 	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
 	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
 	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,
 	"rows.values.allowed": goingPartShape, "rows.values.editable": goingPartShape, "rows.values.head": goingPartShape, "rows.source.field": goingPartShape,
-	"rows.arguments": goingPartPlaced, "rows.before": goingPartPlaced, "rows.after": goingPartPlaced, "rows.values.value": goingPartPlaced,
+	"rows.arguments": goingPartPlaced, "rows.before": goingPartPlaced, "rows.after": goingPartPlaced, "rows.values.value": goingPartPlaced, "rows.was": goingPartPlaced,
 	"rows.reason": goingPartWords, "rows.says": goingPartWords, "rows.values.shown": goingPartWords, "rows.source.record": goingPartWords, "rows.source.words": goingPartWords,
 }
 
@@ -203,10 +204,10 @@ func PlanWithoutWords(catalogue goingapi.Catalogue, plan *goingplan.Plan) *going
 }
 
 // RowWithoutWords is the row without a part that can hold words of a source: its reason and its
-// source's record and words are hidden whole, and its call, its values and what it shows before
-// and after keep only the strings its route's schema makes a key, an id or one of a fixed set
-// (goingapi.Catalogue.Bare). The row says its change again in the values left; a row whose call
-// the catalogue does not hold says only that something is hidden.
+// source's record and words are hidden whole, and its call, its values and what it shows before,
+// after and as its target was keep only the strings its route's schema makes a key, an id or one
+// of a fixed set (goingapi.Catalogue.Bare). The row says its change again in the values left; a
+// row whose call the catalogue does not hold says only that something is hidden.
 func RowWithoutWords(catalogue goingapi.Catalogue, row goingplan.Row) goingplan.Row {
 	var operation goingapi.Operation
 	call, err := goingapi.ParseCall(row.Arguments)
@@ -220,6 +221,7 @@ func RowWithoutWords(catalogue goingapi.Catalogue, row goingplan.Row) goingplan.
 	}
 	row.Before = catalogue.BareObject(operation, row.Before, GoingWordsHidden)
 	row.After = catalogue.BareObject(operation, row.After, GoingWordsHidden)
+	row.Was = catalogue.BareObject(operation, row.Was, GoingWordsHidden)
 	if row.Reason != "" {
 		row.Reason = GoingWordsHidden
 	}

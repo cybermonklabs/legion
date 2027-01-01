@@ -39,6 +39,7 @@ go_test(
         "renew_test.go",
         "selection_test.go",
         "sources_test.go",
+        "steps_test.go",
         "stuck_test.go",
         "wire_test.go",
         "write_test.go",

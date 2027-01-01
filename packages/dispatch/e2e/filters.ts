@@ -68,7 +68,7 @@ export function rowControls(within: Locator | Page): Locator {
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger);
   await setExpanded("the row's filter trigger", trigger, "open");
-  const panel = page.getByRole("dialog", { name: /^Filter$/ });
+  const panel = page.getByRole("dialog", { name: /^Filters?$/ });
   await expect(panel).toHaveCount(1);
   return panel;
 }

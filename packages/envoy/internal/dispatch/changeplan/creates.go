@@ -1,12 +1,15 @@
 package changeplan
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
 )
 
 func (p *planner) called(reference string) string {
@@ -80,8 +83,18 @@ func (p *planner) createValues() error {
 	if err != nil {
 		return err
 	}
+	p.known = map[int]string{}
+	children := map[string][]Issue{}
 	for index, issue := range p.created {
 		id := "$" + strconv.Itoa(index)
+		parent := found.pick("parent:" + id)
+		known, err := p.knownChild(children, parent, issue.Title)
+		if err != nil {
+			return err
+		}
+		if err := p.noteKnown(known, parent, issue.Title); err != nil {
+			return err
+		}
 		arguments := map[string]any{"title": issue.Title, "project": found.pick("project:" + id)}
 		var needs []int
 		var blockers []string
@@ -99,7 +112,7 @@ func (p *planner) createValues() error {
 		if len(blockers) != 0 {
 			arguments["blocked_by"] = blockers
 		}
-		if parent := found.pick("parent:" + id); parent != none && parent != "" && !slices.Contains(blockers, parent) {
+		if parent != none && parent != "" && !slices.Contains(blockers, parent) {
 			arguments["parent"] = parent
 			needs = append(needs, needed(parent)...)
 		}
@@ -167,4 +180,104 @@ func (p *planner) tickedShown() map[string]*Issue {
 		shown[key] = p.ticked[key]
 	}
 	return shown
+}
+
+func (p *planner) knownChild(children map[string][]Issue, parent, title string) (string, error) {
+	if parent == none || parent == "" || strings.HasPrefix(parent, "$") {
+		return "", nil
+	}
+	if _, read := children[parent]; !read {
+		under, _, err := p.source.Issues(p.ctx, Filter{Parent: parent})
+		if err != nil {
+			return "", err
+		}
+		children[parent] = under
+	}
+	for _, child := range children[parent] {
+		if strings.EqualFold(strings.TrimSpace(child.Title), strings.TrimSpace(title)) {
+			return child.Key, nil
+		}
+	}
+	return "", nil
+}
+
+func (p *planner) noteKnown(known, parent, title string) error {
+	switch {
+	case known == "":
+		return nil
+	case len(p.created) > 1:
+		p.known[len(p.changes)] = known
+		return p.source.Note(p.ctx, fmt.Sprintf("Left out: “%s”, since %s under %s already has that title", title, known, parent))
+	}
+	return p.source.Note(p.ctx, fmt.Sprintf("%s under %s has the same title", known, parent))
+}
+
+func (p *planner) dropKnown() error {
+	if len(p.known) == 0 {
+		return nil
+	}
+	moved := map[int]int{}
+	var kept []agentwire.PlanChange
+	for at, change := range p.changes {
+		if _, known := p.known[at]; !known {
+			moved[at] = len(kept)
+			kept = append(kept, change)
+		}
+	}
+	reference := func(index int) string {
+		if key, known := p.known[index]; known {
+			return key
+		}
+		return "$" + strconv.Itoa(moved[index])
+	}
+	for at, change := range kept {
+		var arguments map[string]any
+		if err := json.Unmarshal(change.Arguments, &arguments); err != nil {
+			return err
+		}
+		if path, isText := arguments["path"].(string); isText {
+			segments := strings.Split(path, "/")
+			for index, segment := range segments {
+				segments[index] = referenced(segment, reference).(string)
+			}
+			arguments["path"] = strings.Join(segments, "/")
+		}
+		if body, isObject := arguments["body"].(map[string]any); isObject {
+			for name, value := range body {
+				body[name] = referenced(value, reference)
+			}
+		}
+		raw, err := json.Marshal(arguments)
+		if err != nil {
+			return err
+		}
+		kept[at].Arguments = raw
+		kept[at].Needs = nil
+		for _, index := range change.Needs {
+			if _, known := p.known[index]; !known {
+				kept[at].Needs = append(kept[at].Needs, moved[index])
+			}
+		}
+	}
+	p.changes = kept
+	return nil
+}
+
+func referenced(value any, reference func(int) string) any {
+	switch typed := value.(type) {
+	case string:
+		digits, prefixed := strings.CutPrefix(typed, "$")
+		index, err := strconv.Atoi(digits)
+		if !prefixed || err != nil || strings.Trim(digits, "0123456789") != "" {
+			return typed
+		}
+		return reference(index)
+	case []any:
+		moved := make([]any, len(typed))
+		for at, item := range typed {
+			moved[at] = referenced(item, reference)
+		}
+		return moved
+	}
+	return value
 }

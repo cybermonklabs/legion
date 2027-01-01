@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An answer that the command bar gives beside a plan of a change no longer says that it cannot make the change, and no longer says that it skipped steps that the run made. When the plan asks the person a question, the answer says nothing of the steps its level left out, and does not ask that question again.
+time: 2026-12-31T22:50:32.000000000Z
+custom:
+  Issue: INFRA-1588

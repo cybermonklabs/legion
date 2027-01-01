@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -44,10 +45,10 @@ func (w *Work) answerSettled(ctx context.Context) (string, error) {
 		if line == agentwire.LineDo {
 			return w.planThenAnswer(ctx, settled.Answers)
 		}
-		return w.answerAs(ctx, false)
+		return w.answerWith(ctx, question.Request{})
 	}
 	asks := false
-	_, err := w.answerWith(ctx, false, &question.Settle{State: ask.State, Questions: missing,
+	_, err := w.answerWith(ctx, question.Request{Settle: &question.Settle{State: ask.State, Questions: missing,
 		Read: func(ctx context.Context, found map[string]agentloop.Decision) (question.Settled, error) {
 			w.holdLine(found, missing)
 			w.looked = found
@@ -57,7 +58,7 @@ func (w *Work) answerSettled(ctx context.Context) (string, error) {
 				return question.Settled{}, err
 			}
 			return settled, err
-		}})
+		}}})
 	if errors.Is(err, question.ErrUnasked) {
 		return w.planThenAnswer(ctx, asks)
 	}
@@ -172,7 +173,11 @@ func (w *Work) planThenAnswer(ctx context.Context, asks bool) (string, error) {
 	}
 	answered := w.run.Answered
 	if !answered && (asks || w.run.Shown) && w.callsRemain() {
-		_, err := w.answerAs(ctx, outcome.Proposal != nil || !outcome.NoChange)
+		beside := question.Request{ThenPlan: outcome.Proposal != nil || !outcome.NoChange}
+		if outcome.Proposal == nil && !outcome.NoChange {
+			beside.PlanAsks = outcome.Question
+		}
+		_, err := w.answerWith(ctx, beside)
 		var refusal *agentwire.Error
 		switch {
 		case errors.As(err, &refusal) && refusal.Code == apicode.AgentCallBudget.FrameName():
@@ -194,12 +199,8 @@ func (w *Work) callsRemain() bool {
 	return !bounded || left > 0
 }
 
-func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
-	return w.answerWith(ctx, thenPlan, nil)
-}
-
-func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle *question.Settle) (string, error) {
-	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level, Settle: settle, Looked: w.looked}
+func (w *Work) answerWith(ctx context.Context, request question.Request) (string, error) {
+	request.Words, request.Now, request.Shown, request.Level, request.Looked = w.run.Words, w.a.now(), w.run.Shown, w.run.Level, w.looked
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
@@ -322,6 +323,14 @@ func (w questionWork) answered(ctx context.Context, read heldRead, answer agentw
 		return w.unread(ctx, read, answer, "Dispatch could not answer it now")
 	}
 	read.answer = answer
+	switch keepable, err := w.keepable(read); {
+	case err != nil:
+		return question.Read{}, err
+	case !keepable:
+		tooLarge := &agentwire.Error{Code: apicode.AgentTooLarge.FrameName(),
+			Message: fmt.Sprintf("its saved step would pass the %d bytes a step may take", agentwire.RequestLimit(agentwire.CallStep))}
+		return w.unread(ctx, read, refusalAnswer(tooLarge), readRefusals[tooLarge.Code])
+	}
 	if w.holding {
 		w.held = append(w.held, read)
 		return question.Read{Status: answer.Status, Body: answer.Body, Cut: answer.Cut}, nil
@@ -345,7 +354,7 @@ func refusalAnswer(refusal *agentwire.Error) agentwire.CallAnswer {
 }
 
 func (w questionWork) unread(ctx context.Context, read heldRead, answer agentwire.CallAnswer, why string) (question.Read, error) {
-	read.answer = answer
+	read.answer, read.why = answer, why
 	if w.holding {
 		w.held = append(w.held, read)
 		return question.Read{Status: answer.Status, Unread: why}, nil
@@ -358,11 +367,11 @@ func (w questionWork) unread(ctx context.Context, read heldRead, answer agentwir
 }
 
 type heldRead struct {
-	label, tool string
-	arguments   json.RawMessage
-	answer      agentwire.CallAnswer
-	step, call  int
-	shown       bool
+	label, tool, why string
+	arguments        json.RawMessage
+	answer           agentwire.CallAnswer
+	step, call       int
+	shown            bool
 }
 
 func (w questionWork) starts(ctx context.Context, label string) (int, error) {
@@ -375,7 +384,12 @@ func (w questionWork) starts(ctx context.Context, label string) (int, error) {
 
 func (w questionWork) ended(ctx context.Context, read heldRead, err error) (question.Read, error) {
 	if read.shown && ctx.Err() == nil {
-		if shown := w.Show(ctx, question.FrameStep, question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone}); shown != nil {
+		frame := question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone}
+		var unread question.OutsideUnread
+		if errors.As(err, &unread) {
+			frame = question.EndedStep(read.label, read.step, read.call, question.Read{Unread: unread.Reason})
+		}
+		if shown := w.Show(ctx, question.FrameStep, frame); shown != nil {
 			return question.Read{}, shown
 		}
 	}
@@ -458,6 +472,13 @@ func (w questionWork) Outside(ctx context.Context, label string, read question.O
 		w.unsaved.Store(true)
 	}
 	outside.answer = answer
+	switch keepable, err := w.keepable(outside); {
+	case err != nil:
+		return question.Read{}, err
+	case !keepable:
+		return w.ended(ctx, outside, question.OutsideUnread{Reason: fmt.Sprintf("its saved step would pass the %d bytes a step may take",
+			agentwire.RequestLimit(agentwire.CallStep))})
+	}
 	return w.savedRead(ctx, outside)
 }
 
@@ -465,21 +486,38 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 	if err := w.saveSources(ctx); err != nil {
 		return question.Read{}, err
 	}
-	body, err := agentwire.SavedResultBody(read.tool, read.arguments, w.step+1, 1, read.answer.Status, read.answer.Body, read.answer.Cut)
-	if err != nil {
-		return question.Read{}, err
-	}
-	frame, err := json.Marshal(question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone})
+	request, err := w.toolStep(read, w.step+1)
 	if err != nil {
 		return question.Read{}, err
 	}
 	w.step++
-	_, err = w.a.Wire.Step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepTool, Body: body, Note: read.label, Frames: []agentwire.Frame{{Name: question.FrameStep, Data: frame}}})
+	_, err = w.a.Wire.Step(ctx, request)
 	if refusal := refusalOf(err); refusal != nil {
 		return question.Read{}, refusal
 	}
 	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body, Cut: read.answer.Cut}, nil
+}
+
+func (w questionWork) toolStep(read heldRead, step int) (agentwire.StepRequest, error) {
+	body, err := agentwire.SavedResultBody(read.tool, read.arguments, step, 1, read.answer.Status, read.answer.Body, read.answer.Cut)
+	if err != nil {
+		return agentwire.StepRequest{}, err
+	}
+	frame, err := json.Marshal(question.EndedStep(read.label, read.step, read.call,
+		question.Read{Status: read.answer.Status, Body: read.answer.Body, Unread: read.why}))
+	if err != nil {
+		return agentwire.StepRequest{}, err
+	}
+	return agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: step, Kind: agentwire.StepTool, Body: body,
+		Note: read.label, Frames: []agentwire.Frame{{Name: question.FrameStep, Data: frame}}}, nil
+}
+
+func (w questionWork) keepable(read heldRead) (bool, error) {
+	request, err := w.toolStep(read, math.MaxInt)
+	if err != nil {
+		return false, err
+	}
+	return agentwire.RequestFits(agentwire.CallStep, request)
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {

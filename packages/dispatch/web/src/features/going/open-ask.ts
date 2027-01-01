@@ -28,3 +28,13 @@ export function subscribeOpenAsk(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+let going: string | undefined;
+
+export function runGoingOn(id: string | undefined): void {
+  going = id;
+}
+
+export function openGoingRun(): void {
+  if (going !== undefined) askOpenRun(going, "bar");
+}

@@ -28,6 +28,7 @@ import {
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { askOpenRun } from "../open-ask";
+import { NewReply } from "../plan-card/NewReply";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
@@ -269,7 +270,10 @@ function PanelBody({
             {failed ?? (taking === undefined ? FIRST_WORDS : "Asking…")}
           </p>
         ) : (
-          <runView.RunView {...changeBar.view} />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <runView.RunView {...changeBar.view} />
+            <NewReply onClick={changeBar.newReply} />
+          </div>
         )}
         {failed === undefined || retry === undefined ? null : (
           <div className="flex items-center gap-2 px-3">

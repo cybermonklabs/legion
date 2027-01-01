@@ -2,6 +2,7 @@ package question
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -131,5 +132,41 @@ func TestAQuestionKeepsItsLastCallForTheWriterAndWithNoneSaysSo(t *testing.T) {
 	}
 	if !strings.HasPrefix(outcome.Answer, noCallLeft) || strings.Contains(outcome.Answer, NoAnswer) || !strings.Contains(outcome.Answer, "FERRY-7") {
 		t.Errorf("with no call left the answer is %q, want it to say the level allows no more calls and name the closest item", outcome.Answer)
+	}
+}
+
+func TestAnAnswerBesideAPlanNamesNoStepTheRunMadeAndNoneWhenThePlanAsksThePerson(t *testing.T) {
+	const asked = "Which document of FERRY-7: the spec or the plan?"
+	for _, tc := range []struct {
+		name     string
+		thenPlan bool
+		planAsks string
+		said     []string
+		unsaid   []string
+	}{
+		{"an answer alone", false, "", []string{"made no more model calls", "so it did not " + doLook, doChoose}, []string{"Below your answer", "plan of that change"}},
+		{"an answer beside a plan", true, "", []string{"made no more model calls", "so it did not " + doChoose, "Dispatch shows its plan of that change below your answer.",
+			"Never say that you cannot make the change"}, []string{doLook}},
+		{"an answer beside a plan that asks the person", true, asked, []string{fmt.Sprintf("Dispatch asks the person this before it plans that change: %q.", asked),
+			"Never ask it again, and never say that you cannot make the change"}, []string{"made no more model calls", doLook, doChoose, "Dispatch shows its plan"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := ferryRun("[FERRY-7](1) is about the winter timetable.")
+			run.yes, run.limit, run.calls = map[string]bool{aspectRecords: true}, fastCalls, fastCalls-1
+			request := Request{Words: "what is FERRY-7 about, and add a sentence to its spec", Issue: "FERRY-7", Level: levelFast, Now: noon, ThenPlan: tc.thenPlan, PlanAsks: tc.planAsks}
+			if _, err := Answer(t.Context(), run, request); err != nil || len(run.inputs) != 1 {
+				t.Fatalf("the answer ended with %v after %d drafts, want one", err, len(run.inputs))
+			}
+			for _, words := range tc.said {
+				if !strings.Contains(run.inputs[0], words) {
+					t.Errorf("the writer is not told %q:\n%s", words, run.inputs[0])
+				}
+			}
+			for _, words := range tc.unsaid {
+				if strings.Contains(run.inputs[0], words) {
+					t.Errorf("the writer is told %q:\n%s", words, run.inputs[0])
+				}
+			}
+		})
 	}
 }

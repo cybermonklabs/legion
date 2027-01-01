@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -82,6 +84,51 @@ func TestAMessageRowNamesItsReaderAndItsDeliveryInItsHead(t *testing.T) {
 		}
 		if want := map[string]bool{"key": true, "body": false, "delivery": true, "target": true}; !maps.Equal(headed, want) {
 			t.Errorf("a %s message heads its values %v, want %v", delivery, headed, want)
+		}
+	}
+}
+
+func TestAnAnswerRowShowsTheAsksQuestionAndTheChosenAnswerWordForWord(t *testing.T) {
+	t.Parallel()
+	const question = "Should the nightly backup move from 02:00 to 03:00 so that it no longer overlaps the index rebuild on weekdays?"
+	const option = "Yes, start at 03:00 from the next release onward, and keep the old time for the weekend runs"
+	const text = "Only on weekdays, and tell the on-call person before the first run."
+	answer := goingapi.Operation{
+		Name: "PUT /api/v2/asks/{id}/state", Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state", Group: "asks",
+		Row: "Answer", Own: goingapi.OwnAnswer, Words: map[string]string{"text": "answer"},
+		Copied: goingapi.Copied{Read: "GET /api/v2/asks/{id}", Members: map[string]string{"expected_edited_at": "edited_at"}},
+		Body: json.RawMessage(`{"type":"object","properties":{"state":{"type":"string"},"selected":{"type":"array","items":{"type":"string"}},` +
+			`"text":{"type":["null","string"]},"expected_edited_at":{"type":["null","string"]}}}`),
+	}
+	reads := []goingapi.Operation{
+		{Name: "GET /api/v2/asks/{id}", Method: http.MethodGet, Pattern: "/api/v2/asks/{id}", Group: "asks"},
+		{Name: "GET /api/v2/issues/{key}/asks", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/asks", Group: "issues",
+			Of: "/api/v2/asks/{id}", Noun: "ask", Label: "question"},
+	}
+	for _, own := range []goingapi.Own{goingapi.OwnAnswer, ""} {
+		answer.Own = own
+		catalogue, err := goingapi.New(append([]goingapi.Operation{answer}, reads...), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		world := &callWorld{catalogue: catalogue, records: map[string]string{
+			"/api/v2/asks/a05": `{"id":"a05","issue_key":"OPS-9","question":"` + question + `","options":[{"label":"` + option + `"},{"label":"No"}]}`,
+		}}
+		row := callRow(t, 0, `{"method":"PUT","path":"/api/v2/asks/a05/state","body":{"state":"answered","selected":["`+option+`"],"text":"`+text+`","expected_edited_at":"2026-12-30T10:00:00Z"}}`)
+		shown, err := Observe(context.Background(), world.lookups(), row)
+		if err != nil {
+			t.Fatalf("observe the row: %v", err)
+		}
+		whole := strings.Contains(shown.Says, "“"+question+"”") && strings.Contains(shown.Says, "selected "+option+";") && strings.Contains(shown.Says, "answer "+text)
+		if own == goingapi.OwnAnswer && !whole {
+			t.Errorf("the answer row says %q; want the question %q, the option %q and the words %q in full", shown.Says, question, option, text)
+		}
+		if own == "" && strings.Contains(shown.Says, question) {
+			t.Errorf("a row that is no answer says %q; want the ask named as every row names a record, cut", shown.Says)
+		}
+		if strings.Contains(shown.Says, "2026-12-30") || slices.Contains(shown.Editable, "expected_edited_at") ||
+			slices.ContainsFunc(shown.Values, func(value goingapi.Value) bool { return value.Name == "expected_edited_at" }) {
+			t.Errorf("the row shows the revision it copies from the ask: says %q, editable %v; want it for the server only", shown.Says, shown.Editable)
 		}
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -126,13 +128,53 @@ func TestAskLineReadsAnswersThatMissAQuestionAsUnread(t *testing.T) {
 	}
 }
 
-func TestTheFirstLineReadsThePageTheWordsWereTypedOn(t *testing.T) {
+func TestTheFirstLineReadsThePageOnlyWhereItShowsADocument(t *testing.T) {
 	t.Parallel()
 	words := "make highlights cover titles too, not just the body"
-	if page, _ := AskLine(Request{Words: words, Path: "/issues/DEMO-9/spec", Issue: "DEMO-9"}).State["page"].(string); page != "the page /issues/DEMO-9/spec" {
-		t.Fatalf("the first line read the page as %q; want the spec of DEMO-9 that the words were typed on", page)
+	for _, row := range []struct {
+		request Request
+		page    string
+	}{
+		{Request{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}, "the page /issues/DEMO-9/spec"},
+		{Request{Path: "/issues/DEMO-9/artifacts/plan-md", Issue: "DEMO-9", Project: "DEMO"}, "the document plan-md of issue DEMO-9"},
+		{Request{Path: "/projects/DEMO/documents/style-guide", Project: "DEMO"}, "the page /projects/DEMO/documents/style-guide"},
+	} {
+		row.request.Words = words
+		if page, _ := AskLine(row.request).State["this_page"].(string); page != row.page {
+			t.Errorf("on %s the first line read the page as %q, want %q: the document the words were typed on", row.request.Path, page, row.page)
+		}
 	}
-	if page, held := AskLine(Request{Words: words}).State["page"]; held {
-		t.Errorf("the first line read the page as %v for words typed on no known page; want no page", page)
+	for _, request := range []Request{
+		{Path: "/projects/OPS/issues", Project: "OPS"},
+		{Path: "/projects/OPS", Project: "OPS"},
+		{Path: "/issues/DEMO-9", Issue: "DEMO-9", Project: "DEMO"},
+		{Path: "/projects/DEMO/documents", Project: "DEMO"},
+		{Path: "/agents"},
+		{Path: "/"},
+		{},
+	} {
+		request.Words = "Alert: disk use over 90 percent on the backup host"
+		without := request
+		without.Path = ""
+		got, want := AskLine(request).State, AskLine(without).State
+		if page, held := got["this_page"]; held {
+			t.Errorf("on %q the first line read the page as %v, want no page: it shows no document", request.Path, page)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("on %q the first line's state is %v, want %v: a page that shows no document is asked as the bounds were set", request.Path, got, want)
+		}
+	}
+}
+
+func TestTheFirstLineGivesTheDocumentPageAfterTheWords(t *testing.T) {
+	t.Parallel()
+	request := Request{Words: "add the label pdf to this issue", Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}
+	state, err := json.Marshal(AskLine(request).State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words, page := strings.Index(string(state), `"request":`), strings.Index(string(state), "the page /issues/DEMO-9/spec")
+	if words < 0 || page < 0 || page < words {
+		t.Errorf("the first line's state is %s, want the page after the words: a page before them weakens the other questions of the decision", state)
 	}
 }

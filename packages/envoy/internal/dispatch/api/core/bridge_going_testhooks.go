@@ -87,6 +87,8 @@ func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row 
 
 const GoingRowMovedWordsForTest = goingRowMovedWords
 
+const GoingDocumentMovedWordsForTest = goingDocumentMovedWords
+
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
 var GoingRowWordsForTest = goingRowWords

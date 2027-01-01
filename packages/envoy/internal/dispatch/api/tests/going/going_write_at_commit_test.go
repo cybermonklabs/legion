@@ -196,9 +196,10 @@ func TestAnUndoWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
 				}
 				return
 			}
-			if res.Code < http.StatusBadRequest || standing != 1 || reversed != 0 || len(written()) != 1 || !strings.HasPrefix(written()[0], "401 ") {
-				t.Fatalf("after the sign-in ended behind the lock the Undo answered %d, its write %v, %d comments stand and the run keeps %d reversals; want a refusal, 401, one and none",
-					res.Code, written(), standing, reversed)
+			code, _ := testserver.RefusalOf(t, res)
+			if res.Code != http.StatusUnauthorized || code != apicode.NoIdentity.Name() || standing != 1 || reversed != 0 || len(written()) != 1 || !strings.HasPrefix(written()[0], "401 ") {
+				t.Fatalf("after the sign-in ended behind the lock the Undo answered %d %s, its write %v, %d comments stand and the run keeps %d reversals; want 401 %s, 401, one and none",
+					res.Code, code, written(), standing, reversed, apicode.NoIdentity.Name())
 			}
 		})
 	}

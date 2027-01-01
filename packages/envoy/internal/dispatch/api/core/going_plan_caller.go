@@ -517,15 +517,30 @@ func GoingAnswerMessage(answer agentwire.CallAnswer) string {
 }
 
 func goingLandedAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswer {
+	if effect == nil {
+		return goingUnchangedAnswer(status)
+	}
 	answer := agentwire.CallAnswer{Status: status, ContentType: "application/json"}
 	if status != http.StatusNoContent {
 		body := map[string]string{}
-		if effect != nil && effect.Kind == "create" {
+		if effect.Kind == "create" {
 			body["key"] = effect.Item
 		}
 		answer.Body, _ = json.Marshal(body)
 	}
 	return answer
+}
+
+const goingAlreadySoWords = "It already was so."
+
+func goingUnchangedAnswer(status int) agentwire.CallAnswer {
+	body, _ := json.Marshal(goingUnchanged{Message: goingAlreadySoWords, Unchanged: true})
+	return agentwire.CallAnswer{Status: status, ContentType: "application/json", Body: body}
+}
+
+type goingUnchanged struct {
+	Message   string `json:"message"`
+	Unchanged bool   `json:"unchanged"`
 }
 
 func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, error) {

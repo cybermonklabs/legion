@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The command bar no longer plans an update that changes nothing. When the words give no value for any member of a PATCH, the plan asks the person what should be different instead of showing a row that the server refuses.
+time: 2027-01-01T00:00:26.000000000Z
+custom:
+  Issue: INFRA-1588

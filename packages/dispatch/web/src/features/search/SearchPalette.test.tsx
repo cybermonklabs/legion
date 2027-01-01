@@ -1842,7 +1842,11 @@ test("the operator forms are offered, and the answer says which the query uses",
 
   try {
     await searchFor(user, '"brass astrolabe" -steel');
-    const forms = screen.getByRole("list", { name: "What the words can do" });
+    expect(screen.queryByRole("list", { name: "What the words can do" })).toBeNull();
+    await openFilters(user);
+    const forms = within(screen.getByRole("dialog", { name: "Filters" })).getByRole("list", {
+      name: "What the words can do",
+    });
     const inUse = (name: string) =>
       forms.querySelector(`[data-operator="${name}"]`)?.getAttribute("data-in-use");
 
@@ -1853,6 +1857,30 @@ test("the operator forms are offered, and the answer says which the query uses",
     expect(inUse("exclude")).toBe("true");
     expect(inUse("or")).toBe("false");
     expect(screen.queryByTestId("search-degraded")).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("/ in the empty box opens the Filters, and / after words is a letter of the search", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.click(input);
+    await user.keyboard("/");
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeTruthy();
+    expect(input).toHaveValue("");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+    await user.click(input);
+    await user.keyboard("a/b");
+    expect(input).toHaveValue("a/b");
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
   } finally {
     search.mockRestore();
     view.unmount();
@@ -1871,7 +1899,10 @@ test("a broadened answer marks no form in use and says no item met them", async 
   try {
     await searchFor(user, '"brass quillfeather" -steel');
     const line = await screen.findByTestId("search-broadened");
-    const forms = screen.getByRole("list", { name: "What the words can do" });
+    await openFilters(user);
+    const forms = within(screen.getByRole("dialog", { name: "Filters" })).getByRole("list", {
+      name: "What the words can do",
+    });
     const inUse = (name: string) =>
       forms.querySelector(`[data-operator="${name}"]`)?.getAttribute("data-in-use");
 
@@ -1963,7 +1994,7 @@ test("shows hits with a notice when meaning search left part of its search out",
 });
 
 async function openFilters(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }));
+  await user.click(screen.getByRole("button", { name: /^Filters(?: · \d+)?$/ }));
 }
 
 function bar(): HTMLElement {
@@ -1986,7 +2017,7 @@ test("the bar's controls are one control row, and nothing above the hits draws a
     expect(boxes[0]).toBe(input);
     expect(rows[0]?.contains(input)).toBe(true);
     expect(rows[0]?.querySelector(`[data-control="${CONTROL.panelTrigger}"]`)).toBe(
-      screen.getByRole("button", { name: "Filter" })
+      screen.getByRole("button", { name: "Filters" })
     );
   } finally {
     search.mockRestore();
@@ -2018,7 +2049,7 @@ test("a chip narrows the search, reads back in the person's words, and comes off
     const chip = within(bar()).getByRole("button", { name: "Remove Status In progress filter" });
     expect(chip.textContent).toContain("Status In progress");
     expect(chip.textContent).not.toContain("status:in_progress");
-    expect(within(bar()).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
+    expect(within(bar()).getByRole("button", { name: "Filters · 1" })).toBeTruthy();
     expect(chip.getAttribute("data-control")).toBe(CONTROL.chip);
     expect(chip.closest(`[data-control="${CONTROL.controlRow}"]`)).not.toBeNull();
 
@@ -2210,8 +2241,8 @@ test("after Shift+Tab out of the Project list, Escape closes the panel, and the 
     expect(screen.queryByRole("listbox", { name: "Project options" })).toBeNull();
     expect(screen.getByRole("button", { name: "Project" })).toHaveFocus();
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Filters" })).toHaveFocus();
     expect(closed).toBe(0);
     await user.keyboard("{Escape}");
     expect(closed).toBe(1);
@@ -2251,11 +2282,11 @@ test("with a plan waiting one press away, Escape in the Author list closes the l
     await planBar.user.keyboard("{Escape}");
     await flush();
     expect(screen.queryByRole("combobox", { name: "Search people" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeTruthy();
     untouched();
     await planBar.user.keyboard("{Escape}");
     await flush();
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
     untouched();
     await typeInAuthor();
     await planBar.user.keyboard("{Enter}");
@@ -2264,10 +2295,10 @@ test("with a plan waiting one press away, Escape in the Author list closes the l
       within(bar()).getByRole("button", { name: "Remove Author alice@example.com filter" })
     ).toBeTruthy();
     untouched();
-    if (screen.queryByRole("dialog", { name: "Filter" }) !== null) {
+    if (screen.queryByRole("dialog", { name: "Filters" }) !== null) {
       await planBar.user.keyboard("{Escape}");
       await flush();
-      expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
       untouched();
     }
     await planBar.user.keyboard("{Escape}");
@@ -2982,7 +3013,7 @@ test("Backspace inside the words deletes a letter, and at their start widens the
   }
 });
 
-test("plain words offer no search forms, and a quote offers them", async () => {
+test("the search forms show only behind Filters, whatever the words", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -2992,6 +3023,8 @@ test("plain words offer no search forms, and a quote offers them", async () => {
     await searchFor(user, "brass astrolabe");
     expect(forms()).toBeNull();
     await searchFor(user, '"brass astrolabe');
+    expect(forms()).toBeNull();
+    await openFilters(user);
     expect(forms()).not.toBeNull();
   } finally {
     search.mockRestore();

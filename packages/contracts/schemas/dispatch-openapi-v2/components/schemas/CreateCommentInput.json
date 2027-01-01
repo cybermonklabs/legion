@@ -28,6 +28,7 @@
       ]
     },
     "ask_id": {
+      "description": "The id of an ask of the issue that the comment replies to, in that ask's own thread. The reply does not answer the ask, which stays open.",
       "type": [
         "null",
         "string"

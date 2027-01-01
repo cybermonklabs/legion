@@ -30,7 +30,10 @@ type Holder struct {
 // Before may include inherited priority for display; it is not a value to write back. Tag is the
 // ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
 // Also says, in fixed words with counts, what the change does beside what Says names, such as the
-// questions a close withdraws; Undo names each of these it leaves.
+// questions a close withdraws; Undo names each of these it leaves. Was is what the call's target
+// held as its row was shown, such as the text of each block a block edit changes, read as the
+// person once when the row is planned or shown anew, for the person to see beside the change: an
+// approval reads only the target's record, keeps it, and never compares it or writes it back.
 type Observation struct {
 	Item     string                `json:"item"`
 	Issue    string                `json:"issue,omitempty"`
@@ -42,6 +45,7 @@ type Observation struct {
 	Editable []string              `json:"editable,omitempty"`
 	Says     string                `json:"says,omitempty"`
 	Also     string                `json:"also,omitempty"`
+	Was      json.RawMessage       `json:"was,omitempty"`
 	Values   []goingapi.Value      `json:"values,omitempty"`
 	Source   *Source               `json:"source,omitempty"`
 	Deleted  bool                  `json:"-"`
@@ -50,8 +54,9 @@ type Observation struct {
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, and Reason says in words why a row failed or was skipped;
-// only a read of the plan fills them, from what the rows' landings recorded.
+// key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
+// Unchanged says a done row's write found its change already made and changed nothing; only a
+// read of the plan fills them, from what the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -61,6 +66,7 @@ type Row struct {
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
+	Unchanged bool                  `json:"unchanged,omitempty"`
 	Review    *RowReview            `json:"review,omitempty"`
 	Observation
 }

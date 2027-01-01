@@ -33,6 +33,7 @@ function ChipMark({ kind }: { readonly kind: ChipKind }): ReactNode {
 
 export function RunChip({
   kind,
+  more = 0,
   notice,
   onDismiss,
   onHold,
@@ -41,6 +42,7 @@ export function RunChip({
   word,
 }: {
   readonly kind: ChipKind;
+  readonly more?: number;
   readonly notice?: string | undefined;
   readonly onDismiss: (() => void) | undefined;
   readonly onHold?: (held: boolean) => void;
@@ -76,6 +78,12 @@ export function RunChip({
         <span className="min-w-0 truncate" data-testid="going-chip-text">
           {word} · {title}
         </span>
+        {more === 0 ? null : (
+          <span className={`shrink-0 tabular-nums ${textMutedOnSurface}`}>
+            <span aria-hidden="true">+{more}</span>
+            <span className="sr-only"> and {more} more</span>
+          </span>
+        )}
       </button>
       {notice === undefined ? null : (
         <Button onClick={onOpen} variant="secondary-compact">

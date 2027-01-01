@@ -1,7 +1,7 @@
 import type { GoingConversation, GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { ApiError } from "../../../api/client";
@@ -43,6 +43,8 @@ import {
   conversationQuery,
   conversationState,
   conversationsQuery,
+  type DayGroup,
+  dayGroup,
   LEVEL_WORDS,
   STATE_WORDS,
 } from "./conversations";
@@ -91,11 +93,13 @@ function ConversationRow({
     <li className={`border-b last:border-b-0 ${borderDefault}`} data-conversation={conversation.id}>
       <Link
         className="flex min-w-0 flex-col gap-1 px-4 py-3 hover:bg-surface-muted"
+        data-conversation-link=""
         to={conversationPath(conversation.id)}
       >
         <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           <span
             className={`min-w-[min(100%,16rem)] flex-1 text-sm font-medium ${textPrimaryOnSurface}`}
+            data-conversation-title=""
           >
             {conversation.title}
           </span>
@@ -118,11 +122,56 @@ function ConversationRow({
   );
 }
 
+const DAY_GROUPS: readonly DayGroup[] = ["Today", "Yesterday", "This week", "Earlier"];
+
+function walkRows(event: KeyboardEvent<HTMLElement>): void {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const stops = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>(
+      "input[type='search'], [data-conversation-link]"
+    ),
+  ];
+  const at = stops.findIndex((stop) => stop === document.activeElement);
+  if (at === -1) return;
+  const next = stops[event.key === "ArrowDown" ? Math.min(at + 1, stops.length - 1) : at - 1];
+  if (next === undefined) return;
+  event.preventDefault();
+  next.focus();
+}
+
+function ConversationGroups({
+  items,
+}: {
+  readonly items: readonly GoingConversation[];
+}): ReactNode {
+  const now = new Date();
+  return DAY_GROUPS.map((group) => {
+    const held = items.filter((conversation) => dayGroup(conversation.at, now) === group);
+    if (held.length === 0) return null;
+    return (
+      <section aria-label={group} className="mb-5 last:mb-0" key={group}>
+        <h2 className={`mb-2 text-xs font-semibold ${textMutedOnCanvas}`}>{group}</h2>
+        <ul className={`overflow-hidden rounded-lg border ${card} ${borderDefault}`}>
+          {held.map((conversation) => (
+            <ConversationRow conversation={conversation} key={conversation.id} />
+          ))}
+        </ul>
+      </section>
+    );
+  });
+}
+
 function ConversationList(): ReactNode {
   const read = useQuery(conversationsQuery(0));
   const items = read.data?.items ?? [];
+  const [filter, setFilter] = useState("");
+  const words = filter.trim().toLowerCase();
+  const shown =
+    words === ""
+      ? items
+      : items.filter((conversation) => conversation.title.toLowerCase().includes(words));
   return (
-    <section aria-label={HISTORY_TITLE} data-testid="command-bar-history">
+    <section aria-label={HISTORY_TITLE} data-testid="command-bar-history" onKeyDown={walkRows}>
       <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
         <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
           {HISTORY_TITLE}
@@ -144,11 +193,25 @@ function ConversationList(): ReactNode {
       ) : items.length === 0 ? (
         <EmptyState label="Command bar history empty state" message={HISTORY_EMPTY} />
       ) : (
-        <ul className={`overflow-hidden rounded-lg border ${card} ${borderDefault}`}>
-          {items.map((conversation) => (
-            <ConversationRow conversation={conversation} key={conversation.id} />
-          ))}
-        </ul>
+        <>
+          <div className="mb-4">
+            <Field label="Filter conversations" labelHidden>
+              <Input
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="Filter conversations"
+                type="search"
+                value={filter}
+              />
+            </Field>
+          </div>
+          {shown.length === 0 ? (
+            <p className={`text-sm ${textMutedOnCanvas}`}>
+              No conversation matches “{filter.trim()}”.
+            </p>
+          ) : (
+            <ConversationGroups items={shown} />
+          )}
+        </>
       )}
     </section>
   );

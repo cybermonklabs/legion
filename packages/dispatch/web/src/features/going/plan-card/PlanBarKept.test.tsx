@@ -94,7 +94,7 @@ test("Open on the kept line shows the waiting plan again", async () => {
     await bar.user.click(within(keptLine() ?? document.body).getByRole("button", { name: "Open" }));
     await flush();
     expect(screen.getByRole("region", { name: "Plan" }).textContent).toContain(
-      "3 changes on 2 issues"
+      "File 1 issue and change DEMO-15"
     );
     expect(ticks()).toHaveLength(3);
   } finally {
@@ -492,7 +492,7 @@ test("a chip on the page opens the run it names, not the list of kept runs", asy
     });
     await flush();
     expect(screen.getByRole("region", { name: "Plan" }).textContent).toContain(
-      "3 changes on 2 issues"
+      "File 1 issue and change DEMO-15"
     );
     expect(openRunAsked("bar")).toBeUndefined();
   } finally {

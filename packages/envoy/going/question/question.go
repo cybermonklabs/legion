@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -75,7 +76,8 @@ type Read struct {
 // anything is shown. Looked holds the answers of that first decision from an earlier answer of
 // the same words in the same run, one that its Settle ended so that a plan came first: an answer
 // without Settle takes them and does not ask that decision again when they answer each of its
-// questions.
+// questions. PlanAsks is the question that the plan after the answer asks the person before it
+// can plan the change, when it asks one.
 type Request struct {
 	Words    string
 	Issue    string
@@ -89,6 +91,7 @@ type Request struct {
 	Level    string
 	Settle   *Settle
 	Looked   map[string]agentloop.Decision
+	PlanAsks string
 }
 
 // Settle is the judgment of what the words ask for, of a run that settles its own line. Its
@@ -140,12 +143,17 @@ const (
 
 // StepData is a step frame: one read or one computation, as it happens. A read shows one frame
 // with State StepRunning when it starts, and one with State StepDone and the same Step and Call
-// when it ends. A read held until the judgment that keeps it shows only its end.
+// when it ends. A read held until the judgment that keeps it shows only its end. The end of a
+// search that answered has Count, the number of its results, and Noun, the name of one of them;
+// the end of a read that did not answer has Failed, which says so in a person's words.
 type StepData struct {
-	Label string `json:"label"`
-	Step  int    `json:"step,omitempty"`
-	Call  int    `json:"call,omitempty"`
-	State string `json:"state,omitempty"`
+	Label  string `json:"label"`
+	Step   int    `json:"step,omitempty"`
+	Call   int    `json:"call,omitempty"`
+	State  string `json:"state,omitempty"`
+	Count  *int   `json:"count,omitempty"`
+	Noun   string `json:"noun,omitempty"`
+	Failed string `json:"failed,omitempty"`
 }
 
 // The states of a read's step frame.
@@ -153,6 +161,32 @@ const (
 	StepRunning = "running"
 	StepDone    = "done"
 )
+
+var stepVerbs = map[string]string{"Read": "read", "Searched": "search", "Looked": "look", "Counted": "count"}
+
+// EndedStep is the frame of the end of a read labelled label, as step and call, that answered
+// read. A read that did not answer says why, in the words the answer is told, after its label's
+// verb; a search that answered counts the items of its answer as hits.
+func EndedStep(label string, step, call int, read Read) StepData {
+	data := StepData{Label: label, Step: step, Call: call, State: StepDone}
+	if why := unreadWhy(read); why != "" {
+		verb, rest, _ := strings.Cut(label, " ")
+		if base, known := stepVerbs[verb]; known && rest != "" {
+			data.Failed = "Could not " + base + " " + rest + ": " + why
+		} else {
+			data.Failed = "Could not finish “" + label + "”: " + why
+		}
+		return data
+	}
+	var hits struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if strings.HasPrefix(label, "Searched ") && json.Unmarshal(read.Body, &hits) == nil && hits.Items != nil {
+		count := len(hits.Items)
+		data.Count, data.Noun = &count, "hit"
+	}
+	return data
+}
 
 // TextData is a piece of the answer as the model writes it.
 type TextData struct {

@@ -262,6 +262,9 @@ func (a *AgentListener) carryOutCall(
 		return none, apirefusal.AgentError(agentCode, message, code.Name())
 	}
 	switch {
+	case answer.Status >= 200 && answer.Status < 300 && goingplan.CallChangedNothing(lookups, row, answer.Body):
+		landing.Answer = goingUnchangedAnswer(answer.Status)
+		return a.keepCallLanding(ctx, request, landing, "done")
 	case answer.Status >= 200 && answer.Status < 300:
 		effect, err := goingplan.CallEffect(lookups, row, answer.Status, answer.Body)
 		if err != nil {
@@ -286,8 +289,11 @@ func (a *AgentListener) carryOutCall(
 		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
 	told := GoingAnswerMessage(answer)
-	if call.IfMatch != "" && code == apicode.PreconditionFailed {
+	switch {
+	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		told = goingRowMovedWords
+	case code == apicode.DocumentVersionMoved:
+		told = goingDocumentMovedWords
 	}
 	if !named && answer.Status >= 500 {
 		code, told = try.refusal()
