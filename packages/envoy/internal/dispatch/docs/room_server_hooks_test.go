@@ -107,7 +107,7 @@ func TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses(t *testing.T) {
 			service.rooms.Store("room", state)
 			var closed bool
 			service.afterRoomClosed = func(string) { closed = true }
-			err := service.forgetEvicted("room", state, test.err)
+			err := service.forgetEvicted("room", roomEvictionState{state: state, failedDone: state.failedDone}, test.err)
 			if test.closed && err != nil || !test.closed && !errors.Is(err, test.err) {
 				t.Fatalf("eviction error = %v, close error = %v", err, test.err)
 			}

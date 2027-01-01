@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -60,8 +59,13 @@ type backgroundLane struct {
 	handler roomSyncHandler
 }
 
+const (
+	backgroundCatchUpLane   = "catch-ups"
+	backgroundAwarenessLane = "awareness"
+)
+
 func backgroundLanes(handlers struct{ catchUps, awareness roomSyncHandler }) []backgroundLane {
-	return []backgroundLane{{name: "catch-ups", handler: handlers.catchUps}, {name: "awareness", handler: handlers.awareness}}
+	return []backgroundLane{{name: backgroundCatchUpLane, handler: handlers.catchUps}, {name: backgroundAwarenessLane, handler: handlers.awareness}}
 }
 
 const (
@@ -362,16 +366,16 @@ func (f *backgroundCensusFixture) requireClosed() {
 
 func backgroundCensusCases() map[string]backgroundCensusCase {
 	return map[string]backgroundCensusCase{
-		documentHeadChannel:                     backgroundCatchUp(documentHeadChannel),
-		documentChangedChannel:                  backgroundReplacedHistory,
-		documentHeadChannel + "/overflowed":     backgroundCatchUp("overflowed"),
-		documentHeadChannel + "/woke":           backgroundCatchUp("woke"),
-		documentAwarenessChannel:                backgroundAwareness,
-		issueOpenChangedChannel:                 backgroundIssueClosed,
-		issueOpenChangedChannel + "/overflowed": backgroundIssueReopened,
-		documentRemovedChannel:                  backgroundRemoval(false),
-		documentRemovedChannel + "/overflowed":  backgroundRemoval(true),
-		documentQueryChannel:                    backgroundShare,
+		documentAwarenessChannel:              backgroundAwareness,
+		backgroundCatchUpLane + "/overflowed": backgroundCatchUp("overflowed"),
+		backgroundCatchUpLane + "/woke":       backgroundCatchUp("woke"),
+		backgroundHeadSignal:                  backgroundCatchUp("signalled"),
+		backgroundReplacedSignal:              backgroundReplacedHistory,
+		backgroundIssueSignal:                 backgroundIssueClosed,
+		backgroundIssueReread:                 backgroundIssueReopened,
+		backgroundRemovedSignal:               backgroundRemoval(false),
+		backgroundRemovedReread:               backgroundRemoval(true),
+		backgroundShareQuery:                  backgroundShare,
 	}
 }
 
@@ -398,7 +402,7 @@ func backgroundCatchUp(kind string) backgroundCensusCase {
 		}
 		if kind == "overflowed" {
 			return func() {
-				f.invoke("")
+				f.invoke(nil)
 				f.withRoomWork(func() {
 					f.rereadPass()
 					testwait.Until(f.t, "the reread to catch the resident room up", func() (int64, bool) {
@@ -409,7 +413,7 @@ func backgroundCatchUp(kind string) backgroundCensusCase {
 			}, []string{currentRoomsStatement, catchUpStatement}
 		}
 		return func() {
-			f.invoke(f.payload(documentHead{R: f.room, V: head, P: "other-process"}))
+			f.invoke(roombus.Signal{Room: f.room, Generation: cursor.historyGeneration(), Head: uint64(head)})
 			f.drain()
 			if cursor.heldThrough() != head {
 				f.t.Errorf("the resident room caught up through %d, want %d", cursor.heldThrough(), head)
@@ -421,6 +425,13 @@ func backgroundCatchUp(kind string) backgroundCensusCase {
 func backgroundReplacedHistory(f *backgroundCensusFixture) (func(), []string) {
 	f.document()
 	replaceStoredHistory(f.t, f.database, f.room, "Rebuilt on the other process.\n")
+	stored, err := readHistoryHead(f.ctx, f.database.Pool, f.room)
+	if err != nil {
+		f.t.Fatalf("read the replaced history's head: %v", err)
+	}
+	if cursor := f.service.cursorOf(f.service.srv.GetDoc(f.room)); cursor == nil || stored.generation <= cursor.historyGeneration() {
+		f.t.Fatal("fixture did not replace the stored history of the resident room")
+	}
 	return func() {
 		read, resume := make(chan struct{}), make(chan struct{})
 		readDone := sync.OnceFunc(func() { close(read) })
@@ -440,7 +451,7 @@ func backgroundReplacedHistory(f *backgroundCensusFixture) (func(), []string) {
 				signal(closeReached)
 			}
 		}
-		f.invoke(f.room)
+		f.invoke(roombus.Signal{Room: f.room, Generation: stored.generation, Head: uint64(stored.head)})
 		done := startBackgroundCallback(f.nextTurn())
 		testwait.Receive(f.t, "the first catch-up read before blocking the history confirmation", read)
 		holder := holdBackgroundPGLock(f.t, f.database, "lock table doc_updates in access exclusive mode")
@@ -454,7 +465,7 @@ func backgroundReplacedHistory(f *backgroundCensusFixture) (func(), []string) {
 		})
 		f.drain()
 		f.requireClosed()
-	}, []string{catchUpStatement, documentRoomLockSQL}
+	}, []string{catchUpStatement, backgroundRoomLockSQL}
 }
 
 func backgroundAwareness(f *backgroundCensusFixture) (func(), []string) {
@@ -468,7 +479,7 @@ func backgroundAwareness(f *backgroundCensusFixture) (func(), []string) {
 	const client = 9003
 	encoded := awarenessStates(client, 1, 1, `{"user":{"name":"remote-census-reader"}}`)
 	payload := f.payload(awarenessMessage{
-		Sender: "other-process", Room: f.room, Data: base64.StdEncoding.EncodeToString(encoded),
+		Sender: "other-process", Room: f.room, Data: base64.StdEncoding.EncodeToString(encoded), Order: 1,
 	})
 	return func() {
 		f.invoke(payload)
@@ -498,10 +509,10 @@ func backgroundIssueClosed(f *backgroundCensusFixture) (func(), []string) {
 		f.t.Fatal(err)
 	}
 	return func() {
-		f.invoke(f.issue)
+		f.invoke(roombus.Signal{Issue: f.issue})
 		f.withRoomWork(func() { f.awaitRoomClosed("the issue's work to close its document's room") })
 		f.requireLastActor()
-	}, []string{issueDocumentsStatement, documentRoomLockSQL}
+	}, []string{issueDocumentsStatement, backgroundRoomLockSQL}
 }
 
 var backgroundCensusActor = model.Actor{Kind: "user", ID: "background-census-editor"}
@@ -527,7 +538,7 @@ func backgroundIssueReopened(f *backgroundCensusFixture) (func(), []string) {
 	state.closed = true
 	f.service.unlockState(f.room, state)
 	return func() {
-		f.invoke("")
+		f.invoke(nil)
 		f.withRoomWork(func() {
 			f.rereadPass()
 			f.awaitRoomClosed("the reread to close the room of the reopened issue")
@@ -562,10 +573,10 @@ func backgroundRemoval(pass bool) backgroundCensusCase {
 			}
 			f.withRoomWork(func() {
 				if pass {
-					f.invoke("")
+					f.invoke(nil)
 					f.rereadPass()
 				} else {
-					f.invoke(f.room)
+					f.invoke(roombus.Signal{Room: f.room})
 				}
 				f.observeLockWait(holder, f.roomClosed(), nil)
 			})
@@ -583,38 +594,18 @@ const backgroundShareID = "background-census-share"
 
 func backgroundShare(f *backgroundCensusFixture) (func(), []string) {
 	f.document()
-	listener, err := f.database.Pool.Listener(f.ctx)
-	if err != nil {
-		f.t.Fatalf("open a PostgreSQL listener for the share answer: %v", err)
-	}
-	f.t.Cleanup(func() { _ = listener.Close(f.ctx) })
-	if _, err := listener.Exec(f.ctx, "listen "+pgx.Identifier{"dispatch_doc_answer"}.Sanitize()); err != nil {
-		f.t.Fatalf("listen for the share answer: %v", err)
-	}
-
-	payload := f.payload(roomQuery{ID: backgroundShareID, Sender: "other-process", Room: f.room, Kind: roomQueryShare})
+	query := roombus.Query{ID: backgroundShareID, Room: f.room}
 	return func() {
 		holder := holdBackgroundPGLock(f.t, f.database, "lock table artifact_deletions in access exclusive mode")
-		f.observeLockWait(holder, startBackgroundCallback(func() { f.invoke(payload) }), nil)
-		f.requireShareAnswer(listener)
+		f.observeLockWait(holder, startBackgroundCallback(func() { f.invoke(query) }), nil)
+		f.requireShareAnswer()
 	}, nil
 }
 
-func (f *backgroundCensusFixture) requireShareAnswer(listener *pgx.Conn) {
+func (f *backgroundCensusFixture) requireShareAnswer() {
 	f.t.Helper()
-	ctx, cancel := context.WithTimeout(f.ctx, roomSyncSendTimeout)
-	defer cancel()
-	notification, err := listener.WaitForNotification(ctx)
-	if err != nil {
-		f.t.Fatalf("receive the share answer from PostgreSQL: %v", err)
-	}
-	var answer roomAnswerPart
-	if notification.Channel != "dispatch_doc_answer" || json.Unmarshal([]byte(notification.Payload), &answer) != nil ||
-		answer.ID != backgroundShareID || answer.Process != f.service.processID || !answer.Holds || !answer.Last {
-		f.t.Errorf("the share callback did not send a room answer for the resident document: %+v", notification)
-	}
-	if conn := f.service.roomSyncSender.conn; conn == nil || notification.PID != conn.PgConn().PID() {
-		f.t.Error("the share answer did not use the dedicated room-sync sender")
+	if !f.answered || !f.answer.Holds || f.answer.TooLarge {
+		f.t.Errorf("the share callback did not answer for the resident document: answered %t, %+v", f.answered, f.answer)
 	}
 }
 
