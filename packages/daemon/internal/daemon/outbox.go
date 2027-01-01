@@ -2859,7 +2859,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // startRetry is the retry of an outbox start row, which StartedBy recorded first. It names the row, so a person's
 // or the controller's stop still refuses it when the row was written before the stop (spec R36).
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork, row int64) supervise.RequestRetry {
-	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
+	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession, AfterFailure: payload.AfterFailure,
 		Readmission: readmissionOf(payload), Start: work, Row: row}
 }
 
