@@ -134,7 +134,7 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request, held asking
 		return
 	}
 	key := r.PathValue("key")
-	shape := rowShape{who: caller.Actor, threads: threads == "1", trees: texttrees.Wanted(r)}
+	shape := rowShape{who: caller.Actor, held: held, threads: threads == "1", trees: texttrees.Wanted(r)}
 	if page != nil {
 		answer, err := h.threadPage(r.Context(), key, state, *page, shape)
 		if err != nil {
@@ -144,7 +144,6 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request, held asking
 		h.Kit.Answer(w, http.StatusOK, answer)
 		return
 	}
-	shape.held = held
 	list := asks.OfIssue(key, state, nil)
 	if len(document) == 1 {
 		list, err = h.Asks.Reads.AboutDocument(r.Context(), key, document[0], state, len(open) == 1)

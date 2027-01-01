@@ -465,11 +465,10 @@ func QueueSightNow(ctx context.Context, b *pgx.Batch, of ProjectPathForAPI, path
 	statement, held := map[ProjectPathForAPI]string{
 		ProjectPathIssueForAPI: sightIssueNowStatement, ProjectPathArtifactForAPI: sightArtifactNowStatement,
 	}[of]
-	caller, _, admitted := AdmittedCallerIn(ctx)
-	if !held || !admitted {
-		return fmt.Errorf("api: no sight of row kind %d in a batch, or no admitted caller", of)
+	if !held {
+		return fmt.Errorf("api: no sight of row kind %d in a batch", of)
 	}
-	credential, err := access.CredentialArgument(caller)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return err
 	}

@@ -64,6 +64,9 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	if tx != nil {
 		return a.show(ctx, a.Reads.InRead(tx), reader, c, show)
 	}
+	if show.Held != nil {
+		c = c.Judged()
+	}
 	var shown Shown
 	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
 		show.WithoutRoutes = withoutRoutes
@@ -108,11 +111,12 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 	if err != nil {
 		return Shown{}, err
 	}
-	if shown.Viewer == nil {
-		shown.Viewer = seen
+	viewer := shown.Viewer
+	if viewer == nil {
+		viewer = seen
 	}
-	if shown.Viewer != nil {
-		access.KeepReader(ctx, *shown.Viewer)
+	if viewer != nil {
+		access.KeepReader(ctx, *viewer)
 	}
 	if show.AskAt != nil {
 		for index, ask := range shown.Asks {
@@ -120,7 +124,7 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, reads.Tx(), Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
+		err = a.completeThreads(ctx, reads.Tx(), Completing{Who: reader.Who, Viewer: viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
 }
@@ -217,8 +221,8 @@ func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoute
 // Completing says how the replies to asks are completed.
 type Completing struct {
 	Who model.Actor
-	// Viewer, where it is not nil, is the access that chose the asks. The replies are shown by it, and
-	// otherwise by what the request read of its caller.
+	// Viewer, where it is not nil, is the access that chose the asks, or that the request was judged
+	// by beside them. The replies are shown by it, and otherwise by what the request read of its caller.
 	Viewer *model.Viewer
 	// OfOne says that the replies are those to one ask. Then nothing is read where there is none. A
 	// list reads all the same, so that what it sends does not follow from what it holds.

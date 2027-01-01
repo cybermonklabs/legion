@@ -379,12 +379,12 @@
   },
   "GET /api/v1/issues/{key}/asks [thread page] trees": {
     "cold": {
-      "statements": 20,
-      "round_trips": 10
+      "statements": 23,
+      "round_trips": 11
     },
     "warm": {
-      "statements": 20,
-      "round_trips": 5
+      "statements": 23,
+      "round_trips": 6
     }
   },
   "GET /api/v1/issues/{key}/asks [with threads] trees": {

@@ -37,10 +37,10 @@ func (s *Server) listedAskOwner(w http.ResponseWriter, r *http.Request) (askrout
 	}
 	owner := conversationkit.Of(s.Server).AskOwner(core.DocumentOwner(id))
 	owner.Held = func(b *pgx.Batch, seen func(model.Viewer)) error {
-		if _, err := QueueDocumentAskOwner(b, r); err != nil {
+		if err := apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, r, core.ArtifactNotFound(), seen); err != nil {
 			return err
 		}
-		return apiaccess.QueueSeen(r.Context(), b, core.ProjectPathArtifactForAPI, r, core.ArtifactNotFound(), seen)
+		return queueDocumentAskOwner(b, r)
 	}
 	return owner, true
 }
