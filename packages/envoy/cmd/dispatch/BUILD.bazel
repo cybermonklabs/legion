@@ -1721,6 +1721,59 @@ go_tagged_test(
 )
 
 # keep
+go_test_part(
+    name = "dispatch_equal_versions_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestARunOf300EqualVersionsStoresOneBody"]),
+    ],
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [
+        ":dispatch",
+        ":dispatch_test_plain",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+    },
+    gotags = ["versionmeasure"],
+    local_test_tags = ["versionmeasure"],
+    services = ["postgres"],
+    shared_inner = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:2500",
+    ],
+    tools = ["jq"],
+)
+
+[
+    go_test_part(
+        name = name,
+        of = "dispatch_equal_versions_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        check = "//packages/envoy/scripts:require_each_go_test_pass",
+        shared = True,
+        tools = ["jq"],
+    )
+    for name, case in {
+        "dispatch_save_after_edits_1_to_20_test": "TestASaveAfterEdits1To20OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_21_to_40_test": "TestASaveAfterEdits21To40OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_41_to_60_test": "TestASaveAfterEdits41To60OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_61_to_80_test": "TestASaveAfterEdits61To80OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_edits_81_to_100_test": "TestASaveAfterEdits81To100OfALargeDocumentStoresNoSecondBody",
+        "dispatch_save_after_small_document_edits_test": "TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody",
+    }.items()
+]
+
+# keep
 _EVENT_WAKES_LOAD = ["TestAHundredEventsReachEachActingReaderWithinASecond"]
 
 # keep
