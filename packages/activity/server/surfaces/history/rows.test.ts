@@ -240,7 +240,8 @@ const build = (changes: Partial<Parameters<typeof issueRows>[0]> = {}) => {
     tasks,
     milestones,
     deploys,
-    sessionLink: ({ id, host, issue: on }) => `/timeline?issue=${on}&host=${host}&session=${id}`,
+    sessionLink: ({ id, host, issue: on, from, to }) =>
+      `/timeline?from=${from}&to=${to}&issue=${on}&host=${host}&session=${id}`,
     ...changes,
   });
 };
@@ -315,6 +316,35 @@ describe("issueRows: agent sessions", () => {
     expect(agentRow(rows, s(5)).spans).toEqual([record(3, 7, null)]);
   });
 
+  // Fails if a link's window misses part of its row, is not whole hours, is empty for a session with
+  // one record, ends before an open span's end (the read's time), or a session whose transcript
+  // gave no span gets no window.
+  test("a session's link opens a window of whole hours that holds every span of its row", () => {
+    const window = (rows: ReturnType<typeof build>["rows"], key: string) => {
+      const query = new URLSearchParams(agentRow(rows, key).link.split("?")[1]);
+      return [query.get("from"), query.get("to")];
+    };
+    const records = build().rows;
+    expect(window(records, s(1))).toEqual([iso(1), iso(5)]);
+    expect(window(records, s(3))).toEqual([iso(6), iso(7)]);
+    const transcripts = build({
+      sessionSpans: new Map([
+        [
+          s(2),
+          [
+            { from: iso(1.5), to: iso(2.25), state: "active" as const },
+            { from: iso(2.25), to: iso(2.5), state: "idle" as const },
+          ],
+        ],
+        [s(3), [{ from: iso(4.5), to: null, state: "active" as const }]],
+        [s(5), []],
+      ]),
+    }).rows;
+    expect(window(transcripts, s(2))).toEqual([iso(1), iso(3)]);
+    expect(window(transcripts, s(3))).toEqual([iso(4), iso(10)]);
+    expect(window(transcripts, s(5))).toEqual([iso(3), iso(7)]);
+  });
+
   // Fails if a role comes from a title that names none of the list, a session with a title is not
   // labelled by it, one without gets an invented label, or a service shows as an agent.
   test("a Legion title gives the session's role, else unknown; the label is the title or null; a service is no agent", () => {
@@ -330,7 +360,7 @@ describe("issueRows: agent sessions", () => {
     expect(agentRow(result.rows, s(1))).toMatchObject({
       role: "unknown",
       label: "Architect of DEMO-1",
-      link: `/timeline?issue=DEMO-1&host=box-a&session=${s(1)}`,
+      link: `/timeline?from=${iso(1)}&to=${iso(5)}&issue=DEMO-1&host=box-a&session=${s(1)}`,
     });
     expect(agentRow(result.rows, s(2)).label).toBeNull();
     expect(result.rows.some((row) => row.key.startsWith("legion-daemon"))).toBe(false);

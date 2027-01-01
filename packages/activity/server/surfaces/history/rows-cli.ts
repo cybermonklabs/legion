@@ -108,8 +108,8 @@ const rows = issueRows({
   ...inputs,
   issues: new Map(inputs.issues),
   pulls: new Map(inputs.pulls),
-  sessionLink: ({ id, host, issue }) =>
-    `/timeline?${new URLSearchParams({ root: inputs.root, issue, ...(host ? { host } : {}), session: id })}`,
+  sessionLink: ({ id, host, issue, from, to }) =>
+    `/timeline?${new URLSearchParams({ root: inputs.root, from, to, issue, ...(host ? { host } : {}), session: id })}`,
 });
 await writeFile(out, `${JSON.stringify(issueRowsSchema.parse(rows), null, 1)}\n`);
 const count = (kind: string) => rows.rows.filter((row) => row.kind === kind).length;

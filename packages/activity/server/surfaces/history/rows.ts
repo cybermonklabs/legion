@@ -43,7 +43,17 @@ export type RowsInput = {
   milestones: MilestoneNotes | null;
   /** Production deploys; null when they were not read. */
   deploys: readonly Deploy[] | null;
-  sessionLink: (session: { id: string; host: string | null; issue: string }) => string;
+  /**
+   * The page that shows a session: its id, host and issue, and a window of whole hours that holds
+   * every span of its row.
+   */
+  sessionLink: (session: {
+    id: string;
+    host: string | null;
+    issue: string;
+    from: string;
+    to: string;
+  }) => string;
   /** What the read could not read, and why. */
   unknowns?: readonly { what: string; reason: string }[];
 };
@@ -304,6 +314,19 @@ export function issueRows(input: RowsInput): IssueRows {
       counts.untiedRecordSpans += spans.filter((span) => span.parent === null).length;
     }
     if (spans.every((span) => span.parent === null)) counts.untied += 1;
+    // The link's window: the whole hours from the row's first span start to its last span end,
+    // or the session's records when its transcript gave no span.
+    const bounds =
+      spans.length > 0
+        ? spans.map((span) => ({
+            from: Date.parse(span.from),
+            to: span.to === null ? now : Date.parse(span.to),
+          }))
+        : segments;
+    const first = Math.min(...bounds.map((span) => span.from));
+    const last = Math.max(...bounds.map((span) => span.to));
+    const windowFrom = Math.floor(first / hour) * hour;
+    const windowTo = Math.max(windowFrom + hour, Math.ceil(last / hour) * hour);
     rows.push({
       kind: "agent",
       key: id,
@@ -312,6 +335,8 @@ export function issueRows(input: RowsInput): IssueRows {
         id,
         host: session.host,
         issue: leaders(session.wrote)[0] ?? root,
+        from: iso(windowFrom),
+        to: iso(windowTo),
       }),
       role:
         roleWords[title?.[1] ?? ""] ??
