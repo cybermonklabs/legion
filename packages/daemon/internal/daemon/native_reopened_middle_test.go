@@ -97,7 +97,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				delegation := dispatch.WorkflowIssueState{Issue: l.below, Open: belowStatus != record.DoneStatus, Status: belowStatus}
 				return dispatch.WorkflowSnapshot{Issue: l.issue, Project: r.cfg.Project, Revision: r.board.lastSeq(l.issue), Open: open, Status: status,
 					Labeled: true, Parent: parent, Admission: dispatch.WorkflowAdmission{Eligible: open, Rank: new("A1"), BlockedBy: []string{}},
-					Plan: plan, Children: []dispatch.WorkflowChild{{WorkflowIssueState: delegation, TaskKey: l.childTaskKey, Labeled: true}},
+					Plan: map[bool]*dispatch.WorkflowPlan{false: plan}[l.issue == middle], Children: []dispatch.WorkflowChild{{WorkflowIssueState: delegation, TaskKey: l.childTaskKey, Labeled: true}},
 					Tasks: []dispatch.WorkflowTaskSlot{
 						{ID: completed.ID, Key: l.completedKey, Role: completed.Role, Attempt: l.attempt},
 						{ID: delegated.ID, Key: l.childTaskKey, Role: delegated.Role, Child: &delegation},
