@@ -50,14 +50,16 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // the agent of each open retro (keptRetroAgents). The claims are those the linger and the grant route keep
 // (record.LingerRetroAgents). Only a launch of the slot's current attempt counts: an ended launch of an earlier
 // attempt names no process that a release of the slot would end. Nor does the claim of a launch that failed or
-// ran out of tries (supervise.IsGone), or one that is over (supervise.ClaimOver: queued on the done issue while its
-// role holds no open production check, as a stop of the agent, its own exit, the death of its process or the
-// daemon's end of its session leaves it): it runs no process for the retro to use, and a claim that holds a task
-// launch applies no ClaimFailed fact (taskClaimObservation), so its retro may never end. A stop or an own exit
-// (supervise's endReportsOver) and the death of the process report the claim's durable state where it leaves the
-// claim over, and the claim's task observation of that state wakes this reconcile, which then releases the task; the
-// daemon's end of the session does not, so the next reconcile of the issue releases it. A stop of the issue
-// keeps none. The keep is
+// ran out of tries (supervise.IsGone), or one that is over: queued on the done issue while its role holds no open
+// production check of the issue, as a stop of the agent, its own exit, the death of its process or the daemon's end
+// of its session leaves it. Such a claim runs no process for the retro to use, and a claim that holds a task launch
+// applies no ClaimFailed fact (taskClaimObservation), so its retro may never end. The keep reads that rule from the
+// issue's open checks, not from the claim's stored over mark (supervise.ClaimOver): the store moves the mark only
+// with a write of the claim or a move of its issue's status, so the mark stays unset after the last open check of the
+// claim's role closes. Each of those ends reports the claim's durable state where it leaves the claim over
+// (supervise's endReportsOver, and the task process's end), and the claim's task observation of that state wakes
+// this reconcile, which then releases the task. A check's close reports no state of the claim, so the reconcile that
+// runs next releases the task. A stop of the issue keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro
 // uses. Nor does a done root without its legion label keep one: the label's removal is a stop (R36) that no stop
@@ -68,19 +70,37 @@ func (w *workflowRuntime) closedTaskRetroWorkers(ctx context.Context, snapshot d
 		return nil, nil
 	}
 	records := record.NewStore()
-	agents, err := store.ReadOnly(ctx, w.pool, "read the agents of a done issue's open retros",
-		func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+	// open is what the keep reads of the done issue: the agents of its open retros, and the roles that hold an open
+	// production check of it.
+	type open struct {
+		agents   []claim.Token
+		checking map[claim.Role]bool
+	}
+	read, err := store.ReadOnly(ctx, w.pool, "read the agents of a done issue's open retros and its open production checks",
+		func(ctx context.Context, tx pgx.Tx) (open, error) {
 			issue, err := records.Issue(ctx, tx, snapshot.Issue)
 			if err != nil || issue == nil || issue.StoppedBy != "" {
-				return nil, err
+				return open{}, err
 			}
-			open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
+			retros, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
 			if err != nil {
-				return nil, err
+				return open{}, err
 			}
-			return record.LingerRetroAgents(open)[issue.Key], nil
+			agents := record.LingerRetroAgents(retros)[issue.Key]
+			if len(agents) == 0 {
+				return open{}, nil
+			}
+			checks, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+			if err != nil {
+				return open{}, err
+			}
+			checking := make(map[claim.Role]bool, len(checks))
+			for _, check := range checks {
+				checking[check.Role] = true
+			}
+			return open{agents: agents, checking: checking}, nil
 		})
-	if err != nil || len(agents) == 0 {
+	if err != nil || len(read.agents) == 0 {
 		return nil, err
 	}
 	workers := make(map[string]claim.Token)
@@ -93,14 +113,16 @@ func (w *workflowRuntime) closedTaskRetroWorkers(ctx context.Context, snapshot d
 			return nil, err
 		}
 		for _, launch := range launches {
-			if launch.Attempt != slot.Attempt || !slices.Contains(agents, launch.Claim) {
+			if launch.Attempt != slot.Attempt || !slices.Contains(read.agents, launch.Claim) {
 				continue
 			}
 			held, found, err := w.bootStore.ReadClaim(ctx, launch.Claim)
 			if err != nil {
 				return nil, fmt.Errorf("read the worker of %s task %s: %w", snapshot.Issue, slot.Key, err)
 			}
-			if found && !supervise.IsGone(held.State) && !supervise.ClaimOver(&held) {
+			// Over: queued while the claim's role holds no open production check of the issue (the store's rule).
+			over := held.State == supervise.StateQueued && !read.checking[held.Role]
+			if found && !supervise.IsGone(held.State) && !over {
 				workers[slot.Key] = launch.Claim
 			}
 		}

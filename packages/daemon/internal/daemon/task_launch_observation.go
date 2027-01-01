@@ -30,8 +30,8 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		return true
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	// An over claim (supervise.ClaimOver) runs no process either: a stop or an own exit of a worker or an architect
-	// leaves it so on a done issue, and reports it (supervise's endReportsOver).
+	// An over claim (supervise.ClaimOver) runs no process either: a stop, an own exit or the daemon's end of the
+	// session leaves it so on a done issue, and reports it (supervise's endReportsOver).
 	over := state == supervise.StateQueued && c.Over
 	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess || over {
 		if exact {
