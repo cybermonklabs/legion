@@ -69,6 +69,7 @@ Each capability's executor provides the following environment to tests that decl
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |
 
 Each pool must also let a test trace the processes it starts with `ptrace`, as strace does. Such a test needs no tag and no property.
+Where a seccomp filter refuses `ptrace`, strace fails with `PTRACE_TRACEME: Operation not permitted`.
 
 A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
