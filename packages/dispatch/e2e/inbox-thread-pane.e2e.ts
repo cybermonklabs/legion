@@ -23,7 +23,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { drawer } from "./inbox-drawer";
-import { inboxPane, selectRow as openRow, readingView } from "./inbox-pane";
+import { inboxPane, openFootConversation, selectRow as openRow, readingView } from "./inbox-pane";
 import { inboxAt, restingColumn } from "./inbox-pane-scroll";
 import { seedOpenPage } from "./inbox-reading-pane";
 import {
@@ -84,8 +84,13 @@ const documentContent = [
   ...WINDOW_NOTES,
 ].join("\n");
 const ANCHORED_REPLY = "One hour, then replay gives up.";
+const RICH_ROOT =
+  "How far back does a cold start replay?\n\nThe `rewind` job.\n\nIt tries:\n\n- once a minute\n- three times";
 
-async function seedAnchoredThread(content = documentContent) {
+async function seedAnchoredThread(
+  content = documentContent,
+  rootBody = "How far back does a cold start replay?"
+) {
   await createProject({ key: "CORE", name: "Core" });
   const document = await createProjectDocument("CORE", {
     content,
@@ -93,7 +98,7 @@ async function seedAnchoredThread(content = documentContent) {
   });
   const root = await createArtifactComment(document.artifact.id, {
     anchor: { artifact: document.artifact.slug, quote: ANCHOR_QUOTE },
-    body: "How far back does a cold start replay?",
+    body: rootBody,
   });
   expect(root.anchor).not.toBeNull();
   const blockId = root.anchor?.block_id;
@@ -113,7 +118,7 @@ async function seedAnchoredThread(content = documentContent) {
 test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
   browser,
 }) => {
-  const { blockId, markId, root } = await seedAnchoredThread();
+  const { blockId, markId, root } = await seedAnchoredThread(documentContent, RICH_ROOT);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -134,20 +139,6 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
         return slot !== null && block !== null && slot.previousElementSibling === block;
       }, blockId)
     ).toBe(true);
-
-    const reply = anchored.locator("[data-inbox-thread-turn]").last();
-    for (const [part, space] of [
-      [reply.locator("p").first(), "12px"],
-      [reply.getByText("It tries:", { exact: true }), "14px"],
-      [reply.getByRole("list"), "14px"],
-      [reply.getByRole("listitem").first(), "3.5px"],
-    ] as const) {
-      await expect(part).toBeVisible();
-      await expect(part).toHaveCSS("margin-bottom", space);
-    }
-    const code = reply.getByText("replay", { exact: true });
-    await expect(code).toHaveCSS("font-size", "12.6px");
-    await expect(code).toHaveCSS("line-height", "20.16px");
 
     const placement = () =>
       pane.evaluate(
@@ -192,6 +183,25 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const settled = await placement();
     expect(settled.anchored ?? 0).toBeGreaterThanOrEqual(settled.top);
     expect(settled.anchored ?? 0).toBeLessThan(settled.bottom);
+
+    const firstComment = anchored.locator("[data-inbox-thread-turn]").first();
+    for (const [part, space] of [
+      [firstComment.locator("p").first(), "12px"],
+      [firstComment.getByText("It tries:", { exact: true }), "14px"],
+      [firstComment.getByRole("list"), "14px"],
+      [firstComment.getByRole("listitem").first(), "3.5px"],
+    ] as const) {
+      await expect(part).toBeVisible();
+      await expect(part).toHaveCSS("margin-bottom", space);
+    }
+    const code = firstComment.getByText("rewind", { exact: true });
+    await expect(code).toHaveCSS("font-size", "12.6px");
+    await expect(code).toHaveCSS("line-height", "20.16px");
+
+    await openFootConversation(pane);
+    await expect(pane.locator("[data-foot-replies] [data-inbox-thread-turn]").last()).toContainText(
+      ANCHORED_REPLY
+    );
   } finally {
     await alice.close();
   }
@@ -367,8 +377,9 @@ test("an anchored comment has one level-two heading with its subject while its d
 
     released.resolve();
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
-    await expect(anchored).toContainText(ANCHORED_REPLY);
     await expect(anchored.getByText(root.body, { exact: true })).toBeVisible();
+    await openFootConversation(pane);
+    await expect(pane.locator("[data-foot-replies]")).toContainText(ANCHORED_REPLY);
     await expect(pane.locator("[data-inbox-document-loading]")).toHaveCount(0);
     await expect(subject, "the document is drawn").toHaveCount(1);
   } finally {
@@ -392,11 +403,15 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
     const pane = inboxPane(page);
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
-    await expect(anchored).toContainText(ANCHORED_REPLY);
+    await expect(anchored).toContainText("How far back does a cold start replay?");
     const foot = pane.locator("[data-held-foot]");
+    await openFootConversation(pane);
+    const replies = foot.locator("[data-foot-replies]");
+    await expect(replies).toContainText(ANCHORED_REPLY);
     const box = foot.getByRole("textbox", { name: "Reply" });
     await expect(box).toBeVisible();
     await expect(anchored.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+    await expect(anchored).not.toContainText(ANCHORED_REPLY);
 
     await box.click();
     await expect(box).toBeFocused();
@@ -409,7 +424,7 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
         (await listArtifactComments(artifactId)).map((comment) => [comment.body, comment.reply_to])
       )
       .toContainEqual([reply, root.id]);
-    await expect(anchored).toContainText(reply);
+    await expect(replies).toContainText(reply);
     await expect(box).toHaveValue("");
     await expect(send).toHaveText("Send");
     await expect(send).toBeFocused();
@@ -714,6 +729,7 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
       await selectRow(page, id);
       const body = inboxPane(page).locator(`[data-inbox-thread-body="${kind}"]`);
       await expect(body, kind).toBeVisible();
+      await openFootConversation(body);
       await expect(
         body.getByRole("button", { name: "Show 3 earlier replies" }),
         kind
