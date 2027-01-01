@@ -597,7 +597,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.PostClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
   Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
-  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
+  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_comment_thread_dismissed_clear`).
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.ConversationClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
@@ -649,7 +649,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The store's triggers move a comment list's watermark with every write that decides a listed document.
   The first index of a comment's blocks moves no watermark, so for a list at the present the validator also names each comment of the list that owes that index: a reply shows the paragraph it names once the index has written it.
   While no comment owes that index, the validator reads no comment and a `304` to a reader who sees every row costs the same at any length.
-  While more comments of the database owe it than one read takes whole (`owedIndexesReadWhole`), as right after the copy of the moved posts, the validator reads the list's own comments, so its cost grows with the list and not with the database.
+  While more comments of the database owe it than one read takes whole (`owedIndexesReadWhole`), the validator reads the list's own comments, so its cost grows with the list and not with the database.
   `GET /api/v2/issues/{key}/comment-threads` with `after` is the exception: it finds the issue's newest thread among all its comments before it compares the `ETag`, because an `after` above that thread is refused and never answered `304`.
   Where a process keeps the rows of a comment list for several readers, a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
 
@@ -688,7 +688,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
   The stream resolves access again before each saved frame; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
-  A viewer that sees every row omits project and conversation predicates and needs no session or project source row; each issue, document, ask, comment and message source must still exist.
+  A viewer that sees every row omits project and conversation predicates and needs no session or project source row; each issue, document, ask and comment source must still exist.
 
 - The ask, ask-list, Inbox and comment-thread reads of the API send a fixed number of round trips, whatever number of asks, replies, edits, answers or backlinks they answer with.
   Each read sends its independent statements as one batch per stage, so a side read queues into its stage's batch and sends no statement of its own, but for one read after the stages.
@@ -1378,7 +1378,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The meaning graph builds (`store.BuildMeaningVectorIndexes`) are the only index builds that take memory and parallel workers of their own, within a budget that the deployment sets (`DISPATCH_MEANING_GRAPH_BUILD_*`).
   Every other concurrent build keeps the migration runner's serial rule, and `pgmigrate` refuses sized settings on a build that is not HNSW.
-  An issue, ask or message graph is partial on its kind, so every other concurrent build in the database would wait for its build before it turns valid.
+  An issue or ask graph is partial on its kind, so every other concurrent build in the database would wait for its build before it turns valid.
   So graph builds, the search index build and the owed index build keep out of each other: each graph build's connection holds `store.MeaningGraphBuildsKey` until its backend ends, also where its process has stopped, and the search index build, the owed index build and the index retirement start nothing while that key is held.
   A graph build starts nothing while `store.SearchIndexLockKey`, `store.OwedIndexLockKey` or `store.IndexRetirementLockKey` is held, or while a session that does not hold `store.MeaningGraphBuildsKey` builds a partial or expression index, so two graphs still build side by side.
   A graph pass that meets such a key or build starts no more graphs, lets its running ones end and answers `store.ErrIndexBuildDeferred`, which its loop logs at INFO; where a graph also failed, it answers that failure alone, so no failure is taken for a wait.
@@ -1777,13 +1777,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A post sent as a message is has that stored on its attempts (`comment_deliveries.queues_unknown_session`): every post of a message route, and a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`.
   The mark decides three things: the attempt waits for a session that the listener does not know yet, the message lists hold the post, and a reply that names nobody goes to its recipient (`addressed_to`), but not one written under it in the issue's tree.
   The request decides it, not the text, since the text of a post to one agent can name another.
-  While the build before this one, which writes messages, may still serve on the database, triggers carry each act of it from a message to the comment.
-  Only a delete and an attempt at the message's own target go from the comment to the message.
-  An attempt has one number, whichever build opened it.
-  The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it makes the comment of every message in batches that each commit, and this build serves only once it is done.
-  No Go code of this build reads or writes a message table, but that copy and the key fill; the store's README, "Every stored message is a comment with the same id", has the bridge's rules and the copy's.
-  The message tables go once each step of the key fill that reads a message table is done.
-  An attempt can hold a message-kind intent and a comment-kind intent while the two builds serve; only the first-committed intent sends, under its own key, and the other settles with its outcome.
+  Only the background step that drops the message tables reads one (`internal/dispatch/store/messagedrop`): it drops them once every live server runs this build and each message is whole in its comment.
+  The store's README, "Every stored message is a comment with the same id", has its rules.
+  An attempt that a build before release 1 began can hold a message-kind intent beside its comment-kind intent; only the first-committed intent sends, under its own key, and the other settles with its outcome.
   Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
   When the pass reads both intents of a pair, it relays only the first-committed intent and settles the other on the following pass, since a refused relay takes no back-off and can otherwise stop the lane without arming a retry.
 
@@ -3771,7 +3767,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
   The counts follow a write when the search items worker takes it, and lag it until then: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), so no answer names or returns an item from them.
   Every writer of an item's text or `project_key` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
-  The row security triggers of documents, comments, asks and messages, and the key fill, write an item's access columns alone, without that lock, and the counts do not change with them; the triggers do so in the write that moves the row.
+  The row security triggers of documents, comments and asks, and the key fill, write an item's access columns alone, without that lock, and the counts do not change with them; the triggers do so in the write that moves the row.
   So a batch of the worker can wait for an item that such a write holds until the server's limit ends the batch, and what the worker does with the item after that passes over a row that another transaction holds.
   Statement triggers note each saved row for the one keyword list ([the store's rules](internal/dispatch/store/README.md#rolling-releases), "The notes of rows that an index still holds in its memory").
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
