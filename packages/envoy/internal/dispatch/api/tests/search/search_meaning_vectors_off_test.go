@@ -107,7 +107,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
 	const related = "/api/v1/projects/HOME/related"
-	w.relatedAnswer(t, http.MethodPost, related, check, hiddenRowsReader)
+	w.relatedAnswer(t, related, false, check, hiddenRowsReader)
 	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
 
 	send := func(t *testing.T, method, target string, body any, reader, header string) (*httptest.ResponseRecorder, map[string]bool) {
