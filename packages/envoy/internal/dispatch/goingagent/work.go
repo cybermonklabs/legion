@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -101,11 +102,11 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state, Used: w.used(started)}
 	switch {
 	case errors.Is(err, errRowsUnwritten):
-		a.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
+		a.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, loggedError(err))
 		end.State = agentwire.StateUnfinished
 	case err != nil:
 		end.State, end.Reason = ending(err)
-		a.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
+		a.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, loggedError(err))
 	}
 	a.finish(ctx, end)
 }
@@ -129,9 +130,19 @@ func (a *Agent) finish(ctx context.Context, end agentwire.EndRequest) {
 	defer done()
 	if err := a.Wire.End(ending, end); err != nil {
 		if refusal := refusalOf(err); refusal.Code != apicode.AgentStaleLease.FrameName() {
-			a.log().Error("dispatch: end a command-bar run", "run", end.Run, "error", refusal)
+			a.log().Error("dispatch: end a command-bar run", "run", end.Run, loggedError(err))
 		}
 	}
+}
+
+// loggedError is what a log line says of err: the code alone of a refusal, whose message can quote
+// a read's path and query or the words of a plan, and the error itself otherwise.
+func loggedError(err error) slog.Attr {
+	var refusal *agentwire.Error
+	if errors.As(err, &refusal) {
+		return slog.String("refusal_code", refusal.Code)
+	}
+	return slog.Any("error", err)
 }
 
 func (w *Work) request(kind string) agentwire.CallRequest {
@@ -365,7 +376,7 @@ func (w *Work) keep(ctx context.Context, outcome changeplan.Outcome) (string, er
 		w.step, w.run.Rows, w.run.RowsWait = request.Step, plan.Run, plan.RowsWait
 		return w.carryOut(ctx)
 	case refusal.Code == apicode.AgentCallRefused.FrameName():
-		w.a.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
+		w.a.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "refusal_code", refusal.Code)
 		return agentwire.StateDone, w.Reply(ctx, refusedReply)
 	default:
 		return "", refusal
