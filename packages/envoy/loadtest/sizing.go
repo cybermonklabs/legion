@@ -39,10 +39,10 @@ const (
 )
 
 const (
-	instanceMaxConnections = 800
-	otherDatabasesReserve  = 165
+	instanceMaxConnections = 2000
+	otherDatabasesReserve  = 440
 	postgresReservedConns  = 3
-	otherDispatchProcConns = 4
+	otherDispatchProcConns = 14
 	instanceDispatchBudget = instanceMaxConnections - otherDatabasesReserve - postgresReservedConns - otherDispatchProcConns
 )
 
