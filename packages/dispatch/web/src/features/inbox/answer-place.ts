@@ -1,13 +1,15 @@
 import { firstFocusableIn } from "../../components/focus-place";
+import {
+  PANE_CONTENT_SELECTOR,
+  PANE_SCROLLER_SELECTOR,
+} from "../../components/list-pane/ReadingView";
 import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
-import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 const ASK_HEADER_SELECTOR = "[data-ask-header]";
 const ASK_TURN_SELECTOR = "[data-ask-turn-region]";
 const ASK_THREAD_SELECTOR = "[data-ask-answer-thread]";
 const ASK_FORM_SELECTOR = "[data-ask-answer-form]";
-const ASK_BODY_SELECTOR = "[data-ask-body]";
 const ASK_OPTION_SELECTOR = "[data-ask-option]";
 
 export interface AnswerRoom {
@@ -39,7 +41,9 @@ export function focusAnswerField(field: HTMLElement | null | undefined): void {
 }
 
 export function focusChangeForm(form: HTMLElement): void {
-  const choice = form.closest(ASK_BODY_SELECTOR)?.querySelector<HTMLElement>(ASK_OPTION_SELECTOR);
+  const choice = form.ownerDocument.querySelector<HTMLElement>(
+    `${ASK_OPTION_SELECTOR}[form="${CSS.escape(form.id)}"]`
+  );
   (choice ?? firstFocusableIn(form, () => true))?.focus();
 }
 

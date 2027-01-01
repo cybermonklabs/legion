@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -29,8 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const revokedWithin = 10 * time.Second
 
 type lateBody struct {
 	head, tail *bytes.Reader
@@ -66,20 +67,26 @@ func endLate(t *testing.T, request *http.Request, tail int, meanwhile func()) *h
 	return request
 }
 
-func servedBy(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
-}
-
 func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if late.Code != status || apitest.ResponseCode(t, late) != code {
 		t.Errorf("the write whose body ended late was answered %d %s, want %d %s", late.Code, late.Body, status, code)
 	}
-	if next.Code != late.Code || next.Body.String() != late.Body.String() || !maps.EqualFunc(next.Header(), late.Header(), func(a, b []string) bool { return strings.Join(a, "\n") == strings.Join(b, "\n") }) {
+	oneVary := func(header http.Header) http.Header {
+		header = header.Clone()
+		if status >= http.StatusInternalServerError {
+			for _, named := range []string{"Dispatch-Caller", core.TokenExpiresHeaderForTest, "Cache-Control"} {
+				header.Del(named)
+			}
+		}
+		if vary := header.Values("Vary"); len(vary) > 1 {
+			header.Set("Vary", strings.Join(vary, ", "))
+		}
+		return header
+	}
+	if next.Code != late.Code || next.Body.String() != late.Body.String() || !maps.EqualFunc(oneVary(next.Result().Header), oneVary(late.Result().Header), slices.Equal) {
 		t.Errorf("the write whose body ended late was answered\n%d %v %s\nwant what the credential's next request is\n%d %v %s",
-			late.Code, late.Header(), late.Body, next.Code, next.Header(), next.Body)
+			late.Code, late.Result().Header, late.Body, next.Code, next.Result().Header, next.Body)
 	}
 }
 
@@ -87,12 +94,14 @@ func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRec
 // and writes nothing, whichever credential it is, whatever ended it, and wherever in the body the
 // late bytes fall. Each credential ends on another server process, whose end reaches this one's
 // identity cache by its entries' age alone, and the body ends revokedWithin later. The same write
-// under the same credential, as late but not ended, is written.
+// under the same credential, as late but not ended, is written. A refusal of a body whose read failed
+// also closes its connection, since the rest of that body cannot be told from a next request.
 //
 // Controls: a body that asks nothing writes every row's write; one that asks at its end alone
 // writes the uploads, whose last boundary precedes it; one that asks only where a read brought no
-// error or the body's end writes the upload whose last bytes come with another error; and a drain
-// that leaves the answer as the body's reader made it answers 400 INVALID_JSON.
+// error or the body's end writes the upload whose last bytes come with another error; a drain that
+// leaves the answer as the body's reader made it answers 400 INVALID_JSON; and a refusal that still
+// holds the caller names the earlier step of its invocation.
 func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.T) {
 	t.Parallel()
 	pair := testserver.NewCheckPair(t, 0)
@@ -167,6 +176,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		fails   error
 		written string
 		code    string
+		step    bool
 	}{
 		{name: "a token's create after a sign-out", as: signIn, path: "/me/agent-tokens", body: mint, tail: 1, written: tokens, code: "NO_IDENTITY"},
 		{name: "a comment whose one byte after the JSON is late", as: signIn, path: "/issues/TEST-1/comments", body: ownComment, trailer: "\n", tail: 1, written: comments, code: "NO_IDENTITY"},
@@ -174,15 +184,22 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		{name: "a comment after its token's expiry", as: expiredToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_EXPIRED"},
 		{name: "an upload after its token's revoke", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, written: files, code: "TOKEN_REVOKED"},
 		{name: "an upload whose last chunk is malformed", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, fails: errors.New("malformed chunked encoding"), written: files, code: "TOKEN_REVOKED"},
+		{name: "a later step of an invocation", as: revokedToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_REVOKED", step: true},
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			t.Run(row.name+" on "+version, func(t *testing.T) {
 				contentType, sent := row.body(t)
 				caller := row.as(t)
+				key := "first"
 				write := func() *http.Request {
 					request := httptest.NewRequest(http.MethodPost, version+row.path, io.MultiReader(bytes.NewReader(sent), strings.NewReader(row.trailer)))
 					request.Header = caller.header.Clone()
 					request.Header.Set("Content-Type", contentType)
+					if row.step {
+						request.Header.Set(contracts.DispatchInvocationIDHeader, "late-steps")
+						request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+						request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					}
 					return request
 				}
 				lateWrite := func(meanwhile func()) *http.Request {
@@ -191,19 +208,36 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 					return request
 				}
 				before := apitest.CountRows(t, pair.Database, row.written)
-				live := servedBy(pair.B.Handler, lateWrite(func() { pair.B.Clock.Advance(revokedWithin) }))
+				live := apitest.ServedBy(pair.B.Handler, lateWrite(func() { pair.B.Clock.Advance(apitest.RevokedWithin) }))
 				if live.Code != http.StatusCreated || apitest.CountRows(t, pair.Database, row.written) != before+1 {
 					t.Fatalf("the write as late, its credential live: %d %s, want 201 and one more row", live.Code, live.Body)
 				}
+				if row.step && version == "/api/v2" {
+					whole := sent
+					key, sent = "cut", whole[:len(whole)-1]
+					cut := httptest.NewRecorder()
+					pair.B.Handler.ServeHTTP(cut, lateWrite(func() { pair.B.Clock.Advance(10 * time.Second) }))
+					if named := stepsNamed(t, cut); cut.Code != http.StatusBadRequest || !maps.Equal(named, map[string]string{"first": "answered 201"}) {
+						t.Errorf("a cut body as late, its credential live: %d naming the steps %v, want 400 naming the first", cut.Code, named)
+					}
+					sent = whole
+				}
+				key = "second"
 
-				late := servedBy(pair.B.Handler, lateWrite(func() {
+				late := apitest.ServedBy(pair.B.Handler, lateWrite(func() {
 					caller.end(t)
-					pair.B.Clock.Advance(revokedWithin)
+					pair.B.Clock.Advance(apitest.RevokedWithin)
 				}))
 				if rows := apitest.CountRows(t, pair.Database, row.written); rows != before+1 {
 					t.Errorf("the write whose credential ended before its body did wrote %d rows, want none", rows-before-1)
 				}
-				requireAnsweredAsANewRequest(t, late, servedBy(pair.B.Handler, write()), http.StatusUnauthorized, row.code)
+				if row.fails != nil {
+					if closing := late.Result().Header.Get("Connection"); closing != "close" {
+						t.Errorf("the write whose body could not be read to its end was answered with Connection %q, want close", closing)
+					}
+					late.Result().Header.Del("Connection")
+				}
+				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, row.code)
 			})
 		}
 	}
@@ -231,15 +265,15 @@ func TestAKeyedWriteWhoseBodyEndsAfterItsSignInClaimsNoKey(t *testing.T) {
 			}
 			finished, refused := "finished-"+version, "refused-"+version
 			pair.Cookie = apitest.SeedCheckCookie(t, pair.Database)
-			if first := servedBy(pair.B.Handler, write(finished)); first.Code != http.StatusCreated {
+			if first := apitest.ServedBy(pair.B.Handler, write(finished)); first.Code != http.StatusCreated {
 				t.Fatalf("the keyed write: %d %s, want 201", first.Code, first.Body)
 			}
 			before := apitest.CountRows(t, pair.Database, keys)
 			for _, key := range []string{finished, refused} {
 				pair.Cookie = apitest.SeedCheckCookie(t, pair.Database)
-				late := servedBy(pair.B.Handler, endLate(t, write(key), 1, func() {
+				late := apitest.ServedBy(pair.B.Handler, endLate(t, write(key), 1, func() {
 					pair.A.SignOut(t)
-					pair.B.Clock.Advance(revokedWithin)
+					pair.B.Clock.Advance(apitest.RevokedWithin)
 				}))
 				if late.Code != http.StatusUnauthorized || apitest.ResponseCode(t, late) != "NO_IDENTITY" {
 					t.Errorf("the write under %q whose body ended after its sign-in: %d %s, want 401 NO_IDENTITY", key, late.Code, late.Body)
@@ -249,7 +283,7 @@ func TestAKeyedWriteWhoseBodyEndsAfterItsSignInClaimsNoKey(t *testing.T) {
 				t.Errorf("the refused writes left %d keys claimed, want none", claimed-before)
 			}
 			pair.Cookie = apitest.SeedCheckCookie(t, pair.Database)
-			if again := servedBy(pair.B.Handler, write(refused)); again.Code != http.StatusCreated {
+			if again := apitest.ServedBy(pair.B.Handler, write(refused)); again.Code != http.StatusCreated {
 				t.Errorf("the refused write sent again under its key and a new sign-in: %d %s, want 201", again.Code, again.Body)
 			}
 		})
@@ -275,9 +309,9 @@ func TestALegionSettingsDeleteWhoseBodyEndsAfterItsSignInDeletesNothing(t *testi
 			request := httptest.NewRequest(http.MethodDelete, path, strings.NewReader("legacy"))
 			request.Header = pair.Cookie.Clone()
 			request.ContentLength = -1
-			late := servedBy(pair.B.Handler, endLate(t, request, len("legacy"), func() {
+			late := apitest.ServedBy(pair.B.Handler, endLate(t, request, len("legacy"), func() {
 				pair.A.SignOut(t)
-				pair.B.Clock.Advance(revokedWithin)
+				pair.B.Clock.Advance(apitest.RevokedWithin)
 			}))
 			if late.Code != http.StatusUnauthorized || apitest.ResponseCode(t, late) != "NO_IDENTITY" {
 				t.Errorf("the delete whose body ended after its sign-in: %d %s, want 401 NO_IDENTITY", late.Code, late.Body)
@@ -328,11 +362,11 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_A_SESSION"},
 			{name: "a comment whose token is revoked during the read of its session's move", moving: func(rig *testserver.BrokerTokenRig, fake *clocktest.Fake) {
 				rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
-				fake.Advance(revokedWithin)
+				fake.Advance(apitest.RevokedWithin)
 			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 			{name: "a comment while the broker is down", late: func(_ *testing.T, _ *testserver.BrokerTokenRig, transport *lateBroker) { transport.down = true }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
 			{name: "an upload while the broker is slow", upload: true, late: func(_ *testing.T, _ *testserver.BrokerTokenRig, transport *lateBroker) {
-				transport.takes = 2 * api.DefaultCredentialCheckForTest
+				transport.takes = 2 * access.DefaultCredentialCheckForTest
 			}, status: http.StatusCreated},
 		} {
 			t.Run(row.name+" on "+version, func(t *testing.T) {
@@ -368,7 +402,7 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 					if row.moving != nil {
 						moves.When = func(context.Context, *pgx.Conn) bool { row.moving(rig, fake); return false }
 					}
-					fake.Advance(revokedWithin)
+					fake.Advance(apitest.RevokedWithin)
 				})
 				if row.moving != nil {
 					request.Body.(*lateBody).fails = io.EOF
@@ -492,6 +526,66 @@ func TestAWriteWhoseBodyEndsLateIsChargedToTheSessionItNames(t *testing.T) {
 	}
 }
 
+// A write that names its session as its body's actor is charged to that session when GitHub answers
+// it late too, though the server resolves the request's token again before it stores: the access line,
+// the charge of the request's database time and the write's key all name the session.
+//
+// Control: a second resolution that notes the token anew charges the token and leaves the key with
+// no session.
+func TestAWriteThatGitHubAnswersLateIsChargedToTheSessionItNames(t *testing.T) {
+	t.Parallel()
+	const named, key, repo, path = "session-the-request-names", "a-write-that-github-answers-late", "acme/widgets", "/repos/acme/widgets/pulls/73"
+	for _, row := range []struct {
+		name string
+		late time.Duration
+	}{
+		{"at once", 0},
+		{"two seconds late", 2 * time.Second},
+	} {
+		t.Run("an issue import that GitHub answers "+row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.ServeRepositoryRead(repo)
+			logged, logger := apitest.ServerLog()
+			fake, registry := clocktest.New(time.Now()), metrics.New()
+			shares, charged := apitest.NewObservedShares(registry, fake)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				Store: apitest.FlooredStore(t), Clock: fake, Metrics: registry, Shares: shares, Logger: logger,
+			})
+			api.ServerDepsForTest(served).GitHub = api.ServerDepsForTest(rig.Served).GitHub
+			apitest.WantStatus(t, "create the project", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+				map[string]string{"key": "LATE", "name": "Late answers"}, "alice"), http.StatusCreated)
+			testserver.SetDefaultRepository(t, handler, "LATE", repo)
+			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			rig.Github.Mu.Lock()
+			pull := rig.Github.Answers[http.MethodGet+" "+path]
+			rig.Github.Mu.Unlock()
+			rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, r *http.Request) {
+				fake.Advance(row.late)
+				pull(w, r)
+			})
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues", map[string]any{
+				"project": "LATE", "title": "Import after the remote answer", "external": "https://github.com/acme/widgets/pull/73",
+				"force": true, "actor": map[string]any{"kind": "session", "id": named},
+			}, "")
+			request.Header.Set("Authorization", "Bearer "+token.Token)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			before := len(apitest.AccessLines(t, logged))
+			apitest.MeasureCharges(handler, logged, charged, "session", http.StatusCreated).Send(t, request, named)
+			apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before), `caller_kind=session`, `caller=`+named)
+			var stored string
+			if err := database.Pool.QueryRow(t.Context(),
+				`select coalesce(charged_session, '') from request_keys where idempotency_key = $1`, key).Scan(&stored); err != nil {
+				t.Fatalf("read the session stored with the write's key: %v", err)
+			}
+			if stored != named {
+				t.Errorf("the write's key stores the session %q, want %q", stored, named)
+			}
+		})
+	}
+}
+
 type lapsingVerifier struct {
 	core.ServiceTokenVerifier
 	lapsed atomic.Pointer[string]
@@ -506,7 +600,7 @@ func (v *lapsingVerifier) VerifyClaims(ctx context.Context, raw string, into ...
 
 // A service account's write whose body ends after its token expired is refused as a new request of
 // that token is, and one as late under a token still valid is written. Its caller is decided outside
-// the layer that reads the body (decideServiceToken), so the request that the late question judges
+// the layer that reads the body (DecideServiceToken), so the request that the late question judges
 // carries the first answer.
 //
 // Control: a question answered by the caller the request carries writes the late assignment.
@@ -533,13 +627,13 @@ func TestAServiceAccountsWriteWhoseBodyEndsAfterItsTokenIsRefused(t *testing.T) 
 	const assigned = `select count(*) from session_moves where sandbox_uid = $1::uuid and consumed_at is not null`
 	const first, second = "019a0000-1234-7000-8000-000000000004", "019a0000-1234-7000-8000-000000000005"
 
-	live := rig.Serve(endLate(t, assign(first, "2026-12-21T14:25:00Z"), 1, func() { fake.Advance(revokedWithin) }))
+	live := rig.Serve(endLate(t, assign(first, "2026-12-21T14:25:00Z"), 1, func() { fake.Advance(apitest.RevokedWithin) }))
 	if live.Code != http.StatusOK || apitest.CountRows(t, rig.Database, assigned, first) != 1 {
 		t.Fatalf("the assignment as late, its token valid: %d %s, want 200 and its row", live.Code, live.Body)
 	}
 	late := rig.Serve(endLate(t, assign(second, "2026-12-21T14:26:00Z"), 1, func() {
 		verifier.lapsed.Store(&expired)
-		fake.Advance(revokedWithin)
+		fake.Advance(apitest.RevokedWithin)
 	}))
 	if apitest.CountRows(t, rig.Database, assigned, second) != 0 {
 		t.Error("the assignment whose token expired before its body ended was written")
@@ -591,7 +685,7 @@ func TestALateBodysQuestionIsObservedAndItsWaitIsNot(t *testing.T) {
 	written := rig.Serve(endLate(t, request, 1, func() {
 		asked = true
 		testwait.Span(t, 2*apitest.AccessHeld, apitest.WhyAccessIsHeld)
-		fake.Advance(revokedWithin)
+		fake.Advance(apitest.RevokedWithin)
 	}))
 	took := time.Since(began)
 	if written.Code != http.StatusCreated {
@@ -617,7 +711,7 @@ func TestAnApprovedCommandChangeWhoseGateIsHeldIsWritten(t *testing.T) {
 	held.When = func(ctx context.Context, _ *pgx.Conn) bool {
 		if core.GoingMutationForTest(ctx) != nil && !moved {
 			moved = true
-			fake.Advance(2 * api.DefaultCredentialCheckForTest)
+			fake.Advance(2 * access.DefaultCredentialCheckForTest)
 		}
 		return false
 	}

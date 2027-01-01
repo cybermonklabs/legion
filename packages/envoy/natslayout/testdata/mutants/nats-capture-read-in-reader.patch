@@ -4,12 +4,12 @@
 # must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -573,7 +573,7 @@
+@@ -630,7 +630,7 @@
  	} {
  		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
  	}
 -	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
 +	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, readers),
+ 		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
  		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
  }
- 

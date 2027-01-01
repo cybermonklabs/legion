@@ -89,7 +89,7 @@ func TestAnotherMigrateKeepsWhatTheOperatorChose(t *testing.T) {
 func TestKeyFillsAreNotDoneWhilePausedOrWithAStepLeftOrWithoutTheirControl(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
 	for _, step := range []struct {
@@ -159,7 +159,7 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}

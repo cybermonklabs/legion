@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -106,7 +108,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	apitest.RunWindowAhead(t, database, run.ID)
 	frames := []going.Event{going.Text("The rollback "), going.Text("is in the plan.")}
 	for index, frame := range frames {
-		if sequence, err := api.AppendGoingEventForTest(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
+		if sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
 			t.Fatalf("append frame %d of the run: sequence %d, %v", index+1, sequence, err)
 		}
 	}
@@ -147,7 +149,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 	terminal := going.End(6, 0)
-	if _, err := api.EndGoingRunForTest(ctx, database.Pool, run.ID, terminal); err != nil {
+	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, database.Pool, run.ID, terminal); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 	frames = append(frames, terminal)
@@ -300,7 +302,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// (withinGoingRun reads now() < ends_at, whatever frames the run holds). A document made again
+	// (WithinGoingRun reads now() < ends_at, whatever frames the run holds). A document made again
 	earlier, err := api.ServerRecordGoingRequestForTest(server, ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
@@ -348,7 +350,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	server := testserver.DirectServer(deps)
 	ctx := context.Background()
 	issue := testserver.CreateTestIssue(t, handler, "RFS", "The issue no refused run writes on")
-	record := func(asker string) api.GoingRequestForTest {
+	record := func(asker string) apiMoveGoing.GoingRequestForTest {
 		t.Helper()
 		run, err := api.ServerRecordGoingRequestForTest(server, ctx, model.Actor{Kind: "user", ID: asker}, "", "What may "+asker+" write for?")
 		if err != nil {
@@ -416,9 +418,9 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	}
 }
 
-// A request whose run withinGoingRun refused reaches the key layer only to be answered from its
-// the time the layer reads it: withinGoingRun's look at the key and the layer's are two
-// refusal put on each refused request's context as withinGoingRun puts it there.
+// A request whose run WithinGoingRun refused reaches the key layer only to be answered from its
+// the time the layer reads it: WithinGoingRun's look at the key and the layer's are two
+// refusal put on each refused request's context as WithinGoingRun puts it there.
 func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
@@ -439,7 +441,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set(contracts.GoingRunHeader, run)
 		if refused {
-			request = request.WithContext(context.WithValue(request.Context(), api.GoingRunRefusedKeyForTest{}, *api.NewGoingRunRefusedForTest(api.GoingRunRefusedFieldsForTest{Login: "alice", Key: key})))
+			request = request.WithContext(context.WithValue(request.Context(), requestkit.GoingRunRefusedKeyForTest{}, *requestkit.NewGoingRunRefusedForTest(requestkit.GoingRunRefusedFieldsForTest{Login: "alice", Key: key})))
 		}
 		response := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(response, request)
@@ -494,7 +496,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	}
 }
 
-// admitted exactly as one naming that id is. withinGoingRun sends the parsed uuid's own spelling
+// admitted exactly as one naming that id is. WithinGoingRun sends the parsed uuid's own spelling
 func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})

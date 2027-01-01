@@ -291,7 +291,7 @@ func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatc
 	for _, row := range []struct {
 		path, code string
 		status     int
-	}{{"/api/v1", "", http.StatusOK}, {"/api/v1/no-such-route", "NOT_FOUND", http.StatusNotFound},
+	}{{"/api/v1", "", http.StatusOK}, {"/api/v1/no-such-route", "API_V1_ENDED", http.StatusGone},
 		{"/api/v1/../v2/issues", "", http.StatusTemporaryRedirect}} {
 		answer := readOpenAPILive(t, client, http.MethodGet, process.url(row.path), host, nil, "")
 		answer.require(t, row.status, row.code)
@@ -493,6 +493,9 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
 	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
 	"Dispatch must verify that handoff occurred within the past minute. " +
+	"The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
+	"and accepts nothing by the record after it. " +
 	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
 	"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
 

@@ -8,14 +8,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // SendBatchInOneTrip sends the batch in one exchange once its connection has prepared the batch's
-// texts, and in one exchange under a cut too. A statement whose arguments lead with an option of
-// pgx's is refused. Close the results to finish the batch and release its connection. An error that
-// a callback makes itself, such as a missing row, ends the callbacks and is Close's answer; pgx never
-// sees it, because pgx drops each prepared statement of a batch whose callback fails.
+// texts, and in one exchange under a cut too. A batch that begins a transaction (pgx.Batch.BeginTx) is
+// refused, and so is a statement whose arguments lead with an option of pgx's. Close the results to
+// finish the batch and release its connection. An error that a callback makes itself, such as a missing
+// row, ends the callbacks and is Close's answer; pgx never sees it, because pgx drops each prepared
+// statement of a batch whose callback fails.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return pgx.FailedBatchResults(batch, err)
@@ -23,11 +23,14 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	if err := refuseOneTripOptions(batch); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
+	if err := refuseBareBatch(batch); err != nil {
+		return pgx.FailedBatchResults(batch, err)
+	}
 	return p.conn.SendBatchInOneTrip(ctx, batch)
 }
 
 func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	results, prepared := keepOwnErrors(batch)
+	results, prepared := keepOwnErrors(batchOver(batch, refusingResults))
 	results.BatchResults = c.SendBatch(ctx, prepared)
 	return results
 }
@@ -40,13 +43,15 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 	if err := refuseOneTripOptions(batch); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
+	if turn, ok := tx.(*turnTx); ok {
+		tx = turn.Tx
+	}
 	return p.conn.SendTxBatchInOneTrip(ctx, tx, batch)
 }
 
 func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	tx, err := pooledTx(tx)
-	if err != nil {
-		return pgx.FailedBatchResults(batch, err)
+	if _, ok := tx.(*classedTx); !ok {
+		return pgx.FailedBatchResults(batch, fmt.Errorf("store: a %T sends no one-trip batch", tx))
 	}
 	results, prepared := keepOwnErrors(batch)
 	results.BatchResults = tx.SendBatch(ctx, prepared)
@@ -54,19 +59,25 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 }
 
 // SendTxBatchUnnamed sends a batch in one exchange that prepares nothing, for texts a decorator bound
-// to a cut: none stays on its connection as a prepared statement.
+// to a cut: none stays on its connection as a prepared statement. Only a transaction that began
+// read-only sends one.
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	tx, err := pooledTx(tx)
+	opened, ok := tx.(*classedTx)
+	if !ok {
+		return pgx.FailedBatchResults(batch, fmt.Errorf("store: a %T sends no one-trip batch", tx))
+	}
+	recorded, sent, err := opened.recordBatch(ctx, batch, true)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
+	defer sent()
+	if err := opened.inner.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	if batch.Len() == 0 {
+	if recorded.Len() == 0 {
 		return &unnamedResults{}
 	}
-	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn())
+	return refusingResults(sendUnnamed(ctx, recorded, c.p.batchTracer, opened.inner.Conn()))
 }
 
 type preparedResults struct {
@@ -110,18 +121,10 @@ func (r *preparedResults) Close() error {
 	return err
 }
 
-func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
-	if tracked, ok := tx.(*trackedTx); ok {
-		tx = tracked.Tx
-	}
-	tx = unwatched(tx)
-	if _, plain := tx.(*pgxpool.Tx); !plain {
-		return nil, fmt.Errorf("store: a %T sends no one-trip batch", tx)
-	}
-	return tx, nil
-}
-
 func refuseOneTripOptions(batch *pgx.Batch) error {
+	if err := refuseBatchBegin(batch); err != nil {
+		return err
+	}
 	for _, queued := range batch.QueuedQueries {
 		if len(queued.Arguments) == 0 {
 			continue

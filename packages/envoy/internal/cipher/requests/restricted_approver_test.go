@@ -842,8 +842,8 @@ func personSessionAnyoneRows(t *testing.T) approverRows {
 // name server that does not answer in time), a 408 or a 429 whatever its body names (a proxy that
 // did not take the read in time, Dispatch asking the broker to come back later), a 502, 503 or 504
 // that names no code of Dispatch's, a gateway's page in front of it, or one of the codes Dispatch
-// answers for its own outage (DATABASE_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE), and a 500 that names
-// no code or Dispatch's INTERNAL, which is how Dispatch answers a read its database failed. The
+// answers for its own outage (DATABASE_UNAVAILABLE, DATABASE_BUSY, OIDC_ISSUER_UNAVAILABLE), and a
+// 500 that names no code or Dispatch's INTERNAL, which is how Dispatch answers a read its database failed. The
 // grant's named approver's revoke then ends the grant, writes one RevokeUncheckedMessage line
 // naming them, and marks its grant.revoked audit row member_kind_unchecked; the same revoke while
 // Dispatch answers marks nothing. Every other failure is an answer that lasts until somebody fixes
@@ -900,6 +900,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		{"a gateway in front of Dispatch answers 502", answers(http.StatusBadGateway, `<html>bad gateway</html>`)},
 		{"a gateway in front of Dispatch answers 504", answers(http.StatusGatewayTimeout, `<html>gateway timeout</html>`)},
 		{"Dispatch answers 503 DATABASE_UNAVAILABLE", answers(http.StatusServiceUnavailable, `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}`)},
+		{"Dispatch answers 503 DATABASE_BUSY", answers(http.StatusServiceUnavailable, `{"code":"DATABASE_BUSY","error":"no database connection came free in time"}`)},
 		{"Dispatch answers 503 OIDC_ISSUER_UNAVAILABLE", answers(http.StatusServiceUnavailable, `{"code":"OIDC_ISSUER_UNAVAILABLE","error":"the service-account token issuer cannot be reached; try again in a minute"}`)},
 		{"Dispatch answers 500 INTERNAL", answers(http.StatusInternalServerError, `{"code":"INTERNAL","error":"internal server error"}`)},
 		{"Dispatch answers 500 naming no code", answers(http.StatusInternalServerError, `<html>internal server error</html>`)},

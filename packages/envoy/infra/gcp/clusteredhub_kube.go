@@ -1,14 +1,21 @@
 package gcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
+	"strings"
+	"time"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -18,7 +25,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -38,10 +47,8 @@ const (
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
-func clusteredHubConfigMap(release string) string { return release + "-config" }
-
 func clusteredHubConfigMapRef(namespace, release string) string {
-	return "/namespaces/" + namespace + "/ConfigMap/" + clusteredHubConfigMap(release)
+	return "/namespaces/" + namespace + "/ConfigMap/" + hubfile.SharedConfigMapName(release)
 }
 
 func clusteredHubTailnetSelector(release string) map[string]string {
@@ -60,9 +67,108 @@ func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulu
 	return refuseDispatchSeedInSecret(value, clusteredHubType+" "+name, input)
 }
 
+func clusteredHubKubeconfig(name string, args *ClusteredNatsHubArgs) pulumi.StringOutput {
+	if g := args.GkeCluster; g != nil {
+		return clusteredHubGkeKubeconfig(clusteredHubType+" "+name, g)
+	}
+	return refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig")
+}
+
+func clusteredHubGkeKubeconfig(hub string, g *ClusteredHubGkeClusterArgs) pulumi.StringOutput {
+	kubeconfig := pulumi.All(g.Endpoint, g.ClusterCaCertificate, g.Name).ApplyT(func(values []any) (string, error) {
+		parts, err := outputStrings(hub, values, "gkeCluster.endpoint", "gkeCluster.clusterCaCertificate", "gkeCluster.name")
+		if err != nil {
+			return "", err
+		}
+		if err := refuseGkeCluster(parts[0], parts[1], parts[2]); err != nil {
+			return "", fmt.Errorf("%s: %w", hub, err)
+		}
+		return renderKubeconfig(parts[0], parts[1], parts[2]), nil
+	})
+	return pulumi.Unsecret(kubeconfig).(pulumi.StringOutput)
+}
+
+func refuseGkeCluster(endpoint, ca, name string) error {
+	for _, in := range []struct{ input, value string }{
+		{"gkeCluster.endpoint", endpoint}, {"gkeCluster.clusterCaCertificate", ca}, {"gkeCluster.name", name},
+	} {
+		if bus.HoldsSeed(in.value) {
+			return core.InputErrorf(in.input, "%w", core.SeedRefusal(in.input))
+		}
+	}
+	if !gkeEndpoint(endpoint) {
+		return core.InputErrorf("gkeCluster.endpoint",
+			"gkeCluster.endpoint must be the cluster's endpoint as GKE gives it, a host name or an IPv4 address, or an IPv6 address in brackets, with no scheme, user, port, path, query or fragment (not echoed)")
+	}
+	if why := gkeCACertificateRefusal(ca); why != "" {
+		return core.InputErrorf("gkeCluster.clusterCaCertificate",
+			"gkeCluster.clusterCaCertificate must be base64 of PEM CERTIFICATE blocks and nothing else, as GKE gives masterAuth.clusterCaCertificate, but %s (not echoed)", why)
+	}
+	if !gkeClusterName(name) {
+		return core.InputErrorf("gkeCluster.name", "gkeCluster.name %s (not echoed)", gkeClusterNameRule)
+	}
+	return nil
+}
+
+func gkeEndpoint(endpoint string) bool {
+	if inner, ok := strings.CutPrefix(endpoint, "["); ok {
+		inner, ok = strings.CutSuffix(inner, "]")
+		addr, err := netip.ParseAddr(inner)
+		return ok && err == nil && addr.Is6() && addr.Zone() == ""
+	}
+	if addr, err := netip.ParseAddr(endpoint); err == nil {
+		return addr.Is4()
+	}
+	topLabel := endpoint[strings.LastIndex(endpoint, ".")+1:]
+	return dispatchDomainShaped(endpoint) && strings.Trim(topLabel, "0123456789") != ""
+}
+
+var gkeCACertificateRule = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
+
+func gkeCACertificateRefusal(ca string) string {
+	data, err := base64.StdEncoding.Strict().DecodeString(ca)
+	if !gkeCACertificateRule.MatchString(ca) || err != nil {
+		return "it is not base64"
+	}
+	begin := []byte("-----BEGIN ")
+	for n := 1; ; n++ {
+		trimmed := bytes.TrimLeft(data, " \t\r\n")
+		switch {
+		case len(trimmed) == 0 && n == 1:
+			return "it holds no PEM block"
+		case len(trimmed) == 0:
+			return ""
+		case !bytes.HasPrefix(trimmed, begin):
+			return fmt.Sprintf("it holds bytes outside a PEM block before block %d", n)
+		case len(trimmed) < len(data) && data[len(data)-len(trimmed)-1] != '\n':
+			return fmt.Sprintf("block %d does not start a line, so a PEM reader skips it", n)
+		}
+		data = trimmed
+		block, rest := pem.Decode(data)
+		switch {
+		case block == nil || bytes.Count(data[:len(data)-len(rest)], begin) != 1:
+			return fmt.Sprintf("block %d is not a whole PEM block", n)
+		case block.Type != "CERTIFICATE":
+			return fmt.Sprintf("block %d is not a CERTIFICATE", n)
+		case len(block.Headers) > 0:
+			return fmt.Sprintf("block %d carries PEM headers", n)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Sprintf("block %d is not an X.509 certificate", n)
+		}
+		data = rest
+	}
+}
+
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
+	kubeconfig := clusteredHubKubeconfig(name, args)
+	if s.dropSharedAuthConf {
+		kubeconfig = kubeconfig.ApplyTWithContext(ctx.Context(), func(ctx context.Context, text string) (string, error) {
+			return text, refuseEarlyDrop(ctx, text, s)
+		}).(pulumi.StringOutput)
+	}
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
-		Kubeconfig:             refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig"),
+		Kubeconfig:             kubeconfig,
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
 		EnableSecretMutable:    pulumi.Bool(true),
@@ -91,7 +197,20 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
-	if err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...); err != nil {
+	withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
+	if err != nil {
+		return err
+	}
+	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}))
+	if s.fileConfigMap != "" {
+		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
+		if err != nil {
+			return err
+		}
+		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{file}))
+	}
+	chart, err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...)
+	if err != nil {
 		return err
 	}
 
@@ -114,29 +233,42 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.listener == nil {
 		return nil
 	}
-	return newClusteredHubListener(ctx, s, classRead, child...)
-}
-
-func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) error {
-	plain, err := plainChartValues(values)
-	if err == nil {
-		err = core.ChartJetStreamDomainRefusal(plain)
+	if s.bucketProvisioning == nil {
+		_, err := newClusteredHubListener(ctx, comp, s, classRead, child...)
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
-	}
-	archivePath, err := natschart.Path()
+	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
+	job, err := newClusteredHubBucketJob(ctx, s, append(child, pulumi.DependsOn(jobWaits))...)
 	if err != nil {
 		return err
 	}
-	opts = append(opts, pulumi.Transforms([]pulumi.ResourceTransform{clusteredHubChartTransform(s.name)}))
-	_, err = helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
+	listener, err := newClusteredHubListener(ctx, comp, s, append(classRead, job), child...)
+	if err != nil {
+		return err
+	}
+	comp.ServiceUrl = listener.URN().ApplyT(func(pulumi.URN) string { return s.serviceURL }).(pulumi.StringOutput)
+	return nil
+}
+
+func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) (*helmv4.Chart, error) {
+	plain, err := plainChartValues(values)
+	if err == nil {
+		err = core.ChartJetStreamDomainRefusal(plain, clusteredHubNatsConfTemplate)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
+	}
+	archivePath, err := natschart.Path()
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, pulumi.Transforms([]pulumi.ResourceTransform{clusteredHubChartTransform(s)}))
+	return helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
 		Chart:     pulumi.String(archivePath),
 		Name:      pulumi.String(s.name),
 		Namespace: pulumi.String(s.namespace),
 		Values:    values,
 	}, opts...)
-	return err
 }
 
 func plainChartValues(values pulumi.Map) (map[string]any, error) {
@@ -195,6 +327,9 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
 	}
+	if s.bucketProvisioning != nil {
+		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubBucketSelector(s.name))}))
+	}
 	if s.websocket != nil {
 		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
 	}
@@ -246,11 +381,13 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 	}
 	opts := args.Opts
 	opts.Protect = true
+	wait := core.NATSDeploymentWait.String()
+	opts.CustomTimeouts = &pulumi.CustomTimeouts{Create: wait, Update: wait}
 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 
-func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
-	configMapName := clusteredHubConfigMap(release)
+func clusteredHubChartTransform(s clusteredHubSettings) pulumi.ResourceTransform {
+	configMapName := hubfile.SharedConfigMapName(s.name)
 	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 		if args.Type != "kubernetes:core/v1:ConfigMap" {
 			return protectClusteredHubStatefulSet(ctx, args)
@@ -267,20 +404,23 @@ func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
 			if !ok || name != configMapName {
 				return values[1], nil
 			}
-			config, ok := stringMapValue(values[1], "nats.conf")
+			config, ok := stringMapValue(values[1], clusteredHubNatsConf)
 			if !ok {
 				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no nats.conf text")}
 			}
-			auth, ok := stringMapValue(values[1], clusteredHubAuthConf)
-			if !ok {
-				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
+			auth, held := s.authConf, map[string]string{clusteredHubNatsConf: config}
+			if s.fileConfigMap == "" {
+				if auth, ok = stringMapValue(values[1], clusteredHubAuthConf); !ok {
+					return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
+				}
+				held[clusteredHubAuthConf] = auth
 			}
 			if err := core.RenderedHubConfigRefusal(config, map[string]string{clusteredHubAuthConf: auth}); err != nil {
 				return nil, err
 			}
-			return values[1], nil
+			return values[1], refuseConfigMapSize(configMapName, held)
 		})
-		return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+		return &pulumi.ResourceTransformResult{Props: props, Opts: sharedConfigMapOptions(s, args.Opts)}
 	}
 }
 
@@ -308,8 +448,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
 	}
+	podPatch := pulumi.Array{}
 	if s.waitingItemsMetricsImage != "" {
-		podTemplate["patch"] = pulumi.Array{pulumi.Map{
+		podPatch = append(podPatch, pulumi.Map{
 			"op": pulumi.String("add"), "path": pulumi.String("/spec/containers/-"),
 			"value": pulumi.Map{
 				"name": pulumi.String("waiting-items-metrics"), "image": pulumi.String(s.waitingItemsMetricsImage),
@@ -331,7 +472,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 					"seccompProfile":           pulumi.Map{"type": pulumi.String("RuntimeDefault")},
 				},
 			},
-		}}
+		})
 	}
 	podMerge, podSpec := pulumi.Map{}, pulumi.Map{}
 	if s.priorityClassName != "" {
@@ -351,6 +492,13 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	if websocket != nil {
 		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
 	}
+	configMap, container := pulumi.Map{}, pulumi.Map{}
+	if s.fileConfigMap == "" {
+		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
+	} else {
+		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
+		podPatch, container["patch"] = append(podPatch, clusteredHubFileVolume(s)...), clusteredHubFileMount()
+	}
 	jetstream := pulumi.Map{
 		"enabled":     pulumi.Bool(true),
 		"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
@@ -362,6 +510,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
+	if len(podPatch) > 0 {
+		podTemplate["patch"] = podPatch
+	}
 	servicePorts := pulumi.Map{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
 		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats" || port == "websocket" && s.websocket != nil)}
@@ -379,19 +530,20 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	if websocket != nil {
 		config["websocket"] = websocket
 	}
+	maps.Copy(container, pulumi.Map{
+		"startupProbe": pulumi.Map{
+			"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(int(core.NATSStoreStartup / (10 * time.Second))),
+		},
+		"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
+		"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
+		"env":       env,
+	})
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
 		"natsBox":          pulumi.Map{"enabled": pulumi.Bool(false)},
 		"config":           config,
-		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
-		"container": pulumi.Map{
-			"startupProbe": pulumi.Map{
-				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(540),
-			},
-			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
-			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
-			"env":       env,
-		},
+		"configMap":        configMap,
+		"container":        container,
 		"reloader": pulumi.Map{
 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},
 			"merge": pulumi.Map{"resources": chartResources(clusteredHubReloaderCPU, clusteredHubReloaderMemory)},
@@ -446,7 +598,7 @@ func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	cluster := pulumi.Map{"enabled": pulumi.Bool(true), "replicas": pulumi.Int(clusteredHubServers), "noAdvertise": pulumi.Bool(true)}
 	merge := pulumi.Map{}
 	if s.podAnnotations[core.AuthCalloutAnnotation] != "" {
-		merge["ping_interval"], merge["ping_max"] = pulumi.String("30s"), pulumi.Int(2)
+		merge["ping_interval"], merge["ping_max"] = pulumi.String(core.RoutePingInterval), pulumi.Int(core.RoutePingMax)
 	}
 	if s.route != nil {
 		s.route.merge(merge)

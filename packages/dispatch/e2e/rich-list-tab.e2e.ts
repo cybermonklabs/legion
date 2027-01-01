@@ -21,13 +21,14 @@ import { expectNoHelpText } from "./help-text";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { viewPanel } from "./issue-views";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { pauseClock } from "./page-clock";
 import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 
 async function storedDescription(id: string): Promise<string> {
-  return (await listPriorities()).priorities?.find((row) => row.id === id)?.description ?? "";
+  return (await listPriorities()).find((row) => row.id === id)?.description ?? "";
 }
 
 for (const surface of ["document", "priority description", "issue-page row"] as const) {
@@ -122,6 +123,12 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
       expect(await listItems(editor)).toEqual(flat);
       for (const key of ["Tab", "Shift+Tab"]) {
         await place("Plain paragraph");
+        const before = await selectionInEditor(editor);
+        await page.keyboard.press(key);
+        await expect(editor).toBeFocused();
+        expect(await listItems(editor)).toEqual(flat);
+        expect(await selectionInEditor(editor)).toEqual(before);
+        await page.keyboard.press("Control+m");
         await page.keyboard.press(key);
         await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
         if (row !== undefined) {
@@ -257,7 +264,7 @@ test("document: no help text or help control on the editor, its box or under it"
   page,
 }) => {
   const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");
-  const panel = page.getByRole("tabpanel", { name: "Spec" });
+  const panel = viewPanel(page, "Spec");
   await expect(
     panel.getByRole("region", { exact: true, name: "Document editor" }).filter({ has: editor }),
     "the panel holds the editor's box, and the box the editor"
@@ -434,7 +441,7 @@ async function openDescription(page: Page, title: string, description: string, s
   const writesOut = new Set<Request>();
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (request.method() !== "GET" && pathname === `/api/v1/priorities/${id}`) {
+    if (request.method() !== "GET" && pathname === `/api/v2/priorities/${id}`) {
       writesOut.add(request);
     }
   });

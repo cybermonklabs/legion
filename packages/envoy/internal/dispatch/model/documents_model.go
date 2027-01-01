@@ -14,9 +14,6 @@ const (
 	ArtifactRolePlan         = "plan"
 )
 
-// ArtifactRoles are the non-empty document roles this build writes.
-var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
-
 // RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug
 // that names none of them.
 func RoleOfDocumentSlug(slug string) string {

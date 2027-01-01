@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -11,12 +11,14 @@ import type {
   CredentialPendingRow,
   IssueSummary,
   MyRepliesResponse,
-  Priorities,
+  PrioritiesV2,
   Project,
 } from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { frameAndTasks } from "./frames";
+import { prioritiesAnswer } from "./priorities-answer";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
@@ -27,18 +29,17 @@ function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   );
 }
 
-function summary(parked: number, unplaced: number, written = true): Priorities {
-  return {
+function summary(parked: number, unplaced: number, written = true): PrioritiesV2 {
+  return prioritiesAnswer([], {
     ...(written
       ? {}
       : {
           empty:
             "No priority is live now, so the list is empty. Write one, then say which work advances it.",
         }),
-    priorities: [],
-    priority_work_parked: { by_priority: {}, count: parked, issues: [] },
-    work_under_no_priority: { by_project: {}, count: unplaced, issues: [] },
-  };
+    priority_work_parked: { count: parked },
+    work_under_no_priority: { count: unplaced },
+  });
 }
 
 const railSpies: { mockRestore: () => void }[] = [];
@@ -101,18 +102,24 @@ const OFF_INBOX = "/settings";
 function renderSidebar(
   pathname = OFF_INBOX,
   pending?: CredentialPendingRow[] | "unreadable",
-  priorities: Priorities = summary(0, 0, false),
+  priorities: PrioritiesV2 = summary(0, 0, false),
   unreadThreads: number | null = 0,
   waiting: number | Error = 2
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
-  railSpies.push(getAsksWaitingCount);
+  const readMyInbox = api.getMyInbox;
+  const getMyInbox = spyOn(api, "getMyInbox");
+  railSpies.push(getMyInbox);
   if (waiting instanceof Error) {
-    getAsksWaitingCount.mockRejectedValue(waiting);
+    getMyInbox.mockRejectedValue(waiting);
   } else {
-    getAsksWaitingCount.mockResolvedValue({ count: waiting });
+    getMyInbox.mockImplementation(async (query) => {
+      const { answer, asOf } = await readMyInbox(query);
+      const needsYou = waiting + answer.counts.threads_unread;
+      const counts = { ...answer.counts, asks_waiting: waiting, needs_you: needsYou };
+      return { answer: { ...answer, counts }, asOf };
+    });
   }
   const getCredentialPending = spyOn(api, "getCredentialPending");
   if (pending === "unreadable") {
@@ -158,8 +165,8 @@ function renderSidebar(
   );
   return {
     getCredentialPending,
-    getAsksWaitingCount,
     getIssue,
+    getMyInbox,
     listIssues,
     listPriorities,
     listProjects,
@@ -172,13 +179,18 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
-    expect(screen.getByRole("link", { name: "Inbox 2" })).toBeTruthy();
+    await screen.findByRole("link", { name: "Core 3" });
+    const inbox = screen.getByRole("link", { name: "Inbox 2" });
+    expect(inbox.querySelector('[data-slot="attention-mark"]')).toHaveTextContent("2");
+    expect(sidebar.view.container.querySelectorAll('[data-slot="attention-mark"]')).toHaveLength(1);
+    const project = screen.getByRole("link", { name: "Core 3" });
+    expect(project.querySelector('[data-slot="count"]')).toHaveTextContent("3");
     expect(screen.getByRole("heading", { name: "Pinned" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /CORE-1.*Pinned work/ })).toHaveTextContent("1");
+    const pinnedIssue = screen.getByRole("link", { name: "CORE-1 Pinned work 1" });
+    expect(pinnedIssue.querySelector('[data-status-glyph="todo"]')).not.toBeNull();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /CORE.*Core/ })).toHaveTextContent("3");
-    expect(screen.getByRole("link", { name: /OPS.*Operations/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Core 3" })).toHaveTextContent("3");
+    expect(screen.getByRole("link", { name: "Operations" }).textContent).toBe("Operations");
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
   } finally {
     sidebar.view.unmount();
@@ -254,7 +266,7 @@ test("sidebar marks the current project", async () => {
   const sidebar = renderSidebar("/projects/CORE/documents");
 
   try {
-    const core = await screen.findByRole("link", { name: /CORE.*Core/ });
+    const core = await screen.findByRole("link", { name: "Core 3" });
     expect(core).toHaveAttribute("aria-current", "page");
   } finally {
     sidebar.view.unmount();
@@ -300,7 +312,7 @@ test("sidebar never requests the full issue list", async () => {
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await screen.findByRole("link", { name: "Core 3" });
     expect(sidebar.listIssues).toHaveBeenCalledTimes(1);
     expect(sidebar.listIssues).toHaveBeenCalledWith({ pinned: true });
     expect(sidebar.getIssue).not.toHaveBeenCalled();
@@ -430,7 +442,8 @@ test("sidebar keeps its hide control available while navigation loads", async ()
   );
 
   try {
-    expect(screen.getByText("Loading navigation…")).toBeTruthy();
+    expect(screen.getByText("Loading pinned…")).toBeTruthy();
+    expect(screen.getByText("Loading projects…")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
     expect(hideCount).toBe(1);
   } finally {
@@ -457,12 +470,39 @@ test("the rail's Priorities entry opens the page and counts both faults as one n
   }
 });
 
+test("Priorities shows its 0, and the Inbox, a pinned issue and a project with nothing open show no number", async () => {
+  const sidebar = renderSidebar(OFF_INBOX, undefined, summary(0, 0), 0, 0);
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    const priorities = await screen.findByRole("link", { name: /^Priorities/ });
+    await waitFor(() =>
+      expect(priorities.textContent).toBe("PrioritiesPriorities and the work under them0")
+    );
+    sidebar.listIssues.mockResolvedValue([issue({ open_asks: 0 })]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    expect(screen.getByRole("link", { name: /^CORE-1/ }).textContent).toBe("CORE-1Pinned work");
+    expect(screen.getByRole("link", { name: "Operations" }).textContent).toBe("Operations");
+    expect(sidebar.getMyInbox).toHaveBeenCalledWith({ shape: "counts" });
+    expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox");
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
 test("the rail's Priorities entry carries no number where no priority exists", async () => {
   const sidebar = renderSidebar();
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
-    await waitFor(() => expect(sidebar.listPriorities).toHaveBeenCalledWith({ summary: true }));
+    await waitFor(() =>
+      expect(sidebar.listPriorities).toHaveBeenCalledWith({ limit: 0, project: [] })
+    );
     expect(entry.textContent).toBe("PrioritiesPriorities and the work under them");
   } finally {
     sidebar.view.unmount();
@@ -483,8 +523,8 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
   );
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
-    await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
+    await screen.findByRole("link", { name: "Core 3" });
+    await waitFor(() => expect(sidebar.getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
     await waitFor(() =>
       expect(sidebar.queryClient.getQueryState(myInboxCountQuery().queryKey)?.status).toBe("error")
     );
@@ -497,5 +537,172 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
+  }
+});
+
+test("a refresh of Projects or Pinned that fails keeps the list and puts the error and Retry above it", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    await screen.findByRole("link", { name: /CORE-1.*Pinned work/ });
+    sidebar.listProjects.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    sidebar.listIssues.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+
+    for (const { label, retry, row } of [
+      { label: "Projects", retry: "Retry projects", row: "Core 3" },
+      { label: "Pinned", retry: "Retry pinned", row: /CORE-1.*Pinned work/ },
+    ]) {
+      const region = screen.getByRole("region", { name: label });
+      expect(await within(region).findByRole("alert")).toHaveTextContent(
+        `Could not refresh ${label.toLowerCase()}.`
+      );
+      const again = within(region).getByRole("button", { name: retry });
+      const kept = within(region).getByRole("link", { name: row });
+      expect(again.compareDocumentPosition(kept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a Pinned list that empties while the focus is in it hands the focus to the fold button of Projects", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    const pinnedIssue = await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+    await act(async () => {
+      pinnedIssue.focus();
+      await frameAndTasks();
+    });
+    sidebar.listIssues.mockResolvedValue([]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide projects" }));
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test.each([
+  { fold: "Hide pinned", folded: false },
+  { fold: "Show pinned", folded: true },
+])(
+  "a Pinned list that empties while the focus is on $fold hands the focus to the fold button of Projects",
+  async ({ fold, folded }) => {
+    const sidebar = renderSidebar();
+    railSpies.push(
+      sidebar.getCredentialPending,
+      sidebar.getIssue,
+      sidebar.listIssues,
+      sidebar.listProjects
+    );
+
+    try {
+      await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: "dispatch.sidebar.fold.pinned:alice",
+            newValue: String(folded),
+          })
+        );
+      });
+      const button = screen.getByRole("button", { name: fold });
+      await act(async () => {
+        button.focus();
+        await frameAndTasks();
+      });
+      sidebar.listIssues.mockResolvedValue([]);
+      await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide projects" }));
+    } finally {
+      sidebar.view.unmount();
+    }
+  }
+);
+
+test("a first read of Projects that fails stands in place of the list", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    sidebar.listProjects.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    await act(() =>
+      sidebar.queryClient.resetQueries({ queryKey: ["projects"] }).catch(() => undefined)
+    );
+    const region = screen.getByRole("region", { name: "Projects" });
+    expect(await within(region).findByRole("alert")).toHaveTextContent("Could not load projects.");
+    expect(within(region).queryAllByRole("link")).toEqual([]);
+    expect(document.getElementById("rail-projects")).toContainElement(
+      within(region).getByRole("button", { name: "Retry projects" })
+    );
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a project's row shows its name alone, with its key in the tooltip, and shows the key where two names are the same or one is empty", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    sidebar.listProjects.mockResolvedValue([
+      project({ key: "ACME", name: "Acme tools", open_asks: 0 }),
+      project({ key: "OPS", name: "Operations", open_asks: 0 }),
+      project({ key: "OLD", name: " operations ", open_asks: 0 }),
+      project({ key: "NONE", name: " ", open_asks: 0 }),
+      project({ key: "WEB", name: "web", open_asks: 0 }),
+      project({ key: "NOTE", name: "Field notes", open_asks: 0 }),
+      project({ key: "PAD", name: "Field  notes", open_asks: 0 }),
+    ]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    const region = screen.getByRole("region", { name: "Projects" });
+    expect(within(region).getAllByRole("link")).toHaveLength(7);
+    for (const { key, name, tooltip } of [
+      { key: "ACME", name: "Acme tools", tooltip: "Acme tools · ACME" },
+      { key: "OPS", name: "Operations OPS", tooltip: "Operations · OPS" },
+      { key: "OLD", name: "operations OLD", tooltip: "operations · OLD" },
+      { key: "NONE", name: "NONE", tooltip: "NONE" },
+      { key: "WEB", name: "web", tooltip: "web" },
+      { key: "NOTE", name: "Field notes NOTE", tooltip: "Field notes · NOTE" },
+      { key: "PAD", name: "Field notes PAD", tooltip: "Field notes · PAD" },
+    ]) {
+      const link = within(region).getByRole("link", { name });
+      expect(link).toHaveAttribute("href", `/projects/${key}`);
+      await act(async () => {
+        link.focus();
+        await frameAndTasks();
+      });
+      expect((await screen.findByRole("tooltip")).textContent, key).toBe(`${tooltip}Enter`);
+    }
+  } finally {
+    sidebar.view.unmount();
   }
 });

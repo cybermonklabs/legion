@@ -76,10 +76,7 @@ func (pair RouteRegistries) declarations() []RouteDecl {
 }
 
 func DeclareRoute(route RouteDecl) RouteRef {
-	if route.TestHook {
-		return apiRegistry.declare(route)
-	}
-	return v1LegacyRegistry.declare(route)
+	return registryOf(route, v1LegacyRegistry).declare(route)
 }
 
 func DeclareRow(row func(*Server) RouteRow) RouteRef {

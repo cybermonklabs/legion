@@ -760,7 +760,7 @@ seed_reuse_check() {
     elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
       continue
     fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Replay)"
+    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template. An old replay dump needs its fills finished first (README.md, Replay)"
   done
 }
 
@@ -1088,12 +1088,15 @@ issue_list_scale_issues() {
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
   [ -r "${DISPATCH_TOKEN_FILE:-}" ] || die "DISPATCH_TOKEN_FILE does not name a readable file: set it to download the replay's parts, or pass --from-dir"
-  local token
+  local token artifact api=${DISPATCH_URL%/}/api/v2
   token=$(<"$DISPATCH_TOKEN_FILE")
   token=${token//[$'\r\n\t ']/}
   note "downloading dispatch://$2/artifact/$3 version $4"
+  artifact=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl -q -fsSL --retry 3 --max-time 900 -H @- "$api/issues/$2/artifacts?slug=$3" |
+    jq -er --arg slug "$3" '.items[] | select(.slug == $slug) | .id') || return 1
   printf 'Authorization: Bearer %s\n' "$token" |
-    curl -q -fsSL --retry 3 --max-time 900 -H @- -o "$1" "${DISPATCH_URL%/}/api/v1/issues/$2/artifacts/$3/versions/$4"
+    curl -q -fsSL --retry 3 --max-time 900 -H @- -o "$1" "$api/artifacts/$artifact/versions/$4"
 }
 
 replay_fetch_part() {

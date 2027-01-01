@@ -95,7 +95,7 @@ func TestTheOwnerLockGateContractHarnessDetectsTheFleetTableDeadlock(t *testing.
 		_, err := runner.applyMigrationOnce(ctx, runner.locking, migrations, migration, nil)
 		finished <- err
 	}()
-	if err, early := awaitBlockedBy(t, database, reader.Conn().PgConn().PID(), pid, finished); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(reader), pid, finished); early {
 		t.Fatalf("the planted contraction did not wait on dashboard_builds: %v", err)
 	}
 	var held bool
@@ -160,7 +160,7 @@ func TestTheOwnerLockGateContractSQLGuardsOlderMigrationTools(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				_, applyErr = tx.Exec(ctx, string(private[contract].Data))
+				_, applyErr = pgxConnOf(tx).Exec(ctx, string(private[contract].Data))
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}

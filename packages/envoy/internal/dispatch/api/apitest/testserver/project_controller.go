@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,9 +21,9 @@ type ControllerAPIRig struct {
 	Caller *BrokerCaller
 }
 
-func NewControllerAPIRig(t *testing.T, options TestServerOptions) *ControllerAPIRig {
+func NewControllerAPIRig(t *testing.T, options TestServerOptions, tokens ...func(*ciphertoken.Options)) *ControllerAPIRig {
 	t.Helper()
-	rig := &ControllerAPIRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options), Caller: NewBrokerCaller(t)}
+	rig := &ControllerAPIRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options, tokens...), Caller: NewBrokerCaller(t)}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.OtherControllerProject} {
 		made := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, made, http.StatusCreated)
@@ -80,7 +82,7 @@ func (rig *ControllerAPIRig) StoredControllerWrittenAt(t *testing.T, project str
 
 func (rig *ControllerAPIRig) Issue(t *testing.T, project, title string, fields map[string]any) model.Issue {
 	t.Helper()
-	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", apitest.ControllerIssueBody(project, title, fields)))
+	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", apitest.ControllerIssueBody(project, title, fields)))
 }
 
 func (rig *ControllerAPIRig) P0Cases(t *testing.T, parent, createTitleSuffix string) []apitest.ControllerP0Case {
@@ -111,7 +113,7 @@ func RequireControllerP0Event(t *testing.T, rig *ControllerAPIRig, issue model.I
 		t.Errorf("%s actor = %+v, want proven session %s", eventType, actor, session)
 	}
 	if payload.P0Role != role || payload.Key != issue.Key || payload.Project != issue.Project ||
-		!core.IntPointersEqualForTest(payload.Priority, issue.Priority) || !core.IntPointersEqualForTest(payload.ResolvedPriority, issue.ResolvedPriority) ||
+		!issuekit.IntPointersEqualForTest(payload.Priority, issue.Priority) || !issuekit.IntPointersEqualForTest(payload.ResolvedPriority, issue.ResolvedPriority) ||
 		!core.StringPointersEqualForTest(payload.Parent, issue.Parent) {
 		t.Errorf("%s payload for %s = %+v, want the written issue with p0_role %q", eventType, issue.Key, payload, role)
 	}
@@ -129,7 +131,7 @@ func (rig *ControllerAPIRig) RequireAllowedP0Cases(t *testing.T, cases []apitest
 			written := rig.Send(t, token, method, path, c.Body)
 			apitest.RequireTaken(t, c.Name+" by the proven controller", written, wantStatus)
 			issue := apitest.DecodeBody[model.Issue](t, written)
-			if issue.Project != apitest.BrokerTestProject || !core.IntPointersEqualForTest(issue.Priority, c.Own) ||
+			if issue.Project != apitest.BrokerTestProject || !issuekit.IntPointersEqualForTest(issue.Priority, c.Own) ||
 				!core.StringPointersEqualForTest(issue.Parent, c.Parent) || !apitest.IsP0(issue.ResolvedPriority) {
 				t.Fatalf("issue after %s = %+v, want effective P0 in %s", c.Name, issue, apitest.BrokerTestProject)
 			}

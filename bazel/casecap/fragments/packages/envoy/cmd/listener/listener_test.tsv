@@ -234,7 +234,6 @@
 ["TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt"]	270
 ["TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing"]	270
 ["TestAPublishToARoleTopicCarriesNeitherCount"]	270
-["TestAPublishToTheListenersKeptLaneIsRefused"]	270
 ["TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget"]	270
 ["TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused"]	270
 ["TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing"]	270
@@ -405,7 +404,6 @@
 ["TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRead"]	270
 ["TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne"]	270
 ["TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn"]	270
-["TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry"]	270
 ["TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy"]	270
 ["TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt"]	270
 ["TestASendToASessionNeitherStoreKnowsIsTheNotFound"]	270
@@ -788,7 +786,6 @@
 ["TestTaskSubagentDirectSend"]	270
 ["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
-["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270
 ["TestTheCILaneStartEndsAtItsHangGuard"]	270
 ["TestTheCILaneStartEndsAtOnceOnARefusedRead"]	270
 ["TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared"]	270

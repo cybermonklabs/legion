@@ -329,6 +329,13 @@ func TestTruncateReclassifiesIssuesFromSourceText(t *testing.T) {
 
 func requireHeadCounts(t *testing.T, f *fixture) {
 	t.Helper()
+	if difference := headCountDifferences(t, f); difference != 0 {
+		t.Fatalf("head counts differ from their source in %d classes", difference)
+	}
+}
+
+func headCountDifferences(t *testing.T, f *fixture) int {
+	t.Helper()
 	const source = `with input as (
 		select i.key, i.created_at, issue_embedding_text(i.title, issue_embedding_spec(i.key)) as body from issues i
 	), issue_rows as (
@@ -350,10 +357,8 @@ func requireHeadCounts(t *testing.T, f *fixture) {
 	union all select 'result', '', false, false, count(*) from check_results
 	union all select 'handoff', '', false, false, count(*) from handoffs
 	union all select 'component', '', false, false, count(*) from components`
-	if difference := number(t, f, `select count(*) from search_upkeep_counts b full join (`+source+`) s
-		using (kind, model, matched, dead) where coalesce(b.items, 0) <> coalesce(s.items, 0)`); difference != 0 {
-		t.Fatalf("head counts differ from their source in %d classes", difference)
-	}
+	return number(t, f, `select count(*) from search_upkeep_counts b full join (`+source+`) s
+		using (kind, model, matched, dead) where coalesce(b.items, 0) <> coalesce(s.items, 0)`)
 }
 
 func (f *fixture) createComment(t *testing.T, key string) model.Comment {
@@ -387,11 +392,17 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/implement", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": "fixture-worker"}, "body": `{"what":"A complete handoff"}`,
 	}, http.StatusCreated)
-	source := "/api/v1/projects/UP/architecture-sources/example/repo"
-	f.request(t, http.MethodPut, source, map[string]string{"branch": "main"}, http.StatusOK)
-	f.request(t, http.MethodPost, source+"/sync", nil, http.StatusOK)
+	f.request(t, http.MethodPut, "/api/v2/projects/UP/architecture-sources/example/repo", map[string]string{"branch": "main"}, http.StatusOK)
+	sync := func() {
+		t.Helper()
+		f.request(t, http.MethodPost, "/api/v2/projects/UP/architecture-syncs", map[string]any{"repos": []string{"example/repo"}}, http.StatusOK)
+	}
+	sync()
+	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Initial'`); n != 1 {
+		t.Fatal("the first architecture sync did not project its component")
+	}
 	reimport()
-	f.request(t, http.MethodPost, source+"/sync", nil, http.StatusOK)
+	sync()
 	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Reimported'`); n != 1 {
 		t.Fatal("the architecture reimport did not project its new component")
 	}
