@@ -894,7 +894,7 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 Two tables that hold the same stored values become one over three releases.
 Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
 Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
-Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for one case that step 7 names.
+Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
 
 **In the first release, the new build reads and writes new alone.**
 New has each foreign key that old has, with the same action on a delete.
@@ -905,10 +905,13 @@ Its migration takes these steps in one transaction and in this order:
 
 2. Copy the values from old to new.
    For each pair that differs, the header of the migration names the rule that decides.
+   Then give old each item of its kind that only new has: an item with a row in new alone makes the function of step 6 fail, and with it each later write of that item.
+   If old cannot hold such a row, the two tables cannot become one in this form.
    If old numbers its own rows, new numbers them again in the same order, and a column of new keeps old's number until the third release: the triggers and the comparisons match rows by that column.
 
 3. Compare the two tables in both directions.
-   Raise an exception if a row is missing or a value differs, unless a rule in the header covers it or the owner of the deployment accepted the loss.
+   Raise an exception if an item has a row in one table alone: no rule covers that.
+   Raise one too if a value differs, unless a rule in the header covers it or the owner of the deployment accepted the loss.
 
 4. Make a trigger on each table, `after insert or update of <value columns> or delete`, that makes the same change in the other one.
    It does nothing if the other one has the change already.
@@ -939,8 +942,8 @@ Its migration takes these steps in one transaction and in this order:
    PostgreSQL runs the actions of the foreign keys after it, in the order of the names of their triggers, which end in numbers that it gives out itself.
    So without this step the delete can take new before old, and deadlock with a save.
    Making the trigger locks the parent in `share row exclusive` mode: for a busy parent, such as `issues` or `comments`, it is a migration of its own, before this one.
-   One deadlock stays, which exists without a merge too: a save that deletes a row and inserts it again in one transaction, beside the delete of its parent.
-   Only a lock on the parent row that the save takes first prevents it.
+   A save that needs the parent again after it holds a row still deadlocks with the delete of that parent, as it does without a merge: one that writes a row twice, deletes a row and inserts it again, or adds another row of the same parent.
+   Such a save locks the parent first.
 
 The functions of steps 4 to 7 run as their owner ([Background index builds](#background-index-builds), "A trigger function that keeps something for everybody runs as its owner").
 Otherwise they miss each row that a row policy hides from the writer, and the tables differ or the builds deadlock.
@@ -998,13 +1001,15 @@ From then on old falls behind, and the rows of a deleted parent stay in it until
 The program does not touch old any more.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
 
-**The third release comes once production cannot go back to a build that names old.**
+**The third release comes once production cannot go back to a build that reads or writes old, or that asks the function of step 6.**
+A build that only names old in a list, such as `RowSecurityClasses`, does no harm, unless the key fill walks old ([Rolling releases](#rolling-releases), "A migration drops a table that the key fill walks only while").
 Its migration drops old, the function, and the column with old's number.
 It compares nothing, because old has fallen behind since the second release.
 
 **Race the writes of your own tables in this form before you build it.**
 Let a dozen connections of both builds write the same few items at once, some that have a row and some that have none yet.
 Each build writes as an upsert, as a read with an update after it, as a delete, and as a delete with an insert after it in one transaction, and some transactions delete a parent row.
+A writer that does one of the things in step 7 locks the parent first, because without that lock it deadlocks for a reason that is not the merge.
 At the end both tables hold what the last write of each item left, and each added one counts.
 Without the trigger of step 5 or of step 7, without the lock on the row in old, or with an update or a delete where old has no row, the builds deadlock.
 Without the lock on the row in new, writes are lost.
