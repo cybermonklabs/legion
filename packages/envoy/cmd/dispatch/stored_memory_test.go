@@ -166,6 +166,8 @@ const (
 	storedHardBreaks             storedMemoryPart = "hard breaks"
 	storedImagesAndSpans         storedMemoryPart = "images and HTML spans"
 	storedDelimitersAndFootnotes storedMemoryPart = "delimiters and footnote references"
+	storedEscapedUnderscores     storedMemoryPart = "escaped underscores"
+	storedEscapedTildesBrackets  storedMemoryPart = "escaped tildes and brackets"
 )
 
 func storedMemoryPartOf(name string) storedMemoryPart {
@@ -188,6 +190,10 @@ func storedMemoryPartOf(name string) storedMemoryPart {
 		return storedImagesAndSpans
 	case ")_", "a_b*", "footnote references":
 		return storedDelimitersAndFootnotes
+	case `)\_`, `\)\_`, "&#95;a":
+		return storedEscapedUnderscores
+	case `\~a`, `\[a`:
+		return storedEscapedTildesBrackets
 	default:
 		return ""
 	}
@@ -238,9 +244,19 @@ func TestStoredDelimitersAndFootnoteReferencesStayWithinTheMemoryBound(t *testin
 	requireStoredPartMemoryBound(t, storedDelimitersAndFootnotes, 3)
 }
 
-func TestStoredEscapesStayWithinTheMemoryBound(t *testing.T) {
+func TestStoredEscapedUnderscoresStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireStoredMemoryBound(t, escapedAdmittedBuilds(), false)
+	requireStoredEscapesMemoryBound(t, storedEscapedUnderscores, 3)
+}
+
+func TestStoredEscapedTildesAndBracketsStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredEscapesMemoryBound(t, storedEscapedTildesBrackets, 2)
+}
+
+func requireStoredEscapesMemoryBound(t *testing.T, part storedMemoryPart, want int) {
+	t.Helper()
+	requireStoredMemoryBound(t, buildsOfPart(t, escapedAdmittedBuilds(), "stored-document", storedMemoryPartOf, part, want), false)
 }
 
 func requireStoredPartMemoryBound(t *testing.T, part storedMemoryPart, want int) {

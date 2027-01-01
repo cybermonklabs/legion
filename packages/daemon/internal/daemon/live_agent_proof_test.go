@@ -399,12 +399,17 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	packProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
 }
 
-func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
+func makeProofHome(t *testing.T, home, omp string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
 	testbin.OMPHome(t, omp, home)
+}
+
+func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
+	t.Helper()
+	makeProofHome(t, home, omp)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {
