@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the " +
 			"credential of the write it records proved it (a browser's person, a broker-issued token's session), and no " +
 			"proven when the request only named it or the event was written before Dispatch recorded the mark. " +
-			directConversationEventsText,
+			directConversationEventsText + controllerFeedEventsText,
 		Handler:  (&Server{Server: s}).listEventLogV2,
 		Resource: "events", Kind: core.KindLogForAPI, Position: eventIDPosition,
 		Query:       eventLogV2Query{},
