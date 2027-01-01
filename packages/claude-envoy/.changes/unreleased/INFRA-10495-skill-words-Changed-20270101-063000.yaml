@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The skills `envoy` and `agent-secrets` no longer name Dispatch messages, which are comments now:
+  a delivery names the ask or comment that it answers, and its `attempt` counts requests of a comment.
+time: 2027-01-01T06:30:00Z
+custom:
+  Issue: INFRA-10495
