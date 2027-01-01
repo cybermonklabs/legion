@@ -106,7 +106,7 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 			}
 		}
 	}
-	for _, control := range []struct {
+	controls := []struct {
 		view, what   string
 		replacements []string
 	}{
@@ -115,14 +115,17 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 		{"issue_state_spans", "ends a design gate at its own step's next change alone", []string{"if(x.1 = 'designGate' AND gate IS NOT NULL", "if(0 AND gate IS NOT NULL"}},
 		{"issue_intervals", "takes a moment's state from the last claim state of any role", []string{"held.3 = 0 AND held.1 = e.1 AND", "held.3 = 0 AND"}},
 		{"issue_intervals", "keeps a claim state past its end", []string{"held.1 = e.1 AND held.5 > e.2", "held.1 = e.1"}},
-	} {
+	}
+	for i, control := range controls {
 		restore := changedView(t, store, control.view, control.replacements...)
 		_, missing, extra := differ(control.view, "MIX", mixQuadratic[control.view])
 		t.Logf("control: events.%s that %s: %d of the quadratic view's rows missing, %d rows it lacks", control.view, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
 			t.Errorf("control: events.%s that %s still gives the quadratic view's rows", control.view, control.what)
 		}
-		restore()
+		if i+1 == len(controls) || controls[i+1].view != control.view {
+			restore()
+		}
 	}
 	t.Logf("parity queries and controls: %s", time.Since(comparisonStart))
 }
