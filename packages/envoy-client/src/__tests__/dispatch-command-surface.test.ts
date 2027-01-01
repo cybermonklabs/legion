@@ -15,7 +15,6 @@ import {
   artifactBody,
   askBody,
   askReadBody,
-  checkInBody,
   checkResultRecordedBody,
   commentBody,
   commentFollowersBody,
@@ -250,7 +249,6 @@ function answerFor(
         201
       );
     }
-    if (segments[1] === "v2" && rest === "check-in") return response(checkInBody());
     if (rest === "" && method === "PATCH") {
       const sent: {
         status?: string;

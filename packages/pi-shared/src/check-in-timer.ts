@@ -101,7 +101,7 @@ export class CheckInTimer {
     this.#clearListRetry();
   }
 
-  async #refresh(): Promise<void> {
+  async #refresh(refused?: string): Promise<void> {
     if (this.#stopped) return;
     const run = this.#run;
     this.#lists += 1;
@@ -125,13 +125,13 @@ export class CheckInTimer {
     this.#answered();
     if (run !== this.#run || list !== this.#lists) return;
     this.#clearWaits(new Set(listed.check_ins.filter(takesReminders).map(({ id }) => id)));
-    this.#arm(listed);
+    this.#arm(listed, refused);
   }
 
-  #arm(listed: SessionCheckIns): void {
+  #arm(listed: SessionCheckIns, refused?: string): void {
     for (const checkIn of listed.check_ins) {
       if (!takesReminders(checkIn) || checkIn.next_due_at === null) continue;
-      if (this.#waits.has(checkIn.id)) continue;
+      if (checkIn.id === refused || this.#waits.has(checkIn.id)) continue;
       this.#wait(checkIn.id, msUntil(checkIn.next_due_at, listed.now));
     }
   }
@@ -214,12 +214,26 @@ export class CheckInTimer {
         return;
       case "not_due":
         this.#wait(id, msUntil(result.due_at, result.now));
+        this.#background(this.#refresh());
+        return;
+      case "answer_unavailable":
+        this.#waits.delete(id);
+        this.#background(this.#refresh());
         return;
       case "refused":
         this.#log(
           `check-in timer: Dispatch refused the reminder of check-in ${id}: ${result.code}`
         );
         this.#waits.delete(id);
+        this.#background(
+          this.#refresh(
+            result.code === "CHECK_IN_PAUSED" ||
+              result.code === "ISSUE_CLOSED" ||
+              result.code === "CHECK_IN_OTHER_SESSION"
+              ? undefined
+              : id
+          )
+        );
         return;
     }
   }

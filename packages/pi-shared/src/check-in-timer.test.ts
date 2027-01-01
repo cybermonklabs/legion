@@ -57,13 +57,15 @@ class StandInDispatch {
   readonly checkIns = new Map<string, StoredCheckIn>();
   readonly reminders: StoredReminder[] = [];
   readonly calls: string[] = [];
+  readonly attemptedKeys: string[] = [];
   failLists = 0;
   failRecords = 0;
   loseRecordAnswers = 0;
+  loseKeptAnswer = false;
   noRoutes = false;
   noRecordRoute = false;
   afterList: (() => void) | undefined;
-  readonly #recorded = new Map<string, Extract<RecordReminderResult, { kind: "recorded" }>>();
+  readonly #recorded = new Map<string, RecordReminderResult>();
   #held: (() => void)[] | undefined;
 
   issue(key: string, hours: StoredIssue["hours"]): StoredIssue {
@@ -113,6 +115,7 @@ class StandInDispatch {
       record: async (as, issueKey, id, key) => {
         await Promise.resolve();
         this.calls.push(`record ${id} as ${as}`);
+        this.attemptedKeys.push(key);
         if (this.noRoutes || this.noRecordRoute) {
           throw new NoRoute(`no route for POST /api/v2/issues/${issueKey}/check-in/reminders`);
         }
@@ -123,11 +126,11 @@ class StandInDispatch {
         if (this.checkIns.get(id)?.issueKey !== issueKey) {
           return { kind: "refused", code: "CHECK_IN_NOT_FOUND" };
         }
-        const replay = key === undefined ? undefined : this.#recorded.get(key);
+        const replay = this.#recorded.get(key);
         if (replay !== undefined) return replay;
         const answer = this.recordAs(as, id);
         if (answer.kind === "recorded") {
-          if (key !== undefined) this.#recorded.set(key, answer);
+          this.#recorded.set(key, this.loseKeptAnswer ? { kind: "answer_unavailable" } : answer);
           if (this.loseRecordAnswers > 0) {
             this.loseRecordAnswers -= 1;
             throw new Error("Dispatch's record answer was lost");
@@ -424,11 +427,37 @@ describe("CheckInTimer", () => {
 
     await clock.advance(HOUR);
     expect(dispatch.records()).toHaveLength(1);
+    expect(dispatch.lists()).toHaveLength(3);
     expect(one.given).toEqual([]);
     await clock.advance(HOUR - 1);
     expect(dispatch.records()).toHaveLength(1);
     await clock.advance(1);
     expect(dispatch.records()).toHaveLength(2);
+    expect(one.given).toEqual([messageOf(checkIn, PROMPT)]);
+  });
+
+  test("a pause refusal relists and picks up a resumed check-in without a notice", async () => {
+    const { dispatch, clock, timer } = rig(1);
+    const checkIn = dispatch.turnOn(SESSION);
+    const one = timer();
+    await one.timer.start();
+    dispatch.afterList = () => {
+      dispatch.afterList = undefined;
+      checkIn.state = "paused";
+    };
+    dispatch.holdRecords();
+
+    await clock.advance(HOUR);
+    expect(dispatch.records()).toHaveLength(1);
+    expect(one.given).toEqual([]);
+    const [refused] = dispatch.attemptedKeys;
+    checkIn.state = "active";
+    dispatch.releaseRecords();
+    await clock.advance(0);
+
+    expect(dispatch.attemptedKeys).toEqual([refused, expect.any(String)]);
+    expect(dispatch.attemptedKeys[1]).not.toBe(refused);
+    expect(dispatch.reminders).toHaveLength(1);
     expect(one.given).toEqual([messageOf(checkIn, PROMPT)]);
   });
 
@@ -676,6 +705,34 @@ describe("CheckInTimer", () => {
       START + 2 * HOUR,
     ]);
     expect(one.given).toEqual([messageOf(checkIn, PROMPT), messageOf(checkIn, PROMPT)]);
+  });
+
+  test("a write with no kept answer skips its reminder and waits for the next due time", async () => {
+    const { dispatch, clock, timer } = rig(1);
+    dispatch.turnOn(SESSION);
+    const one = timer();
+    await one.timer.start();
+    dispatch.loseKeptAnswer = true;
+    dispatch.loseRecordAnswers = 1;
+
+    await clock.advance(HOUR + MINUTE);
+    const [first] = dispatch.attemptedKeys;
+    expect(first).toEqual(expect.any(String));
+    expect(dispatch.attemptedKeys).toEqual([first, first]);
+    expect(dispatch.reminders).toHaveLength(1);
+    expect(one.given).toEqual([]);
+
+    dispatch.loseKeptAnswer = false;
+    await clock.advance(HOUR - MINUTE - 1);
+    expect(dispatch.attemptedKeys).toEqual([first, first]);
+    await clock.advance(1);
+    expect(dispatch.attemptedKeys).toEqual([first, first, expect.any(String)]);
+    expect(dispatch.attemptedKeys[2]).not.toBe(first);
+    expect(dispatch.reminders.map(({ recordedAt }) => recordedAt)).toEqual([
+      START + HOUR,
+      START + 2 * HOUR,
+    ]);
+    expect(one.given).toHaveLength(1);
   });
 
   test("a failed list at the start tries again after 60 seconds", async () => {

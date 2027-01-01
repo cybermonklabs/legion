@@ -7,7 +7,6 @@ export const LEFT_OUT = {
   graph: "the reference graph now",
   issueReferences: "the issue's references now",
   coverage: "the spec's coverage now",
-  checkIn: "the issue's check-in now",
   liveness: "whether a session runs now",
   unreadThreads: "unread threads",
   credentialRequests: "credential requests",

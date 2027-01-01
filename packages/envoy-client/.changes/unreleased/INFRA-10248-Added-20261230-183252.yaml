@@ -1,9 +1,8 @@
 kind: Added
 body: |-
-    `DispatchClient` reads an issue's check-in with `issueCheckIn` and a session's check-ins with
-    `sessionCheckIns`, and records a due reminder with `recordCheckInReminder`, which returns
-    `recorded`, `not_due` or `refused`. `dispatch read --issue` shows the issue's check-in and the
-    event log names check-in events.
+    `DispatchClient` reads a session's check-ins with `sessionCheckIns` and records due reminders
+    under a request key with `recordCheckInReminder`. The result reports a recorded reminder,
+    a changed due time, a refusal, or an unavailable answer.
 time: 2026-12-30T18:32:52Z
 custom:
     Issue: INFRA-10248

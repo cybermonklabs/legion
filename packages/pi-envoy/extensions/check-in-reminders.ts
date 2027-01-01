@@ -55,7 +55,9 @@ export class CheckInReminders {
           const start = this.#starts;
           const client = await this.#client(session);
           if (start !== this.#starts || this.#active() !== session) {
-            throw new Error(`session ${session} stopped serving check-ins during credential lookup`);
+            throw new Error(
+              `session ${session} stopped serving check-ins during credential lookup`
+            );
           }
           return client.recordCheckInReminder(session, issueKey, id, key);
         },
@@ -115,11 +117,13 @@ export class CheckInReminders {
   }
 
   async #begin(session: string, start: number): Promise<void> {
-    const configured = await this.#deps.ownDispatchClient(DISPATCH_DEADLINE_MS, () => session).then(
-      (client) => client !== undefined,
-      // The timer retries credential errors in its list path.
-      () => true
-    );
+    const configured = await this.#deps
+      .ownDispatchClient(DISPATCH_DEADLINE_MS, () => session)
+      .then(
+        (client) => client !== undefined,
+        // The timer retries credential errors in its list path.
+        () => true
+      );
     if (start !== this.#starts || !configured) return;
     this.#session = session;
     await this.#timer.start();

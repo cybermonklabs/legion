@@ -165,7 +165,10 @@ function checkInDispatch(options: { readonly dueInMs?: number; readonly broker?:
     }
     const expected = moved === undefined ? CHECK_IN : MOVED_CHECK_IN;
     if (JSON.parse(body).check_in_id !== expected) {
-      return Response.json({ code: "CHECK_IN_NOT_FOUND", error: "wrong check-in ID" }, { status: 404 });
+      return Response.json(
+        { code: "CHECK_IN_NOT_FOUND", error: "wrong check-in ID" },
+        { status: 404 }
+      );
     }
     if (authorization?.startsWith("Bearer ") === true && !namesSessionActor(body)) {
       return Response.json(
@@ -289,8 +292,9 @@ function adapterWithClient(
   answer: (url: URL, init?: RequestInit) => Promise<Response | undefined>,
   lookup: () => Promise<void>
 ) {
-  const fetch = standInFetch(async (input, init) =>
-    (await answer(new URL(String(input)), init)) ?? new Response(null, { status: 404 })
+  const fetch = standInFetch(
+    async (input, init) =>
+      (await answer(new URL(String(input)), init)) ?? new Response(null, { status: 404 })
   );
   const warnings: string[] = [];
   const fixture = createPi();
@@ -330,7 +334,10 @@ describe("Dispatch check-in reminders", () => {
         turn: "streaming",
         dispatch: dispatch.answer,
       });
-      await until("the check-in reminder", rowProbe(() => reminders(session).length > 0));
+      await until(
+        "the check-in reminder",
+        rowProbe(() => reminders(session).length > 0)
+      );
       await quiet();
 
       expect(reminders(session)).toEqual([
@@ -355,8 +362,14 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       const dispatch = checkInDispatch();
       const session = await bootConsumer("check-in-wake", { dispatch: dispatch.answer });
-      await until("the check-in reminder", rowProbe(() => reminders(session).length > 0));
-      await until("the wake", rowProbe(() => wakes(session).length > 0));
+      await until(
+        "the check-in reminder",
+        rowProbe(() => reminders(session).length > 0)
+      );
+      await until(
+        "the wake",
+        rowProbe(() => wakes(session).length > 0)
+      );
       await quiet();
 
       expect(wakes(session)).toEqual([
@@ -385,10 +398,16 @@ describe("Dispatch check-in reminders", () => {
             dispatchCredential: "broker",
           });
           if (moved) {
-            await until("the first list", rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0));
+            await until(
+              "the first list",
+              rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
+            );
             process.env.DISPATCH_SESSION_ID = "ses_elsewhere";
           }
-          await until("the check-in reminder", rowProbe(() => reminders(session).length > 0));
+          await until(
+            "the check-in reminder",
+            rowProbe(() => reminders(session).length > 0)
+          );
 
           expect(dispatch.sent(`GET ${LIST}`)).toBeGreaterThan(moved ? 1 : 0);
           expect(dispatch.sent(`POST ${RECORD}`)).toBe(1);
@@ -420,7 +439,10 @@ describe("Dispatch check-in reminders", () => {
             ...(label === "written" && { dispatchCredential: "written" as const }),
           });
           if (label === "environment") expect(process.env.DISPATCH_TOKEN).toBeTruthy();
-          await until("the check-in reminder", rowProbe(() => reminders(session).length > 0));
+          await until(
+            "the check-in reminder",
+            rowProbe(() => reminders(session).length > 0)
+          );
 
           const signer = broker ? SESSION : `Bearer ${WRITTEN_DISPATCH_TOKEN}`;
           expect(dispatch.sent(`GET ${LIST}`)).toBeGreaterThan(0);
@@ -529,7 +551,10 @@ describe("Dispatch check-in reminders", () => {
         dispatch: dispatch.answer,
         hostSessionID: () => host,
       });
-      await until("the first list", rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0));
+      await until(
+        "the first list",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
+      );
       host = "ses_switched";
       await session.fixture.handlers.get("session_switch")?.({ reason: "new" }, session.context);
       await until(
@@ -566,10 +591,16 @@ describe("Dispatch check-in reminders", () => {
         },
         hostSessionID: () => host,
       });
-      await until("the record call", rowProbe(() => posted));
+      await until(
+        "the record call",
+        rowProbe(() => posted)
+      );
       host = "ses_moved";
       held.resolve();
-      await until("the record answer", rowProbe(() => dispatch.sent(`POST ${RECORD}`) > 0));
+      await until(
+        "the record answer",
+        rowProbe(() => dispatch.sent(`POST ${RECORD}`) > 0)
+      );
       await quiet();
       const givenBeforeSwitch = reminders(session).map((one) => one.content);
       await session.fixture.handlers.get("session_switch")?.({ reason: "new" }, session.context);
@@ -587,7 +618,10 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 200 });
       const session = await bootConsumer("check-in-shutdown", { dispatch: dispatch.answer });
-      await until("the first list", rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0));
+      await until(
+        "the first list",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
+      );
       await session.stop();
       await quiet();
 
@@ -601,13 +635,22 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 3_600_000 });
       const session = await bootConsumer("check-in-changed", { dispatch: dispatch.answer });
-      await until("the first list", rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0));
+      await until(
+        "the first list",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
+      );
       await quiet();
       const before = dispatch.sent(`GET ${LIST}`);
       const shown = session.fixture.deliveries.length;
       const inbox = session.relay(1, checkInChanged("check-in-changed"));
-      await until("the notice's done", rowProbe(() => session.replies(inbox).includes("done")));
-      await until("the re-read", rowProbe(() => dispatch.sent(`GET ${LIST}`) > before));
+      await until(
+        "the notice's done",
+        rowProbe(() => session.replies(inbox).includes("done"))
+      );
+      await until(
+        "the re-read",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > before)
+      );
       await quiet();
 
       expect(dispatch.sent(`GET ${LIST}`)).toBe(before + 1);
@@ -621,7 +664,10 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 2_500 });
       const session = await bootConsumer("check-in-moved", { dispatch: dispatch.answer });
-      await until("the first list", rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0));
+      await until(
+        "the first list",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
+      );
       await quiet();
       const before = dispatch.sent(`GET ${LIST}`);
       dispatch.move();
@@ -634,8 +680,14 @@ describe("Dispatch check-in reminders", () => {
           change: "moved",
         })
       );
-      await until("the notice's done", rowProbe(() => session.replies(inbox).includes("done")));
-      await until("the re-read", rowProbe(() => dispatch.sent(`GET ${LIST}`) > before));
+      await until(
+        "the notice's done",
+        rowProbe(() => session.replies(inbox).includes("done"))
+      );
+      await until(
+        "the re-read",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > before)
+      );
       expect(Date.now()).toBeLessThan(dispatch.dueAt);
       await span(
         Math.max(0, dispatch.dueAt - Date.now()) + 300,
@@ -654,11 +706,17 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 3_600_000 });
       const session = await bootConsumer("check-in-reconnect", { dispatch: dispatch.answer });
-      await until("the first list", rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0));
+      await until(
+        "the first list",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
+      );
       await quiet();
       const before = dispatch.sent(`GET ${LIST}`);
       await session.reconnect();
-      await until("the re-read", rowProbe(() => dispatch.sent(`GET ${LIST}`) > before));
+      await until(
+        "the re-read",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > before)
+      );
 
       expect(reminders(session)).toEqual([]);
     })
@@ -676,14 +734,20 @@ describe("Dispatch check-in reminders", () => {
       });
       try {
         adapter.start(sessionContext(SESSION));
-        await until("the setup failure", rowProbe(() => warnings.length > 0));
+        await until(
+          "the setup failure",
+          rowProbe(() => warnings.length > 0)
+        );
         expect(dispatch.calls).toEqual([]);
 
         configured = true;
         const before = lookups;
         adapter.connected();
         expect(lookups).toBeGreaterThan(before);
-        await until("delivery after reconnect", rowProbe(() => reminders({ fixture }).length > 0));
+        await until(
+          "delivery after reconnect",
+          rowProbe(() => reminders({ fixture }).length > 0)
+        );
         expect(dispatch.sent(`POST ${RECORD}`)).toBe(1);
       } finally {
         adapter.stop();
@@ -698,14 +762,17 @@ describe("Dispatch check-in reminders", () => {
       onFakeTimers(async () => {
         const dispatch = checkInDispatch();
         const keys: (string | null)[] = [];
-        const { adapter, fixture } = adapterWithClient(async (url, init) => {
-          const answer = await dispatch.answer(url, init);
-          if (url.pathname !== RECORD || answer === undefined) return answer;
-          keys.push(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER));
-          return keys.length === 1
-            ? Response.json({}, { status: 201, headers: answer.headers })
-            : answer;
-        }, async () => undefined);
+        const { adapter, fixture } = adapterWithClient(
+          async (url, init) => {
+            const answer = await dispatch.answer(url, init);
+            if (url.pathname !== RECORD || answer === undefined) return answer;
+            keys.push(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER));
+            return keys.length === 1
+              ? Response.json({}, { status: 201, headers: answer.headers })
+              : answer;
+          },
+          async () => undefined
+        );
         try {
           adapter.start(sessionContext(SESSION));
           await settle();
@@ -757,14 +824,23 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 3_600_000 });
       await bootConsumer("check-in-redial", { dispatch: dispatch.answer });
-      await until("the first list", rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0));
+      await until(
+        "the first list",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
+      );
       await quiet();
       const before = dispatch.sent(`GET ${LIST}`);
       const dials = natsState.connectedNames.length;
       await natsState.connections[0]?.close();
       natsState.controls.get(RELAY)?.end();
-      await until("the fresh connection", rowProbe(() => natsState.connectedNames.length > dials));
-      await until("the re-read", rowProbe(() => dispatch.sent(`GET ${LIST}`) > before));
+      await until(
+        "the fresh connection",
+        rowProbe(() => natsState.connectedNames.length > dials)
+      );
+      await until(
+        "the re-read",
+        rowProbe(() => dispatch.sent(`GET ${LIST}`) > before)
+      );
     })
   );
 

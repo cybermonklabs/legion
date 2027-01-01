@@ -2755,16 +2755,6 @@
         },
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/check-in",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        },
-        {
-          "method": "GET",
           "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
@@ -2838,7 +2828,6 @@
         "- plan-md (plan.md, doc)",
         "Open asks:",
         "- none",
-        "Check-in: dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001 · session-1 (Implementer) · every 2 h · active · next due 2026-01-02T06:04:05Z · Silent 1 h 30 min",
         "References:",
         "- none",
         "Events:",

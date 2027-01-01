@@ -144,7 +144,6 @@ import {
   type CredentialPendingRow,
   type DeployInput,
   type FinishedIssue,
-  type IssueCheckInView,
   type IssueListItemV2,
   type IssueTreeRead,
   type MeInbox,
@@ -164,10 +163,9 @@ import {
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
-  type SessionCheckInView,
   type SessionCheckInsView,
+  type SessionCheckInView,
   type StepTask,
-  type TitledCheckInView,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
   type WorkflowRunReportInput,
@@ -843,8 +841,6 @@ export interface IssueReadOptions {
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
 
-export type IssueCheckIn = Readonly<TitledCheckInView>;
-export type IssueCheckInRead = Readonly<IssueCheckInView>;
 export type SessionCheckIn = Readonly<SessionCheckInView>;
 export type SessionCheckIns = Readonly<SessionCheckInsView>;
 export type CheckInReminder = Readonly<CheckInReminderRecord>;
@@ -852,6 +848,7 @@ export type CheckInReminder = Readonly<CheckInReminderRecord>;
 export type RecordReminderResult =
   | ({ readonly kind: "recorded" } & Readonly<RecordedCheckInReminder>)
   | { readonly kind: "not_due"; readonly due_at: string; readonly now: string }
+  | { readonly kind: "answer_unavailable" }
   | { readonly kind: "refused"; readonly code: string };
 
 const CHECK_IN_NOT_DUE = "CHECK_IN_NOT_DUE";
@@ -2918,14 +2915,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
-  async issueCheckIn(issue: string): Promise<IssueCheckInRead> {
-    return this.#read(
-      ["api", "v2", "issues", await this.#resolveIssue(issue), "check-in"],
-      undefined,
-      { noRouteStands: true }
-    );
-  }
-
   async sessionCheckIns(session: string): Promise<SessionCheckIns> {
     return this.#json("GET", ["api", "v2", "agents", session, "check-ins"]);
   }
@@ -2934,7 +2923,7 @@ export class DispatchClient {
     session: string,
     issueKey: string,
     checkInId: string,
-    key?: string
+    key: string = crypto.randomUUID()
   ): Promise<RecordReminderResult> {
     try {
       const input: RecordCheckInReminderInput = {
@@ -2950,6 +2939,12 @@ export class DispatchClient {
       );
       return { kind: "recorded", ...recorded };
     } catch (error) {
+      if (
+        error instanceof DispatchWriteLandedError &&
+        (error.code === IDEMPOTENCY_KEY_COMMITTED || error.code === IDEMPOTENCY_ANSWER_NOT_KEPT)
+      ) {
+        return { kind: "answer_unavailable" };
+      }
       if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
       if (error.code === CHECK_IN_NOT_DUE && error.dueAt !== undefined && error.now !== undefined) {
         return { kind: "not_due", due_at: error.dueAt, now: error.now };

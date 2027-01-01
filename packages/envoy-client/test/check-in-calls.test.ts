@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import {
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+} from "@legion/contracts";
 import { bearerCredential } from "../src/bearer";
 import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
-  type IssueCheckInRead,
   type RecordReminderResult,
   type SessionCheckIns,
 } from "../src/dispatch-http";
@@ -49,29 +53,6 @@ async function recordAnswered(status: number, body: object): Promise<RecordRemin
 }
 
 describe("the check-in calls", () => {
-  test("issueCheckIn reads the issue's current check-in", async () => {
-    const answer: IssueCheckInRead = {
-      check_in: {
-        id: CHECK_IN,
-        issue_key: "ABC-1",
-        thread_id: THREAD,
-        owner: "owner@example.com",
-        session_id: SESSION,
-        session_title: "Ship the check-ins",
-        state: "active",
-        interval_hours: 2,
-        prompt: PROMPT,
-        next_due_at: "2026-06-01T13:00:00Z",
-        now: NOW,
-        mark: { kind: "silent", since: "2026-06-01T11:00:00Z" },
-      },
-    };
-    const { client, calls } = clientAnswering(() => Response.json(answer));
-
-    expect(await client.issueCheckIn("ABC-1")).toEqual(answer);
-    expect(sent(calls)).toEqual(["GET /api/v2/issues/ABC-1/check-in"]);
-  });
-
   test("sessionCheckIns reads the check-ins that name the session", async () => {
     const answer: SessionCheckIns = {
       now: NOW,
@@ -143,6 +124,31 @@ describe("the check-in calls", () => {
       });
     }
   });
+
+  test.each([
+    [IDEMPOTENCY_KEY_COMMITTED, 409, false],
+    [IDEMPOTENCY_ANSWER_NOT_KEPT, 200, true],
+  ] as const)(
+    "recordCheckInReminder reports %s without another request",
+    async (code, status, replayed) => {
+      const key = "check-in-attempt";
+      const { client, calls } = clientAnswering(() =>
+        Response.json(
+          { code, error: "Dispatch kept no answer to the write" },
+          {
+            status,
+            headers: replayed ? { [IDEMPOTENCY_REPLAYED_HEADER]: "?1" } : {},
+          }
+        )
+      );
+
+      expect(await client.recordCheckInReminder(SESSION, ISSUE, CHECK_IN, key)).toEqual({
+        kind: "answer_unavailable",
+      });
+      expect(sent(calls)).toEqual(["POST /api/v2/issues/ABC-1/check-in/reminders"]);
+      expect(calls[0]?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBe(key);
+    }
+  );
 
   test("recordCheckInReminder throws an answer that is no check-in refusal, as the other calls do", async () => {
     const withoutMessage = {
