@@ -321,7 +321,7 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	state.taken = err == nil
 	if err != nil {
 		if state.sent {
-			state.sent, state.nextAt, state.cause = false, n.now().Add(taskNoticeRetry), "the send before it failed"
+			state.cause = "the send before it failed"
 		}
 		return err
 	}
