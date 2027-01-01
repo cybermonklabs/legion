@@ -86,3 +86,23 @@ func step3ChangedVersion() string {
                order by n.number desc limit 1) o
       offset 0)`, search, versions.IsDocument("n"))
 }
+
+// Step3OpenedSQL counts for the words $1, the projects $2 (none: all) and the moment $3: the documents that a search at that moment
+// reads from an old version, how many of these versions stand in sections of $4, how many hold the query's words in any place, and
+// how many match; and the matching documents that didn't change after the moment. It leaves out who may read what, and the
+// filters by status, author and time.
+func Step3OpenedSQL() string {
+	words := "coalesce(" + versions.SearchOf("n") + ", document_version_words(" + versions.TextOf("n") + "))"
+	return `with q as materialized (select websearch_to_tsquery('english', ` + searchWebsearchText + `) as tsq),
+	document as materialized (select d.artifact_id, d.number, d.created_at from public.document_search d join public.artifacts a on a.id = d.artifact_id
+		where a.kind = 'doc' and (cardinality($2::text[]) = 0 or a.project_key = any($2::text[]))
+		  and not exists (select 1 from public.artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)),
+	opened as materialized (select v.number <= (d.number - 1) / $4::int * $4::int as folded, v.search @@ q.tsq as matches,
+			case when querytree(q.tsq) in ('T', '') then true else v.search @@ ` + searchAsOfQueryWords + ` end as holds
+		from q cross join document d cross join lateral (select n.number, ` + words + ` as search from public.artifact_versions n
+			where n.artifact_id = d.artifact_id and ` + versions.IsDocument("n") + ` and n.created_at <= $3::timestamptz order by n.number desc limit 1) v
+		where d.created_at > $3::timestamptz)
+	select count(*)::int, (count(*) filter (where folded))::int, (count(*) filter (where holds))::int, (count(*) filter (where matches))::int,
+		(select count(*)::int from q cross join document d join public.document_search s on s.artifact_id = d.artifact_id where d.created_at <= $3::timestamptz and s.search @@ q.tsq)
+	from opened`
+}

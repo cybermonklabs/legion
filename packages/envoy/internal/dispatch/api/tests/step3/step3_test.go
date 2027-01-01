@@ -136,6 +136,7 @@ type step3Run struct {
 	total         int
 	read          int64
 	startedAtUnix int64
+	id            string
 }
 
 type step3Bench struct {
@@ -328,6 +329,7 @@ func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 		b.t.Errorf("search %d in %s: %v", search.n, form.name, step3Told(err))
 		return run
 	}
+	run.id, _ = answer["search_id"].(string)
 	for _, member := range []string{"took_ms", "search_id"} {
 		delete(answer, member)
 	}
@@ -457,6 +459,10 @@ func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read in
 // searches that are asked again, step3Extra the one of the added searches, step3Control the one of the controls.
 const step3Again, step3Extra, step3Control, step3LostRounds = 50, 70, 99, 6
 
+// step3OlderFrom is the number after which the searches of five at once are counted. They are a question of their own: the
+// verdict reads one and eight at a time alone.
+const step3OlderFrom = 1000
+
 // step3FewPages is less than any search reads once the cache is empty: its indexes alone are more.
 const step3FewPages = 50
 
@@ -505,8 +511,6 @@ func step3Mixed(searches []step3Search) (mixed []step3Search) {
 	return mixed
 }
 
-// alone asks each search of the forms two times, warm, after one that isn't counted; a failed one once. Which form comes
-// first changes from search to search, so that none profits from what another has just read.
 // alone asks each search once in all forms, one right after the other. A round below 0 doesn't count: it brings the pages into
 // memory for the rounds after it.
 func (b *step3Bench) alone(searches []step3Search, round int) {
@@ -556,7 +560,7 @@ func (b *step3Bench) eight(searches []step3Search, round int, cold bool, only ..
 			continue
 		}
 		for _, form := range step3Turned(step3Forms, at+round) {
-			b.together(group, form, round, at, cold)
+			b.together(group, form, round, at, 8, cold)
 		}
 	}
 	b.t.Logf("eight at a time, cold=%t, round %d: %.0f s", cold, round, time.Since(started).Seconds())
@@ -602,7 +606,7 @@ func (b *step3Bench) again(searches []step3Search, together int, cold bool) {
 	}
 }
 
-func (b *step3Bench) together(searches []step3Search, form step3Form, round, group int, cold bool) {
+func (b *step3Bench) together(searches []step3Search, form step3Form, round, group, workersAtOnce int, cold bool) {
 	b.t.Helper()
 	b.at = fmt.Sprintf("group %d with all rows, in %s", group, form.name)
 	if cold {
@@ -610,11 +614,11 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, round, gro
 	}
 	searchkit.UseStep3Form(form.form)
 	work, mu, workers := make(chan step3Search), sync.Mutex{}, sync.WaitGroup{}
-	for range 8 {
+	for range workersAtOnce {
 		workers.Go(func() {
 			for search := range work {
 				run := b.ask(search, form)
-				run.turn, run.group, run.together, run.cold = round, group, 8, cold
+				run.turn, run.group, run.together, run.cold = round, group, workersAtOnce, cold
 				if round < 0 {
 					continue
 				}
@@ -629,6 +633,192 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, round, gro
 	}
 	close(work)
 	workers.Wait()
+}
+
+// five asks all searches five at a time, in one form and then in the other, each round from another place in the list. A cold round
+// begins with an empty cache.
+func (b *step3Bench) five(searches []step3Search, round int, cold bool) {
+	b.t.Helper()
+	started, from := time.Now(), max(0, round)*len(searches)/4%max(1, len(searches))
+	searches = append(slices.Clone(searches[from:]), searches[:from]...)
+	for _, form := range step3Turned(step3Forms, round) {
+		b.together(searches, form, round, 0, 5, cold)
+	}
+	b.t.Logf("five at a time, cold=%t, round %d: %.0f s", cold, round, time.Since(started).Seconds())
+}
+
+// within says within which time 95 and 99 of 100 searches at five at a time have their answer. A search without one is later than any.
+func (b *step3Bench) within() {
+	b.t.Helper()
+	for _, cold := range []bool{true, false} {
+		for _, form := range step3Forms {
+			rounds, all, second, none := map[int][]float64{}, []float64{}, 0, 0
+			for _, run := range b.runs {
+				if run.together != 5 || run.cold != cold || run.form != form.name {
+					continue
+				}
+				ms := run.ms
+				if run.status != http.StatusOK {
+					ms, none = math.Inf(1), none+1
+				}
+				if ms <= 1000 {
+					second++
+				}
+				rounds[run.turn], all = append(rounds[run.turn], ms), append(all, ms)
+			}
+			if len(all) == 0 {
+				continue
+			}
+			each := []string{}
+			for _, round := range slices.Sorted(maps.Keys(rounds)) {
+				each = append(each, fmt.Sprintf("%.0f", step3Nearest(rounds[round], 95)))
+			}
+			slowest := 0.0
+			for _, ms := range all {
+				if !math.IsInf(ms, 1) {
+					slowest = max(slowest, ms)
+				}
+			}
+			b.t.Logf("five at a time, cold=%t, %s: 95 of 100 within %.0f ms (by round %s), 99 of 100 within %.0f ms, half within %.0f ms, slowest answer %.0f ms; %d of %d within 1 s; without an answer %d; the limits of 1 s for 95 and 2.5 s for 99 hold: %t",
+				cold, form.name, step3Nearest(all, 95), strings.Join(each, ", "), step3Nearest(all, 99), step3Nearest(all, 50), slowest, second, len(all), none, step3Nearest(all, 95) <= 1000 && step3Nearest(all, 99) <= 2500)
+		}
+	}
+}
+
+// statements compares each request with its statement's own time, which the server keeps in the search's record. The server writes
+// the record after its answer, so the last ones can come a moment later.
+func (b *step3Bench) statements() {
+	b.t.Helper()
+	ids := []string{}
+	for _, run := range b.runs {
+		if run.id != "" && run.turn < step3Again {
+			ids = append(ids, run.id)
+		}
+	}
+	type kept struct {
+		ID string
+		MS float64
+	}
+	times := map[string]float64{}
+	for wait := 0; ; wait++ {
+		rows, err := b.pool.Query(b.t.Context(), `select r.id::text, (select coalesce(sum((s->>'us')::float8), 0) / 1000 from jsonb_array_elements(r.steps) s where s->>'name' = 'statement') from public.search_records r where r.id = any($1::text[]::uuid[])`, ids)
+		if err != nil {
+			b.t.Fatalf("read the statements' times: %v", step3Told(err))
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[kept])
+		if err != nil {
+			b.t.Fatalf("read the statements' times: %v", step3Told(err))
+		}
+		if len(found) == len(ids) || wait == 10 {
+			for _, one := range found {
+				times[one.ID] = one.MS
+			}
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	b.t.Logf("the statement's own time: %d of %d answered searches have a record", len(times), len(ids))
+	if len(times) == 0 && len(ids) > 0 {
+		b.t.Error("no answered search has a record, so the statements' times are missing")
+	}
+	for _, together := range []int{1, 8, 5} {
+		for _, cold := range []bool{true, false} {
+			for _, form := range step3Forms {
+				statement, rest := []float64{}, []float64{}
+				for _, run := range b.runs {
+					if ms, is := times[run.id]; is && run.together == together && run.cold == cold && run.form == form.name {
+						statement, rest = append(statement, ms), append(rest, run.ms-ms)
+					}
+				}
+				if len(statement) > 0 {
+					b.t.Logf("  %d at a time, cold=%t, %s: statement half within %.1f ms, 95 of 100 within %.1f ms, 99 of 100 within %.1f ms, slowest %.1f ms; the rest of the request half within %.1f ms, 95 of 100 within %.1f ms; %d answers",
+						together, cold, form.name, step3Nearest(statement, 50), step3Nearest(statement, 95), step3Nearest(statement, 99), slices.Max(statement), step3Nearest(rest, 50), step3Nearest(rest, 95), len(statement))
+				}
+			}
+		}
+	}
+}
+
+// step3Nearest is the smallest value that at least percent of 100 values don't exceed.
+func step3Nearest(values []float64, percent int) float64 {
+	values = slices.Sorted(slices.Values(values))
+	return values[(len(values)*percent+99)/100-1]
+}
+
+type step3Opened struct{ Opened, Folded, Hold, Match, Unchanged int }
+
+// opened counts for each search what it reads from old versions, all projects included. Of the first checked ones it compares the
+// number of matching documents with the server's own.
+func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
+	b.t.Helper()
+	out, err := os.Create(filepath.Join(filepath.Dir(b.out.Name()), "opened.csv"))
+	if err != nil {
+		b.t.Fatal(step3Told(err))
+	}
+	defer out.Close()
+	started, all, differ, late := time.Now(), []step3Opened{}, []int{}, []int{}
+	count := func(search step3Search, moment string, projects []string) (one step3Opened, err error) {
+		ctx, cancel := context.WithTimeout(b.t.Context(), 2*time.Minute)
+		defer cancel()
+		err = b.pool.QueryRow(ctx, searchkit.Step3OpenedSQL(), search.words, projects, moment, b.plan.fold).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged)
+		return one, err
+	}
+	for at, search := range searches {
+		b.at = fmt.Sprintf("the count of search %d", search.n)
+		target, err := url.Parse(search.target)
+		if err != nil {
+			b.t.Fatal(step3Told(err))
+		}
+		asked, projects := target.Query(), []string{}
+		if names := asked.Get("project"); names != "" {
+			projects = strings.Split(names, ",")
+		}
+		one, err := count(search, asked.Get("as_of"), projects)
+		if errors.Is(err, context.DeadlineExceeded) {
+			late = append(late, search.n)
+			continue
+		} else if err != nil {
+			b.t.Fatalf("count what search %d opens: %v", search.n, step3Told(err))
+		}
+		all = append(all, one)
+		line := fmt.Sprintf("%d,%s,%t,%d,%d,%d,%d", search.n, search.row, search.failed, one.Opened, one.Folded, one.Hold, one.Match)
+		fmt.Fprintln(out, line)
+		b.t.Log("OPENED," + line)
+		if at < checked {
+			values := url.Values{"q": {search.words}, "as_of": {asked.Get("as_of")}, "kind": {"document"}, "keywords_only": {"true"}, "limit": {"1"}}
+			if len(projects) > 0 {
+				values.Set("project", strings.Join(projects, ","))
+			}
+			searchkit.UseStep3Form(nil)
+			run := b.ask(step3Search{n: search.n, target: "/api/v1/search/results?" + values.Encode()}, step3Forms[0])
+			if run.status != http.StatusOK || run.total != one.Match+one.Unchanged {
+				differ = append(differ, search.n)
+				b.t.Logf("search %d: the server finds %d documents, status %d; the count gives %d old versions and %d unchanged documents", search.n, run.total, run.status, one.Match, one.Unchanged)
+			}
+		}
+	}
+	if len(all) == 0 {
+		b.t.Error("nothing counted")
+		return
+	}
+	told := func(what string, of func(step3Opened) int) string {
+		values := []float64{}
+		for _, one := range all {
+			values = append(values, float64(of(one)))
+		}
+		return fmt.Sprintf("%s: middle %.0f, 95 of 100 up to %.0f, most %.0f", what, step3Nearest(values, 50), step3Nearest(values, 95), slices.Max(values))
+	}
+	b.t.Logf("old versions of %d searches, %.0f s. %s. %s. %s. %s. Not counted within 2 minutes: %v", len(all), time.Since(started).Seconds(), told("Opened", func(o step3Opened) int { return o.Opened }), told("Of them in sections", func(o step3Opened) int { return o.Folded }),
+		told("Hold the words in any place", func(o step3Opened) int { return o.Hold }), told("Match", func(o step3Opened) int { return o.Match }), late)
+	b.t.Logf("of %d searches checked, the server finds another number of documents in %v", min(checked, len(searches)), differ)
+	if strict && len(differ) > 0 {
+		b.t.Errorf("the count of matching versions is wrong for searches %v", differ)
+	}
+	if none, err := count(searches[0], time.Now().Add(time.Hour).UTC().Format(time.RFC3339), []string{}); err != nil || none.Opened != 0 {
+		b.t.Errorf("control 9: at a moment after every version, a search opens %d old versions, error %v; want none", none.Opened, err)
+	} else {
+		b.t.Log("control 9: at a moment after every version, a search opens no old version")
+	}
 }
 
 // differing names the searches that answer otherwise in one of the forms than in today's.
@@ -1016,14 +1206,32 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	return handler, database, searches
 }
 
+// step3Past is every recorded search at a past time that can be asked again, with its row by how far back it asked.
+const step3Past = `with past as (select id, words, filters, keywords_only, page_limit, page_offset, searched_at - (filters->>'as_of')::timestamptz as back, status <> 'ok' as failed, total from search_records
+		 where caller_id is distinct from $1 and filters ? 'as_of' and not words_cut and source <> 'answerer' and (not filters ? 'kinds' or filters->'kinds' ? 'document') and coalesce((filters->>'project_count')::int, 0) <= 10),
+		told as (select *, case when back < interval '1 hour' then '1 under 1 hour' when back < interval '1 day' then '2 to 1 day' when back < interval '7 days' then '3 to 7 days' when back < interval '30 days' then '4 to 30 days' else '5 over 30 days' end as how from past)`
+
 // step3Recorded reads the copy's own record of real searches at a past time. Their words go into the requests and nowhere else.
 func step3Recorded(b *step3Bench, finished, failed int) []step3Search {
 	b.t.Helper()
-	rows, err := b.pool.Query(b.t.Context(), `with past as (select id, words, filters, keywords_only, page_limit, page_offset, searched_at - (filters->>'as_of')::timestamptz as back, status <> 'ok' as failed, total from search_records
-		 where caller_id is distinct from $1 and filters ? 'as_of' and not words_cut and source <> 'answerer' and (not filters ? 'kinds' or filters->'kinds' ? 'document') and coalesce((filters->>'project_count')::int, 0) <= 10),
-		told as (select *, case when back < interval '1 hour' then '1 under 1 hour' when back < interval '1 day' then '2 to 1 day' when back < interval '7 days' then '3 to 7 days' when back < interval '30 days' then '4 to 30 days' else '5 over 30 days' end as how from past),
+	return step3Drawn(b, step3Past+`,
 		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told)
-		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total from turns where turn <= case when failed then $3::int else $2::int end order by 1`, cmp.Or(os.Getenv("STEP3_NOT_BY"), step3Person), finished, failed)
+		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total from turns where turn <= case when failed then $3::int else $2::int end order by 1`, finished, failed)
+}
+
+// step3Older draws recorded searches for a day or more back, failed ones as often as they are in the record. If ids name records,
+// it takes those instead.
+func step3Older(b *step3Bench, each int, ids []string) []step3Search {
+	b.t.Helper()
+	return step3Drawn(b, step3Past+`,
+		turns as (select *, row_number() over (partition by how order by md5(id::text || ' five at once')) as turn from told where back >= interval '1 day')
+		select $4::int + row_number() over (order by turn, how)::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total from turns
+		where case when cardinality($3::text[]) > 0 then id::text = any($3::text[]) else turn <= $2::int end order by 1`, each, ids, step3OlderFrom)
+}
+
+func step3Drawn(b *step3Bench, sql string, args ...any) []step3Search {
+	b.t.Helper()
+	rows, err := b.pool.Query(b.t.Context(), sql, append([]any{cmp.Or(os.Getenv("STEP3_NOT_BY"), step3Person)}, args...)...)
 	if err != nil {
 		b.t.Fatalf("read the recorded searches: %v", step3Told(err))
 	}
@@ -1354,6 +1562,23 @@ func step3Measure(t *testing.T) (address string) {
 	}
 	defer b.out.Close()
 	t.Logf("%d searches, %d of them failed in production", len(searches), len(slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return !s.failed })))
+	older := []step3Search{}
+	if os.Getenv("STEP3_DSN") == "" {
+		for _, search := range searches {
+			if search.row[0] >= '3' {
+				search.n += step3OlderFrom
+				older = append(older, search)
+			}
+		}
+	} else {
+		ids := strings.FieldsFunc(os.Getenv("STEP3_OLDER_IDS"), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' })
+		older = step3Older(b, setting("STEP3_OLDER", 30), ids)
+		if len(ids) > 0 {
+			here := step3One[int](b, "the named records", `select count(*)::int from public.search_records where id::text = any($1::text[])`, ids)
+			t.Logf("five at a time: %d records named, %d of them not found here; %d more can't be asked again as a search for a day or more back", len(ids), len(ids)-here, here-len(older))
+		}
+	}
+	t.Logf("five at a time: %d searches for a day or more back", len(older))
 	started := time.Now()
 	// Each round is a test of its own, so that one that stops ends only itself. Its runs stay in runs.csv, and the verdict leaves
 	// out every round in which a search lacks one of the forms.
@@ -1504,6 +1729,20 @@ func step3Measure(t *testing.T) (address string) {
 		round(fmt.Sprintf("folds of %d bytes", cut), func() { b.folds(cut, setting("STEP3_FOLDS", 200)) })
 	}
 	b.grow(setting("STEP3_GROW", 2000))
+	if len(older) > 0 {
+		for turn := range setting("STEP3_FIVE_ROUNDS", 3) {
+			if empties {
+				round(fmt.Sprintf("five at a time, cold, round %d", turn), func() { b.five(older, turn, true) })
+			}
+		}
+		round("five at a time, warm, not counted", func() { b.five(older, -1, false) })
+		for turn := range setting("STEP3_FIVE_ROUNDS", 3) {
+			round(fmt.Sprintf("five at a time, warm, round %d", turn), func() { b.five(older, turn, false) })
+		}
+		b.within()
+		round("the statements' own times", b.statements)
+		round("what the searches for older days open", func() { b.opened(older, setting("STEP3_OPENED_CHECKED", 10), os.Getenv("STEP3_DSN") == "") })
+	}
 	if b.quick {
 		round("the last cold round, which an early end may lose", func() { b.aloneCold(cold, coldRounds) })
 		b.others()
