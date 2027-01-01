@@ -421,6 +421,9 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 	if !store.JudgesEventType(event.Type) {
 		return eventAsked
 	}
+	if !core.ReadsReceipt(viewer, event) {
+		return eventHidden
+	}
 	switch event.Type {
 	case wireevents.GitHubRepositoryInvalidatedEvent:
 		return eventSeen

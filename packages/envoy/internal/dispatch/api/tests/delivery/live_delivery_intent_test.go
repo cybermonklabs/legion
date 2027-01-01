@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -68,8 +69,8 @@ func TestAMessageSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 			})
 			stop()
 
-			if asked, topics := len(rig.sender.requests()), publisher.TopicsAbout(t, message.ID); asked != 1 || len(topics) == 0 {
-				t.Fatalf("the role service got %d sends of the message and the bus acknowledged %v, want one and at least one topic", asked, topics)
+			if asked, copies := len(rig.sender.requests()), publisher.CopiesOf(t, "message.created", message.ID); asked != 1 || len(copies) == 0 {
+				t.Fatalf("the role service got %d sends of the message and the bus acknowledged it on the topics %v, want one and at least one topic", asked, slices.Sorted(maps.Keys(copies)))
 			}
 			text := string(registry.Text(events.LiveDeliveryUntimedMetric))
 			if want := events.LiveDeliveryUntimedMetric + `{path="bus",reason="no_bus_answer"} 1`; !slices.Contains(strings.Split(text, "\n"), want) {

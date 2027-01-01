@@ -78,6 +78,10 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
+The commit that applies the message of that stored time advances it too, so a message applied shortly before its maximum age is no gap at the next check.
+It advances it no further than the oldest message that the intake still holds, and no further than what the check before it saw: NATS's time at that check, or the newest message of the batch while NATS has messages that it has not delivered.
+It leaves the time as it is while NATS waits for a message that the intake does not hold, so in doubt the intake records a gap too many and not one too few.
+A message that the intake handed back and that then reaches its maximum age is a gap at the next check, also when newer messages were applied in the meantime, and the intake then counts it as pending no longer.
 A gap is a row of `ci_event_gaps`.
 A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
 On the two dedicated streams the intake refuses an answer that names no leader, and asks again.
@@ -91,6 +95,7 @@ Each count logs one ERROR line naming its reason, and the sequence at which the 
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
 `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
 A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
+While NATS still counts the messages that wait, for example after the consumer's leader changed, the holder's `envoy_dispatch_ci_intake_lag_messages` has no value, and the largest value is then the 0 of another process.
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 

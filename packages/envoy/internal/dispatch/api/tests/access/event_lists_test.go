@@ -158,10 +158,11 @@ func tokenReaderAs(t *testing.T, f *testserver.SightFixture, session, person str
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	answer := form(caller.Jkt)
-	token := "an agent of " + person + " with a token of the form " + answer.ProjectScope + " on " + project
+	name := "an agent of " + person + " with a token of the form " + answer.ProjectScope + " on " + project
+	token := name + ", " + uuid.NewString()
 	answer.Session, answer.Person, answer.Projects = session, person, []string{project}
 	f.Rig.Broker.Says(token, answer)
-	return eventReader{name: token, ownOnly: answer.ProjectScope == ciphertoken.ProjectScopeNamed, request: func(path string) *http.Request {
+	return eventReader{name: name, ownOnly: answer.ProjectScope == ciphertoken.ProjectScopeNamed, request: func(path string) *http.Request {
 		return caller.Presenting(t, http.MethodGet, path, token, nil)
 	}}
 }
@@ -554,8 +555,15 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 			[]string{title}, []string{`"session_id":"` + f.HiddenSession + `"`, `"envelope_id":"` + envelope + `"`}, failed},
 		{plantedEvent{name: "a mention whose target alone names the hidden agent", kind: "comment.delivery", payload: delivery("session:"+f.HiddenSession, nil, "no live session")},
 			[]string{"no live session"}, []string{f.HiddenSession}, failed},
-		{plantedEvent{name: "a mention of a role of the hidden project", kind: "comment.delivery", payload: delivery("role:"+hiddenRole, nil, "no live session holds "+hiddenRole)},
-			[]string{"no live session"}, nil, failed},
+		{plantedEvent{name: "a mention of a role of the hidden project", kind: "comment.created",
+			payload: map[string]any{"body": "A note", "deliveries": []any{map[string]any{"comment_id": uuid.NewString(), "target": "role:" + hiddenRole, "attempt": 1, "session_id": f.HiddenSession,
+				"envelope_id": envelope, "title": title, "state": "sent", "error": nil}},
+				"mentions": []any{map[string]any{"target": "role:" + hiddenRole, "delivery": "btw", "session_id": seen}}}},
+			[]string{f.HiddenSession, envelope, title, `"state":"sent"`, seen}, []string{"A note", "role:" + hiddenRole}, `"state":"queued"`},
+		{plantedEvent{name: "a message to a role of the hidden project", kind: "message.created",
+			payload: map[string]any{"target": "role:" + hiddenRole, "body": "A note", "deliveries": []any{map[string]any{"attempt": 1, "session_id": f.HiddenSession,
+				"envelope_id": envelope, "title": title, "state": "sent", "error": nil}}}},
+			[]string{f.HiddenSession, envelope, title, `"state":"sent"`}, []string{"A note", "role:" + hiddenRole}, `"state":"queued"`},
 		{plantedEvent{name: "a mention of a role of the visible project", kind: "comment.delivery", payload: delivery("role:"+seenRole, nil, "no live session holds "+seenRole)},
 			nil, []string{"no live session holds " + seenRole}, ""},
 		{plantedEvent{name: "a message with its deliveries", kind: "message.created",
