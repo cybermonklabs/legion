@@ -481,7 +481,11 @@ func TestATriggerAtTheEndOfATransactionMakesARequestDearer(t *testing.T) {
 	}
 	var named []string
 	for _, pair := range got.Requests[0].Differ {
-		if pair.Head != nil && pair.Head.Pages >= pages {
+		var original float64
+		if pair.Original != nil {
+			original = pair.Original.Pages
+		}
+		if pair.Head != nil && pair.Head.Pages-original >= pages {
 			named = append(named, string(pair.Why))
 		}
 	}
