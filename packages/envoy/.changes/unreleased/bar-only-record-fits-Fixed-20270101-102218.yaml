@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A plan in the command bar takes an issue''s only ask, comment, document or message when the words that call it fit it, judged without the words the person wants written there, and takes it with no question when the words name nothing of it ("delete it", "reply on the ask that we wait"); a record question that chooses it no longer takes it alone'
+time: 2027-01-01T10:22:18.000000000Z
+custom:
+  Issue: INFRA-1588

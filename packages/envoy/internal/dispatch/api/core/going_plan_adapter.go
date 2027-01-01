@@ -95,7 +95,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 				return 0, err
 			}
 		}
-		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, caller.Actor)
+		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, caller.Actor, backend.hidesWordsOf)
 		if err != nil {
 			return 0, err
 		}
@@ -103,7 +103,10 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, proposal, func() (goingplan.Plan, error) {
 			built, err := goingplan.Build(ctx, run, proposal, backend)
 			if err == nil && !filing && carry.carries(proposal) {
-				err = goingplan.MarkCarried(&built, carry.plan, carry.from, carry.landings)
+				var calls map[int]goingplan.CarriedCall
+				if calls, err = a.S.goingCarriedCalls(ctx, tx, RequestKeyLogin(caller.Actor, caller.Human), carry); err == nil {
+					err = goingplan.MarkCarried(&built, carry.plan, carry.from, carry.landings, calls)
+				}
 			}
 			return built, err
 		})

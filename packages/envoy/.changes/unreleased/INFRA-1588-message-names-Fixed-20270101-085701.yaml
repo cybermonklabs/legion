@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A message that the command bar plans beside a suggestion of a document can name that suggestion: its writer is given the document and the words of the blocks the suggestion changes.
+time: 2027-01-01T08:57:01.000000000Z
+custom:
+  Issue: INFRA-1588

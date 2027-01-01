@@ -124,7 +124,7 @@ export function PlannedChanges({
   const page = usePagePlan();
   const drawing = useContext(Drawing);
   const rows = rowsHere(drawing ? page : undefined, (row) => {
-    const place = rowPlace(row);
+    const place = rowPlace(row, page?.edits[row.row]);
     if (place === undefined) return false;
     if (place.kind === "item") return place.item === item;
     return newIssues && place.kind === "new" && place.under === item;
@@ -154,7 +154,7 @@ export function PlannedNewIssues({
   const page = usePagePlan();
   const drawing = useContext(Drawing);
   const rows = rowsHere(drawing ? page : undefined, (row) => {
-    const place = rowPlace(row);
+    const place = rowPlace(row, page?.edits[row.row]);
     if (place === undefined) return false;
     if (place.kind === "project") return project !== undefined && place.project === project;
     return place.kind === "new" && parent !== undefined && place.under === parent;
@@ -174,7 +174,7 @@ export function PlannedDocument({ artifact }: { readonly artifact: string }): Re
   const page = usePagePlan();
   const drawing = useContext(Drawing);
   const rows = rowsHere(drawing ? page : undefined, (row) => {
-    const place = rowPlace(row);
+    const place = rowPlace(row, page?.edits[row.row]);
     return place !== undefined && place.kind === "document" && place.artifact === artifact;
   });
   useDrawn(rows);

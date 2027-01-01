@@ -3,13 +3,10 @@
  *  reaches the Inbox, where it is opened and approved. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
+import { familyOf } from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar, priorityOf, shots } from "./going-plan-helpers";
 import { TYPEFACE } from "./issue-page-typeface";
-import { expect, type Locator, type Page, test } from "./test";
-
-async function familyOf(what: Locator): Promise<string> {
-  return what.evaluate((node) => getComputedStyle(node).fontFamily.replaceAll('"', ""));
-}
+import { expect, type Page, test } from "./test";
 
 async function askForP1(page: Page, key: string, turn: "first" | "follow-up"): Promise<void> {
   await setDecisions({ picks: { [`priority:${key}`]: "1" }, yes: ["op:priority"] });

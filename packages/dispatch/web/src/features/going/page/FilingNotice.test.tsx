@@ -126,11 +126,12 @@ function show(
       words: WORDS,
     })
   );
+  let open = barOpen;
   const tree = () => (
     <MemoryRouter initialEntries={["/issues/DEMO-6"]}>
       <QueryClientProvider client={queryClient}>
         <Where />
-        <FilingNotice barOpen={barOpen} />
+        <FilingNotice barOpen={open} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -142,6 +143,10 @@ function show(
     queryClient.clear();
   };
   return {
+    bar: (next: boolean) => {
+      open = next;
+      act(() => view.rerender(tree()));
+    },
     gets: () => gets,
     queryClient,
     reads: held.reads,
@@ -389,4 +394,31 @@ test("a Try again whose answer is lost says the issue may have been made, and th
   expect(first?.key).toBeString();
   expect(second?.key).toBe(first?.key);
   await act(async () => release());
+});
+
+test("a Try again whose answer is lost keeps its key while the bar is open, and the next Try again sends that key", async () => {
+  const user = userEvent.setup();
+  let answers = 0;
+  const { bar, sent } = show(filedNothing, false, true, () => {
+    answers += 1;
+    if (answers === 1) return Promise.reject(new TypeError("the connection was lost"));
+    return Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+  });
+  await notice();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => {
+    expect(screen.getByTestId("going-filing").textContent).toContain(
+      "The issue may have been made"
+    );
+  });
+  bar(true);
+  expect(screen.queryByTestId("going-filing")).toBeNull();
+  bar(false);
+  expect((await notice()).textContent).toContain("The issue may have been made");
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  const starts = sent.filter((one) => one.path === "/api/v2/going-runs");
+  expect(starts).toHaveLength(2);
+  const [first, second] = starts;
+  expect(first?.key).toBeString();
+  expect(second?.key).toBe(first?.key);
 });

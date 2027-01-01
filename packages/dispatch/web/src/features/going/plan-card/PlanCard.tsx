@@ -117,7 +117,14 @@ import {
 import type { ChangePlan, ChangeRun, PlanRow, UndoAnswer } from "./run-api";
 import { forgetRun, markGone } from "./run-store";
 import { didWords, durationWords, type RunStep, stepWords } from "./step-words";
-import { failureKept, phaseOf, type RunningStep, useRunRead } from "./useRun";
+import {
+  failureKept,
+  GONE_ONE,
+  GONE_SEVERAL,
+  phaseOf,
+  type RunningStep,
+  useRunRead,
+} from "./useRun";
 
 export type RunPhase =
   | "working"
@@ -156,6 +163,7 @@ export interface RunModel {
       }
     | undefined;
   readonly foot: string | undefined;
+  readonly gone?: boolean;
   readonly hint: string | undefined;
   readonly items: readonly string[];
   readonly noteAction: RunAction | undefined;
@@ -1929,6 +1937,25 @@ export function TurnView({
   );
 }
 
+export function GoneLine({
+  count,
+  now,
+}: {
+  readonly count: number;
+  readonly now: boolean;
+}): ReactNode {
+  return (
+    <p
+      aria-live={now ? "polite" : undefined}
+      className={`text-sm ${textSecondaryOnSurface}`}
+      data-plan-gone=""
+      role={now ? "status" : undefined}
+    >
+      {count > 1 ? GONE_SEVERAL : GONE_ONE}
+    </p>
+  );
+}
+
 function markScrollSides(pre: HTMLElement): void {
   const left = pre.scrollLeft > 1;
   const right = pre.scrollLeft + pre.clientWidth < pre.scrollWidth - 1;
@@ -2065,6 +2092,22 @@ export interface RunViewProps {
 export function RunView({ children, model, onScroll, viewRef }: RunViewProps): ReactNode {
   const { plan, phase } = model;
   const said = saidNow(model);
+  if (model.gone === true) {
+    return (
+      <div
+        className="group/turn flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+        data-plan-scroll=""
+        data-testid="plan-run"
+        onScroll={onScroll}
+        ref={viewRef}
+      >
+        {children}
+        {model.hint === undefined ? null : (
+          <p className={`text-sm ${textSecondaryOnSurface}`}>{model.hint}</p>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       className="group/turn flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"

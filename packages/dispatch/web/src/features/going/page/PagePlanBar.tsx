@@ -91,6 +91,12 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
       className={`pointer-events-auto flex max-w-[min(44rem,calc(100vw-2rem))] flex-wrap items-center gap-3 rounded-lg border px-4 py-2.5 shadow-xl ${borderDefault} ${surfaceBg}`}
       data-phase={model.phase}
       data-testid="going-page-bar"
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || !(event.target instanceof HTMLElement)) return;
+        if (!event.target.hasAttribute("data-plan-approve")) return;
+        event.preventDefault();
+        model.onOpen();
+      }}
     >
       {body}
       <Button onClick={model.onOpen} variant="secondary">

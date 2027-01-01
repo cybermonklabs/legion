@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -321,8 +322,15 @@ func (f *filler) days() []day {
 			found = append(found, day{text: text, said: said})
 		}
 	}
-	for _, text := range isoDate.FindAllString(f.said, -1) {
-		if at, err := time.Parse(time.DateOnly, text); err == nil {
+	for _, named := range text.NamedDays(f.said) {
+		year := named.Year
+		if year == 0 {
+			year = today.Year()
+			if at, _ := named.In(year); at.After(today) {
+				year--
+			}
+		}
+		if at, real := named.In(year); real {
 			add(at, "which `request` names")
 		}
 	}

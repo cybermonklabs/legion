@@ -144,16 +144,26 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 	}
 
 	// The prose call is held for longer than a lease term. The lease stays live only if its
-	// renewal goes on beside the call.
+	// renewal goes on beside the call: its end moves later again and again, not once.
 	held, start := time.Now(), testserver.ReadRunLease(t, w, id)
+	last, moves := start.Ends, 0
 	for time.Since(held) < runLeaseTerm+10*time.Second {
 		testwait.Span(t, time.Second, "a renewal sends no signal that a test can wait for, so the test reads the lease each second")
-		if lease := testserver.ReadRunLease(t, w, id); !lease.Live || lease.Token != old.Token {
+		lease := testserver.ReadRunLease(t, w, id)
+		if !lease.Live || lease.Token != old.Token {
 			t.Fatalf("%s into the held prose call the lease is %+v; want the first owner's live lease", time.Since(held).Round(time.Second), lease)
 		}
+		switch {
+		case lease.Ends.Before(last):
+			t.Fatalf("%s into the held prose call the lease ends at %s, before %s, where it ended at the last read; want each renewal to move it later",
+				time.Since(held).Round(time.Second), lease.Ends, last)
+		case lease.Ends.After(last):
+			last, moves = lease.Ends, moves+1
+		}
 	}
-	if renewed := testserver.ReadRunLease(t, w, id); !renewed.Ends.After(start.Ends.Add(5 * time.Second)) {
-		t.Fatalf("the lease ends at %s, as it did at the start of the call; want it renewed during the call", renewed.Ends)
+	if moves < 2 || !last.After(start.Ends.Add(5*time.Second)) {
+		t.Fatalf("in %s of the held prose call the lease end moved %d times, from %s to %s; want it moved later at least twice, as its holder renews it while the call goes on",
+			runLeaseTerm+10*time.Second, moves, start.Ends, last)
 	}
 
 	// Renewal now cannot reach the database, the lease ends, and a second owner takes the run.

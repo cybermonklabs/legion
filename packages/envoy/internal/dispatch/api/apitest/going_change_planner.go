@@ -48,3 +48,26 @@ const ProseTokens = 7
 func (s ScriptedTitles) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
 	return changeplan.Written{Words: string(s), Tokens: ProseTokens}, nil
 }
+
+// HeardTitles writes as ScriptedTitles does and keeps the system words and the input of each call,
+// so that a test can see what the prose model was given.
+type HeardTitles struct {
+	ScriptedTitles
+	mu    sync.Mutex
+	heard []string
+}
+
+// Write keeps what it was given, then writes as ScriptedTitles does.
+func (h *HeardTitles) Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error) {
+	h.mu.Lock()
+	h.heard = append(h.heard, system+"\n"+input)
+	h.mu.Unlock()
+	return h.ScriptedTitles.Write(ctx, bound, system, input)
+}
+
+// Heard is the system words and the input of every call, in the order of the calls.
+func (h *HeardTitles) Heard() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.heard...)
+}
