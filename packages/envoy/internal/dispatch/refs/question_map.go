@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -149,12 +150,32 @@ func QuestionMap(ctx context.Context, q store.Queryer, who model.Actor, doc stri
 	return documentQuestions(ctx, q, &who, doc, cache)
 }
 
+// QuestionMapSeen reads the map of a document and what caller may see in one statement.
+func QuestionMapSeen(ctx context.Context, q store.Queryer, caller model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, model.Viewer, error) {
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return QuestionMapMeta{}, model.Viewer{}, err
+	}
+	who := caller.Recorded()
+	read, send := documentQuestionsStatement(ctx, q, &who, doc, cache, credential)
+	if !send {
+		return QuestionMapMeta{}, model.Viewer{}, nil
+	}
+	var argument []byte
+	meta, err := read.scan(read.row, &argument)
+	if err != nil {
+		return QuestionMapMeta{}, model.Viewer{}, err
+	}
+	viewer, err := access.ArgumentViewer(argument)
+	return meta, viewer, err
+}
+
 func QuestionMapCopies(ctx context.Context, q store.Queryer, who model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
 	return copiedQuestions(ctx, q, &who, meta)
 }
 
 func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) {
-	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache)
+	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache, nil)
 	if !send {
 		*meta = QuestionMapMeta{}
 		return
@@ -187,7 +208,7 @@ func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc str
 }
 
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
-	read, send := documentQuestionsStatement(ctx, q, who, doc, cache)
+	read, send := documentQuestionsStatement(ctx, q, who, doc, cache, nil)
 	if !send {
 		return QuestionMapMeta{}, nil
 	}
@@ -215,7 +236,7 @@ func (r *documentQuestionsRead) query(ctx context.Context, q store.Queryer, sql 
 	}
 }
 
-func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (documentQuestionsRead, bool) {
+func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache, credential []byte) (documentQuestionsRead, bool) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
@@ -276,8 +297,12 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	}
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
+	viewer := ""
+	if credential != nil {
+		viewer = access.ResolveArgumentSQL(args.param(credential)) + `, `
+	}
 	read.query(ctx, q, `
-		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
+		select `+viewer+`dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
 		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
 		       `+documentRevisionSQL(`d.id`)+`,
 		       `+ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`)+`,
@@ -306,7 +331,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	return read, true
 }
 
-func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
+func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta, error) {
 	var (
 		visible, stored              bool
 		project, docIssueKey         *string
@@ -322,12 +347,12 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 		issueKeys                    []*string
 		copiedBlockIDs, copiedAskIDs []string
 	)
-	if err := row.Scan(
+	if err := row.Scan(append(before,
 		&visible, &stored, &project, &slug, &docIssueKey, &name, &deletedAt, &deletedBy,
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
-	); err != nil {
+	)...); err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", r.doc, err)
 	}
 	meta := QuestionMapMeta{
