@@ -496,16 +496,62 @@ func TestACrossedAcknowledgementIsNoAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			testnats.RespondOn(t, r.conn, "crossed."+bucket, fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, read.Revision))
 			r.put(t, bucket, key, storetest.Record("newer"))
 			if landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision); landed || err != nil {
 				t.Fatalf("the write with its own answer: %t, %v, want refused", landed, err)
 			}
-			relay.Misdirect(0, 1, "crossed."+bucket)
-			landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision)
-			if landed || !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
-				t.Errorf("the write is %t, %v after %d sends, want %v after 1: nobody knows whether it landed", landed, err, relay.Sent(), bus.ErrOtherAnswer)
+			for name, acknowledged := range map[string]string{
+				"own":   fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, read.Revision),
+				"other": `{"stream":"OTHER","seq":900000}`,
+			} {
+				crossed := "crossed." + name + "." + bucket
+				testnats.RespondOn(t, r.conn, crossed, acknowledged)
+				relay.Misdirect(0, 1, crossed)
+				landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision)
+				if landed || !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+					t.Errorf("the write that hears %s is %t, %v after %d sends, want %v after 1: nobody knows whether it landed", acknowledged, landed, err, relay.Sent(), bus.ErrOtherAnswer)
+				}
 			}
+		})
+	}
+}
+
+// A claim hears the acknowledgement of another write, so it cannot say who holds the role. The same claim again says what
+// the store has.
+func TestAClaimThatHearsACrossedAcknowledgementIsUnavailable(t *testing.T) {
+	r := start(t)
+	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+bus.RoleLeasesBucket+"."+role)
+	stores := r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
+	engine := engineOn(stores, nil)
+	taken := func(t *testing.T, session string) {
+		t.Helper()
+		got := engine.Claim(testwait.Context(t), agent(session), claim)
+		record, err := stores.Leases.Read(testwait.Context(t), role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := rolelease.DecodeLease(rolelease.Role{Project: claim.Project, Name: claim.Role}, record.Value)
+		if err != nil || got.Result != native.RoleClaimResultHeld || lease.Holder == nil || lease.Holder.Session != session || lease.Epoch != got.HolderEpoch {
+			t.Fatalf("the claim of %s hears %+v, and the store has %s (%v)", session, got, record.Value, err)
+		}
+		release := native.RoleReleaseRequest{Mode: native.RoleReleaseModeRelease, HeldRole: native.HeldRole{Role: claim.Role, Project: claim.Project, HolderEpoch: got.HolderEpoch}}
+		if got := engine.Release(testwait.Context(t), agent(session), release); got.Result != native.RoleEndResultDone {
+			t.Fatalf("the release by %s hears %+v", session, got)
+		}
+	}
+	for name, acknowledged := range map[string]func(read uint64) string{
+		"other": func(uint64) string { return `{"stream":"OTHER","seq":900000}` },
+		"read":  func(read uint64) string { return fmt.Sprintf(`{"stream":%q,"seq":%d}`, leasesStream, read) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			taken(t, "ses_1")
+			testnats.RespondOn(t, r.conn, "crossed.claim."+name, acknowledged(r.last(t, leasesStream)))
+			relay.Misdirect(0, 1, "crossed.claim."+name)
+			if got := engine.Claim(testwait.Context(t), agent("ses_2"), claim); got.Result != native.RoleClaimResultUnavailable || relay.Sent() != 1 {
+				t.Errorf("the claim hears %+v after %d writes, want unavailable after 1", got, relay.Sent())
+			}
+			taken(t, "ses_2")
 		})
 	}
 }

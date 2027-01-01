@@ -64,16 +64,6 @@ func Ask[T any](ctx context.Context, limit time.Duration, request func(context.C
 	return answer, err
 }
 
-// Acked returns nil where ack can answer a write to stream whose sender knew of number known there, and an
-// error that wraps bus.ErrOtherAnswer where it cannot. The answer to another write to the same stream passes
-// where its number is higher: nothing in it shows whose it is.
-func Acked(ack *jetstream.PubAck, stream string, known uint64) error {
-	if ack.Stream != stream || ack.Sequence <= known {
-		return fmt.Errorf("%w: a write to %s above %d was answered with %d of %s", bus.ErrOtherAnswer, stream, known, ack.Sequence, ack.Stream)
-	}
-	return nil
-}
-
 // Kind is what a Note is about.
 type Kind string
 

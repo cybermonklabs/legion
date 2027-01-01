@@ -129,7 +129,9 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
-	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
+	opened := KeyValue{legacy: kv, streams: js, owner: owner}
+	opened.watch = judgedWrites{KeyValue: watch, streams: js, newestMarker: opened.newestMarkerWithin}
+	return opened, nil
 }
 
 func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.JetStream) KeyValue {
@@ -944,20 +946,13 @@ func (kv KeyValue) createOverMarker(ctx context.Context, key string, value []byt
 	update := func(last uint64) (uint64, error) {
 		return watchedOn(ctx, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(ctx, key, value, last) })
 	}
-	revision, err := update(0)
-	if err == nil {
-		return revision, nil
-	}
-	if marker, readErr := kv.newestMarkerWithin(ctx, key); readErr == nil && marker > 0 {
-		if ctx.Err() == nil {
+	return createOverMarker(update, func() (uint64, error) {
+		marker, err := kv.newestMarkerWithin(ctx, key)
+		if err == nil && marker > 0 && ctx.Err() == nil {
 			kv.countSend(key)
 		}
-		return update(marker)
-	}
-	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
-		return 0, fmt.Errorf("%w: %w", err, jetstream.ErrKeyExists)
-	}
-	return 0, err
+		return marker, err
+	})
 }
 
 func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, error) {
@@ -975,22 +970,13 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 	return message.Sequence, nil
 }
 
-// UpdateWithin writes value where last is still the newest revision of key. An acknowledgement that is not above
-// last is ErrOtherAnswer. jetstream.KeyValue gives back only the sequence, so an acknowledgement of another stream with a
-// higher one passes.
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if err := kv.write(key, len(value)); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
-			return admittedWrite(sends, func() (uint64, error) {
-				revision, err := kv.watch.Update(sends, key, value, last)
-				if err == nil && revision <= last {
-					return 0, fmt.Errorf("%w: acknowledged at %d, not above %d", ErrOtherAnswer, revision, last)
-				}
-				return revision, err
-			})
+			return admittedWrite(sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 		})
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
@@ -1128,7 +1114,10 @@ func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision ui
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
-		_, err := kv.streams.PublishMsg(sends, msg)
+		ack, err := kv.streams.PublishMsg(sends, msg)
+		if err == nil {
+			err = RefuseCrossedAck(ack, "KV_"+kv.Bucket(), revision)
+		}
 		return struct{}{}, err
 	})
 	return kvAnswer(key, mapKVRevisionMismatch(legacyAnswer(err)))

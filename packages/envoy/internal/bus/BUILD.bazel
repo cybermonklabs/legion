@@ -61,6 +61,7 @@ go_library(
         "kv_copied.go",
         "kv_create.go",
         "kv_ensure.go",
+        "kv_judged_writes.go",
         "kv_last_good.go",
         "kv_leader_read.go",
         "kv_listed_read.go",
