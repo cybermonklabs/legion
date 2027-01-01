@@ -1,4 +1,4 @@
-"""docs.py <replay.json> <out dir> [db=z_fill_a] [most=400] [big=20] [five=6] [aims=7350,12000,21000] [table=public.document_search] [places=z_places.words] [skip=lists] [limit=60] [burst=yes]
+"""docs.py <replay.json> <out dir> [db=z_fill_a] [most=400] [big=20] [five=6] [aims=7350,12000,21000] [table=public.document_search] [places=z_places.words] [skip=lists] [limit=60] [burst=yes] [untouched=yes] [more=W]
 
 The documents part of the program's read of the words, for each recorded search at a past time that may find documents, in these forms:
   A  today's: the word index is asked for the query itself, phrases and all
@@ -36,7 +36,7 @@ if FORM['D'] == FORM['B'] or 'A' not in SHOWN or 'C' not in SHOWN: stop('form D 
 JOINED = 'join projects p on p.key = a.project_key, q'; part = FORM['C'][:-len(two)]
 if part.count(JOINED) != 1 or part.count(RANK) != 1 or part.count('v.search @@ q.tsq else false') != 1: stop('the join of the documents part is not the one this script knows')
 FORM['O'] = part.replace(JOINED, "join projects p on p.key = a.project_key cross join lateral (select v.search || ''::tsvector as search where a.project_key = p.key and v.created_at <= '@CUT@'::timestamptz offset 0) once, q").replace(RANK, RANK.replace('v.search', 'once.search')).replace('v.search @@ q.tsq else false', 'once.search @@ q.tsq else false') + two
-PLACES = bool(opt.get('places')); MORE = 'WK' if PLACES else ''; EMPTY = bool(opt.get('empty'))
+PLACES = bool(opt.get('places')); MORE = opt.get('more', 'WK') if PLACES else ''; EMPTY = bool(opt.get('empty'))
 if PLACES:
     ASK = r"""array(select distinct replace(replace(m[1], '''''', ''''), '\\', '\') from q, regexp_matches(q.tsq::text, '''((?:[^'']|'''')*)''', 'g') m)"""
     WORD = lambda c: r"""'''' || replace(replace(@, '\', '\\'), '''', '''''') || ''''""".replace('@', c)
@@ -60,7 +60,32 @@ if PLACES:
     OF_WORDS = f"select w.no, string_agg({WORD('w.word')} || case when w.places = '' then '' else ':' || @P@ end, ' ')::tsvector as search from z_places.words w where w.word = any({ASK}) group by w.no offset 0"
     ROWS = {'W': places(OF_WORDS.replace('@P@', 'w.places'))}; FORM['Y'] = places(OF_WORDS.replace('@P@', "split_part(w.places, ',', 1)")) + two
     ROWS['K'] = places(f"select w.no, case when count(*) = 1 then (array_agg(w.search))[1] else string_agg(w.search::text, ' ')::tsvector end as search from z_places.parts w where w.part = any(array(select distinct (hashtext(x) & 127)::smallint from unnest({ASK}) x)) and w.search @@ (select string_agg({WORD('x')}, ' | ')::tsquery from unnest({ASK}) x) group by w.no offset 0")
+    NUMBER = one  # V: W where the number is a column of the documents' own table and project and issue come from where they stand today
+    for a, b in ((f'from {TABLE} v\n    join artifacts a', f"from z_places.documents v\n    join ({OF_WORDS.replace('@P@', 'w.places')}) once on once.no = v.no\n    join artifacts a"), ('a.slug, a.name, ', 'null::text as slug, null::text as name, '), ('v.search', 'once.search')):
+        if a not in NUMBER: stop('the form with the number in the documents was not made: ' + a[:20])
+        NUMBER = NUMBER.replace(a, b)
+    FORM['V'] = NUMBER + two
     for f in 'WK': FORM[f] = ROWS[f] + two; FORM[f + ', words made'] = ROWS[f] + owing("public.search_vector('', public.search_document_text(o.markdown))") + two; FORM[f + ', words stored'] = ROWS[f] + owing('o.search') + two
+IDS = lambda text: set(psql(text).split()) if PLACES and opt.get('untouched') else set()
+TOUCHED = IDS("select n.artifact_id from z_places.numbers n join public.document_search d using (artifact_id) where n.present and n.created_at <> d.created_at"); NEWER = set(); KNOWN = collections.Counter(); ODD = {}
+def newer(): NEWER.clear(); NEWER.update(IDS("select r.artifact_id from z_places.replaced r join z_places.numbers n on n.no = r.new_no and n.present") if psql("select to_regclass('z_places.replaced') is not null").strip() == 't' else ())
+newer()
+def trimmed(got):  # untouched=yes: without those documents; what was left out, and why the whole answers differ, is counted
+    if not TOUCHED: return got
+    lines = {f: None if t is None else t.splitlines(keepends=True) for f, t in got.items()}; new = {f: None if t is None else ''.join(l for l in t if l.split('\t')[0] not in TOUCHED) for f, t in lines.items()}
+    for f, t in lines.items():
+        if t is None: continue
+        KNOWN[f + ' rows'] += len(t); KNOWN[f + ' rows left out'] += sum(l.split('\t')[0] in TOUCHED for l in t); KNOWN[f + ' rows of a document with a replaced version'] += sum(l.split('\t')[0] in NEWER and l.split('\t')[0] not in TOUCHED for l in t)
+        if f in MORE and lines.get('A') is not None:
+            odd = {l.split('\t')[0] for l in set(lines['A']) ^ set(t)}; KNOWN[f + ' answers whole'] += 1; KNOWN[f + ' of them not as today'] += lines['A'] != t
+            for x in odd: ODD.setdefault(f, set()).add(x)
+    return new
+def reasons():
+    if not TOUCHED: return
+    print('WITHOUT THE DOCUMENTS whose text the trial of the writes changed in the places alone:', len(TOUCHED), 'documents |', ', '.join(f'{k} {v}' for k, v in sorted(KNOWN.items())))
+    for f, odd in ODD.items():
+        print(f'WHY the whole answers of {f} differ from today: {len(odd)} documents differ in a row or a rank,', len(odd & TOUCHED), 'of them are among those', len(TOUCHED))
+        for x in sorted(odd)[:3]: print('   one that differs:', psql(f"select left(d.artifact_id::text, 8), 'today its version is of', d.created_at::timestamptz(0), 'and its words are', length(d.search), '| in the places it is number', n.no, 'version', n.version, 'of', n.created_at::timestamptz(0), 'and has', (select count(*) from unnest(d.search) u join z_places.words w on w.word = u.lexeme collate \"C\" and w.no = n.no), 'of these words' from public.document_search d join z_places.numbers n using (artifact_id) where n.present and d.artifact_id = '{x}'").strip().replace('\t', ' '))
 BROKEN = FORM['C'].replace('then v.search @@ q.tsq else false end)', 'then true else false end)', 1)
 if BROKEN == FORM['C']: stop('the control breaks nothing')
 for f in 'AC' if 'forms' not in opt else '': FORM[f + ' without rank'] = FORM[f].replace(RANK, '0::real')
@@ -71,8 +96,8 @@ who = {'kind': 'user', 'id': 'alice', 'owner': None, 'service': None, 'author': 
 def args(r): ask = dict(U.parse_qsl(U.urlsplit(r['target']).query)); return ask.get('project', ''), ', '.join(q(v) for v in (r['query'], ask.get('project', ''), 100, r['query'], '{}', '', '', None, who, r.get('viewer', viewer)))
 COUNTED = 'select count(*), sum(r)'
 def prepared(f, r, select):
-    if f in 'WKY' and r.get('T'): f = 'C'
-    if f[0] in 'WKY' and select == COUNTED: return f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\nselect max(b.n), max(b.s), count(a.name) from (select m.*, count(*) over () as n, sum(m.r) over () as s from ({FORM[f].replace('@CUT@', r['as_of'])}) m order by m.r desc, m.created_at desc, m.id limit 100) b join artifacts a on a.id = b.id;\n"
+    if f in 'WKYV' and r.get('T'): f = 'C'
+    if f[0] in 'WKYV' and select == COUNTED: return f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\nselect max(b.n), max(b.s), count(a.name) from (select m.*, count(*) over () as n, sum(m.r) over () as s from ({FORM[f].replace('@CUT@', r['as_of'])}) m order by m.r desc, m.created_at desc, m.id limit 100) b join artifacts a on a.id = b.id;\n"
     return f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\n{select} from ({(BROKEN if f == 'X' else FORM[f]).replace('@CUT@', r['as_of'])}) m;\n"
 def nodes(n):
     yield n
@@ -107,7 +132,7 @@ if LISTS:
     v = sorted(m['mine'] for m in made); b = sorted(m['mine_bytes'] for m in made); at = lambda v, p: v[min(len(v) - 1, int(len(v) * p))]
     print('FOUND DOCUMENTS of the project and the time: middle', at(v, .5), 'p75', at(v, .75), 'p95', at(v, .95), 'most', v[-1], '| MB: middle', round(at(b, .5) / 1e6), 'p75', round(at(b, .75) / 1e6), 'p95', round(at(b, .95) / 1e6), 'most', round(b[-1] / 1e6)); passed('ways')
     for m in made:
-        r = byn[m['n']]; got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f"execute z_d({args(r)[1]});\nrollback;\n", may=True) for f in ''.join(x for x in SHOWN if x != 'B') + ('X' if m['phrase'] and m['one'] else '') + MORE}
+        r = byn[m['n']]; got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f"execute z_d({args(r)[1]});\nrollback;\n", may=True) for f in ''.join(x for x in SHOWN if x != 'B') + ('X' if m['phrase'] and m['one'] else '') + MORE}; got = trimmed(got)
         m['rows'] = None if got['A'] is None else got['A'].count('\n'); m['same'] = None if None in (got['A'], got['C']) else got['A'] == got['C']; m['same_once'] = None if None in (got['A'], got.get('O')) else got['A'] == got['O']; m['same_d'] = None if None in (got['A'], got.get('D')) else got['A'] == got['D']; m['same_places'] = {f: None if None in (got['A'], got.get(f)) else got['A'] == got[f] for f in MORE}; m['control'] = got.get('X') and got['X'] != got['A']
         if m['same'] is False: bad += 1; print('DIFFERS FROM TODAY', m['n'], m['rows'], 'rows today,', got['C'].count('\n'), 'with C')
     if any(m['same_once'] is False for m in made): bad += 1; print('O DIFFERS FROM TODAY in', sum(m['same_once'] is False for m in made))
@@ -167,12 +192,12 @@ if PLACES and 'made' not in opt.get('skip', '').split(','):
         for text in dict.fromkeys(texts):
             for project, reader in (('', viewer), (most, viewer), ('', barred)):
                 r = dict(query=text, target='/x?q=x' + ('&project=' + U.quote(project) if project else ''), as_of=last, viewer=reader, T=kind == 'only words left out')
-                got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True) for f in 'AWKY'}
+                got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True) for f in 'A' + MORE + 'Y'}; got = trimmed(got)
                 if got['A'] is None: n['left out, over the limit'] += 1; continue
                 n['asked'] += 1; rows_ = got['A'].count('\n'); n['with a row'] += rows_ > 0; n['rows'] += rows_; n['barred'] += reader is barred and rows_ > 0
-                for f in 'WK': n[f] += got[f] == got['A']
+                for f in MORE: n[f] += got[f] == got['A']
                 n['Y'] += got['Y'] != got['A']
-        total += n; bad += n['W'] != n['asked'] or n['K'] != n['asked']
+        total += n; bad += any(n[f] != n['asked'] for f in MORE)
         print('MADE', kind, '|', n['asked'], '|', n['with a row'], '|', n['rows'], '|', n['W'], '|', n['K'], '|', n['Y'], '| over the limit', n['left out, over the limit'], flush=True)
     print('MADE, all |', total['asked'], '|', total['with a row'], '|', total['rows'], '|', total['W'], '|', total['K'], '|', total['Y'], '| for the barred reader with a row', total['barred']); passed('made searches')
     if not total['Y'] or not total['barred']: stop('the control was not seen, or no barred reader')
@@ -199,7 +224,7 @@ if opt.get('burst'):  # each recorded search two times and more: right after the
             done = {n: x for n, x in got.items() if x[0] is not None}; print(f"  {f} {when.upper()}: {len(got)} searches, over the limit {len(got) - len(done)} | ms: {mid([x[0] for x in done.values()])} | blocks: {mid([x[3] or 0 for x in done.values()])} | of these from disk: {mid([x[1] or 0 for x in done.values()])} | over 1,000 ms in {sum(x[0] > 1000 for x in done.values())}")
             out.write(json.dumps(dict(burst=f, when=when, got={str(n): x for n, x in got.items()})) + '\n'); out.flush()
         passed('burst of ' + f)
-if 'lanes' in opt.get('skip', '').split(','): sys.exit(1 if bad else 0)
+if 'lanes' in opt.get('skip', '').split(','): reasons(); sys.exit(1 if bad else 0)
 print('PROCESSOR. helped = four helpers allowed and their cost set to nothing.', psql("select string_agg(name || ' ' || setting, ', ' order by name) from pg_settings where name in ('max_parallel_workers', 'max_worker_processes')").strip())
 words = psql("select w from (select unnest(most_common_elems::text::text[]) w, unnest(most_common_elem_freqs[:array_length(most_common_elems::text::text[], 1)]) f from pg_stats where schemaname = 'public' and tablename = 'document_search' and attname = 'search') x where w ~ '^[a-z]{3,}$' order by f desc limit 60").split(); last = max(r['as_of'] for r in want)
 def sized(text, project='', phrase=False):
@@ -243,7 +268,8 @@ def five_at_once(f, asked, rounds):
         for r in asked: alone.append(numbers(f, r))
         got = []; T = [threading.Thread(target=lambda r=r: got.append(numbers(f, r))) for r in asked]; [t.start() for t in T]; [t.join() for t in T]; beside += got
     return f"{f}: alone middle {S.median(x[0] for x in alone):.0f} ms, largest {max(x[0] for x in alone):.0f} | five at once middle {S.median(x[0] for x in beside):.0f} ms, largest {max(x[0] for x in beside):.0f} | blocks in the middle {S.median(x[3] or 0 for x in alone):.0f}"
-def listed(f, r): return psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True)
+def wholelist(f, r): return psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True)
+def listed(f, r): return trimmed({f: wholelist(f, r)})[f]
 if PLACES and 'missing' in opt:
     if LISTS: y = sorted((m for m in made if m['rows']), key=lambda m: m['mine']); k = max(0, len(y) // 2 - 2); GROUPS['recorded searches of middle size'] = [byn[m['n']] for m in y[k:k + 5]]
     SETS = [('nothing', 'false')] + [(f'{k} MB, {how}', c) for k, one_, most_ in (('0.3', 11, 314573), ('1', 1, 1048576), ('3', 12, 3145728)) for how, c in (('one document', f'large and n = {100000 + one_}'), ('small documents', f'not large and bytes_so_far <= {most_}'))] + [('ten documents of 1 MB', 'large and n between 100001 and 100010')]
@@ -263,13 +289,17 @@ if PLACES and 'stale' in opt:
 insert into z_places.replaced select no, nextval('z_places.next_no'), artifact_id from (select no, artifact_id from z_places.numbers where present and is_doc and artifact_id not in (select artifact_id from z_places.replaced) order by md5(artifact_id::text || 'stale') limit {stale} - (select count(*) from z_places.replaced)) x;
 with was as (update z_places.numbers n set present = false from z_places.replaced r where n.no = r.old_no and n.present returning n.*, r.new_no) select count(*) from was;
 insert into z_places.numbers (no, artifact_id, version, project_key, issue_key, created_at, is_doc, present) select r.new_no, n.artifact_id, n.version, n.project_key, n.issue_key, n.created_at, n.is_doc, true from z_places.replaced r join z_places.numbers n on n.no = r.old_no where not exists (select from z_places.numbers x where x.no = r.new_no);
-create temp table fresh as select r.new_no as no, u.lexeme collate "C" as word, array_to_string(u.positions, ',') as places from z_places.replaced r join public.document_search d using (artifact_id) cross join lateral unnest(d.search) u where not exists (select from z_places.parts p where p.no = r.new_no and p.part = 0) and not exists (select from z_places.parts p where p.no = r.new_no and p.part = 1);
-insert into z_places.words select word, no, coalesce(places, '') from fresh order by word, no;
-insert into z_places.parts select part, no, piece, string_agg(z_places.piece(word, places), ' ')::tsvector from (select (hashtext(word) & 127)::smallint as part, no, word, coalesce(places, '') as places, (sum(octet_length(word) + octet_length(coalesce(places, '')) + 8) over (partition by no, hashtext(word) & 127 order by word) / 1200)::smallint as piece from fresh) x group by part, no, piece order by part, no;
+create temp table have_words as select distinct no from z_places.words where no >= (select min(new_no) from z_places.replaced); create temp table have_parts as select distinct no from z_places.parts where no >= (select min(new_no) from z_places.replaced);
+create temp table fresh as select r.new_no as no, u.lexeme collate "C" as word, (select string_agg(p.at::text || case p.weight when 'D' then '' else p.weight end, ',' order by p.n) from unnest(u.positions, u.weights) with ordinality p(at, weight, n)) as places from z_places.replaced r join public.document_search d using (artifact_id) cross join lateral unnest(d.search) u where r.new_no not in (select no from have_words) or r.new_no not in (select no from have_parts);
+insert into z_places.words select word, no, coalesce(places, '') from fresh where no not in (select no from have_words) order by word, no;
+insert into z_places.parts select part, no, piece, string_agg(z_places.piece(word, places), ' ')::tsvector from (select (hashtext(word) & 127)::smallint as part, no, word, coalesce(places, '') as places, (sum(octet_length(word) + octet_length(coalesce(places, '')) + 8) over (partition by no, hashtext(word) & 127 order by word) / 1200)::smallint as piece from fresh where no not in (select no from have_parts)) x group by part, no, piece order by part, no;
+drop table fresh, have_words, have_parts;
 vacuum (analyze) z_places.words; vacuum (analyze) z_places.parts; vacuum (analyze) z_places.numbers;""")
+        newer()
         print(f'REPLACED {stale}: numbers that are not the present ones', psql('select count(*) from z_places.numbers where not present').strip(), flush=True)
         for sort, asked in GROUPS.items():
-            for f in 'WK': differs = [i for i, r in enumerate(asked) if listed(f, r) != listed('A', r)]; bad += bool(differs); print(f'  {sort} | {five_at_once(f, asked, int(opt.get("missing", 3)))} | rows, ranks and order as today in {len(asked) - len(differs)} of {len(asked)}', flush=True)
+            for f in MORE: differs = [i for i, r in enumerate(asked) if (lambda g: g[f] != g['A'])(trimmed({x: wholelist(x, r) for x in ('A', f)}))]; bad += bool(differs); print(f'  {sort} | {five_at_once(f, asked, int(opt.get("missing", 3)))} | rows, ranks and order as today in {len(asked) - len(differs)} of {len(asked)}', flush=True)
+    reasons()
     passed('replaced versions')
 if LISTS and not any(m['rows'] for m in made): stop('no search has a row')
 if LISTS and not any(m['control'] for m in made): stop('the control was not seen')
