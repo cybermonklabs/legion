@@ -292,6 +292,7 @@ import {
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
 import { claudeTranscriptSources } from "./claude-transcript-sources"
+import { processStartedAt } from "./codex/codex-process-reads"
 import { CommandAtWorkError, commandStarters } from "./command-starters"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import type { HostFileSteps } from "./host-file-records"
@@ -6848,6 +6849,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
+          startedAt: processStartedAt(process.ppid, Date.now()),
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           transcript: {
             configDir,
