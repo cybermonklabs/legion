@@ -35,9 +35,7 @@ func lockAtOnce(mode string, tables []string) string {
 
 var installedTrigger = regexp.MustCompile(`(?m)^create (?:or replace )?(?:constraint )?trigger [^;]*? on (?:public\.)?(\w+)\b[^;]*;\n`)
 
-var (
-	migrationOpening = regexp.MustCompile(`\A(?:--[^\n]*\n|set local [^\n]*\n)*`)
-)
+var migrationOpening = regexp.MustCompile(`\A(?:--[^\n]*\n|set local [^\n]*\n)*`)
 
 func triggersAtOnce(sql string) string {
 	var tables []string

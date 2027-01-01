@@ -53,6 +53,17 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A deploy that would do so fails, in a preview too, at a Pulumi hook that reads Pulumi's record of the old inputs and asks the cluster nothing.
   The hook stands on `<release>-config` as well as on the StatefulSet, because that ConfigMap is written first, and a running server without accounts starts with its text.
 
+- A clustered hub's server starts with the file that the pod's first container chooses, `recovery-switch`: the normal one, or the recovery file, which admits the administrator alone.
+  The choice stands in the ConfigMap `<name>-recovery`, whose content no deploy changes, so an administrator closes and opens the servers without one.
+  That container runs the reloader's image, because NATS's own image has no shell, and the server keeps its own entrypoint, so that each signal reaches it.
+  It looks for the mount itself before it reads the switch, because a switch that is not mounted yet must not count as an empty one.
+  The entry `administrator` closes the servers by being there, whatever it holds: a pod starts NATS with the normal file only where the entry is absent.
+  Where it holds no bcrypt hash, the server does not start, since an administrator who made a mistake with the hash still means to close the hub.
+  NATS would also take plain text there as the password itself.
+  The chart renders both files from the same values, so they cannot differ in the cluster or in JetStream.
+  On a hub with accounts the recovery file stands in the pod template, because the name of the ConfigMap there is the hash of `auth.conf` alone.
+  So it leaves out what the accounts export to each other: the administrator signs in to each of them.
+
 ## Component contracts
 
 - Resolve and validate inputs in a pure function, such as `host.resolveListener` or `gcp.newSettings`, before checking providers or registering resources.
