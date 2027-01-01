@@ -208,9 +208,9 @@ func TestABootListingJudgesTheOwningArchitectsDoneUnderTheParentOfItsOwnEvent(t 
 	}
 }
 
-// listedPullRequest records a pull request of writeChild on acme/widgets, as an earlier daemon left it: its row, whether
+// seedChildsPullRequest records a pull request of writeChild on acme/widgets, as an earlier daemon left it: its row, whether
 // the record links it, and whether it ended while the child worked on another repository.
-func listedPullRequest(t *testing.T, w *workflowRuntime, number int, state record.PullRequestState, linked, endedWhileLeft bool) string {
+func seedChildsPullRequest(t *testing.T, w *workflowRuntime, number int, state record.PullRequestState, linked, endedWhileLeft bool) string {
 	t.Helper()
 	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: writeChild, Repo: "acme/widgets", Number: number,
@@ -267,7 +267,7 @@ func TestABootListingsOwnerDoneIsHeldByAPullRequestItsEventLinksAgainThatEndedWh
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2, nil, nil)
-			url := listedPullRequest(t, w, 93, record.PullRequestClosed, false, tc.endedWhileLeft)
+			url := seedChildsPullRequest(t, w, 93, record.PullRequestClosed, false, tc.endedWhileLeft)
 			client.logs[writeChild] = []json.RawMessage{listedEvent(t, 2, "issue.closed", "session", listedOwner, writeRoot, []string{url}, "status", "closed_at", "external_links")}
 			recordListedArchitect(t, w, writeRoot, writeRoot, listedOwner)
 			ownersListedDoneLeaves(t, w, !tc.endedWhileLeft, fmt.Sprintf("whose event links %s again (ended while left: %t)", url, tc.endedWhileLeft))
@@ -289,7 +289,7 @@ func TestABootListingsOwnerDoneIsJudgedWithoutALinkItsEventRemoved(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2, nil, nil)
-			url := listedPullRequest(t, w, 94, record.PullRequestOpen, true, false)
+			url := seedChildsPullRequest(t, w, 94, record.PullRequestOpen, true, false)
 			var links []string
 			if tc.kept {
 				links = []string{url}
