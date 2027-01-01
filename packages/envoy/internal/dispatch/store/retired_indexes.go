@@ -101,21 +101,21 @@ var retiredIndexes = []retiredIndex{{
 	name:       "message_deliveries_session_taken",
 	definition: "CREATE INDEX %I ON public.message_deliveries USING btree (session_id, created_at DESC) INCLUDE (message_id, state) WHERE (state = ANY (ARRAY['sent'::text, 'queued'::text]))",
 	build:      "(session_id, created_at desc) include (message_id, state) where state in ('sent', 'queued')",
-	droppedBy:  "20270101210000_message_tables_gone",
+	droppedBy:  "20270101191000_message_tables_gone",
 }, {
 	schema:     "public",
 	table:      "messages",
 	name:       "messages_deleted",
 	definition: "CREATE INDEX %I ON public.messages USING btree (id) WHERE (deleted_at IS NOT NULL)",
 	build:      "(id) where deleted_at is not null",
-	droppedBy:  "20270101210000_message_tables_gone",
+	droppedBy:  "20270101191000_message_tables_gone",
 }, {
 	schema:     "public",
 	table:      "message_block_refs",
 	name:       "message_block_refs_to_block_range",
 	definition: `CREATE INDEX %I ON public.message_block_refs USING btree (to_kind, to_id COLLATE "C") WHERE (to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'message_block'::text, 'ask_block'::text]))`,
 	build:      `(to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`,
-	droppedBy:  "20270101210000_message_tables_gone",
+	droppedBy:  "20270101191000_message_tables_gone",
 }}
 
 type retiredPartitionIndex struct {

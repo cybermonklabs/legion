@@ -70,7 +70,7 @@ func TestEachIndexALandedMigrationDropsIsRetiredWithItsDefinition(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	migrated, withMessageTables := openTestStore(t), openEmptyTestStore(t)
-	if err := withMessageTables.migrateThrough(ctx, migrationFiles, 20270101200002); err != nil {
+	if err := withMessageTables.migrateThrough(ctx, migrationFiles, 20270101190002); err != nil {
 		t.Fatal(err)
 	}
 	set, err := embeddedMigrations()

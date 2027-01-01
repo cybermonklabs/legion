@@ -2081,7 +2081,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20270101200001, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20270101190001, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}

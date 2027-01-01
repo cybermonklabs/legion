@@ -1,4 +1,4 @@
--- 20270101200000_messages_left.up.sql: no rule and no function that runs reads a message any more. Each that read one reads the
+-- 20270101190000_messages_left.up.sql: no rule and no function that runs reads a message any more. Each that read one reads the
 -- comment with the same id. The tables stay until the server has compared each message with its comment (store/messagedrop).
 --
 -- It refuses a database whose copy of the messages has not ended, or whose key fill stands between the messages and their
@@ -73,7 +73,7 @@ begin
     create trigger key_fill_waits_for_message_tables before update of paused on public.key_fill_control
       for each row when (old.paused and not new.paused) execute function public.key_fill_waits_for_message_tables();
     update public.key_fill_control
-       set paused = true, stopped_because = case when begun then 'The key fill ran until 20270101200000_messages_left stopped it. It goes on by itself once the message tables are gone, which happens after the server has found each message in its comment. After clear-stop it stays paused.' end
+       set paused = true, stopped_because = case when begun then 'The key fill ran until 20270101190000_messages_left stopped it. It goes on by itself once the message tables are gone, which happens after the server has found each message in its comment. After clear-stop it stays paused.' end
      where not paused and (not begun
        or exists (select from public.key_fills where done_at is null));
   end if;

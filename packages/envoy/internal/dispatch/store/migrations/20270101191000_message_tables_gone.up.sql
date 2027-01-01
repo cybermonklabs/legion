@@ -1,11 +1,11 @@
--- 20270101210000_message_tables_gone.up.sql: drops the tables of messages, each function that only they used, and each column that
+-- 20270101191000_message_tables_gone.up.sql: drops the tables of messages, each function that only they used, and each column that
 -- names a message, where no server has ever used the database and no message is stored.
 --
 -- On every other database it changes nothing. There the server drops the same, by the same text, once it has found each message in
 -- its comment and no process of an older build runs (store/messagedrop). A migration runs while servers of the build before still
 -- serve, so it can know neither.
 --
--- The release that brings 20270101200000_messages_left stopped using these tables and columns: no rule, no function and no
+-- The release that brings 20270101190000_messages_left stopped using these tables and columns: no rule, no function and no
 -- statement of a server reads or writes them from then on.
 --
 -- It is one do block because every statement hangs on what the database holds, so a linter that reads statements (Squawk) sees

@@ -1,4 +1,4 @@
--- 20270101200001_messages_left_graph_edges.up.sql: graph_edges loses its four arms over the message tables. The comment of each
+-- 20270101190001_messages_left_graph_edges.up.sql: graph_edges loses its four arms over the message tables. The comment of each
 -- message has the same edges. The columns and the grants stay. Restated from
 -- 20261231202300_graph_edges_block_membership.up.sql.
 --

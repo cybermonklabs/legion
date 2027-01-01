@@ -19,7 +19,7 @@ const RetryInterval = 5 * time.Minute
 const (
 	holdOfFill = "key_fill_waits_for_message_tables"
 
-	stopOfMigration = "The key fill ran until 20270101200000_messages_left stopped it. It goes on by itself once the message tables are gone, " +
+	stopOfMigration = "The key fill ran until 20270101190000_messages_left stopped it. It goes on by itself once the message tables are gone, " +
 		"which happens after the server has found each message in its comment. After clear-stop it stays paused."
 )
 

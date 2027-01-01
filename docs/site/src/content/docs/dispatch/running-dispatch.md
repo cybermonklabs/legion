@@ -1855,7 +1855,7 @@ Its own migrations drop the tables of the older one-time fills, which only an ea
 
 **Run the release directly before this version first, on every database that holds messages.**
 That release makes a comment of each message, and the servers of this version drop the message tables.
-Where a message is stored, the migration `20270101200000_messages_left` refuses the database in three states, and changes nothing.
+Where a message is stored, the migration `20270101190000_messages_left` refuses the database in three states, and changes nothing.
 `migrate`, or the start of a server with the step off, then fails with `the rules that read messages stay, and nothing has changed`, the state, and what has to end first:
 
 - `the copy of the messages into comments has not ended`.

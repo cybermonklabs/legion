@@ -887,7 +887,7 @@ A round that reaches this limit gives all of its locks back, and the next one st
 The tables also stay while another object of the schema names one of them or a `message_id` (`messagedrop/named.go`).
 `ci_repair_outbox.message_id` does not count: it is the id under which the CI repair publishes to the broker.
 An error of the drop is logged as the name of the statement and its SQLSTATE, since PostgreSQL's own message can quote a row, and with it the words of a post.
-A database that no server has used and that holds no message loses the tables in the migration `20270101210000_message_tables_gone`.
+A database that no server has used and that holds no message loses the tables in the migration `20270101191000_message_tables_gone`.
 
 To compare them yourself, run the same script from this directory, with a login that reads every row of the tables:
 
@@ -898,7 +898,7 @@ psql "$DATABASE_URL" -X -1 -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate \
 ```
 
 It only reads, and prints no word of a post.
-`refusals.sql` gives a row for each state in which `20270101200000_messages_left` refuses the database, with what has to end first.
+`refusals.sql` gives a row for each state in which `20270101190000_messages_left` refuses the database, with what has to end first.
 `compare.sql` gives a line `differences, <what>` with a number for each thing that it compares, and a line `difference, <what>` with the id of each message where that thing differs.
 The comparison ends at the line `compared`; the lines after it say what else the drop and the key fill wait for.
 It does not run any more once the tables are gone.
@@ -1133,7 +1133,7 @@ A release leaves an index on a large table to a background job.
 Until that job has built `events_act_session`, each request of a session that has no row yet can take up to a second longer, whether or not the fill is paused.
 
 No fill starts while a message table holds a row.
-The migration `20270101200000_messages_left` pauses a fill that has begun and has a step left, with its reason in `stopped_because`, and a trigger on `key_fill_control` refuses each `paused = false` with the same reason, also after `envoy-dispatch key-fill clear-stop`.
+The migration `20270101190000_messages_left` pauses a fill that has begun and has a step left, with its reason in `stopped_because`, and a trigger on `key_fill_control` refuses each `paused = false` with the same reason, also after `envoy-dispatch key-fill clear-stop`.
 The build before would otherwise walk past posts that wait for the keys of their messages.
 This ends by itself: the server drops the tables once each message has its comment, and then starts the fill again that the migration paused. One that had not begun waits for its first start, as before.
 A fill that was paused already, by somebody or by `20270101140100_direct_posts_fill`, gets no reason from the migration and stays paused after the drop: the server logs `key_fill_waits_for_a_start`, and somebody starts it then.

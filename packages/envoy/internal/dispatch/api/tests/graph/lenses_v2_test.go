@@ -205,7 +205,7 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 				t.Fatalf("POST on %s: status=%d body=%s", row.on, write.Code, write.Body.String())
 			}
 			lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write)
-			if lens.Kind != "trade-off" || lens.On != row.on || lens.State != graphstore.StateLive || lens.Visibility != graphstore.VisibilityProject ||
+			if lens.Kind != "trade-off" || lens.On != row.stands() || lens.State != graphstore.StateLive || lens.Visibility != graphstore.VisibilityProject ||
 				lens.Verdict == nil || *lens.Verdict != verdict || lens.Author == nil || lens.Author.Kind != graphstore.KindPerson || lens.Author.ID != "alice" ||
 				len(lens.Findings) != 1 || lens.Findings[0].Text != finding {
 				t.Errorf("POST on %s answers %+v, want alice's live trade-off with its verdict and its finding", row.on, lens)

@@ -101,7 +101,7 @@ func RowSecurityMessagesLeftSQL() (string, error) {
 	return sql.String(), nil
 }
 
-const messagesLeftTriggersHead = `-- 20270101200002_messages_left_triggers.up.sql: the triggers that give a row its keys no longer name what only the read of
+const messagesLeftTriggersHead = `-- 20270101190002_messages_left_triggers.up.sql: the triggers that give a row its keys no longer name what only the read of
 -- a message needed. While a trigger names message_id, the column cannot be dropped.
 -- The tables are locked at once or not at all, against writes alone. No row is read or written.
 `

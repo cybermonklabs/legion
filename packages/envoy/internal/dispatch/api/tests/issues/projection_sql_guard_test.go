@@ -1300,7 +1300,7 @@ func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
 }
 
 const (
-	messageTablesGoneFile = "20270101210000_message_tables_gone.up.sql"
+	messageTablesGoneFile = "20270101191000_message_tables_gone.up.sql"
 	judgedMessageDrop     = "8f6ce1d19f1fe1ac667d295b381ed6a1438c922fb267b3f77d2ffa9f63a8cb09"
 )
 
