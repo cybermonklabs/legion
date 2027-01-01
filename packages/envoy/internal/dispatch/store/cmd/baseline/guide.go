@@ -654,7 +654,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
          - The check compares the list or the text of the migration files. The test must leave out the baselines. A baseline is a migration whose Baseline is not nil.
          - The test runs the text of a baseline itself.
          - The loader refuses the test's own set, because the test changed a file that the baseline covers.
-         - The runner refuses to record a baseline, because the database records no row of a version that it covers. The test runs a part of the migrations that its own code chooses, and keeps a baseline that covers a file outside that part. The test must choose the part with storetest.VersionsWithout or storetest.OpenThrough.
+         - The runner refuses to record a baseline, because the database records no row of a version that it covers. The test runs a part of the migrations that its own code chooses, and keeps a baseline that covers a file outside that part. The test must choose the part with storetest.VersionsWithout or storetest.OpenThrough. A test in the package store cannot import storetest: it must leave out each baseline that pgmigrate.BaselinesCovering names.
          - The test needs a file outside the newest baseline, and the new one covers each such file.
          - The check compares the stored text of a definition, and both texts mean the same.
      - In each other case of such a test, the baseline is wrong, also if a helper of the test reads the migration files. Do not change that helper. Undo the cut, correct the cause, and make a new cut.
