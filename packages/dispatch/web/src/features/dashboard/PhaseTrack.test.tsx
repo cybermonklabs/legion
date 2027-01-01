@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
@@ -226,5 +226,40 @@ test("P5: an issue Legion does not run, or one in done or unrecorded, draws no t
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("P6: while the handoffs are read again, a focused step hands the focus to the track's heading, draws no count, and takes the focus back once its count is read again", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const draw = (handoffs: readonly HandoffSummary[] | undefined) => (
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <PhaseTrack handoffs={handoffs} issueKey={KEY} legion={PLANNING} />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  const view = render(draw(HANDOFFS));
+  try {
+    const implementing = within(phaseRegion()).getByRole("link", {
+      name: `${PHASE_WORDS.steps.implementing} ${roundsOf(HANDOFFS, "implement").count}`,
+    });
+    act(() => implementing.focus());
+
+    view.rerender(draw(undefined));
+    expect(within(phaseRegion()).queryAllByRole("link")).toEqual([]);
+    expect(document.activeElement).toBe(
+      within(phaseRegion()).getByRole("heading", { name: DASHBOARD_WORDS.parts.phase })
+    );
+
+    view.rerender(draw(HANDOFFS));
+    expect(document.activeElement).toBe(
+      within(phaseRegion()).getByRole("link", {
+        name: `${PHASE_WORDS.steps.implementing} ${roundsOf(HANDOFFS, "implement").count}`,
+      })
+    );
+  } finally {
+    view.unmount();
   }
 });
