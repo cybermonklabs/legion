@@ -738,6 +738,82 @@ const SHELL_POLL = "/api/v1/credential-requests";
 
 const AGENT_POLL = "/api/v1/agents/states";
 
+// SLOW(>=2s): it seeds an issue with one live agent, then opens New thread twice at each of two widths.
+test("New thread writes a message to the agent the reader chooses: it opens that thread, the agent's reply comes back in it, and Close shuts New thread with Message picked, beside the list and on a phone", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "The mirror's clock setting needs a better name." });
+  const target = `session:${THREAD_SESSION.session_id}`;
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ] as const) {
+    const alice = await asUser(browser, "alice", { viewport: { height, width } });
+    try {
+      const page = await alice.newPage();
+      await page.goto(threadsAt(issue.key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+      const newThread = page
+        .locator("[data-issue-threads-head]")
+        .getByRole("button", { exact: true, name: "New thread" });
+      const composer = page.locator("[data-issue-threads-new]");
+      const kind = (name: string) => composer.getByRole("button", { exact: true, name });
+
+      await newThread.click();
+      await expect(kind("Comment"), `${width} px: New thread opens on Comment`).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await kind("Message").click();
+      await composer.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(composer, `${width} px: Close shuts New thread with Message picked`).toHaveCount(
+        0
+      );
+
+      await newThread.click();
+      await kind("Message").click();
+      await composer
+        .getByRole("listbox", { exact: true, name: "Agent" })
+        .locator(`[data-thread-party="${target}"]`)
+        .click();
+      const words = `A new thread to the release bot at ${width} px.`;
+      await composer.getByRole("textbox", { exact: true, name: "Message" }).fill(words);
+      const stored = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/messages`
+      );
+      await composer.getByRole("button", { exact: true, name: "Send" }).click();
+      const response = await stored;
+      expect(response.status(), `${width} px: the message is stored`).toBe(201);
+      expect(response.request().postDataJSON(), `${width} px: what New thread sent`).toMatchObject({
+        body: words,
+        target,
+      });
+      const answer: unknown = await response.json();
+      const id =
+        typeof answer === "object" && answer !== null && "id" in answer ? String(answer.id) : "";
+      await expect
+        .poll(() => new URL(page.url()).pathname, {
+          message: `${width} px: the new thread opens at its address`,
+        })
+        .toBe(buildIssuePath({ key: issue.key, kind: "threads", record: id }));
+      await expect(pane(page).getByText(words)).toBeVisible();
+      const replyWords = `On my way, at ${width} px.`;
+      await createMessage(issue.key, { body: replyWords, in_reply_to: id }, asSession());
+      await expect(
+        pane(page).getByText(replyWords),
+        `${width} px: the agent's reply comes back in the thread`
+      ).toBeVisible();
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 // SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request, then 15 s more.
 test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later but the shell's poll and the poll of the asking agent's state, which the question the tab shows first names", async ({
   browser,
