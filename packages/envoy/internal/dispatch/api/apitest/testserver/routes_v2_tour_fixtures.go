@@ -188,7 +188,6 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		AgentStream:              agentStream,
 		PodView:                  &apitest.FakePodReader{},
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
 		Tracer:                   tracer,
