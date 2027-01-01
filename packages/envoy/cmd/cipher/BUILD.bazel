@@ -26,8 +26,10 @@ BACKEND_COUNT = [
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
-    "TestGitHubSessionRenewsOrStopsAtExpiry",
+    "TestGitHubSessionRenewalTriesAgainThirtySecondsAfterAFailure",
+    "TestGitHubSessionRenewsOnUse",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
+    "TestGitHubSessionRequestEvidence",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
     "TestGitHubSessionStockCLI",
 ]
@@ -364,6 +366,7 @@ go_test(
         "enroll_draining_test.go",
         "exec_wait_retry_test.go",
         "exec_wait_test.go",
+        "github_session_renewal_test.go",
         "github_session_stock_test.go",
         "github_session_test.go",
         "grant_test.go",
