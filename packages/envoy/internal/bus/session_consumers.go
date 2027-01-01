@@ -448,9 +448,11 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // caller asks again (SettleEnd).
 //
 // It sets the consumer's AckWait to requeueAckWait, waits requeueWait, and sets AckWait back. The
-// short AckWait can stay on the consumer in three ways: the listener crashes between the two
-// updates, the second update fails or gets no answer in its time, or nats-server makes an
-// unanswered first update after it answered the second.
+// short AckWait can stay on the consumer in four ways: the listener crashes between the two
+// updates, the second update fails or gets no answer in its time, nats-server makes an unanswered
+// first update after it answered the second, or the caller's ctx ends during the wait and the read
+// back, answered by a leader that has not yet applied the short update, shows another AckWait, so
+// nothing is sent.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -815,9 +817,10 @@ type SessionConsumerDelete struct {
 // again what it was handed before at those sequences, which its plugin drops by identity.
 //
 // The floor is 0 where this call recorded nothing, which is each of: a session id that names no
-// consumer; a consumer the stream no longer holds with no pending start behind it; a floor of 0
-// recorded for a consumer that had acked nothing; and the 0 a floor past the end records for a
-// stream that has stored nothing, or for one whose first sequence is 1, as a stream that has aged
+// consumer; a consumer the stream no longer holds with no pending start and no open restart record
+// behind it; a floor of 0 recorded for a consumer that had acked nothing; and the 0 a floor past
+// the end records for a stream that has stored nothing, or for one whose first sequence is 1, as a
+// stream that has aged
 // nothing out has. Each of those is the same 0 to the caller and means the same thing to it, since
 // a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
 // reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does

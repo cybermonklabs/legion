@@ -3,7 +3,7 @@
 # must fail: TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain
 --- a/packages/envoy/internal/bus/session_consumers.go
 +++ b/packages/envoy/internal/bus/session_consumers.go
-@@ -590,9 +590,6 @@
+@@ -586,9 +586,6 @@
  }
  
  func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
