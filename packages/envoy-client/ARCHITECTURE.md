@@ -265,6 +265,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A session that continues another one, such as a fork, starts with the numbers of that one.
   Each try of a removal reads the newest number when it is sent (`newest`), since an unsubscribe leaves after each subscribe asked for before it, so its answer also ends the debt of a newer unfollow from before that try.
   While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
+  Such a removal keeps the number of its ask and ends with a newer one (`leftAt`), so a read of the listener's list that began between the two does not bring the topic back.
   Two follows that still wait are left alone: one that the agent asked for after the person's request, and, where the request names `X.>`, one that names `X` itself.
   Neither keeps the topic: the request ends the follow that stands, and the one that waits follows the topic anew at its turn.
   It may never have that turn, since the call can be stopped or the session left, and then the topic stays gone.
@@ -299,6 +300,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
+  Until the listener has answered that read, its list may name the topic of a message that the session does not follow, so the host can have such a message go back instead of confirming it (`mayBeListed` in `src/consumer-delivery.ts`).
+  In that time an unsubscribe of Oh My Pi saves each named topic that the session does not hold as owed (`unfollowed`), so the next read that is answered ends the topic instead of following it, also after a restart.
+  A new follow of the topic ends that debt, and so does the listener's answer to the removal, also for a name that the list does not have.
+  Each read that is answered sends all those removals, so the debts add up only until then.
+  A topic that the unsubscribe did not name can still be followed at that read, and the answer says both in `warnings`.
+  Where the agent leaves such a topic while the host already acts on the list, the list does not count as read, and the next heartbeat reads it again.
+  The host asks for each topic of the list again before it follows it, so a topic that a person took off or a subagent left in that time stays away, also where the listener has already confirmed the removal.
+  A topic that a subagent left and whose removal is still owed does not become a follow of its parent.
+  Where a second live process of the session follows the topic, its removal at that read takes it off the row until the second process registers again.
   A running host takes such a topic out too, at a heartbeat.
   Claude Code takes out each topic that the saved list does not hold, and none where it cannot read that list, so a topic that only another process of the session was asked for stays (`packages/claude-envoy/ARCHITECTURE.md`).
   Oh My Pi takes out only a topic that it removed itself, and only where a late call can have put it back (`expectLateCall`).
@@ -1185,7 +1195,9 @@ So is a list whose own answer is the first word on that removal.
 The notice that all follows are gone takes every topic out for the same reason, and keeps the list's number.
 In the running program it counts as an empty list of the stay that the last `no_list` named, also where the host had saved none, so a topic that the service has after all is told.
 A topic that another program ended stays with that program's list, which already lacks it.
-The session's own names, those of its subagents included, are told neither as taken on nor as taken off (`session-names.ts`), since the service leaves them out of each list without a word: a follow of one is answered, and that is all.
+The session's own names are told neither as taken on nor as taken off (`session-names.ts`), since the service leaves them out of each list without a word: a follow of one is answered, and that is all.
+They are its direct name and those of its subagents, and its own lanes of Dispatch, merge states, Envoy's notices and the broker's wakes.
+A limited member is refused its own merge states, and the host hears that as any other refusal.
 
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
 Its `origin_subject` is handed on as it was stored, and a subject of a private project begins with `private.<KEY>.`.
@@ -1686,6 +1698,7 @@ From each new state all faults but one are healed, without a new connection wher
 Its judge (`test/native/session-judge/`) sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library.
 It counts the row of the lists by the calls and the answers, and the open saves and the host's wishes say when that row ends.
 From the third answer of a row on, the next list may wait for the row's pause, and at most a quarter longer.
+Where a pause of the library can have caused a delay, the judge counts it as one, so it can miss a list that goes late after a slow save.
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.

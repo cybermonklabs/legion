@@ -96,6 +96,19 @@
     "session-watch"
   ],
   "services": [
+    {
+      "from": "MAILBOXES",
+      "to": "CLIENTS",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "CLIENTS",
+      "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*",
+      "answers": "one"
+    },
+    { "from": "STORE", "to": "CLIENTS", "subject": "$KV.envoy_fanout.sign.*", "answers": "one" },
     { "from": "STORE", "to": "CLIENTS", "subject": "$JS.API.INFO", "answers": "read" },
     { "from": "SESSION", "to": "CLIENTS", "subject": "envoy.live.session.*.*", "answers": "one" },
     {
@@ -1277,6 +1290,11 @@
     {
       "pattern": "$KV.envoy_fanout.>",
       "writer_accounts": ["FANOUT", "STORE"],
+      "capture_account": "STORE"
+    },
+    {
+      "pattern": "$KV.envoy_fanout.sign.*",
+      "writer_accounts": ["CLIENTS", "FANOUT", "STORE"],
       "capture_account": "STORE"
     },
     {

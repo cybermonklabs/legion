@@ -16,7 +16,6 @@ func operatorHeldRows() []string {
 	}
 	return append(rows,
 		native.AgentInputCutSubject,
-		jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		bus.RoleLeaseAccountsMovedKey,
 	)
 }
@@ -70,7 +69,7 @@ func heldEntryStream(entry string) string {
 		return kvStream + tokens[1]
 	case strings.HasPrefix(entry, "$JS.SNAPSHOT."):
 		at = 3
-	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
+	case strings.HasPrefix(entry, jsAPI+"STREAM.MSG."), strings.HasPrefix(entry, jsAPI+"STREAM.LEADER."), strings.HasPrefix(entry, jsAPI+"CONSUMER.MSG."):
 		at = 5
 	case strings.HasPrefix(entry, jsAPI+"STREAM."), strings.HasPrefix(entry, jsAPI+"CONSUMER."), strings.HasPrefix(entry, jsAPI+"DIRECT."):
 		at = 4

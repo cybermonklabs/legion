@@ -721,6 +721,12 @@ _CONTROLS = [(
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
     test = ":hidden_refusal_control_test",
+    test_args = [
+        "-test.run=^" + filter + "$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=30s",
+    ] if filter == "TestADiscardedConnectionIsForgottenOnceItIsClosed" else None,
 ) for name, fault, filter, message in _CONTROLS]
 
 # keep

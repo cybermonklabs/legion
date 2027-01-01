@@ -323,6 +323,17 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
 		}
 	}
+	for _, call := range natsgrant.FanoutSignCalls() {
+		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, call) }
+		if slices.ContainsFunc(b.at(ClientsAccount).ServiceImports, crosses) {
+			continue
+		}
+		response := Response{}
+		if strings.HasPrefix(call, jsAPI+"STREAM.LEADER.") {
+			response = readResponse
+		}
+		b.service(holder(calledStream(call)), ClientsAccount, call, response)
+	}
 	if step == StepContainment {
 		edgeStreams := []string{bus.Stream}
 		for _, bucket := range bus.ListenerBuckets() {

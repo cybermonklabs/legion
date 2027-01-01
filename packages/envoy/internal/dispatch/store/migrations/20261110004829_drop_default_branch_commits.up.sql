@@ -1,4 +1,0 @@
--- replaces: 20261110004829_drop_default_branch_commits.up.sql sha256:7a89eda80f981caf68438a98cbbc425c7f0e0cd8d1965b19f35a8631ce77126b
--- replaces: 20261110004829_drop_default_branch_commits.up.sql sha256:35000b9bf13cc21f7c053628ba5f122d4a9c023c726794fa5016b5037c835e96
--- replaces: 20261110004829_drop_default_branch_commits.up.sql sha256:f7fb2990ff95c688d90e574bd8152a7fa35108c0830fdd5a3f859d1a0c5376db
-drop table default_branch_commits;

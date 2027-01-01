@@ -311,17 +311,25 @@ func RefuseOtherStreamInfo(asked, answeredType, answered string, failed bool) er
 // HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports
 // whether the leader of stream holds a message at seq, though it cannot read it.
 func HoldsSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (bool, error) {
-	held, err := holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+	held, _, err := ReachedSequence(ctx, api, stream, seq)
+	return held, err
+}
+
+// ReachedSequence is HoldsSequence for a caller that knows that seq was stored: isReached is false where the
+// leader's last number is lower, so that a leader that lags says nothing about seq.
+func ReachedSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (held, isReached bool, err error) {
+	held, err = holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
 		info, err := leaderInfo(ctx, api, stream, removed)
+		isReached = info.State.LastSeq >= seq
 		return info.State, err
 	}, func() (uint64, error) {
 		first, err := NextValue(ctx, api, stream, ">", 1)
 		return first.Seq, err
 	})
 	if err != nil {
-		return false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
+		return false, false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
 	}
-	return held, nil
+	return held, isReached, nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {

@@ -13,8 +13,9 @@ import (
 const sendRounds = 4
 
 // Write brings next into the copy as an entry that is being written, then into the log, and then into the copy as the
-// newest one. A stop between two of these leaves an entry that whoever meets it finishes. One that somebody else has
-// finished in between counts as stored by this call.
+// newest one. Where the session's record changes meanwhile, it does what is left once more, at most as often as Settle
+// reads. A stop between two of these leaves an entry that whoever meets it finishes. One that somebody else has finished
+// in between counts as stored by this call.
 func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next Next) (State, error) {
 	return k.write(ctx, &call{store: store, ask: at.ask, gap: at.Gap}, at, next)
 }
@@ -60,11 +61,20 @@ func (k *Keeper) write(ctx context.Context, c *call, at State, next Next) (State
 	if err := k.copy(ctx, c, r, stored); err != nil {
 		return State{}, err
 	}
-	err = k.finish(ctx, c, r, false)
-	if errors.Is(err, ErrChanged) {
-		if r, err = k.read(ctx, c, r.Session); err == nil && r.Copy.Writing != nil && r.Copy.Writing.Write == id {
-			err = &TryAgain{Why: "somebody else finishes the list", Err: ErrBeingWritten}
+	for round := range settleRounds {
+		if err = k.finish(ctx, c, r, round != 0); !errors.Is(err, ErrChanged) {
+			break
 		}
+		if r, err = k.read(ctx, c, at.Session); err != nil || !c.holds(r) || !r.stated() {
+			break
+		}
+	}
+	if err == nil && r.Copy.Writing != nil && r.Copy.Writing.Write == id {
+		why := "somebody else finishes the list"
+		if c.holds(r) {
+			why = "the call did not finish its own list"
+		}
+		err = &TryAgain{Why: why, Err: ErrBeingWritten}
 	}
 	if err != nil {
 		return State{}, err
@@ -139,6 +149,7 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 		}
 	}
 	for range sendRounds {
+		c.hand = r.hand()
 		if err := k.noteLoss(ctx, c, r); err != nil {
 			return err
 		}
@@ -160,7 +171,7 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
 	next, writing := r.Copy, *r.Copy.Writing
 	if Why(writing.Why) != Lost || writing.Noted {
-		send, err := k.sending(c, r, true)
+		send, err := k.sending(c, r, !c.holds(r))
 		if err != nil {
 			return err
 		}
