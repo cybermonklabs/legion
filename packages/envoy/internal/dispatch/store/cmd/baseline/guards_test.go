@@ -708,9 +708,9 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 		_, prefix, _ := strings.Cut(stdout, `startswith("`)
 		prefix, _, _ = strings.Cut(prefix, `"`)
 		written := strings.Split(strings.TrimSpace(string(comments)), "\n")
-		for i, says := range []string{" failed at ", " failed again at ", " were compared with main at ", " found it wrong at ", " passed at "} {
-			if len(written) != 5 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.HasSuffix(written[i], " in <run>: "+targets) {
-				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, one of the comparison, one of a wrong baseline and one of the pass, and the read finds each by %q", row.name, written, prefix)
+		for i, says := range []string{" failed at ", " failed again at ", " were compared with main at ", " need a decision at ", " found it wrong at ", " passed at "} {
+			if len(written) != 6 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.HasSuffix(written[i], " in <run>: "+targets) {
+				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, one of the comparison, one that asks a reviewer, one of a wrong baseline and one of the pass, and the read finds each by %q", row.name, written, prefix)
 				break
 			}
 		}

@@ -133,5 +133,5 @@ func (c *nextCut) refuseLostMigrations(ctx context.Context, main *trunk) error {
 	if err != nil || len(lost) == 0 {
 		return err
 	}
-	return fmt.Errorf("main deleted these migrations, and its newest baseline %s does not name them:\n     %s\nA new baseline would lose their work, so main must get each of them back first, with the same name and the same text", main.newest.Name, strings.Join(lost, "\n     "))
+	return fmt.Errorf("main deleted these migrations, and its newest baseline %s does not name them:\n     %s\nA new baseline would lose their work, so main must get each of them back first, with the same name and the same text. If another file of main has the number of one of them, main cannot hold both. If it is the same migration under a new name, give it a `-- replaces:` line that names the deleted file. If it is another migration, it needs a number of its own", main.newest.Name, strings.Join(lost, "\n     "))
 }

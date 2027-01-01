@@ -19,8 +19,8 @@
 // inventory judges a deployed database's schema_migrations, read as the COPY text of its version,
 // name, checksum and applied_checksum, with the runner's own judgment and plan against this
 // binary's embedded set or the set in --migrations (inventory.go). Where the set lacks the file of a
-// row, inventory compares the row with what the newest baseline names for that version, and a row
-// that differs is not eligible. The runner leaves such a row as it is.
+// row, inventory prints how the row differs from what the newest baseline names for that version,
+// and does not judge it: the file can accept more texts than the baseline names.
 //
 // prove compares a database each baseline of this binary's set builds with one the runner of the
 // commit it was cut from built, and a database the newest baseline's release migrated and this
@@ -168,6 +168,8 @@
 // It reads names alone, so three more forms mislead it. It takes a temporary table for the table of
 // that name in public. After a later file renames the type of an argument, it repeats the REVOKE on
 // the function with the old type, and does not know the function in a DROP that gives the new one.
+// The first replay then stops with "does not exist" too, but the function is still there: a new
+// migration must also repeat the REVOKE with the new type, because no proof shows that it is lost.
 // And it does not read a block that dumpedBlocks or guards holds, so it misses a rename there.
 //
 // The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built

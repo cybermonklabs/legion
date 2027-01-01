@@ -173,7 +173,7 @@ func TestTheRepeatsOfTheNewestBaselineAreAskedOfTheNewOne(t *testing.T) {
 				t.Errorf("the proof finds:%s\nwant one finding that gives the whole statement and names the list retired", findingsOf(findings))
 			}
 			notes := notesIn(log.String())
-			if row.noted && (len(notes) != 1 || !inOrder(notes[0], added, row.repeated, "pull request")) || !row.noted && len(notes) > 0 {
+			if row.noted && (len(notes) != 1 || !inOrder(notes[0], added, row.repeated, readsFile)) || !row.noted && len(notes) > 0 {
 				t.Errorf("the proof prints %q; want one line about the revoke: %t", notes, row.noted)
 			}
 			if !strings.Contains(log.String(), "asked for 2 statements") {

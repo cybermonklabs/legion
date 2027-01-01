@@ -84,8 +84,8 @@ func checkRepeats(log io.Writer, source []pgmigrate.Migration, baseline pgmigrat
 			continue
 		}
 		if file := namesFunctionsOf(newer, rightOf(statement)); file != "" {
-			_, _ = fmt.Fprintf(log, "prove: %s names the function of a REVOKE that %s holds and the new baseline does not: %s. Put this line into the body of the pull request of the cut, for its reviewer\n",
-				file, older.Name, strings.Join(strings.Fields(statement), " "))
+			_, _ = fmt.Fprintf(log, "prove: %s names the function of a REVOKE that %s holds and the new baseline does not: %s. This line is for the reviewer of the cut. Write it into %s now, because the commit of the cut takes that text\n",
+				file, older.Name, strings.Join(strings.Fields(statement), " "), readsFile)
 			continue
 		}
 		findings = append(findings, finding{"coverage", fmt.Sprintf("the baseline does not repeat a statement of %s, the newest baseline of the source commit. If a later migration dropped its object, add the whole statement to retired, in the lists shipped of %s: %s", older.Name, choicesPath, statement)})

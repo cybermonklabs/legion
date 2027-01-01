@@ -152,9 +152,8 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		case row.Unnamed || row.Identity == pinned.Identity && (row.Applied == "" || row.Applied == pinned.Applied):
 			asNamed++
 		default:
-			line("REFUSED version %d is recorded as %s applied sha256:%s, and baseline %s names %s applied sha256:%s. This set has no file of that version, so the next run leaves the row as it is",
+			line("version %d is recorded as %s applied sha256:%s, and baseline %s names %s applied sha256:%s. This set has no file of that version, so this command cannot tell if the file accepted that text. Do not change the row. baseline cut reads the file from Git history and judges the row",
 				version, row.Identity, row.Applied, newest.Name, pinned.Identity, pinned.Applied)
-			eligible = false
 		}
 	}
 	if asNamed > 0 {
