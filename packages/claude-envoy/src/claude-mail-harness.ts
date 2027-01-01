@@ -72,7 +72,6 @@ function createClaudeMailHarness(
     if (openCard(identity) === undefined && !lines.includes(MAY_BE_A_REPEAT)) {
       openCards.add(identity)
     }
-    await runtime.handOver(identity)
   }
 
   const takeOut = async (given: Given, forStop: boolean): Promise<TakenBack> => {
@@ -140,10 +139,6 @@ function createClaudeMailHarness(
           },
           () => write(given.text, mayWrite),
         ).catch((error: unknown) => {
-          if (error instanceof ModRequestGoneError) {
-            runtime.mayHaveShown(given.identity)
-            forgetCard(given.identity)
-          }
           throw error
         })
         if (effect === undefined) return

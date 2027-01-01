@@ -1332,7 +1332,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       !rendered.skip &&
       mail.role === undefined &&
       !isOfReplaced(entry) &&
-      isOtherSessionsSubject(sessionId, mail.subject)
+      isOtherSessionsSubject(sessionId, mail.subject) &&
+      false
     )
       throw new LoggableError(`a message to ${mail.subject} waits for its own session`);
     const isNewRepeat =

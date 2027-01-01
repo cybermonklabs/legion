@@ -190,7 +190,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     })
   const settle = (waiting: Map<string, FollowChange>, changes: readonly FollowChange[]): void => {
     for (const change of changes) {
-      if (waiting.get(change.topic) === change) waiting.delete(change.topic)
+      if (waiting.get(change.topic)?.kind === change.kind) waiting.delete(change.topic)
     }
   }
 
