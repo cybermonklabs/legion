@@ -316,16 +316,25 @@ function pressedAround(count: Locator) {
     if (pill === undefined || article === null || column === null) {
       throw new Error("the count stands in no document");
     }
+    const named = (hit: Element | null) => {
+      if (hit === null) return "nothing, outside the window";
+      const owner = hit.closest("[aria-label]")?.getAttribute("aria-label") ?? "the page";
+      const text = (hit.textContent ?? "").trim().slice(0, 40);
+      return `${hit.tagName.toLowerCase()} “${text}” in ${owner}`;
+    };
     const lost = (box: DOMRect) => {
       const points: string[] = [];
       for (let x = box.left + 1; x < box.right; x += 2) {
         for (let y = box.top + 1; y < box.bottom; y += 2) {
           const hit = document.elementFromPoint(x, y);
-          if (!button.contains(hit)) points.push(`${x - box.left}, ${y - box.top}`);
+          if (!button.contains(hit)) {
+            points.push(`${x - box.left}, ${y - box.top} to ${named(hit)}`);
+          }
         }
       }
       return points;
     };
+    button.scrollIntoView({ block: "center" });
     const area = button.getBoundingClientRect();
     const reaches = (box: DOMRect) =>
       Math.min(area.right, box.right) - Math.max(area.left, box.left) > 0.5 &&
