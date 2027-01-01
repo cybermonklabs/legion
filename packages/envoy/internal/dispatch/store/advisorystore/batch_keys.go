@@ -26,9 +26,6 @@ func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResul
 func (p *sentPart) closeOpened(err error, rows pgx.Rows) {
 	if rows != nil {
 		rows.Close()
-		if err == nil {
-			err = rows.Err()
-		}
 	}
 	if p != nil && err != nil {
 		p.seen = true
