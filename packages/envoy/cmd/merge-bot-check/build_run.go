@@ -322,6 +322,9 @@ type bepTest struct {
 	Ran    bool   `json:"ran"`
 	Cached bool   `json:"cached"`
 	Remote bool   `json:"remote"`
+	// RanRemotely says a result that was no cache hit ran on the remote executor, which writes the
+	// action cache of each action that it runs.
+	RanRemotely bool `json:"ran_remotely,omitempty"`
 }
 
 type queryTarget struct {
@@ -1200,12 +1203,25 @@ func checkCachePair(out *result, pair *cachePairRead) {
 		out.unread("the planted pair ran commits %q and %q, not one planted commit twice", first.Commit, second.Commit)
 		return
 	}
+	// The first run writes the planted key to the shared cache in one of two ways: it uploads the
+	// result of a local run, or it runs the test on the executor, which writes the action cache
+	// itself. The build service's parts do the second: common.sh's mb_remote_execution names the
+	// executor as the cache, and --config=remote turns local uploads off.
+	cache, executor := first.Options["remote_cache"], first.Options["remote_executor"]
 	uploads, err := strconv.ParseBool(first.Options["remote_upload_local_results"])
-	if first.Options["remote_cache"] == "" || err != nil || !uploads {
-		out.fail("the first run of the planted pair has remote uploads off (--remote_cache=%q, --remote_upload_local_results=%q)", first.Options["remote_cache"], first.Options["remote_upload_local_results"])
+	uploads = err == nil && uploads
+	onExecutor := false
+	switch {
+	case cache == "" || !uploads && executor == "":
+		out.fail("the first run of the planted pair has remote uploads off and no remote executor (--remote_cache=%q, --remote_upload_local_results=%q, --remote_executor=%q)",
+			cache, first.Options["remote_upload_local_results"], executor)
+	case !uploads && executor != cache:
+		out.fail("the first run of the planted pair executed on %q, not on its remote cache %q, with remote uploads off", executor, cache)
+	case !uploads:
+		onExecutor = true
 	}
-	if second.Options["remote_cache"] != first.Options["remote_cache"] {
-		out.fail("the planted pair's runs name remote caches %q and %q, not one shared cache", first.Options["remote_cache"], second.Options["remote_cache"])
+	if second.Options["remote_cache"] != cache {
+		out.fail("the planted pair's runs name remote caches %q and %q, not one shared cache", cache, second.Options["remote_cache"])
 	}
 	a, readA := first.Tests[pair.Target]
 	b, readB := second.Tests[pair.Target]
@@ -1213,8 +1229,11 @@ func checkCachePair(out *result, pair *cachePairRead) {
 		out.unread("the planted pair holds no result of %s in each run", pair.Target)
 		return
 	}
-	if a.Cached || !a.Ran {
+	switch {
+	case a.Cached || !a.Ran:
 		out.fail("the first run of the planted pair hit the key of %s: the key was not fresh", pair.Target)
+	case onExecutor && !a.RanRemotely:
+		out.fail("the first run of the planted pair executed %s outside the remote executor with remote uploads off, so it wrote no result to the shared cache", pair.Target)
 	}
 	switch {
 	case b.Ran:
@@ -1353,7 +1372,8 @@ type bepEvent struct {
 	Result *struct {
 		CachedLocally bool `json:"cachedLocally"`
 		ExecutionInfo struct {
-			CachedRemotely bool `json:"cachedRemotely"`
+			CachedRemotely bool   `json:"cachedRemotely"`
+			Strategy       string `json:"strategy"`
 		} `json:"executionInfo"`
 	} `json:"testResult"`
 	Completed *struct {
@@ -1408,7 +1428,7 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 						return err
 					}
 				}
-			case "remote_cache":
+			case "remote_cache", "remote_executor":
 				endpoint, err := recordedCacheEndpoint(option.Value)
 				if err != nil {
 					return err
@@ -1467,6 +1487,7 @@ func readBEP(r io.Reader) (bepRead, error) {
 			remote := e.Result.ExecutionInfo.CachedRemotely
 			cached := remote || e.Result.CachedLocally
 			test.Cached, test.Ran, test.Remote = test.Cached || cached, test.Ran || !cached, test.Remote || remote
+			test.RanRemotely = test.RanRemotely || !cached && e.Result.ExecutionInfo.Strategy == "remote"
 			bep.Tests[label] = test
 		case e.ID.Completed != nil && e.Completed != nil && e.Completed.Success:
 			built[label] = true
