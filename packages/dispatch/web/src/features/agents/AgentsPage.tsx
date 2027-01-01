@@ -69,11 +69,10 @@ import {
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import { capabilitiesForTarget, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
-  capabilitiesForTarget,
   RoleTarget,
   TargetedMessage,
   TargetedMessageCard,
@@ -705,7 +704,11 @@ function AgentRow({
               squeezing the directory beside it to nothing. */}
           <AgentName
             className="contents max-md:any-pointer-coarse:*:ml-0"
-            control={(name) => (
+            kind="control"
+            sessionId={agent.session_id}
+            storedTitle={agent.title}
+          >
+            {(name) => (
               <h2
                 className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
               >
@@ -725,10 +728,7 @@ function AgentRow({
                 </button>
               </h2>
             )}
-            kind="control"
-            sessionId={agent.session_id}
-            storedTitle={agent.title}
-          />
+          </AgentName>
           <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
             <CopyWordsButton
               label={`Copy session ID ${agent.session_id}`}

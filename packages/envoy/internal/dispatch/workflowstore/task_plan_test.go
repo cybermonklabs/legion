@@ -124,7 +124,7 @@ func TestNamedMergerHoldsNextChangeUntilDeliveryStands(t *testing.T) {
 				w.addAttempt(TaskAttempt{ID: "reported-delivery", TaskKey: tc.key, PassStands: true})
 				w.Tasks[1].Attempt = "reported-delivery"
 			}
-			if held := w.currentChangeUnfinished(); held != tc.held {
+			if held, _ := w.currentChangeUnfinished(); held != tc.held {
 				t.Fatalf("the next change is held = %t, want %t for named merger %s", held, tc.held, tc.key)
 			}
 		})
@@ -157,7 +157,7 @@ func TestANeedByAMovedFixsBlockBelongsToTheNextChange(t *testing.T) {
 				w.Tasks = append(w.Tasks, TaskSlot{ID: task.ID, Key: task.TaskKey()})
 				w.bySlug[task.ID] = i
 			}
-			if held := w.currentChangeUnfinished(); held != tc.held {
+			if held, _ := w.currentChangeUnfinished(); held != tc.held {
 				t.Fatalf("the next change is held %t, want %t: fix key %s, need key %s", held, tc.held, fix.TaskKey(), fix.BlockID)
 			}
 		})

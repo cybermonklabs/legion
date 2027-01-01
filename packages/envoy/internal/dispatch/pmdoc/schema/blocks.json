@@ -14,8 +14,8 @@
     {
       "name": "image",
       "attribute_versions": {
-        "link": { "since": 26, "creatable_since": 28 },
-        "linkTitle": { "since": 26, "creatable_since": 28 }
+        "link": { "since": 26, "creatable_since": 26 },
+        "linkTitle": { "since": 26, "creatable_since": 26 }
       }
     },
     { "name": "html" },

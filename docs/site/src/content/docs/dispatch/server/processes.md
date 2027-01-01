@@ -93,6 +93,7 @@ What several processes share, and what each keeps of its own:
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
+  The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
   A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
@@ -155,11 +156,12 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A compaction or a snapshot, which moves neither the head nor the generation, sends no head signal.
 
 - **Lost messages.**
-  Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the generation, the owner, whether the document still stands and whether its issue is open.
+  Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the oldest row, the generation, the owner, whether the document still stands and whether its issue is open.
   It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
   So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails waits for the next interval.
   The signal and the reread apply an issue's current state through the same admission rule; neither writes the document's editor.
   Awareness is not stored, so no reread repairs it.
+  No message announces a fold of a document's rows: a fold deletes the oldest row, so a reread that finds another oldest row reads that document's charge against the limit on open documents anew.
 
 - **The owner.**
   The `doc_room_state` row names the process that may replace the document's stored history (`owner`) and a fence that rises each time a process takes the document (`owner_fence`).
@@ -308,6 +310,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
   An older build ignores a request header that it does not know, so the agent history probe opts in with one.
   A continued issue list is an exception: one release both mints its token and reads it, so during a roll a reader whose next page reaches a process of the previous build gets `400 QUERY_KEY_UNKNOWN` and starts again from its first page.
+  Issue-tree cursors with `SourceArtifact` or `BranchDigest` are minted only after every serving process reads both members.
+  Once they are minted, rollback must retain that reader; a build that reads only `Source` and `Branch` cannot resume those checkpoints.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
@@ -355,20 +359,20 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     The manifest's `since` prevents older builds from issuing writable versions of documents whose contents they cannot keep.
     Creating `fixes_defect`, issue-tree needs and the change-request fields still requires their own writer rollout.
 
-  - An image's `link` and `linkTitle` are read from version 26 and are staged for creation from version 28.
-    A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left.
-    It writes again once it is loaded again, or once a server of that release runs again.
-    In a document that holds one, a page of `legion-envoy-v59.3.0` is read-only, because it would drop the link; a page of this build writes there.
-    A write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
-    A write to a document that holds one keeps every link of its text with the following exceptions.
-    Where an earlier operation of a request takes out the only linked picture, a later one stores the picture that it inserts without its link.
-    An upload that repairs a document outside the Proof schema stores every picture without its link.
-    The decisions step is refused where it would move a linked picture into a spec that holds none.
-    Not only in this release, a write that fits the size limit of a document only without the links around its pictures drops them all.
-    When linked-image creation opens, remove the temporary write stripping and update the editor, test hooks and guides together.
+  - An image's `link` and `linkTitle` are readable and creatable from version 26.
+    `schema_creatable`, the number that a page sends and a server registers, leaves these two attributes out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`) because a page that drops them keeps the picture and its text.
+    At connection time the server checks the document for linked pictures before admitting a page that cannot keep the link.
+    Such a page that has a document open when its first linked picture arrives writes on until it connects again, at the latest at the next roll.
+    Until then it takes the link off only where its person changes or moves the picture itself, makes the picture's paragraph a heading, also with the cursor beside the picture, or moves another block across it.
+    A page of a build with read support for the link can lose it when it cuts and pastes a linked picture.
+    Do not return to a build that cannot read the link, such as `legion-envoy-v59.3.0`, because it stores each picture's text without the link.
+    A write that fits the size limit of a document only without the links around its pictures drops them all, and the server logs the document and the number of links.
     A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
     Where a process of 25 replaces the whole text, the link is lost.
     A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
+
+  - A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
+    The server's `DISPATCH_CREATE_HELD_PLAN_FIELDS` setting opens creation at the store's schema version.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
@@ -380,7 +384,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
 
 - **Stored documents: the document socket.**
-  The document socket's creation bound makes a newer page read-only soon after a rollback where the page can create an element with a higher `since` than any that a live process creates.
+  The document socket's creation bound makes a newer page read-only soon after a rollback where the page sends a higher `schema_creatable` than any that a live process registers.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
 

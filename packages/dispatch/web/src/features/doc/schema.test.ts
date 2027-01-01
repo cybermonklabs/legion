@@ -65,7 +65,7 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-test("the compiled manifest keeps linked image creation staged when it enables named merges", () => {
+test("the compiled manifest enables named merges and linked images", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -87,8 +87,8 @@ test("the compiled manifest keeps linked image creation staged when it enables n
   }
   expect(versionsOf(image)).toEqual({ creatable: 1, since: 1 });
   expect(image.attribute_versions).toEqual({
-    link: { creatable_since: 28, since: 26 },
-    linkTitle: { creatable_since: 28, since: 26 },
+    link: { creatable_since: 26, since: 26 },
+    linkTitle: { creatable_since: 26, since: 26 },
   });
   expect(schemaCreatable(compiledBlockSchema)).toBe(27);
   expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(27);
@@ -154,7 +154,7 @@ test("the compiled manifest keeps linked image creation staged when it enables n
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 28 }, () => 28)
+    Array.from({ length: 26 }, () => 28)
   );
   const beforeDefectWriting = { ...compiledBlockSchema, version: 23 };
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
@@ -266,19 +266,21 @@ test("the compiled manifest keeps linked image creation staged when it enables n
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(27);
 });
 
-test("the creatable version of a version 26 manifest includes image attributes once they can be written", () => {
+test("the image link and title leave the creatable version unchanged", () => {
   const schema = { ...compiledBlockSchema, version: 26 };
   const held = imageAttributes(schema);
   if (held === undefined) {
     throw new Error("the compiled manifest declares the image's attributes");
   }
-  const created = Object.fromEntries(
-    Object.keys(held).map((name) => [name, { creatable_since: 26, since: 26 }])
+  expect(Object.keys(held).sort()).toEqual(["link", "linkTitle"]);
+  const staged = Object.fromEntries(
+    Object.keys(held).map((name) => [name, { creatable_since: schema.version + 1, since: schema.version }])
   );
-  expect(Object.keys(created).sort()).toEqual(["link", "linkTitle"]);
-  expect(schemaCreatable(schema)).toBe(18);
-  expect(schemaCreatable(withImageAttributes(schema, undefined))).toBe(18);
-  expect(schemaCreatable(withImageAttributes(schema, created))).toBe(26);
+  for (const attributes of [held, staged, undefined]) {
+    expect(schemaCreatable(withImageAttributes(schema, attributes))).toBe(18);
+  }
+  const widened = { ...held, width: { creatable_since: schema.version, since: schema.version } };
+  expect(schemaCreatable(withImageAttributes(schema, widened))).toBe(26);
 });
 
 test("the writer release enables task-form fields and keeps the defect reference staged", () => {

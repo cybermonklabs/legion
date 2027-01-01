@@ -29,6 +29,16 @@ func LoneCRWarner(ctx context.Context) func(field string, values ...string) {
 	return func(field string, values ...string) { WarnLoneCR(ctx, field, values...) }
 }
 
+// RefuseLongWriter refuses a session as the writer where its id is longer than maxBytes.
+func RefuseLongWriter(writer model.Actor, maxBytes int) error {
+	if writer.Kind != "session" || len(writer.ID) <= maxBytes {
+		return nil
+	}
+	return apicode.Refuse(apicode.ActorKind,
+		"actor.id is %d bytes, past the %d bytes the id of a session that writes in its own name may hold",
+		len(writer.ID), maxBytes)
+}
+
 // ActingSession is a person who acts through the session that a body names in supplied. It refuses a
 // body that names another session than the credential proved. Where the credential proved none, the
 // session is the person's word, and mayName refuses one that they may not name. session is the one it

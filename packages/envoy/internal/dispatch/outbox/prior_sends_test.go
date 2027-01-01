@@ -217,13 +217,15 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 	for _, row := range []struct {
 		name, subject string
 		state         sendState
+		unjudged      error
 		want          bool
 	}{
-		{"a wake that has no answer", laneWakeSubject(), lost, true},
-		{"a session's copy that has no answer", laneReaderSubject(), lost, true},
-		{"a wake that arrived", laneWakeSubject(), reached, true},
-		{"a wake that never went", laneWakeSubject(), unsent, false},
-		{"a role's forward that its holder's state held back", contracts.RoleTopicPrefix + "reviewer", failed, false},
+		{"a wake that has no answer", laneWakeSubject(), lost, nil, true},
+		{"a session's copy that has no answer", laneReaderSubject(), lost, nil, true},
+		{"a wake that arrived", laneWakeSubject(), reached, nil, true},
+		{"a wake that never went", laneWakeSubject(), unsent, nil, false},
+		{"a role's forward that its holder's state held back", contracts.RoleTopicPrefix + "reviewer", failed, nil, false},
+		{"a copy that nobody could judge", laneReaderSubject(), failed, errors.New("no answer"), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,7 +234,7 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 			event := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 1}}}
 			event.sends = []*chainSend{
 				{event: event, dest: destination{subject: laneSubjects()[0]}, state: unsent},
-				{event: event, dest: destination{subject: row.subject}, state: row.state},
+				{event: event, dest: destination{subject: row.subject, unjudged: row.unjudged}, state: row.state, err: row.unjudged},
 			}
 			if strings.HasPrefix(row.subject, contracts.RoleTopicPrefix) {
 				event.sends[1].dest.forward = &roleForward{err: errors.New("the holder does not answer")}
@@ -519,6 +521,33 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	scene.requireCounted(t, 80, 20)
 }
 
+func TestARecordMarksNoEventAfterItsReadOfTheHold(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	hold := takeHold(t, scene.outbox)
+	event := scene.append(t, 1, 0, 0, 0)[0]
+	var ended time.Time
+	deps := scene.outbox.deps
+	deps.take = hold.TakeID()
+	deps.Store = tracedStore(t, scene.database, &afterFirstQuery{fragment: "from duty_holds", then: func() {
+		lapseHold(t, scene.database, scene.outbox.instance)
+		if err := scene.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&ended); err != nil {
+			t.Fatalf("read when the hold ended: %v", err)
+		}
+	}})
+	held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, reached: laneSubjects(), batched: laneSubjects()}}, scene.outbox.instance, graphWrite{})
+	if err != nil || ended.IsZero() {
+		t.Fatalf("the record answered %v, and the hold ended behind its read at %v; want no error and a hold that ended", err, ended)
+	}
+	marked := publishedAt(t, scene.database, event.ID)
+	if held != (marked != nil) {
+		t.Errorf("the record answered that it held the hold: %t, and the event was marked at %v; want it marked only under the hold", held, marked)
+	}
+	if marked != nil && !marked.Before(ended) {
+		t.Errorf("the event was marked at %s, after the hold had ended at %s", marked, ended)
+	}
+}
+
 func TestATakeByAnotherProcessThatLeavesTheTakesIDEndsTheTurn(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
@@ -601,3 +630,21 @@ func (f *failingRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 }
 
 func (*failingRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type afterFirstQuery struct {
+	fragment string
+	then     func()
+	once     sync.Once
+}
+
+type followedQuery struct{}
+
+func (f *afterFirstQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, followedQuery{}, strings.Contains(data.SQL, f.fragment))
+}
+
+func (f *afterFirstQuery) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if followed, _ := ctx.Value(followedQuery{}).(bool); followed {
+		f.once.Do(f.then)
+	}
+}
