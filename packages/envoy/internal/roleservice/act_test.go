@@ -99,6 +99,19 @@ func TestAWrongClockStopsTheReplica(t *testing.T) {
 	}
 }
 
+func TestAWrongClockStopsNothingThatAListenerServes(t *testing.T) {
+	const listeners = "unavailable listener listener unavailable unavailable unavailable; 2 copies left, 0 senders told, 0 pushes, 0 sends charged"
+	listener := roleservice.Group{Side: roleservice.SideListener}
+	for _, behind := range []time.Duration{11 * time.Second, -11 * time.Second} {
+		s := workScene(t)
+		s.world.Serve(roleservice.Groups{Small: listener, Rest: listener})
+		s.world.StoreBehind(behind)
+		if got, err := s.everyAct(); got != listeners || err == nil {
+			t.Errorf("with the store %v behind, the acts = %s (%v), want %s and a pass that fails", behind, got, err, listeners)
+		}
+	}
+}
+
 func TestAnAnswerAboutTheGroupsCountsForTenSeconds(t *testing.T) {
 	s := plainScene(t)
 	claim := func() string { return s.claim(agent(sessionA), native.RoleClaimModeSoft, "").Result }
