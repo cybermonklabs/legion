@@ -25,7 +25,9 @@ func coverageCounts(t *testing.T, handler http.Handler, login string) model.Sear
 	report := apitest.DecodeBody[model.SearchCoverage](t, answer)
 	for _, counts := range []*model.SearchCoverageCounts{&report.Total, &report.Kinds.Issue, &report.Kinds.DocumentBlock,
 		&report.Kinds.CommentBlock, &report.Kinds.MessageBlock, &report.Kinds.AskPart} {
-		counts.OldestLackingSeconds = nil
+		if counts.OldestLackingSeconds != nil {
+			counts.OldestLackingSeconds = new(int64)
+		}
 	}
 	return report
 }
