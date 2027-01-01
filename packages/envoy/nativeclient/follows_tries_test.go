@@ -290,6 +290,103 @@ func TestFollows_LO2_AnOwnStoredListOfAnotherLogIsTheFirstOne(t *testing.T) {
 	r.brings()
 }
 
+func TestFollows_FO14_AMalformedOlderTryEndsNoCall(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		answers func(r *followRun, first, second uint64)
+		goes    time.Duration
+	}{
+		"the newer one is told to wait first": {func(r *followRun, first, second uint64) {
+			r.isRefusedOf(second, native.SessionCallRefusalUnavailable, 20*time.Second)
+			r.isRefusedOf(first, native.SessionCallRefusalBadRequest, 0)
+		}, 20 * time.Second},
+		"the newer one is told to wait behind it": {func(r *followRun, first, second uint64) {
+			r.isRefusedOf(first, native.SessionCallRefusalBadRequest, 0)
+			r.isRefusedOf(second, native.SessionCallRefusalUnavailable, 20*time.Second)
+		}, 20 * time.Second},
+		"the newer one has no answer": {func(r *followRun, first, _ uint64) {
+			r.isRefusedOf(first, native.SessionCallRefusalBadRequest, 0)
+		}, 10 * time.Second},
+		"both are malformed": {func(r *followRun, first, second uint64) {
+			r.isRefusedOf(first, native.SessionCallRefusalBadRequest, 0)
+			r.isRefusedOf(second, native.SessionCallRefusalBadRequest, 0)
+		}, time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, first, second, _, _ := asksTwice(t)
+			run.answers(r, first, second)
+			if due := r.f.next(r.now, false); due.refused != native.SessionCallRefusalBadRequest {
+				t.Fatalf("the host hears %q, want that the call is malformed", due.refused)
+			}
+			if after := r.waits(); after != run.goes {
+				t.Fatalf("the list goes after %s, want %s", after, run.goes)
+			}
+		})
+	}
+}
+
+func TestFollows_FO18_AMalformedTryIsTheAnswerToTheEndAndIsHeardOf(t *testing.T) {
+	t.Parallel()
+	for _, isOlder := range []bool{false, true} {
+		for _, beat := range []time.Duration{time.Second / 2, time.Second, time.Minute} {
+			t.Run(fmt.Sprintf("the older try %t, a heartbeat after %s", isOlder, beat), func(t *testing.T) {
+				t.Parallel()
+				r := signedInWith(t, topicC)
+				r.f.end(r.now.Add(10*time.Second), time.Second)
+				r.f.next(r.now, false)
+				malformed := r.f.call.number
+				r.now = r.now.Add(time.Second)
+				r.f.next(r.now, false)
+				if !isOlder {
+					malformed = r.f.call.number
+				}
+				r.isRefusedOf(malformed, native.SessionCallRefusalBadRequest, 0)
+				if due := r.f.next(r.now, false); due.refused != native.SessionCallRefusalBadRequest {
+					t.Fatalf("the host hears %q, want that the end is malformed", due.refused)
+				}
+				r.now = r.now.Add(beat)
+				if due := r.f.next(r.now, false); due.list != nil {
+					t.Fatalf("%+v goes, want nothing: a try of the end is answered", due.list)
+				}
+				r.f.freed(r.now)
+				if due := r.f.next(r.now, false); due.list == nil || due.list.End == "" {
+					t.Fatalf("%+v goes with the heartbeat, want the end once more", due.list)
+				}
+			})
+		}
+	}
+}
+
+func TestFollows_FO21_AMalformedTryHasBroughtNothing(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicD)
+	r.wishes(topicC, false)
+	r.brings("list add c, on l1:11")
+	r.isRefused(native.SessionCallRefusalBadRequest, 0)
+	r.brings("refused: bad_request")
+	r.wishes(topicC, true)
+	r.f.freed(r.now)
+	r.brings("list remove c, on l1:11")
+	r.hears(changedList("l1", 12, topicD, topicC))
+	r.brings("save l1:12 [d c], on c changed_elsewhere", "list remove c, on l1:12")
+}
+
+func TestFollows_FO14_TheWaitOfAReplacedCallHoldsTheNewOne(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	replaced := r.f.call.number
+	r.beats("l1", 11, wantsNames)
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list start, on l1:11")
+	r.isRefusedOf(replaced, native.SessionCallRefusalUnavailable, 20*time.Second)
+	if after := r.waits(); after != 20*time.Second {
+		t.Fatalf("the sign-in goes again after %s, want 20s", after)
+	}
+}
+
 func TestFollows_Tries_AShortWaitOfTheEarlierTryCutsNoPauseOfTheLaterOne(t *testing.T) {
 	t.Parallel()
 	r, first, _, _, _ := asksTwice(t)
@@ -628,7 +725,7 @@ func TestFollows_FO18_ASignInBesideACallThatIsTooLongStays(t *testing.T) {
 	r.brings("list end l1:12")
 }
 
-func TestFollows_FO17_AWholeListGoesWithoutATopicInLater(t *testing.T) {
+func TestFollows_FO17_AWholeListBeginsTheTimeOfATopicInLaterAnew(t *testing.T) {
 	t.Parallel()
 	r := signedInWith(t, topicC)
 	number := r.follows(topicA, false)
@@ -644,11 +741,11 @@ func TestFollows_FO17_AWholeListGoesWithoutATopicInLater(t *testing.T) {
 	r.saves()
 	r.brings("asks the host")
 	r.f.hostList([]followChange{hostChange(topicC, false, 40), {topic: topicA, number: number, since: r.now}}, true, r.now)
-	r.brings("list start, whole [c]")
-	r.hears(storedList("l2", 6, topicC))
+	r.brings("list start, whole [c a]")
+	r.hears(inLater(storedList("l2", 6, topicC), topicA))
 	r.brings("save l2:6 [c], followed c #40")
 	r.saves()
-	r.now = r.now.Add(29*time.Second - time.Millisecond)
+	r.now = r.now.Add(30*time.Second - time.Millisecond)
 	r.brings()
 	r.now = r.now.Add(time.Millisecond)
 	r.brings("list add a, on l2:6")
@@ -675,11 +772,20 @@ type listAnswers func(seq uint64, q *native.SessionListRequest) native.SessionLi
 
 func (r *followRun) contends(lists int, answer listAnswers) (goes []string) {
 	r.Helper()
+	return r.contendsWith([]string{topicC}, lists, answer)
+}
+
+func (r *followRun) contendsWith(host []string, lists int, answer listAnswers) (goes []string) {
+	r.Helper()
 	seq, last := uint64(20), r.now
 	for range 40 * lists {
 		due := r.f.next(r.now, false)
 		if due.asksHost {
-			r.f.hostList([]followChange{hostChange(topicC, false, 40+seq)}, true, r.now)
+			var changes []followChange
+			for i, topic := range host {
+				changes = append(changes, hostChange(topic, false, 40+uint64(len(host))*seq+uint64(i)))
+			}
+			r.f.hostList(changes, true, r.now)
 		}
 		if due.token {
 			r.f.renewed(r.f.context, r.now)
@@ -703,7 +809,11 @@ func (r *followRun) contends(lists int, answer listAnswers) (goes []string) {
 			return goes
 		}
 		seq, last = seq+1, r.now
-		r.hears(answer(seq, due.list))
+		if a := answer(seq, due.list); a.Status == "" {
+			r.isRefused(native.SessionCallRefusalListTooLarge, 0)
+		} else {
+			r.hears(a)
+		}
 	}
 	r.Fatalf("%v go, and then no more", goes)
 	return nil

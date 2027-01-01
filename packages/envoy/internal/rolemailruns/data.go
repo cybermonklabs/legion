@@ -127,8 +127,8 @@ var (
 	}
 	callName  = regexp.MustCompile(`^((claim|read|catchup|receipt|refuse|release|host|push) [ab]|heartbeat|end) [1-9][0-9]*$`)
 	stepNames = []string{
-		"start", "store", "gap", "lose_leases", "own_name", "claims_wait", "take", "let_go", "hand_back", "other_ends", "host_claim", "host_release", "host_hand_back", "rights",
-		"break", "new_session", "stop", "take_own", "end_own", "open", "crash",
+		"start", "store", "gap", "lose_mail", "lose_leases", "own_name", "claims_wait", "take", "let_go", "hand_back", "other_ends", "host_claim", "host_release", "host_hand_back", "rights",
+		"own_lease_back", "other_lease_back", "break", "new_session", "stop", "take_own", "end_own", "open", "crash",
 	}
 	rightsNames = []string{"", "full", "other", "narrow"}
 )

@@ -818,6 +818,46 @@ func TestAWaitThatIsOverDoesNotCountForALaterHold(t *testing.T) {
 	})
 }
 
+func TestARoleThatMovesDoesNotStandStillForAPauseOfBefore(t *testing.T) {
+	t.Parallel()
+	for name, isAnswered := range map[string]bool{"the next look is answered": true, "the next look has no answer": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				begun := time.Now()
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch at := time.Since(begun); {
+					case at < 2*time.Second:
+					case q.Verb == native.RoleCallVerbClaim && at < 240*time.Second, q.Verb == native.RoleCallVerbRead && at < 250*time.Second:
+						return &treatment{answer: unavailable(q.Verb, 5*time.Second)}
+					case q.Verb == native.RoleCallVerbRead && !isAnswered:
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+				r.start(t)
+				after(3 * time.Second)
+				tenureClaim(t, r, reviewer, false)
+				want := []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordHeld, nativeclient.WordMoves}
+				after(255 * time.Second)
+				wantHeard(t, r, reviewer, want...)
+				r.svc.store(reviewer, "one")
+				after(time.Minute)
+				wantTexts(t, r, reviewer, "one")
+				wantHeard(t, r, reviewer, want...)
+				after(80 * time.Second)
+				if isAnswered {
+					wantHeard(t, r, reviewer, want...)
+					return
+				}
+				wantHeard(t, r, reviewer, append(want, nativeclient.WordStill)...)
+				statusAt(t, "the time since when nothing moves", wordsOf(r, reviewer)[4].Since, begun.Add(270*time.Second))
+			})
+		})
+	}
+}
+
 func TestStatusOfARoleThatTheHostGivesUpBesideALook(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
