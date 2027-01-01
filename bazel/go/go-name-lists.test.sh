@@ -1607,6 +1607,15 @@ check "requests an explicit value for the unknown flag" \
   "$(contains "$out" "^$pkg:daemon_timed_test: Go cannot read its args: -profile is no flag")"
 check "does not count the ambiguous target as an unfiltered plain run" \
   "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build .*no plain target runs it")"
+echo "case: two unknown flags may hide -- before a Go selector"
+defaults
+norace_race=on
+timed_inner='$(rootpath :daemon_timed_test_inner) -prefix -test.outputdir -profile --'
+run_check two_custom_flags
+check "requests an explicit value for the unknown flag" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: Go cannot read its args: -prefix is no flag")"
+check "does not count the ambiguous target as an unfiltered plain run" \
+  "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build .*no plain target runs it")"
 defaults
 timed_inner='$(rootpath :daemon_timed_test_inner) -profile=--'
 run_check explicit_go_delimiter_value

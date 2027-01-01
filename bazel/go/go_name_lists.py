@@ -1365,8 +1365,8 @@ def go_terminator(args):
             return at, unknown_flag
         name = word.removeprefix("-").removeprefix("-")
         takes_value = word.startswith("-") and name in GO_TEST_VALUE_FLAGS
-        unknown_flag = (word.startswith("-") and bool(name) and "=" not in name
-                        and not takes_value and name not in GO_TEST_BOOL_FLAGS)
+        if word.startswith("-") and name and "=" not in name and not takes_value and name not in GO_TEST_BOOL_FLAGS:
+            unknown_flag = True
         at += 2 if takes_value else 1
     return len(args), False
 
