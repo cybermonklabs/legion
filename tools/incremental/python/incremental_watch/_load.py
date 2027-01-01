@@ -189,6 +189,8 @@ class _Load:
         if (libraries := self._asked_by()) is not None:
             self.modules.setdefault((below, module), {}).update(dict.fromkeys(libraries))
 
+    def forgets_places(self) -> None: ...
+
     def names_of_modules(self) -> None:
         """Once the load is over, what is there for each is what the import system found."""
         looks = [look for look, by in [*self.modules.items()] if by or self._can_be_made(*look)]

@@ -150,6 +150,10 @@ class Listener(Protocol):
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """`names` are those in the directory, where somebody knows them."""
 
+    def forgets_places(self) -> None:
+        """Somebody, the host too, is about to tell the import system to forget where it found no
+        place for modules: what `places_nowhere` gives now is known only until then."""
+
     def found(self, path: str, what: int) -> None:
         """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, a
         `DIRECTORY`, a `FILE`, or the number of its inode."""
@@ -265,6 +269,7 @@ def install(host: tuple[str, ...]) -> None:
     _put_before_entries()
     _put_before_names()
     _put_before_modules()
+    _put_before_forgetting()
     _put_before_ends_of_imports()
     _put_before_variables()
     # With all it needs, since the names of this module can be gone by then
@@ -1226,6 +1231,22 @@ def _put_before_modules() -> None:
     _import_system._path_stat = _path_time = _path_stat
 
 
+def _put_before_forgetting() -> None:
+    finder = importlib.machinery.PathFinder
+    real = finder.invalidate_caches
+
+    @functools.wraps(real)
+    def invalidate_caches() -> None:
+        if (told := listener) is not None:  # also where this thread is the host's
+            try:
+                told.forgets_places()
+            except Exception as error:
+                told.failed(error)
+        real()
+
+    finder.invalidate_caches = staticmethod(invalidate_caches)
+
+
 def _imports_take_no_lock_as_python_ends(
     bootstrap: Any, is_ending: Callable[[], bool], space: type[types.SimpleNamespace]
 ) -> None:
@@ -1285,9 +1306,12 @@ def _names_for(finder: Any, time: float) -> Collection[str] | None:
         return None
 
 
-def was_nowhere(place: str) -> bool:
-    """Whether the import system found no directory at this place of `sys.path`. It asks once."""
-    return sys.path_importer_cache.get(place, place) is None
+def places_nowhere() -> frozenset[str]:
+    """The places of `sys.path` where the import system found no directory. It asks once, and keeps
+    that until it is told to forget it (`importlib.invalidate_caches`)."""
+    known = sys.path_importer_cache
+    places = [one for one in [*sys.path] if isinstance(one, str) and known.get(one, one) is None]
+    return frozenset(whole(place or ".") for place in places)
 
 
 def _is_passed(key: str | bytes) -> bool:

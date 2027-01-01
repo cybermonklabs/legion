@@ -134,6 +134,19 @@ def test_a_file_that_a_program_could_not_read_as_nothing_is_there_is_said(stages
     assert record["got"] == dict.fromkeys(names)
 
 
+@pytest.mark.parametrize("look", ["test -e new/own.txt", "cat new/own.txt"])
+@pytest.mark.parametrize("looks_first", [True, False])
+def test_what_a_program_did_not_find_counts_where_the_stage_made_it_and_took_it_away(
+    look: str, looks_first: bool, stages: Stages
+) -> None:
+    """In the next run it is not there again, unless somebody else puts it there."""
+    looks = f"subprocess.run({look.split()}, capture_output=True)\n"
+    makes = "os.mkdir('new'); open('new/own.txt', 'w').close(); shutil.rmtree('new')\n"
+    both = looks + makes if looks_first else makes + looks
+    (record,) = stages("import os, shutil, subprocess\n" + both)
+    assert record["links"] == ["new/own.txt"]
+
+
 LOOKS = {
     "read by a program": CAT.format("'words.txt'"),
     "asked for by a program": "import subprocess; subprocess.run(['test', '-e', 'words.txt'])\n",

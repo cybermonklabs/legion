@@ -302,6 +302,8 @@ class Seen:
         self.unfound: set[str] = set()
         # That it looked for, and where, each with the names that it had to look in.
         self.modules: dict[tuple[str, str], list[Collection[str] | None]] = {}
+        # Where Python found no directory for modules, as it knew until it was told to forget it.
+        self.nowhere = _hooks.places_nowhere()
         self.got: dict[str, int] = {}  # what the looks at a path found, as for `Listener.found`
         self.before_python: dict[str, None] = {}  # where it looked for one of Python's own
         # Where it looked after it had changed that itself, and whether it only opened it to change
@@ -703,6 +705,9 @@ class Seen:
             if not any(one is names for one in lists):
                 lists.append(names)
 
+    def forgets_places(self) -> None:
+        self.nowhere |= _hooks.places_nowhere()
+
     def is_from_here(self) -> None: ...
 
     def make(self, path: str) -> None:
@@ -986,6 +991,8 @@ class _Forked:
             one == name or one.startswith(name + ".") for one in names
         )
         self._tell(b"j" if is_nowhere else b"i", f"{folder}/{module}")
+
+    def forgets_places(self) -> None: ...
 
     def found(self, path: str, what: int) -> None: ...
 
@@ -1415,6 +1422,7 @@ def pause() -> None:
         _kept.pause(_hooks.own)
         if _running is not None:
             _running.ended = time.time_ns()
+            _running.forgets_places()  # the host can tell it, and nobody hears that from here on
     _hooks.listener = None
     if _held is not None:
         _held.end()
@@ -1609,11 +1617,14 @@ def _find_modules(seen: Seen) -> None:
         seen.found(path, _hooks.NOTHING if is_nowhere else _hooks.SOMETHING)
     if seen.modules:
         # Python asks once in a process whether a place for modules is there.
-        for entry in sys.path:
-            if isinstance(entry, str) and there(path := whole(entry or ".")) is None:
+        for path in [whole(entry or ".") for entry in sys.path if isinstance(entry, str)]:
+            if (at := there(path)) is None:
                 seen.links.setdefault(path)
-                is_nowhere = _hooks.was_nowhere(entry)
+                is_nowhere = path in seen.nowhere
                 seen.found(path, _hooks.NOTHING if is_nowhere else _hooks.SOMETHING)
+            elif path in seen.nowhere and stat.S_ISDIR(at.st_mode):  # it came after Python asked
+                seen.links.setdefault(path)
+                seen.got[path] = _hooks.NOTHING
 
 
 def _find_unreachable(seen: Seen) -> None:
@@ -1810,6 +1821,8 @@ def _hear_change(seen: Seen, kind: str, path: str) -> None:
         # was beside what Python heard, nobody knows
         seen.from_nothing.discard(path)
         seen.found_first[path] = None
+    if kind in "su" and path in seen.made and there(path, follow=False) is None:
+        seen.absent.add(path)  # nor whether that look was before the stage made the file
 
 
 def _hear_right(seen: Seen, kind: str, path: str) -> None:

@@ -3592,21 +3592,39 @@ def _code_of_a_stage(
     return lambda: exec(code, names)
 
 
+@pytest.mark.parametrize("who_forgets", ["the stage", "the host", "the host after the pause"])
 def test_a_place_for_modules_that_was_nowhere_is_said(
-    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+    who_forgets: str, root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (root / "there").mkdir()
-    for name in ("nowhere", "there"):
-        monkeypatch.syspath_prepend(root / name)
+    """Python asks once whether a place is there, and can be told to forget the answer. What it then
+    knows no more is still what the stage got, also of a place that came since."""
+    for name in ("gone", "stays"):
+        (root / name).mkdir()
+    monkeypatch.setattr(sys, "path", ["nowhere", "late", "gone", "stays", *sys.path])
+    monkeypatch.setattr(sys, "path_importer_cache", {**sys.path_importer_cache})
 
     def work() -> None:
         assert importlib.util.find_spec("no_module_of_this_name") is None
         with _hooks.quiet():
-            (root / "there").rename(root / "away")
+            (root / "late").mkdir()
+            (root / "gone").rename(root / "away")
+        if who_forgets != "the host after the pause":
+            with _hooks.quiet() if who_forgets == "the host" else contextlib.nullcontext():
+                importlib.invalidate_caches()
 
-    got = stage(work)["got"]
-    assert got["nowhere"] is None
-    assert "there" not in got
+    finish = watch.finish_stage
+
+    def finish_later(outs: Iterable[str]) -> watch.Record:
+        watch.pause()
+        importlib.invalidate_caches()
+        return finish(outs)
+
+    monkeypatch.setattr(watch, "finish_stage", finish_later)
+    record = stage(work)
+    assert record["got"]["nowhere"] is None
+    assert record["got"]["late"] is None
+    assert "gone" in record["links"] and "gone" not in record["got"]
+    assert "stays" not in record["links"]
 
 
 def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
