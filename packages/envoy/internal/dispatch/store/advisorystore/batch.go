@@ -389,7 +389,11 @@ func (r *takeResults) Query() (pgx.Rows, error) {
 }
 
 func (r *takeResults) QueryRow() pgx.Row {
-	rows, _ := r.Query()
+	if r.read {
+		return r.BatchResults.QueryRow()
+	}
+	r.read = true
+	rows, _ := r.item.ownRows(r.BatchResults)
 	return takeRow{rows}
 }
 

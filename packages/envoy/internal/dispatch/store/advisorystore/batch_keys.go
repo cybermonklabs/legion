@@ -46,11 +46,6 @@ func (r *openedRows) Query() (pgx.Rows, error) {
 	return rows, err
 }
 
-func (r *openedRows) QueryRow() pgx.Row {
-	rows, _ := r.Query()
-	return takeRow{rows}
-}
-
 func (p *sentPart) fail(err error) {
 	if p.failed == nil {
 		p.failed = err
