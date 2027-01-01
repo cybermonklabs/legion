@@ -579,6 +579,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An ask of this package (`asks.Ask`) has no JSON names and refuses to be encoded or decoded, since it would lose fields there without an error.
   `Ask.Wire` makes the form that answers and stored events carry, `model.Ask`, and the compiler refuses it when the two types differ.
   A list that joins several subjects puts a finished select of `asks/rows` in its statement, by the names of the columns that it needs, and pays for no lookup that it does not name.
+  `asks/followrows` holds the select of the followers' rows alone and imports nothing, because the append of an event reads them too (`internal/dispatch/recipients`) and `asks/rows` stands above `events`.
   Two places keep a rule of their own.
   The answers of a session (`internal/dispatch/sessionanswers`) show an ask on a file of an agent's conversation to everyone who gets the session's list, except to a reader for whom the answers of that agent are closed, as the text of their route says.
   The delivery audit (`internal/dispatch/deliveryaudit/trace.sql` and `comments.sql`) names the table `asks`, because people also run it with `psql`, and a test holds the state that `trace.sql` shows of an ask to the one that `asks/rows` reads.
@@ -673,6 +674,7 @@ The four share one module, which pins their dependency versions, and one image; 
   `GET /api/v2/asks?source=` reads its question map in a `store.Pool.Snapshot`, with a begin and a commit of its own.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
+  That cache keeps the question blocks of the versions a process read last, 32 MiB of them at most (`questionBlocksCacheBytes`), and a version it dropped is read and parsed again.
 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
@@ -748,6 +750,14 @@ The four share one module, which pins their dependency versions, and one image; 
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
   `envoy-dispatch graph-copies --delete` brings the older blocks to that state too.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
+
+- With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+  It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
+  A role recipient stays a role until delivery resolves its holder.
+  The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
+  An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
+  The lookup path writes a recipient row only for a destination whose send NATS confirmed.
+  Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
@@ -1561,15 +1571,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Only the relay of the live feeds listens for that notification, on a connection of its own, so that an open page shows an event at once.
   The process looks at the search queue in a statement of its own, after it has woken the readers of the log, so that a slow or locked queue keeps none of them asleep.
   That read proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
-  A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the Legion facts (`heldRetry`), the keyword fill (`rereadFirst`) and the suggestion outcome sweep.
-  A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`usecases.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
+  A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the keyword fill (`rereadFirst`) and the suggestion outcome sweep.
+  A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`usecases.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`conversations.RunDeliveryResume`) the owed mentions that can no longer be sent.
 
 - A reader of the event log stores no position above the safe horizon (`events.Horizon`), since an event at a lower id can still commit.
-  The delivery live hub and the Legion facts act on a committed event without waiting for an older write that is still open: they keep the events they took above their position in memory (`events.Taken`).
-  After a restart the facts worker reads those events again and writes the same rows, so what it does with an event must hold when it is done twice.
+  The delivery live hub acts on a committed event without waiting for an older write that is still open: it keeps the events it took above its position in memory (`events.Taken`).
   A hub that starts only marks them as taken, since it reads every view after that.
-  Neither waits for the delivery change log's lock, which a write holds until it commits: they only try it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
-  The facts worker keeps those ids when another process moves the stored position, since what it wrote for them stands: otherwise two processes that take turns would each read every event above the horizon again on each wake while an open write holds it.
+  It does not wait for the delivery change log's lock, which a write holds until it commits: it only tries it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
 
 - A PostgreSQL notification says that something changed, and not whose it is, because every login that can connect to the database can `LISTEN` on every channel and no right forbids it.
   So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
@@ -1613,9 +1621,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A relay belongs to the log it began on: it checks the identity of each read before it hands an event on, and ends both feeds when it finds another.
   The start of a relay and the start of the hub each take several statements, so each reads the identity before and after them; an identity never comes back.
   Once the new log has grown past an old horizon, no comparison of IDs shows the reset, and an event below that horizon can still be open.
-  A page of the Legion facts and a batch of the keyword fill therefore carry the identity of the log that their horizon was proven in, compare it after they read the events above their cursor, and write nothing where it differs.
+  A batch of the keyword fill therefore carries the identity of the log that its horizon was proven in, compares it after it reads the events above its cursor, and writes nothing where it differs.
   A batch of the fill that reads old events again makes no such comparison: it moves no cursor, and the next batch checks the cursor's event.
-  The cursors of the Legion facts do not name their log, so a reset must delete them too.
   A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
@@ -1682,6 +1689,15 @@ The four share one module, which pins their dependency versions, and one image; 
   When that read succeeds again and the state is the one last published, no event follows, so the web app reads a results answer that holds `ci_unread` again on a timer.
   A CI record that is missing or overflowed is an answer, and its `unknown` is published.
 
+- A CI fact at a pull request's head marks its issues owed with `check_states_owed.ci` true, and every other write leaves that column false.
+  Where every due mark of an issue is such a mark and none of its `before_merge` checks rests on CI, the settler deletes the marks and settles nothing, since no state of the issue can have changed; one statement does that for all such issues of a pass.
+  It drops them before it lists the issues it settles, because a pass settles a limited number of issues, and the dropped ones must not take those places.
+  It knows that no check rests on CI from its own last settle of the issue, and only while the same version of the same document stands, approved or not as before, so a new version, an approval, another document and a restart each bring a whole settle first.
+  Where no approval applies, an edit that is stored does too.
+  There a settle reads the live text, so the settler remembers this only if the stored version names no CI check either: when somebody takes an edit back, the text is the stored version again and no mark follows.
+  An issue with a task workflow is always settled whole, because its joined merges and its reviews read CI whatever its checks rest on.
+  A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
+
 - The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
   The settle of an issue with a task workflow is one transaction, whatever its size.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
@@ -1707,6 +1723,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A notifying event of a type that this build does not declare, as a newer build writes during a deploy, also goes to its owner's route.
   It is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
   It is quiet only where each event of its type is, since a session that should have woken would otherwise hear nothing of it.
+  An event whose recipients were recorded at its commit goes to those who follow its owner and to those recipients, and not to the present route, whether or not this build decodes its payload.
 
 - The outbox sends one owner's consecutive plain publishes to one destination (its topic family, a session, or an issue that a change of the owner wakes) as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips for each destination, not one per event.
   A role forward, a delivery intent and a session's copy of a comment that is decided behind a mention go one at a time.
@@ -1737,6 +1754,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The outbox still names a session whose copy arrived when the turn's own record does not hold that copy: a send of the pass met the hold's deadline, the turn's take was gone, the record failed, or another process's record had published the event first.
   The process keeps such a copy in memory, and once it reads the copy's event as published it adds the session to the event's `published_destinations`, with the delivery in the graph (`internal/dispatch/outbox/late_copies.go`).
+  For an event with no mark whose words a person wrote, it also writes the session's row of `event_recipients` in the same transaction, since a session's answers list an event that was sent to it from that row.
   It waits for that because no attempt sends a copy of a published event: a name added earlier could hold back the next holder's send of a copy that the stream then lost.
   It does this before each wait for the hold and after each scan of a turn that goes on, when no batch of its own runs.
   A process that stops or dies first names nobody, as one that dies between a single publish's answer and its record.
@@ -1812,6 +1830,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
+  The event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` leave out every copy, for every reader; a replay sends none and counts none toward its bounds.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
   A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
@@ -3232,7 +3251,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy's publication id and order key stay in the old form, because two builds that write different forms of one topic can run at once, and a second form there would send a copy twice or let a later message to the role overtake an earlier one.
   A role's kept lane stays in the old form too.
   It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
-  A session's answers bind an exact list: the session's old form, and its agent subject and Dispatch's own form, each under `_` and under each project Dispatch holds, because an index on the recorded names matches no wildcard.
+  A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
+  The recipients' catch-up pass reads that id off a recorded name in any of its forms (`store.SessionOfSubject`).
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.
