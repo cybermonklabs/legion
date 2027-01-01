@@ -303,7 +303,6 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotShadowDifferenceV2ForTest{}, "Reason", plainProgramWords},
 	{delivery.MergeBotJournalEntryV2ForTest{}, "RefusedReason", plainProgramWords},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
-	{delivery.MergeBotTreeCheckV2ForTest{}, "Verdict", plainFixedWord},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
@@ -567,10 +566,11 @@ func storedTextPathsOf(route core.ApiRouteForTest, index map[reflect.Type]map[st
 }
 
 type storedTextRead struct {
-	target string
-	also   []string
-	body   any
-	why    string
+	target   string
+	also     []string
+	atTheCut []string
+	body     any
+	why      string
 }
 
 var relatedAsked = map[string]any{
@@ -613,6 +613,14 @@ var storedTextReads = map[string]storedTextRead{
 		},
 		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
 	},
+	"GET /api/v2/issues/{key}": {
+		atTheCut: []string{"/api/v2/issues/$issue?include=blocks,comment_count,open_asks,children,progress,approval_gate"},
+		why:      "a past time answers none of the members that the drive asks for",
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		atTheCut: []string{"/api/v2/projects/$project/issues?limit=50"},
+		why:      "a past time answers no continued list, which the drive reads",
+	},
 	"GET /api/v2/issues/{key}/tree": {
 		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan", "/api/v2/issues/$issue/tree?view=conversation"},
 		why:  "issue children, the Plan view and the conversation view answer their stored texts through reads of their own",
@@ -653,7 +661,9 @@ var storedTextReads = map[string]storedTextRead{
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
 		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership"},
+		atTheCut: []string{"/api/v2/issues?project=$project&limit=50", "/api/v2/issues?advances=$priority&limit=50"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership; " +
+			"a past time answers no continued list, which the drive reads"},
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
@@ -674,6 +684,7 @@ var storedTextReads = map[string]storedTextRead{
 // each such path, on each variant of the read: the emitted document of that version declares the tree
 // beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout
 // makes of exactly the text beside it, and a request without the header is answered no tree at all.
+// A route that answers a past time is read there too, in a form it serves then.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
 // event's text that an issue's event log does not hold (apitest.LoggedEventTexts), so a seed that misses a
@@ -715,12 +726,16 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				read.also = append(slices.Clone(read.also), drive.StepReportTarget)
 			}
 		}
-		targets := make([]string, 0, 1+len(read.also))
-		for _, at := range append([]string{read.target}, read.also...) {
-			targets = append(targets, world.Fill(t, at))
+		fill := func(addresses []string) []string {
+			filled := make([]string, len(addresses))
+			for index, at := range addresses {
+				filled[index] = world.Fill(t, at)
+			}
+			return filled
 		}
+		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
 		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents[route.Version], cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
@@ -732,7 +747,8 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
 	t.Helper()
 	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
-	read := func(trees bool) map[string]any {
+	internal := strings.Replace(target, "/api/v2", core.InternalPrefix, 1)
+	read := func(target string, trees bool) map[string]any {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson)
 		if trees {
@@ -741,7 +757,10 @@ func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
 		response := apitest.WantStatus(t, fmt.Sprintf("GET %s (trees=%t)", target, trees), world.Rig.Serve(request), http.StatusOK)
 		return apitest.DecodeBody[map[string]any](t, response)
 	}
-	plain, shaped := read(false), read(true)
+	plain, shaped := read(target, false), read(target, true)
+	if got, want := apitest.MustEncode(t, read(internal, true)), apitest.MustEncode(t, shaped); !bytes.Equal(got, want) {
+		t.Errorf("GET %s with %s: 1 = %s, want the answer of %s: %s", internal, texttrees.Header, got, target, want)
+	}
 	const question = "Which **branch** should ship?"
 	want := apitest.SameShape(t, json.RawMessage(`{
 		"type": "doc",

@@ -614,8 +614,8 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		if whoamiResp.Code != http.StatusOK {
 			t.Fatalf("whoami: %d %s", whoamiResp.Code, whoamiResp.Body.String())
 		}
-		if got := apitest.DecodeBody[apitest.WhoamiAnswer](t, whoamiResp); slices.Contains(got.Scopes, model.ScopeIssueCreate) {
-			t.Errorf("spoofed combined token whoami scopes = %q, must not hold issue-create beside legion-status", got.Scopes)
+		if got := apitest.DecodeBody[apitest.WhoamiAnswer](t, whoamiResp); len(got.Scopes) != 0 {
+			t.Errorf("spoofed combined token whoami scopes = %q, want neither issue-create nor legion-status", got.Scopes)
 		}
 		serial++
 		rig.RequireCreateRefused(t, func() *http.Request {

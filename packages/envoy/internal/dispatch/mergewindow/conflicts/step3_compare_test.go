@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -221,7 +222,16 @@ func TestARequestGetsTheSubBatchesItsSettingAsksFor(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newStep3FixtureOn(t, NewDiskGuardedHandler(t.TempDir(), "file:///unreadable", 2, SubBatches(tc.subBatches)).(*handler), 4)
+			gitDir := t.TempDir()
+			h := NewDiskGuardedHandler(gitDir, "file:///unreadable", 2, SubBatches(tc.subBatches))
+			SetGitVolumeStat(h, func(path string, volume *syscall.Statfs_t) error {
+				if path != gitDir {
+					return fmt.Errorf("measured %q, not the worker volume %q", path, gitDir)
+				}
+				volume.Blocks, volume.Bavail, volume.Bsize = 100, 50, 4096
+				return nil
+			})
+			f := newStep3FixtureOn(t, h.(*handler), 4)
 			diffTrees := f.calls("diff-tree")
 			questions := f.questions()
 			var mu sync.Mutex
