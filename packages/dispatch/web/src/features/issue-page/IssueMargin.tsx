@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { api, apiErrorMessage, isAgentListRefilling } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
@@ -571,7 +571,7 @@ export function IssueMarginPanel({
           {}
           {routeFailureShown ? (
             <DetailsErrorLine
-              error={fieldFailure.error}
+              error={isAgentListRefilling(fieldFailure.error) ? fieldFailure.error : undefined}
               failure={fieldFailure.count}
               message={
                 closedStoppedNote(
