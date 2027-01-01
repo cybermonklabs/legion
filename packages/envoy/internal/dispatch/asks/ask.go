@@ -83,8 +83,6 @@ func IDOf(named string) (string, bool) {
 // Columns are the columns of the ask aliased a that Scan reads.
 var Columns, _ = rows.OfTable(rows.Bare)
 
-// columnsBesideFacts are Columns for a statement that takes the facts of the answer too, whose reader
-// lays them on the ask that Scan gives (NodeAnswer.ApplyTo).
 var columnsBesideFacts, _ = rows.OfTable(rows.BesideFacts)
 
 // placedColumns are Columns and the documents that hold the ask's block, its anchor and its approval

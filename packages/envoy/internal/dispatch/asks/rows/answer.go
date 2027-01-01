@@ -142,8 +142,6 @@ func HeldOf(ask string) string {
 	return heldOf(ask, `jsonb_build_object('answer', held.answer, 'resolution', held.resolution)`)
 }
 
-// answerWordsOf is the part of the answer that ask_search_suffix takes, in one lookup of the facts. The
-// state of the row spares an open ask that lookup, for a statement that reads each of many asks.
 func answerWordsOf(ask string) string {
 	return `case when ` + ask + `.state = '` + StateAnswered + `' then (
 		select jsonb_build_object('text', max(f.to_id) filter (where f.kind = '` + graphstore.TupleAnswer + `'),

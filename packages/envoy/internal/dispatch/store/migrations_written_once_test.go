@@ -159,6 +159,7 @@ var writtenAgain = map[string]string{
 	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":        "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts":   "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
+	"view graph_edges":                                                 "the first one also reads the tables of comments and questions, which another file only later compares with the graph",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.

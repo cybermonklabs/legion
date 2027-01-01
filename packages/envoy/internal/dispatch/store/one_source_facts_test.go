@@ -133,9 +133,6 @@ func quotingCommentSQL() string {
 	return itemNodeSQL("comment", factsNewComment) + documentFactSQL("comment", factsNewComment, "anchored_to", "BAR-1/c", true) + newQuotingCommentSQL
 }
 
-// seedItems stores a comment and a question that quote a document, in the spelling of capital letters,
-// a comment on a document, a post of a direct conversation, and two questions in a block of a
-// document, of which the second quotes another document.
 func seedItems(t *testing.T, database *Store) {
 	t.Helper()
 	const quote = `{"artifact_id":"{70000000-0000-4000-8000-00000000000A}","quote":"q"}`
@@ -1199,8 +1196,6 @@ func TestOneSourceFactsAreComparedBesideWrites(t *testing.T) {
 	requireComparedBesideWrites(t, database, commandBarCompared, "going_events", factsOlderServerWrites+runNodeSQL(factsNewRun, factsNewRun))
 }
 
-// requireComparedBesideWrites holds read, a table that the comparison reads, and requires that the waiting comparison
-// lets the write commit.
 func requireComparedBesideWrites(t *testing.T, database *Store, comparison int, read, write string) {
 	t.Helper()
 	holder, err := database.Pool.Begin(t.Context())

@@ -311,9 +311,6 @@ func answeredAskState(t *testing.T, w *callerWorld, mount callerMount, built cal
 	return built, "", nil
 }
 
-// copyNode gives a copy of an ask or a comment the node and the facts of the one it copies. A side replays only
-// what a statement itself wrote, so no trigger may write them. The copy of an ask stands in no block, so no fact
-// says that it does or that it quotes the block's document.
 func copyNode(t *testing.T, w *callerWorld, kind, id, twin string) {
 	t.Helper()
 	apitest.SeedExec(t, w.database, "the node of a copy of "+kind+" "+id, `

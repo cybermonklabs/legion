@@ -606,7 +606,8 @@ Three parts of the database keep such a column, and all three call the first:
   It first takes a lock on the item's id, and reads the row and the graph in the next statements.
   Each transaction that changes one side runs the guard after its change and keeps that lock until it ends, so the second of two such transactions sees what the first left.
   The lock is on the id, because neither the row nor the node can stand for it: one that is not committed yet is invisible to another transaction, and a lock on one that another transaction replaces meanwhile holds nothing.
-  The guard locks neither of them. It then locks `for key share` the row of each document that the item's facts name, so it waits for another guard and for a transaction that changes the id or the address of such a document or removes it, and for nothing else.
+  The guard locks neither of them.
+  It then locks `for key share` the row of each document that the item's facts name, so it waits for another guard and for a transaction that changes the id or the address of such a document or removes it, and for nothing else.
   Each write of the server that changes a fact of a comment or a question which exists holds the lock of its issue or document before (`store/ownerlock.go`: `LockOwners` takes several in one order, and `OwnerLock` proves it to the write).
   So two transactions that write one item follow each other before the first guard runs.
   A new writer has to do the same, or two transactions with several items can wait for each other.

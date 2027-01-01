@@ -49,7 +49,6 @@ func actsOf(t *testing.T, database *Store, ask string) string {
 	return acts
 }
 
-// migrationText is the text of a migration and a connection that runs it: the pool refuses a statement with a block of PL/pgSQL.
 func migrationText(t *testing.T, database *Store, version int) (string, *pgx.Conn) {
 	t.Helper()
 	files, err := fs.Glob(migrationFiles, "migrations/"+strconv.Itoa(version)+"_*.up.sql")
@@ -68,8 +67,6 @@ func migrationText(t *testing.T, database *Store, version int) (string, *pgx.Con
 	return string(text), migrating
 }
 
-// migrateOlderRows migrates as a boot does, up to the migrations that judge each comment and each question
-// by its node. Only a server writes the node of a row that is older than the graph, and none runs here.
 func migrateOlderRows(t *testing.T, database *Store) {
 	t.Helper()
 	if err := database.migrate(t.Context(), migrationsThrough(t, migrationBefore(t, itemsFactsCorrected))); err != nil {
@@ -392,8 +389,6 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 
 const factsResolvedAsk = "90000000-0000-4000-8000-000000000006"
 
-// seedAnswers marks each comment and each question as the server does, and stores an answered question with a follower
-// and a resolved one.
 func seedAnswers(t *testing.T, database *Store) {
 	t.Helper()
 	ask := func(id, state string) string {

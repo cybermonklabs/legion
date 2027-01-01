@@ -29,8 +29,6 @@ const (
 	kindsRestatement          = "20261222162113_component_depends_kind"
 )
 
-// graphEdgesFromFacts is the migration after which the documents of a comment and of an ask and the
-// followers of an ask come from the tuples alone.
 const graphEdgesFromFacts = 20270101000300
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -204,8 +202,6 @@ func TestTheViewFromTheFactsAnswersWhatTheViewBeforeItAnswered(t *testing.T) {
 	t.Logf("%d edges compared, by kind: %v", len(before), kinds)
 }
 
-// stateTheFactsOfEveryRow gives each comment, each ask and each follower that names no node its node
-// and its facts, as 20270101000200 finds them in a database that it accepts.
 func stateTheFactsOfEveryRow(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `
@@ -239,7 +235,6 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"block", restatedStoredBlock, "depends_on", "issue", "CORE-1"},
 		{"comment", restatedStoredAnchored, "anchored_to", "artifact", "CORE-1/spec"},
 		{"comment", restatedStoredOwned, "owned_by", "artifact", "CORE/notes"},
-		// An ask's relations.
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower},

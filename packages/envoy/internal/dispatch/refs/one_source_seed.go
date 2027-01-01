@@ -74,7 +74,6 @@ func OneSourceCodeOwed(column string) string {
 	return "(" + column + " ~ " + OneSourceCodeMarker + " and " + column + " ~ " + OneSourceBareToken + ")"
 }
 
-// oneSourceAskJSON is an ask's options and answer as their JSON text.
 const oneSourceAskJSON = "(coalesce(options::text, '') || coalesce(answer::text, ''))"
 
 // OneSourceAskOwed is the seed's test of an ask: held by a document block, or holding a code
