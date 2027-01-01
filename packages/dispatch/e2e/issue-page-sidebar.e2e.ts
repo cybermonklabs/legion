@@ -2,6 +2,7 @@
  *  reply box that the server seeded */
 import { createComment, createIssue, createProject } from "./api";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { composer } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { test as dispatchTest, expect, type Locator } from "./test";
 
@@ -17,11 +18,11 @@ const BESIDE_THE_BODY = [
   { height: 720, width: 1280 },
 ] as const;
 
-async function seedConversation(): Promise<{ readonly comment: string; readonly key: string }> {
+async function seedConversation(): Promise<string> {
   await createProject({ key: "SDB", name: "Sidebar" });
   const { key } = await createIssue({ project: "SDB", title: "The drawer beside the body" });
-  const { id } = await createComment(key, { body: "Does the drawer leave the reply box alone?" });
-  return { comment: id, key };
+  await createComment(key, { body: "Does the drawer leave the reply box alone?" });
+  return key;
 }
 
 async function coveredPoints(parts: Readonly<Record<string, Locator>>) {
@@ -55,16 +56,11 @@ for (const viewport of BESIDE_THE_BODY) {
   test(`at ${viewport.width}x${viewport.height} with Details open no point of the body, of a reply box or of the tabs lies under Details`, async ({
     page,
   }) => {
-    const { comment, key } = await seedConversation();
+    const key = await seedConversation();
     await page.setViewportSize(viewport);
     await gotoIssue(page, `/issues/${key}/conversation`);
     const column = page.getByTestId("issue-column");
-    const turn = page.locator(`[data-turn="comment:${comment}"]`);
-    await turn.getByRole("button", { name: "Expand thread" }).click();
-    const replyBox = turn
-      .locator(`[data-margin-item="${comment}"]`)
-      .getByRole("textbox", { name: "Reply" });
-    await expect(replyBox, "the reply box did not open").toBeVisible();
+    const replyBox = composer(page);
     await openDetails(page);
     await expect(marginShell(page)).toBeVisible();
     const { covered, sampled } = await coveredPoints({
