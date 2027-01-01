@@ -29,11 +29,11 @@ as $$
 begin
   return query
     select compared.id, compared.covers, compared.distance
-      from (select x.id, x.covers, (x.embedding <=> p_query) + 0 as distance
+      from (select x.id, x.covers, x.embedding <=> p_query as distance
               from public.embeddings x
              where x.kind = p_kind and x.embedding is not null and x.model = p_model and x.embedded_at <= p_by
                and (p_project is null or x.project_key = p_project)
-             order by (x.embedding <=> p_query) + 0, x.id
+             order by x.embedding <=> p_query, x.id
             offset 0) compared
      where compared.distance < 'NaN';
 end
