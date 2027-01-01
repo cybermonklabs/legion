@@ -73,14 +73,18 @@ func runBuildWithTerminationLog(ctx context.Context, args []string, out, diag io
 }
 
 func runSourceResolution(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) != 2 {
-		return errors.New("source lookup requires a repository ID and a full commit")
+	if len(args) != 1 && len(args) != 2 {
+		return errors.New("source lookup requires a repository ID and, if known, a full commit")
 	}
 	id, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil {
 		return errors.New("source lookup requires a numeric repository ID")
 	}
-	return builder.ResolveSourceInBroker(ctx, id, args[1], out)
+	var commit string
+	if len(args) == 2 {
+		commit = args[1]
+	}
+	return builder.ResolveSourceInBroker(ctx, id, commit, out)
 }
 
 func renderBuild(args []string, out, diag io.Writer) error {

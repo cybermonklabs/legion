@@ -96,8 +96,11 @@ func (r Request) Validate(kind jobspec.Kind) error {
 		}
 		return r.validateSource(true)
 	case jobspec.Update, jobspec.Full:
-		if r.DefaultBranch == "" || !commitID.MatchString(r.Commit) || r.Run == "" || r.RunSequence < 1 {
-			return errors.New("build needs a default branch, full commit id, run and positive run sequence")
+		if r.DefaultBranch == "" || r.Run == "" || r.RunSequence < 1 {
+			return errors.New("build needs a default branch, run and positive run sequence")
+		}
+		if (r.Bundle != nil || r.Commit != "") && !commitID.MatchString(r.Commit) {
+			return errors.New("build needs a full commit id on the bundle route, and a full commit id or none on the direct route")
 		}
 		if r.Engine.Release == "" || !sha256ID.MatchString(r.ArchiveSHA256) {
 			return errors.New("build needs a release and pinned SHA-256 digest")

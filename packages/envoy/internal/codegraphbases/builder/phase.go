@@ -26,6 +26,8 @@ type phaseReceipt struct {
 	RepositoryID            int64             `json:"repositoryId,omitempty"`
 	Generation              string            `json:"generation,omitempty"`
 	Source                  *SourceResolution `json:"source,omitempty"`
+	TargetCommit            string            `json:"targetCommit,omitempty"`
+	DefaultBranch           string            `json:"defaultBranch,omitempty"`
 	engine                  bool
 }
 
@@ -134,6 +136,9 @@ func (j *buildJob) phaseRecorder(store *codegraphbases.Store, allocations *diskA
 		receipt.RepositoryID, receipt.Generation = j.result.RepositoryID, j.result.Generation
 		if receipt.Event == "complete" && receipt.Phase == "resolve-source" {
 			receipt.Source = j.sourceResolution
+		}
+		if receipt.Event == "complete" && receipt.Phase == "fetch" && j.result.TargetCommit != "" {
+			receipt.TargetCommit, receipt.DefaultBranch = j.result.TargetCommit, j.request.DefaultBranch
 		}
 		var key string
 		var err error
