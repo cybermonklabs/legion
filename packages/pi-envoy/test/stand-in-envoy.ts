@@ -1,9 +1,9 @@
 import { agentStreamFramesSubject } from "@legion/contracts";
+import type { NativeBuild } from "@legion/envoy-client/host/native-build";
 import type { TokenPathRequest } from "@legion/envoy-client/host/session-transport";
 import type { NatsToken } from "@legion/envoy-client/nats-credential";
 import { pathToken } from "@legion/envoy-client/test/path-token";
 import { type RoleAnswer, StandInLibrary } from "@legion/envoy-client/test/stand-in-library";
-import type { NativeBuild } from "../src/session-way";
 import { natsState } from "./listener-stand-in";
 
 export class StandInEnvoy {

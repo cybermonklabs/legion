@@ -113,7 +113,7 @@ import {
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
 import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
-import type { NativeBuild, NativeSessionOptions } from "../native-channel"
+import type { NativeSessionOptions } from "../native-channel"
 import { nativeDial } from "../native-dial"
 import { NO_CONNECTION } from "../native-stream"
 import { SessionIdentity } from "../session-identity"

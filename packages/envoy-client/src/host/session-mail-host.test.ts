@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AGENT_STREAM_INTERRUPT_ANSWER_MS } from "@legion/contracts";
+import { AGENT_STREAM_INTERRUPT_ANSWER_MS, uncapturedTopicWarning } from "@legion/contracts";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { gapIdOf } from "../../test/native/hex-id";
@@ -262,6 +262,13 @@ const DURABLE: readonly Row[] = [
     reads: [
       "alerts is followed. It does not bring messages outside this session's projects (another public project, teams, meetings, a Slack channel).",
     ],
+  },
+  {
+    what: "a topic whose messages no stream stores",
+    saves: {
+      list: { ...list("a.b"), leavesOut: [{ topic: "a.b", what: ["not_stored"] }] },
+    },
+    reads: [uncapturedTopicWarning("a.b", SESSION)],
   },
   {
     what: "a topic that a move or another program added",

@@ -21,12 +21,13 @@ claude-envoy is the same design for Claude Code.
 - The session's way to Envoy (`src/session-way.ts`), which is there only for a start that names the native path.
   It opens `@legion/envoy-client`'s session transport over the records of the open session, and the broker decides with each token whether the relay or the library carries the session's mail.
   `src/mail-harness.ts` is what the mail host asks of Oh My Pi, and the shared native registry stands in the place of the listener's client for the topics and roles.
-  A start that names no path has none of this: it asks for no path and takes its mail from the relay.
-  Who names the path also says whether this build asks Dispatch for removed subscriptions and reports them (`removalRequestsAndReports`), and without that the session names only the relay.
+  A start without a server for the native path has none of this and takes its mail from the relay (`relayAlone` in envoy-client's `src/host/transport-path.ts`).
+  The native build that the extension takes (`releasedNative`) also says whether it asks Dispatch for removed subscriptions and reports them (`removalRequestsAndReports`), and without that the session names only the relay.
 
 ## Invariants
 
 - On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
+  A person's unsubscribe goes to Envoy there, and Dispatch hears that it is carried out once Envoy has answered.
   The plugin follows neither the session's own address, a task subagent's address nor a role there.
   The list that a move brings over from the relay names the session's own address too, and Envoy refuses only the direct names of other sessions.
   The records do not say who a topic is for, so the entry `envoy-borrowed-follows` in the session file names the topics that are there only for a subagent or a role, and a move to the relay leaves them out of what the session itself follows.

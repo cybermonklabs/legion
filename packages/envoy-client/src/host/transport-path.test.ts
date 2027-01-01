@@ -8,6 +8,7 @@ import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 import {
   createTransportPath,
   type NativePathCapabilities,
+  noPathYet,
   type PathNotice,
   type TransportConnection,
   type TransportFactoryInput,
@@ -853,6 +854,37 @@ test("a host that takes queued messages back can use the native path", async () 
   await host.controller.start();
   expect(host.connections.map(({ path }) => path)).toEqual(["native"]);
   await host.close();
+});
+
+test("a session without a path names the trade that failed, and nothing before one did", async () => {
+  let failure: Error | undefined;
+  const trade = Promise.withResolvers<NatsToken>();
+  const controller = createTransportPath({
+    context: undefined,
+    capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
+    firstConnectionStands: false,
+    deliveryModes: { kind: "known", takes: [] },
+    broker: {
+      trade: () => trade.promise,
+      held: () => undefined,
+      drop: () => undefined,
+      admitted: () => undefined,
+      whyNone: () => failure,
+    },
+    startRelay: () => Promise.reject(new Error("no path was chosen")),
+    startNative: () => Promise.reject(new Error("no path was chosen")),
+    tell: () => undefined,
+    onError: () => undefined,
+  });
+  const starting = controller.start();
+  await turn();
+  expect(controller.status()).toEqual({ kind: "disconnected" });
+  failure = new Error("the broker is away");
+  expect(noPathYet(controller.status()).message).toContain("the broker is away");
+  const closing = controller.close();
+  trade.reject(failure);
+  await Promise.all([starting, closing]);
 });
 
 test("a session without a broker starts only the relay and trades nothing", async () => {

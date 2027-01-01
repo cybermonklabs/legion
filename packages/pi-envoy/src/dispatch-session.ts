@@ -19,7 +19,7 @@ export async function sessionDispatchClient(
   userAgent: string
 ): Promise<DispatchSession | undefined> {
   const config = activeDispatchSettings(
-    (await sessionDispatchSettings(file, process.env, { cwd, session })).dispatch
+    (await sessionDispatchSettings(file, process.env, { cwd, session, namesPath: true })).dispatch
   );
   return config === null
     ? undefined
