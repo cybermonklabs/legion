@@ -43,9 +43,9 @@ const reported = new TextDecoder().decode(version.stdout).trim();
 if (
   version.exitCode !== 0 ||
   (pin !== undefined &&
-    !reported.split(/[\s/@]+/).some((word) => word === pin || word === `v${pin}`))
+    !reported.split(/[\s/@]+/).some((word) => word.replace(/^v/, "").split("-")[0] === pin))
 )
-  throw new Error(`The omp executable is not the pinned build ${pin}: ${reported}`);
+  throw new Error(`The omp executable is not the pinned release ${pin}: ${reported}`);
 
 const bundle = readFileSync(plugin, "utf8");
 const operations = [
@@ -95,7 +95,7 @@ assert(address && typeof address !== "string");
 writeFileSync(
   `${root}/agent/envoy.json`,
   JSON.stringify({
-    envoy: { enabled: true, url: launch.listener, natsUrls: [`nats://127.0.0.1:${address.port}`] },
+    envoy: { enabled: true, url: launch.listener, natsUrls: [`nats://127.0.0.1:${address.port}`], ...launch.envoyFile },
     dispatch: { enabled: true, serverUrl: launch.dispatch, token: launch.agentToken },
   }),
   { mode: 0o600 }
@@ -105,7 +105,7 @@ const argv = [
   omp,
   "--mode",
   "rpc",
-  "--no-ui",
+  ...(launch.envoyFile?.natsAuth === "broker" ? [] : ["--no-ui"]),
   "--model",
   "anthropic/claude-haiku-4-5",
   "--thinking",
@@ -118,7 +118,7 @@ const argv = [
   "--no-rules",
   "--no-lsp",
   "--no-title",
-  "--no-skills",
+  ...(launch.skills ? [] : ["--no-skills"]),
   "--tools",
   ["envoy_subscribe", "envoy_role_set", ...launch.tools].join(","),
   ...[...launch.extensionsBefore, plugin].flatMap((path: string) => ["--extension", path]),
