@@ -126,7 +126,7 @@ func (p *Pool) ImportSnapshotAtOnce(ctx, acquireCtx context.Context, id string) 
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.importSnapshot(ctx, id, BeginOptions{AcquireBound: acquireCtx})
+	return p.importSnapshot(ctx, id, BeginOptions{})
 }
 
 func (p *Pool) importSnapshot(ctx context.Context, id string, options BeginOptions) (pgx.Tx, error) {
