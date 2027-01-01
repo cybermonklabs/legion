@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const stopGrace = 30 * time.Second
@@ -109,8 +110,11 @@ func (s *switchedLines) Write(lines []byte) (int, error) {
 
 func (state *startupState) startLogLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, diagnosticLinesMetric, diagnosticLinesHelp)
-	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
-	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	queueNamed := func(name string) *accesslog.Lines {
+		warn := logging.NewCloudHandler(os.Stderr).WithAttrs([]slog.Attr{slog.String("queue", name)})
+		return accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
+	}
+	state.diagnostics, state.stopReport = queueNamed("diagnostic"), queueNamed("stop-report")
 	state.log.queue.Store(state.diagnostics)
 	if state.signals.Err() != nil {
 		state.stopWork()

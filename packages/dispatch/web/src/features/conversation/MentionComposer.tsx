@@ -118,6 +118,8 @@ import {
   type AskOptionDraft,
   type Draft,
   openingSeeds,
+  prefillMentions,
+  replyPrefill,
   type SeededMention,
   seededDraft,
   seedHostedDraft,
@@ -545,6 +547,7 @@ interface MentionComposerProps {
   readonly closed?: boolean;
   readonly docked?: boolean;
   readonly finishing?: boolean;
+  readonly focusOnReply?: boolean;
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
   readonly hostDraft?: HostDraft;
@@ -583,6 +586,7 @@ export function MentionComposer({
   closed = false,
   docked = false,
   finishing = false,
+  focusOnReply = true,
   frame,
   edit: hostEdit,
   heldSend = false,
@@ -844,12 +848,15 @@ export function MentionComposer({
     focusAddedOption
   );
   const holdsSend = outgoing.held !== undefined;
+  const keepsReplySeeds =
+    outlined || (box === "margin-thread-reply" && replyTo?.mentions !== undefined);
   useReplyPrefill({
     composerName,
     field,
+    focusOnReply,
     holdsSend,
     mountedHeldRef: mountedHeld,
-    outlined,
+    keepsReplySeeds,
     prefilledRef: prefilled,
     previousBody,
     previousReplyRef: previousReply,
@@ -942,7 +949,7 @@ export function MentionComposer({
     replaceDraft,
     replyTo,
     seedMentions,
-    seeds: outlined ? replySeeds : undefined,
+    seeds: keepsReplySeeds ? replySeeds : undefined,
     standing,
     statement,
     stoppedAside,
@@ -1054,7 +1061,14 @@ export function MentionComposer({
   );
   const { heldFieldset, landed } = createHeldSend({
     client: queryClient,
-    clearDraft,
+    clearDraft: () => {
+      clearDraft();
+      if (box !== "margin-thread-reply" || replyTo?.mentions === undefined) return;
+      const prefill = replyPrefill(replyTo);
+      replySeeds.current = prefillMentions(replyTo);
+      prefilled.current = prefill.body;
+      replaceDraft(prefill);
+    },
     finishingRetry,
     formRef,
     inline,
