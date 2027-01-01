@@ -107,19 +107,12 @@ accounts {
   MAILBOXES {
     jetstream: enabled
     exports: [
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}
-      {"accounts": ["CLIENTS"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}
-      {"accounts": ["CLIENTS", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
-=======
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
+      {"accounts": ["CLIENTS"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}
+      {"accounts": ["CLIENTS", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
@@ -127,12 +120,6 @@ accounts {
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
       {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}
-=======
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}
@@ -141,7 +128,6 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
