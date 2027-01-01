@@ -476,7 +476,7 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 					"required_status_checks": []any{map[string]any{"context": legionWriter.Check, "integration_id": legionWriter.AppID}},
 				}}},
 			}
-			bot := map[string]any{"login": legionWriter.Bot.Login, "id": legionWriter.Bot.ID}
+			bot := map[string]any{"login": legionBot.Login, "id": legionBot.ID}
 			checkRun := func(id int64, head, conclusion, at string) map[string]any {
 				return map[string]any{"id": id, "name": legionWriter.Check, "status": "completed", "conclusion": conclusion, "head_sha": head, "started_at": at, "completed_at": at, "app": map[string]any{"id": legionWriter.AppID}}
 			}
@@ -625,7 +625,8 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "writer.json")
 			var stdout, stderr bytes.Buffer
-			args := append([]string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "main", "--github-api", server.URL, "--record", record}, writerTargetFlags(legionWriter)...)
+			session := trainSession(t, map[string][]string{"2026-12-09": {}})
+			args := append([]string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "main", "--github-api", server.URL, "--record", record, "--session", session}, writerTargetFlags(legionWriter)...)
 			code := run(t.Context(), args, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("live writer exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)

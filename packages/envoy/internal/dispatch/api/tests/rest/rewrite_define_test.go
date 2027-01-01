@@ -2924,10 +2924,10 @@ func TestAKeyedDefineWhoseRetryFailsBeforeItsWriteKeepsNothingUnderItsKey(t *tes
 			t.Error(err)
 		}
 	}
-	(*api.ServerWriteAttemptWaitForTest(rig.Served)) = func() time.Duration {
+	api.SetServerWriteAttemptWaitForTest(rig.Served, func() time.Duration {
 		rename(`alter table definitions rename to definitions_away`)
 		return 0
-	}
+	})
 	apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, 1, store.BeforeStatement, "insert into definitions")
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path,
@@ -2942,7 +2942,7 @@ func TestAKeyedDefineWhoseRetryFailsBeforeItsWriteKeepsNothingUnderItsKey(t *tes
 		t.Fatalf("%d keys hold the failure, want none", keys)
 	}
 	rename(`alter table definitions_away rename to definitions`)
-	(*api.ServerWriteAttemptWaitForTest(rig.Served)) = nil
+	api.SetServerWriteAttemptWaitForTest(rig.Served, nil)
 	if again := send(); again.Code != http.StatusCreated || apitest.Replayed(again) {
 		t.Fatalf("the repeat answered %d %s (replayed %v), want 201 from a new run", again.Code, again.Body.String(), apitest.Replayed(again))
 	}

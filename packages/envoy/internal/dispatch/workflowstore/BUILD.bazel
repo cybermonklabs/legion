@@ -89,6 +89,7 @@ go_test(
         "dependency_holder_test.go",
         "dependent_plan_batch_test.go",
         "joined_delivery_test.go",
+        "merge_plan_attests_test.go",
         "people_notices_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",

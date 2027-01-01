@@ -1,3 +1,13 @@
+import type {
+  Actor,
+  Artifact,
+  CommentWithTrees,
+  DisplayTree,
+  MyReplyAgentRow,
+  MyReplyRow,
+  MyReplyThreadRow,
+  OpenAskOwner,
+} from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -17,23 +27,11 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { askRefusals } from "../../api/ask-refusals";
 import { api } from "../../api/client";
 import { agentCommentsQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type {
-  Actor,
-  AgentComment,
-  AgentCommentRow,
-  Artifact,
-  CommentWithTrees,
-  DisplayTree,
-  MyReplyAgentRow,
-  MyReplyRow,
-  MyReplyThreadRow,
-  OpenAskOwner,
-} from "../../api/types";
+import type { AgentComment, AgentCommentRow } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
 import { dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";

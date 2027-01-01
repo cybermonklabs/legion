@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 func TestNoMigrationWritesAProjectedTable(t *testing.T) {
@@ -98,9 +99,17 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	if read == 0 || upCount == 0 || downCount == 0 {
 		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
 	}
+	loaded, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDynamic = slices.DeleteFunc(expectedDynamic, func(site string) bool {
+		file, _, _ := strings.Cut(site, ": ")
+		return pgmigratetest.CoveredAndGone(loaded, file)
+	})
 	slices.Sort(actualDynamic)
 	if !slices.Equal(actualDynamic, expectedDynamic) {
-		t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
+		t.Errorf("dynamic migration commands = %v, want the verified DDL sites %v", actualDynamic, expectedDynamic)
 	}
 	t.Logf("%d migrations read (%d up, %d down), %d of them parsed, %d dynamic DDL commands verified and accounted for:\n  %s",
 		read, upCount, downCount, len(suspects), len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))

@@ -962,15 +962,20 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 	assigned := f.write(t, "/api/v1/issues", map[string]any{
 		"project": "RECIP", "title": "Check the delivery", "assignee": "bob",
 	}, false)["key"].(string)
+	question := map[string]any{"question": "Is the delivery on time?"}
+	asked := f.write(t, "/api/v1/issues/"+assigned+"/asks", question, false)["id"]
 	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`); err != nil {
 		t.Fatalf("make the project private: %v", err)
 	}
 	for _, tc := range []struct {
-		issue string
-		want  []string
-	}{{assigned, nil}, {f.issue, []string{"alice"}}} {
-		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.issue+"/asks",
-			map[string]any{"question": "Is the delivery on time?"}, false, uuid.NewString(), true))
+		path string
+		body map[string]any
+		want []string
+	}{
+		{assigned + "/comments", map[string]any{"body": "It is late.", "ask_id": asked}, nil},
+		{f.issue + "/asks", question, []string{"alice"}},
+	} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.path, tc.body, false, uuid.NewString(), true))
 		var people []string
 		for _, item := range answer.Items {
 			if item.Kind == "person" && item.State == "inbox" {
@@ -978,7 +983,7 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 			}
 		}
 		if !answer.Known || !slices.Equal(people, tc.want) {
-			t.Errorf("Inbox recipients of the ask on %s: %v (known=%t), want %v", tc.issue, people, answer.Known, tc.want)
+			t.Errorf("Inbox recipients of the write to %s: %v (known=%t), want %v", tc.path, people, answer.Known, tc.want)
 		}
 	}
 }

@@ -1,4 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  BroadcastCreated,
+  BroadcastRead,
+  Comment,
+  CommentRead,
+  CommentWithTrees,
+  Message,
+  MessageDelivery,
+} from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
@@ -20,16 +30,6 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, directPostRequest } from "../../api/client";
-import type {
-  Agent,
-  BroadcastCreated,
-  BroadcastRead,
-  Comment,
-  CommentRead,
-  CommentWithTrees,
-  Message,
-  MessageDelivery,
-} from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";

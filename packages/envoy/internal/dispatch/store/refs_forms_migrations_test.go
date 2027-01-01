@@ -9,53 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeRefsForms      = 20261115182525
-	lastRefsFormsTrigger = 20261117025904
-)
-
-func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, beforeRefsForms)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-
-	migrateAndCopy(t, store)
-
-	assertOwedIn(t, store, "refs_forms_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
-}
-
-func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, lastRefsFormsTrigger)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-	owed := readOwedIn(t, store, "refs_forms_owed")
-	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
-	if !ok {
-		t.Fatalf("the triggers owed %v, want the comment among them", owed)
-	}
-
-	migrateAndCopy(t, store)
-
-	after := assertOwedIn(t, store, "refs_forms_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
-	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
-		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
-	}
-}
-
 func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

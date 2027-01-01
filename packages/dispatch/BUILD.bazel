@@ -1,6 +1,6 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@dispatch_build_pins//:pins.bzl", "PINS")
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -29,6 +29,15 @@ _PREVIEW_TIMING = "e2e/preview-first-word-timing.ts"
 
 _PREVIEW_TIMING_TEST = "e2e/preview-first-word-timing.test.ts"
 
+# The contribution index (web/scripts/contributions/render.ts): uncommitted modules, which a checkout
+# holds after `bun install`. No glob takes them; each target that reads one takes it from the
+# build's own action (:review_generated below).
+_GENERATED = ["**/*.generated.ts"]
+
+_REVIEW_GENERATED = ":review_generated"
+
+_CONTRIBUTIONS_PRELOAD = "web/scripts/contributions/preload.ts"
+
 _LOCAL_LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -40,10 +49,32 @@ _LOCAL_LANE_DATA = glob(
         "e2e/test-results/**",
         "legacy-web-dist.tgz",
         "web/dist/**",
-    ] + [_PREVIEW_TIMING],
+    ] + [_PREVIEW_TIMING] + _GENERATED,
 )
 
-_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS
+_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS + [_REVIEW_GENERATED]
+
+bun_output(
+    name = "contributions_generated",
+    srcs = glob(
+        [
+            "web/scripts/contributions/**/*.ts",
+            "web/src/**/*.review.ts",
+        ],
+        exclude = ["**/*.test.ts"] + _GENERATED,
+    ) + ["web/src/route-data.ts"],
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/contributions/render.ts",
+    ],
+)
+
+genrule(
+    name = "review_generated",
+    srcs = [":contributions_generated"],
+    outs = ["e2e/review.generated.ts"],
+    cmd = "cp $(execpath :contributions_generated)/packages/dispatch/e2e/review.generated.ts $@",
+)
 
 _WEB_TEST_PATTERNS = [
     "web/**/*.test.ts",
@@ -70,7 +101,10 @@ _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.te
 
 filegroup(
     name = "design_lint_sources",
-    srcs = glob(["web/src/**"]),
+    srcs = glob(
+        ["web/src/**"],
+        exclude = _GENERATED,
+    ),
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -79,7 +113,7 @@ filegroup(
     testonly = True,
     srcs = glob(
         ["web/**"],
-        exclude = _WEB_TEST_PATTERNS + ["web/dist/**"],
+        exclude = _WEB_TEST_PATTERNS + ["web/dist/**"] + _GENERATED,
     ) + [
         "//packages/cipher-client:srcs",
         "//packages/claude-envoy:reads_dispatch",
@@ -288,6 +322,7 @@ bun_test(
     srcs = [_PREVIEW_TIMING_TEST],
     bun_args = [_PREVIEW_TIMING_TEST],
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         _PREVIEW_TIMING,
         ":pi_legion_rig_inputs",
         "//packages/contracts:srcs",
@@ -312,6 +347,7 @@ bun_test(
     srcs = ["e2e/tools/check-slow-rows.test.ts"],
     bun_args = ["e2e/tools/check-slow-rows.test.ts"],
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         "e2e/tools/check-slow-rows.ts",
         "web/src/__tests__/strip-comments.ts",
     ],
@@ -324,6 +360,7 @@ bun_test(
     srcs = ["scripts/bundle-budget.test.ts"],
     bun_args = ["scripts/bundle-budget.test.ts"],
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         "web/scripts/bundle-budget.ts",
         "web/scripts/route-chunks.ts",
         "web/src/route-data.ts",
@@ -460,6 +497,7 @@ bun_test(
     srcs = ["e2e/release-smoke.test.ts"],
     bun_args = ["e2e/release-smoke.test.ts"],
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         "e2e/acceptance/release-smoke.sh",
         "e2e/acceptance/with-harness.sh",
         "//:.github/scripts/repo-paths.sh",
@@ -482,6 +520,7 @@ bun_test(
         "e2e/teardown-errors.ts",
     ],
     bun_args = ["e2e/cross-build-driver.test.ts"],
+    data = [_CONTRIBUTIONS_PRELOAD],
     script = "test:harness",
     tools = ["node"],
 )
@@ -495,6 +534,7 @@ bun_test(
         "e2e/web-unit-reads.ts",
     ],
     bun_args = ["e2e/browser-imports.test.ts"],
+    data = [_CONTRIBUTIONS_PRELOAD],
     script = "test:harness",
 )
 
@@ -529,6 +569,7 @@ bun_test(
     srcs = _BROWSER_COST_TESTS,
     bun_args = _BROWSER_COST_TESTS,
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         "e2e/configurations.ts",
         "e2e/playwright-argv.ts",
         "e2e/tools/bep.ts",
@@ -563,7 +604,10 @@ bun_test(
     size = "small",
     srcs = ["e2e/__tests__/tree-still.test.ts"],
     bun_args = ["e2e/__tests__/tree-still.test.ts"],
-    data = ["e2e/tree-still.ts"],
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "e2e/tree-still.ts",
+    ],
     script = "test:harness",
 )
 
@@ -728,7 +772,7 @@ _TYPECHECK_DATA = _LANE_DATA + glob([
     "//packages/contracts:reads_dispatch_web",
 ]
 
-_TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/")]
+_TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/") and path != _REVIEW_GENERATED]
 
 filegroup(
     name = "typecheck_web_files",
@@ -837,7 +881,7 @@ bun_script_test(
             "e2e/test-results/**",
             "e2e/tools/browser-cover/plant/**",
             "e2e/tools/replay/**",
-        ],
+        ] + _GENERATED,
     ) + [
         ":design_lint_sources",
         "//:biome_config",
@@ -887,9 +931,22 @@ bun_test(
     srcs = ["scripts/check-modules.test.ts"],
     bun_args = ["scripts/check-modules.test.ts"],
     data = [
+        _CONTRIBUTIONS_PRELOAD,
         "web/scripts/change-base.ts",
         "web/scripts/check-modules.ts",
     ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "contributions_test",
+    size = "small",
+    srcs = ["scripts/contributions.test.ts"],
+    bun_args = ["scripts/contributions.test.ts"],
+    data = glob(
+        ["web/scripts/contributions/**/*.ts"],
+        exclude = ["**/*.test.ts"] + _GENERATED,
+    ) + ["web/src/route-data.ts"],
     script = "test:harness",
 )
 
@@ -917,6 +974,7 @@ bun_test(
         "web/scripts/census/git.ts",
         "web/scripts/census/groups/shims.ts",
         "web/scripts/tree-files.ts",
+        _CONTRIBUTIONS_PRELOAD,
     ],
     script = "test:harness",
 )
@@ -953,6 +1011,7 @@ bun_test(
         "web/scripts/check-modules.ts",
         "web/scripts/moves.ts",
         "web/scripts/tree-files.ts",
+        _CONTRIBUTIONS_PRELOAD,
     ] + glob(["web/scripts/ratchets/**"]),
     script = "test:harness",
 )
@@ -1146,7 +1205,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "**/*.test.tsx",
-        ],
+        ] + _GENERATED,
     ),
     visibility = ["//docs/site:__pkg__"],
 )
@@ -1199,8 +1258,8 @@ filegroup(
             "e2e/playwright-report/**",
             "e2e/test-results/**",
             "web/dist/**",
-        ],
-    ) + _LANE_LABELS,
+        ] + _GENERATED,
+    ) + _LANE_LABELS + [_REVIEW_GENERATED],
 )
 
 filegroup(
@@ -1236,8 +1295,11 @@ filegroup(
             "e2e/tools/replay/**",
             _PREVIEW_TIMING,
             "web/dist/**",
-        ],
-    ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
+        ] + _GENERATED,
+    ) + [
+        _REVIEW_GENERATED,
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    ],
 )
 
 filegroup(
@@ -2624,11 +2686,12 @@ filegroup(
             "e2e/playwright-report/**",
             "e2e/test-results/**",
             _PREVIEW_TIMING,
-        ],
+        ] + _GENERATED,
     ) + [
         "package.json",
         "scripts/dispatch-log-line.ts",
         "tsconfig.json",
+        _REVIEW_GENERATED,
         "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
@@ -2707,7 +2770,7 @@ harness_test(
     tags = ["block-network"],
 )
 
-all_files()
+all_files(exclude = _GENERATED)
 
 filegroup(
     name = "controller_scenario_inputs",
@@ -2716,7 +2779,7 @@ filegroup(
         exclude = [
             _PREVIEW_TIMING,
             _PREVIEW_TIMING_TEST,
-        ],
+        ] + _GENERATED,
     ),
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -2807,7 +2870,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "**/*.test.tsx",
-        ],
+        ] + _GENERATED,
     ) + ["//packages/design:contrast_inputs"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )

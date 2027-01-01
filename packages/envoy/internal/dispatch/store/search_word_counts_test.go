@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const searchWordCountsVersion = 20261219040000
-
 type wordCountRow struct {
 	kind, id, project, words string
 }
@@ -963,66 +961,4 @@ func TestAProjectMadeAfterTheWordCountsMigrationIsKeptFromItsFirstRow(t *testing
 	if listed, relists, err := store.SearchWordCountsOwed(ctx); err != nil || listed || relists != 0 {
 		t.Errorf("SearchWordCountsOwed = %v, %d, %v; want no walk owed and no relist", listed, relists, err)
 	}
-}
-
-// The migration lists every project of projects with its cursor at the start and no counts, and
-// reads no row of search_items; the walk then fills them to the rows the table held before it.
-//
-// Negative control: a migration that lists no project leaves the rows written before it
-// uncounted, which the walk then never counts, and fails the list's check; one that counts the
-// rows itself fails the check that the counts are empty.
-func TestTheWordCountsMigrationListsEveryProjectAtTheStart(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	before := migrationBefore(t, searchWordCountsVersion)
-	store := openMigratedTestStore(t, before)
-	seedWordCountProjects(t, store, "WORDA", "WORDB")
-	writeWordCountRows(t, store,
-		wordCountRow{"issue", "WORDA-1", "WORDA", "alpha beta"},
-		wordCountRow{"comment", "c1", "WORDA", ""},
-		wordCountRow{"document", "d1", "WORDB", "beta"},
-	)
-	migrateAbove(t, store, before, searchWordCountsVersion)
-
-	rows, err := store.Pool.Query(ctx, `
-		select project_key, items, listed, cursor_kind = '' and cursor_id = ''
-		  from search_word_projects order by project_key`)
-	if err != nil {
-		t.Fatalf("read the list: %v", err)
-	}
-	var got []string
-	for rows.Next() {
-		var project string
-		var items int64
-		var listed, atStart bool
-		if err := rows.Scan(&project, &items, &listed, &atStart); err != nil {
-			t.Fatalf("read the list: %v", err)
-		}
-		got = append(got, fmt.Sprintf("%s items %d listed %v at the start %v", project, items, listed, atStart))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the list: %v", err)
-	}
-	want := []string{"WORDA items 0 listed true at the start true", "WORDB items 0 listed true at the start true"}
-	if !slices.Equal(got, want) {
-		t.Errorf("after the migration search_word_projects holds %q, want %q", got, want)
-	}
-	var words int64
-	if err := store.Pool.QueryRow(ctx, `select count(*) from search_word_counts`).Scan(&words); err != nil || words != 0 {
-		t.Errorf("after the migration search_word_counts holds %d rows (%v), want none: it reads no row of search_items", words, err)
-	}
-	if listed, relists, err := store.SearchWordCountsOwed(ctx); err != nil || !listed || relists != 0 {
-		t.Errorf("SearchWordCountsOwed = %v, %d, %v; want a walk owed and no relist", listed, relists, err)
-	}
-
-	if counted, err := store.FillSearchWordCounts(ctx, map[string]int{}); err != nil || counted != 2 {
-		t.Fatalf("the walk = %d, %v; want 2 rows, WORDA-1 and d1", counted, err)
-	}
-	if listed := listedWordCountProjects(t, store); len(listed) != 0 {
-		t.Errorf("after the walk %v are listed, want none", listed)
-	}
-	requireWordCount(t, store, "WORDA", "beta", 1)
-	requireWordCount(t, store, "WORDB", "beta", 1)
-	requireWordCountsHoldTheirRows(t, store, "the walk after the migration", "WORDA", "WORDB")
 }
