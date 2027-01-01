@@ -432,7 +432,7 @@ func TestDeclaredFaultsRefuseAGoFaultTheyLeaveOut(t *testing.T) {
 
 func TestDeclaredFaultsRefuseTwoFaultsOfOneExecutable(t *testing.T) {
 	t.Parallel()
-	const shared = `MODELS_GO_TEST_BINARY maps the faults "break-agreement" and "break-other" to one test executable, _main/fault.test, which is built from the patch of one of them at most`
+	const shared = `MODELS_GO_TEST_BINARY maps the faults "break-agreement" and "break-other" to one test executable, "_main/fault.test", which is built from the patch of one of them at most`
 	for _, tc := range []struct{ name, other string }{
 		{"one path", "_main/fault.test"},
 		{"one path written two ways", "_main/./fault.test"},
