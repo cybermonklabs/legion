@@ -13,6 +13,8 @@ Dispatch stores each report it takes.
 
 Dispatch takes reports only for a repository that the `DISPATCH_REPOSITORY_SETTINGS` setting names.
 Without the setting, Dispatch refuses every report with `403 REPORT_SOURCE_REFUSED`.
+Every Legion daemon must run this release before the setting is set.
+An older daemon refuses a `check.state_changed` whose `ci_case` is one of the five `test_*` values below, and gives that event up.
 The setting is a JSON object keyed by the repository's `owner/name`:
 
 ```json
@@ -128,9 +130,14 @@ CI's test reports decide a `before_merge` check that names no CI job and reads n
   Reports that disagree leave it unknown.
   A missing or incomplete report gives no result, and so does a stale one whose tests all passed.
 
-- Where two pull requests of the issue hold one commit, Dispatch asks the reports of each one that the check applies to and whose lists declare it, and one whose reports do not pass answers for the commit.
-  A pull request on a branch that the check does not apply to decides nothing of it.
+- Where two pull requests of the issue hold one commit, Dispatch asks the reports of each one that the check applies to and whose lists declare it.
+  The answer that ranks first answers for the commit: a fail, then reports that disagree, then a stale report, then a test that did not run, then no report.
+  The check passes at the commit only where each of them passes it.
+
+- A report tested its own pull request's merge, so a pull request on a branch that the check does not apply to decides nothing of it.
+  This holds for the check's state, the results reads, an agent's result's `not_counted`, the carry and the `test_report.recorded` event.
 
 The results reads show the report that decides the check in its `report` member.
 The check's state names the answer as its `ci_case`: `test_pass`, `test_fail`, `test_unknown`, `test_stale` or `test_not_run`.
+A failed state names its run's log, and the declared tests that failed where a failed CI job's state names the job.
 An agent's result of such a check is kept with `not_counted` and does not count, and its carry is refused with `409 CHECK_DECLARED_BY_TEST`.

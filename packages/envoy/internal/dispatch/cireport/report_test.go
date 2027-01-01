@@ -18,14 +18,14 @@ const (
 )
 
 // Decide answers checkID at revision from the reports of basis alone, with the list that they
-// declare (Evidence.Declarations), as the callers of Evidence.Decide do for a basis with no older
-// head.
+// declare (FoldDeclarations of that one basis), as the callers of Evidence.Decide do for a basis
+// with no older head.
 func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
 	evidence, err := ReadEvidence(ctx, q, issueKey, basis)
 	if err != nil {
 		return Answer{}, err
 	}
-	return evidence.Decide(checkID, revision, evidence.Declarations()[checkID]), nil
+	return evidence.Decide(checkID, revision, FoldDeclarations([]Evidence{evidence})[checkID]), nil
 }
 
 // SelectDeclarations reads each of candidates, newest first, and folds their lists

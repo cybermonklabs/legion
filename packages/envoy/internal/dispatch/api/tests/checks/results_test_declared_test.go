@@ -345,7 +345,8 @@ func TestAHeadWhoseListLeavesOutATestOfAnUnchangedFileGetsNoPass(t *testing.T) {
 }
 
 // requireDeclaredState fails unless k1 at head is published as state with reason and the CI case
-// ciCase, and names run as its failed run where run is not zero.
+// ciCase, and names run as its failed run where run is not zero, with the run's log and, in the
+// place of a job's name, the declaring test that failed.
 func requireDeclaredState(t *testing.T, database *store.Store, step, head, state, reason, ciCase string, run int64) {
 	t.Helper()
 	var got struct {
@@ -366,7 +367,7 @@ func requireDeclaredState(t *testing.T, database *store.Store, step, head, state
 	var logURL, jobName string
 	if run != 0 {
 		failed = []int64{run}
-		logURL, jobName = fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/1", apitest.MarksOwnRepo, run), declaringWorkflow
+		logURL, jobName = fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/1", apitest.MarksOwnRepo, run), declaringTest
 	}
 	if got.state != state || got.reason != reason || got.ciCase != ciCase || !slices.Equal(got.failed, failed) ||
 		deref(got.logURL) != logURL || deref(got.jobName) != jobName {
@@ -506,5 +507,67 @@ func TestAReportOfAPullRequestTheCheckDoesNotApplyToDecidesNothing(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+// partOnlyVerification is a Verification document whose k1 applies to the part branch alone, and
+// whose k2 applies to every branch.
+const partOnlyVerification = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\"" + settlerPartBranch + "\"}\n" +
+	"The part passes.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe rest passes.\n:::\n"
+
+// k1 applies to the part branch alone, and pull request 70 is on legion/work. 70's reports at A and
+// at B bind a test to k1, but they tested 70's merges, and k1 does not apply to 70: so they decide
+// nothing of k1 in the carry and in a recorded result, as in the check state and the reads. The
+// carry of an agent's pass of k1 from A to B is not refused as declared by a test, and an agent's
+// pass recorded at A counts. (Review of #20661 at 5f68913c, point 2: one scope rule for every
+// reader.)
+func TestACarryAndARecordedResultAskOnlyThePullRequestsADeclaredCheckAppliesTo(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewCarryRig(t, partOnlyVerification)
+	revision := revisionOfK1(t, r)
+	r.CarrySourceResult(t, apitest.FormerA, "pass")
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	seedDeclaringReport(t, r.Database, apitest.FormerA, 903, revision, "pass")
+	seedDeclaringReport(t, r.Database, apitest.FormerB, 904, revision, "pass")
+	for _, path := range []string{carryWritePath, "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"} {
+		dry := apitest.BearerRequest(t, r.Handler, http.MethodPost, path+"/dry-run", carryBody(apitest.FormerA, apitest.FormerB))
+		if dry.Code != http.StatusOK {
+			t.Errorf("%s: carry dry run = HTTP %d %s, want 200: k1 does not apply to pull request 70, so its reports declare nothing of k1", path, dry.Code, dry.Body)
+		}
+		r.RequireNoCarryWrite(t)
+	}
+	recorded := apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k1", "pass", apitest.FormerA, nil))
+	if recorded.NotCounted != "" {
+		t.Errorf("the recorded pass of k1 at A answers not_counted %q, want none: k1 does not apply to pull request 70", recorded.NotCounted)
+	}
+}
+
+// Pull requests 70 and 71 hold one head A, and k1 applies to both. 70's report did not run k1's
+// declaring test, and 71's failed it. A fail at either pull request answers for A, over a test that
+// did not run at the other: the check state is test_fail with 71's run, and each read shows 71's
+// fail. (Review of #20661 at 5f68913c, point 3.)
+func TestAFailAtOnePullRequestOutranksATestNotRunAtAnother(t *testing.T) {
+	t.Parallel()
+	r := newSettlingMarksRig(t, 1)
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	issue, at, now := apitest.CarryIssue, apitest.FormerSecond(0), time.Now()
+	other := delivery.PullRequestHead{
+		Repo: apitest.MarksOwnRepo, Number: 71, HeadSHA: apitest.FormerA, HeadRef: "legion/other", BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, Title: "The other", EventAt: &at, CheckedAt: &now, FromEvent: true,
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, nil, other); err != nil {
+		t.Fatalf("write %s#71 at A: %v", apitest.MarksOwnRepo, err)
+	}
+	revision := revisionOfK1(t, r)
+	seedDeclaringReport(t, r.Database, apitest.FormerA, 721, revision, "not_run")
+	seedDeclaringReportOf(t, r.Database, 71, "legion/other", apitest.FormerA, 722, revision, "fail")
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "a test not run at 70 and a fail at 71", apitest.FormerA, "no", "fail", "test_fail", 722)
+	v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
+	for _, path := range []string{v1, v2, v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
+		k1 := declaredCheckAt(t, r.Handler, path, "k1")
+		if k1.PassStands.Answer != "no" || k1.Report == nil || k1.Report.State != "fail" || k1.Report.PullRequest != 71 || k1.Report.RunID != 722 {
+			t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no, and the fail of run 722 of pull request 71", path, k1.PassStands, k1.Report)
+		}
 	}
 }

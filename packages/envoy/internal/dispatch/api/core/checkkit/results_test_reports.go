@@ -2,12 +2,15 @@ package checkkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cireport"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -25,12 +28,17 @@ func TestReportsDecide(check docs.CheckAttributes) bool {
 
 // TestReportHead is one commit a pull request has held as its head. Repo is the repository the
 // pull request's row is keyed under, where its CI runs and reports, and Number its number. Current
-// says that Commit is the pull request's head now, and not only a head a push replaced.
+// says that Commit is the pull request's head now, and not only a head a push replaced. ScopeRepo
+// and Branch are the repository and branch that decide which checks apply to the pull request
+// (checkapply.ChecksForPR): a report tested its own pull request's merge, so it decides only a
+// check that applies to that pull request.
 type TestReportHead struct {
-	Repo    string
-	Number  int
-	Commit  string
-	Current bool
+	Repo      string
+	Number    int
+	Commit    string
+	Current   bool
+	ScopeRepo string
+	Branch    string
 }
 
 // TestReports reads what CI's test reports say of an issue's checks at its pull request heads,
@@ -39,9 +47,11 @@ type TestReportHead struct {
 // declaration list, a pull request's former heads, an issue's project and a check's answer at a
 // head are each read once. So a settle or a results read reads each commit's reports once, however
 // many heads and checks ask for them, and reads nothing more of an issue whose checks no report
-// binds.
+// binds. Each reader learns the checks of each issue it asks about (Learn), and the one scope rule
+// of applies holds for all of them.
 type TestReports struct {
 	q        cireport.Querier
+	docs     map[string]checkapply.Doc
 	bound    map[string]map[string]bool
 	projects map[string]string
 	former   map[testReportPull][]string
@@ -75,10 +85,48 @@ type testReportAnswer struct {
 // NewTestReports reads test reports through q.
 func NewTestReports(q cireport.Querier) *TestReports {
 	return &TestReports{
-		q: q, bound: map[string]map[string]bool{}, projects: map[string]string{}, former: map[testReportPull][]string{},
+		q: q, docs: map[string]checkapply.Doc{}, bound: map[string]map[string]bool{}, projects: map[string]string{}, former: map[testReportPull][]string{},
 		read:  map[testReportCommit]cireport.Evidence{},
 		lists: map[testReportList]map[string][]string{}, answers: map[testReportAnswer]cireport.Answer{},
 	}
+}
+
+// Learn gives the TestReports the checks of issue's Verification document, from which it answers
+// which of them apply to a head's pull request (applies). A reader learns an issue's document before
+// it asks for the issue's evidence.
+func (r *TestReports) Learn(issue string, doc checkapply.Doc) {
+	r.docs[issue] = doc
+}
+
+// VerificationDocOf answers the checks of issue's Verification document at its approved version
+// (CheckBlocksOf), as a reader of test reports learns them (TestReports.Learn), and no checks where
+// the issue has no Verification document.
+func VerificationDocOf(ctx context.Context, q core.Queryer, documents docs.API, issue string) (checkapply.Doc, error) {
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, VerificationDocumentQuery, issue, ""))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return checkapply.Doc{}, nil
+	}
+	if err != nil {
+		return checkapply.Doc{}, fmt.Errorf("read the Verification document of %s: %w", issue, err)
+	}
+	blocks, err := CheckBlocksOf(ctx, q, documents, artifact, nil)
+	if err != nil {
+		return checkapply.Doc{}, fmt.Errorf("read the checks of %s: %w", issue, err)
+	}
+	return checkapply.DocOf(CheckapplyChecks(blocks)), nil
+}
+
+// applies reports whether check block of issue applies to head's pull request, by the repository
+// and branch of the pull request (checkapply.ChecksForPR). A report tested its own pull request's
+// merge, so a pull request that the check does not apply to decides nothing of it, although it
+// holds the commit of one that the check applies to. An issue whose document the reader did not
+// learn is an error, not a check that applies nowhere.
+func (r *TestReports) applies(issue, block string, head TestReportHead) (bool, error) {
+	doc, learned := r.docs[issue]
+	if !learned {
+		return false, fmt.Errorf("read the test reports of %s: the checks of its Verification document were not learned", issue)
+	}
+	return slices.Contains(checkapply.ChecksForPR(doc, head.ScopeRepo, head.Branch), block), nil
 }
 
 // Declares reports whether any stored report binds a test to check block of issue. Where none
@@ -115,7 +163,8 @@ func (r *TestReports) boundChecks(ctx context.Context, issue string) (map[string
 func (r *TestReports) HeadsAt(ctx context.Context, pulls []delivery.AttributedHead, commit string) ([]TestReportHead, error) {
 	var heads []TestReportHead
 	for _, pull := range pulls {
-		head := TestReportHead{Repo: strings.ToLower(pull.RowRepo()), Number: pull.Number, Commit: commit, Current: pull.HeadSHA == commit}
+		head := TestReportHead{Repo: strings.ToLower(pull.RowRepo()), Number: pull.Number, Commit: commit, Current: pull.HeadSHA == commit,
+			ScopeRepo: pull.Repo, Branch: pull.ApplicabilityBranch()}
 		if slices.ContainsFunc(heads, func(held TestReportHead) bool { return held.Repo == head.Repo && held.Number == head.Number }) {
 			continue
 		}
@@ -169,9 +218,13 @@ func (r *TestReports) Declarations(ctx context.Context, issue string, head TestR
 // it there: the declaring tests of the list that holds at head (Declarations), and the answer of
 // the reports at head's commit, which must hold each of those tests (cireport.Evidence.Decide). So
 // a report whose list leaves out a test that an earlier head's list declared, at a file that did
-// not change, gives no pass (spec R11b). It answers nil where no test declares the check at head.
+// not change, gives no pass (spec R11b). It answers nil where no test declares the check at head,
+// and where the check does not apply to head's pull request (applies).
 func (r *TestReports) Evidence(ctx context.Context, issue, block string, revision int, head TestReportHead) (*TestReportEvidence, error) {
 	head.Repo = strings.ToLower(head.Repo)
+	if applies, err := r.applies(issue, block, head); err != nil || !applies {
+		return nil, err
+	}
 	list, err := r.Declarations(ctx, issue, head)
 	if err != nil || len(list[block]) == 0 {
 		return nil, err
@@ -191,11 +244,12 @@ func (r *TestReports) Evidence(ctx context.Context, issue, block string, revisio
 
 // HeldEvidence answers what decides check block of issue, at revision, at the one commit that each
 // of heads holds, a head of each pull request of the issue that holds it: each head's evidence
-// (Evidence), asked of every pull request, since each reads only its own reports. Where a pull
-// request's reports do not pass the check, the first such answers for the commit, so that one pull
-// request's pass hides no other's fail; otherwise the first that declares it does. Declared holds
-// each test that any of their lists gives the check. It answers nil where no head's list declares
-// the check.
+// (Evidence), asked of every pull request the check applies to, since each reads only its own
+// reports. The answer that ranks first answers for the commit (heldRank): a fail over reports that
+// disagree, those over a stale report, that over a test not run, that over no report, and a pass
+// only where every pull request's reports pass; of two that rank alike, the first. So one pull
+// request's pass hides no other's fail, nor a lesser answer a greater one. Declared holds each test
+// that any of their lists gives the check. It answers nil where no head's list declares the check.
 func (r *TestReports) HeldEvidence(ctx context.Context, issue, block string, revision int, heads []TestReportHead) (*TestReportEvidence, error) {
 	var held *TestReportEvidence
 	var declared []string
@@ -208,7 +262,7 @@ func (r *TestReports) HeldEvidence(ctx context.Context, issue, block string, rev
 			continue
 		}
 		declared = append(declared, evidence.Declared...)
-		if held == nil || held.Answer.State == "pass" && evidence.Answer.State != "pass" {
+		if held == nil || heldRank(evidence.Answer.State) < heldRank(held.Answer.State) {
 			held = evidence
 		}
 	}
@@ -220,11 +274,35 @@ func (r *TestReports) HeldEvidence(ctx context.Context, issue, block string, rev
 	return &answer, nil
 }
 
+// heldRank orders the answers of the pull requests that hold one commit (HeldEvidence): the lowest
+// answers for the commit.
+func heldRank(state string) int {
+	switch state {
+	case "fail":
+		return 0
+	case "unknown":
+		return 1
+	case "stale":
+		return 2
+	case "not_run":
+		return 3
+	case "pass":
+		return 5
+	}
+	return 4
+}
+
 // DeclaredAt answers the tests that declare check block of issue at the one commit that each of
-// heads holds, in any of their pull requests' lists (Declarations), sorted.
+// heads holds, in the lists of those of their pull requests that the check applies to
+// (Declarations, applies), sorted.
 func (r *TestReports) DeclaredAt(ctx context.Context, issue, block string, heads []TestReportHead) ([]string, error) {
 	var declared []string
 	for _, head := range heads {
+		if applies, err := r.applies(issue, block, head); err != nil {
+			return nil, err
+		} else if !applies {
+			continue
+		}
 		list, err := r.Declarations(ctx, issue, head)
 		if err != nil {
 			return nil, err
@@ -363,6 +441,19 @@ func (e TestReportEvidence) RunURL() string {
 	return fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", e.Answer.Repository, e.Answer.RunID, e.Answer.RunAttempt)
 }
 
+// FailedTests names the declaring tests that fail in the report that decides the check, sorted and
+// joined by commas. A failed state names them where a failed CI job's state names its job
+// (ci_job_name), so a fix task's brief says which tests failed, and its log link names the run.
+func (e TestReportEvidence) FailedTests() string {
+	var failed []string
+	for _, test := range e.Answer.Tests {
+		if test.Outcome == "fail" {
+			failed = append(failed, test.TestID)
+		}
+	}
+	return strings.Join(slices.Compact(slices.Sorted(slices.Values(failed))), ", ")
+}
+
 // NotCounted says why an agent's result of the check at the evidence's head does not count.
 func (e TestReportEvidence) NotCounted() string {
 	return "tests declare this check at this commit, so CI's test report decides it: " + strings.Join(e.Declared, ", ")
@@ -424,8 +515,10 @@ func (c *ComparisonReader) readTestReports(ctx context.Context, check *displaymo
 	}
 	if len(held) != 0 {
 		shown := held[0]
-		if index := slices.IndexFunc(held, func(evidence *TestReportEvidence) bool { return evidence.Answer.State != "pass" }); index >= 0 {
-			shown = held[index]
+		for _, evidence := range held[1:] {
+			if heldRank(evidence.Answer.State) < heldRank(shown.Answer.State) {
+				shown = evidence
+			}
 		}
 		check.Report = shown.Report()
 	}
@@ -465,17 +558,13 @@ func (c *ComparisonReader) markDeclaredResults(ctx context.Context, check *displ
 }
 
 // testReportHeadsAt are the heads at commit of the pull requests of check's issue that hold it
-// (TestReports.HeadsAt) and that check applies to, from the one read of the issue's heads that the
-// results read makes. A report tested its own pull request's merge, so a pull request on a branch
-// that the check does not apply to decides nothing of it, as the settler asks (reportHeadsFor).
+// (TestReports.HeadsAt), from the one read of the issue's heads that the results read makes. The
+// TestReports asks which of them the check applies to.
 func (c *ComparisonReader) testReportHeadsAt(ctx context.Context, check *displaymodel.CheckBlock, commit string) ([]TestReportHead, error) {
 	heads, err := c.attributedHeads(ctx, check.IssueKey)
 	if err != nil {
 		return nil, err
 	}
-	heads = slices.DeleteFunc(slices.Clone(heads), func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(check.IssueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
-	})
 	return c.testReports.HeadsAt(ctx, heads, commit)
 }
 
@@ -494,7 +583,7 @@ func testReportSubjectOf(subject headSubject) testReportSubject {
 }
 
 func subjectTestReportHead(subject headSubject) TestReportHead {
-	head := TestReportHead{Repo: subject.repo, Commit: subject.basis.Commit, Current: true}
+	head := TestReportHead{Repo: subject.repo, Commit: subject.basis.Commit, Current: true, ScopeRepo: subject.repo, Branch: subject.branch}
 	if subject.basis.HeadRepo != "" {
 		head.Repo = subject.basis.Repo
 	}

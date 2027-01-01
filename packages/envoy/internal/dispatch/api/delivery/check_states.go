@@ -615,6 +615,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 
 	open := placement.place(checks, nil)
 	reports := checkkit.NewTestReports(c.pool)
+	reports.Learn(issue, doc)
 	for index, subject := range subjects {
 		placed := open
 		if !subject.Current {
@@ -622,7 +623,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		reportHeads := make([]checkkit.TestReportHead, 0, len(subject.PullRequests))
 		for _, pr := range subject.PullRequests {
-			reportHeads = append(reportHeads, checkkit.TestReportHead{Repo: pr.RowRepo, Number: pr.Number, Commit: subject.Head, Current: !pr.IsFormer})
+			reportHeads = append(reportHeads, checkkit.TestReportHead{Repo: pr.RowRepo, Number: pr.Number, Commit: subject.Head, Current: !pr.IsFormer,
+				ScopeRepo: subject.Repo, Branch: pr.Branch})
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
 			pullChecks: reads[index].pullChecks, verificationVersion: read.version}
@@ -639,7 +641,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			if checkkit.TestReportsDecide(docs.CheckAttributesOfBlock(scoped)) {
-				evidence, err := reports.HeldEvidence(ctx, issue, scoped.BlockID, scoped.Version, reportHeadsFor(reportHeads, reads[index].pullChecks, scoped.BlockID))
+				evidence, err := reports.HeldEvidence(ctx, issue, scoped.BlockID, scoped.Version, reportHeads)
 				if err != nil {
 					return computed, err
 				}
@@ -654,17 +656,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		computed.heads = append(computed.heads, head)
 	}
 	return computed, nil
-}
-
-// reportHeadsFor are those of heads whose pull request check block applies to (pullChecks). A
-// report tested its own pull request's merge, so a pull request on a branch that the check does not
-// apply to decides nothing of it, although it shares the head with one that the check applies to.
-func reportHeadsFor(heads []checkkit.TestReportHead, pullChecks []workflowstore.PullCheckScope, block string) []checkkit.TestReportHead {
-	return slices.DeleteFunc(slices.Clone(heads), func(head checkkit.TestReportHead) bool {
-		return !slices.ContainsFunc(pullChecks, func(scope workflowstore.PullCheckScope) bool {
-			return scope.Number == head.Number && strings.EqualFold(scope.Repository, head.Repo) && slices.Contains(scope.Checks, block)
-		})
-	})
 }
 
 func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, read checkkit.CheckStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
@@ -710,7 +701,8 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSu
 // so Dispatch's task workflow and the Legion daemon take a failed declaring test as they take a
 // failed CI job (cicase.Ended). A failure also names its run, as a failed job's state does, so a
 // second failing run at the head is a change of the state's result reference (spec R21), and the
-// task's fix attempt links the run that failed.
+// task's fix attempt links the run that failed; in the place of a job's name it names the
+// declaring tests that failed (TestReportEvidence.FailedTests).
 func stateFromTestReport(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, evidence checkkit.TestReportEvidence) checkStateAt {
 	number := evidence.Head.Number
 	state := evidence.Subject(model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number})
@@ -720,7 +712,7 @@ func stateFromTestReport(check displaymodel.CheckBlock, subject checkkit.CheckSt
 	}
 	if evidence.Answer.State == "fail" && evidence.Answer.RunID != 0 {
 		at.failedCIRunIDs = []int64{evidence.Answer.RunID}
-		at.ciLogURL, at.ciJobName = evidence.RunURL(), evidence.Answer.Workflow
+		at.ciLogURL, at.ciJobName = evidence.RunURL(), evidence.FailedTests()
 	}
 	return at
 }

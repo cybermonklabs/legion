@@ -22,7 +22,7 @@ func FoldDeclarations(candidates []Evidence) map[string][]string {
 	var folded bool
 	for i := len(candidates) - 1; i >= 0; i-- {
 		var read bool
-		declared, read = candidates[i].follow(declared, "")
+		declared, read = candidates[i].follow(declared)
 		folded = folded || read
 	}
 	if !folded {
@@ -31,34 +31,22 @@ func FoldDeclarations(candidates []Evidence) map[string][]string {
 	return declared.lists()
 }
 
-// Declarations answers FoldDeclarations of the evidence alone.
-func (e Evidence) Declarations() map[string][]string {
-	declared, folded := e.follow(nil, "")
-	if !folded {
-		return nil
-	}
-	return declared.lists()
-}
-
 type held map[string]map[string]declaringFiles
 
-func (e Evidence) follow(declared held, checkID string) (held, bool) {
+func (e Evidence) follow(declared held) (held, bool) {
 	var folded bool
 	for i := len(e.reports) - 1; i >= 0; i-- {
 		r := e.reports[i]
 		if r.compatible && e.basis.matches(r.Observation) {
-			declared, folded = declared.follow(r, e.basis.branchApplies, checkID), true
+			declared, folded = declared.follow(r, e.basis.branchApplies), true
 		}
 	}
 	return declared, folded
 }
 
-func (h held) follow(r reportAt, applies func(string) bool, checkID string) held {
+func (h held) follow(r reportAt, applies func(string) bool) held {
 	next := held{}
 	for block, bound := range r.bound {
-		if checkID != "" && block != checkID {
-			continue
-		}
 		for _, b := range bound {
 			if applies == nil || applies(b.branch) {
 				next.add(block, b.testID, r.files)

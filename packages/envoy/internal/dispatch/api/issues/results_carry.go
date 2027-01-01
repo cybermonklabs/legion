@@ -166,22 +166,21 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 }
 
 // refuseCarryOfTestDeclaredCheck refuses the carry of a check that a test declares at any of
-// commits, in the list of any pull request of the issue that holds the commit: each reads only its
-// own reports, so each is asked.
+// commits, in the list of any pull request of the issue that holds the commit and that the check
+// applies to: each reads only its own reports, so each is asked.
 func (s *Server) refuseCarryOfTestDeclaredCheck(ctx context.Context, q core.Queryer, check ResolvedCheck, commits ...string) error {
 	if !checkkit.TestReportsDecide(check.Attributes) {
 		return nil
 	}
-	reports := checkkit.NewTestReports(q)
-	for _, commit := range commits {
-		tests, err := s.declaringTests(ctx, q, reports, check, commit)
-		if err != nil {
-			return err
-		}
+	declared, err := s.declaringTests(ctx, q, check, commits...)
+	if err != nil {
+		return err
+	}
+	for index, tests := range declared {
 		if len(tests) > 0 {
 			return core.Errorf(apicode.CheckDeclaredByTest,
 				"check %s is declared at %s by %s, so CI's test reports decide it at each commit and its pass does not carry",
-				check.BlockID, commit, strings.Join(tests, ", "))
+				check.BlockID, commits[index], strings.Join(tests, ", "))
 		}
 	}
 	return nil
@@ -191,35 +190,48 @@ func (s *Server) declaredNotCounted(ctx context.Context, check ResolvedCheck, co
 	if !checkkit.TestReportsDecide(check.Attributes) || s.Deps.Store == nil || s.Deps.Attributor == nil {
 		return ""
 	}
-	pool := s.Deps.Store.Pool
-	tests, err := s.declaringTests(ctx, pool, checkkit.NewTestReports(pool), check, commit)
+	declared, err := s.declaringTests(ctx, s.Deps.Store.Pool, check, commit)
 	if err != nil {
 		slog.Warn("dispatch: read the test declarations of a recorded result's check",
 			"issue", check.IssueKey, "check", check.BlockID, "commit", commit, "error", err)
 		return ""
 	}
-	if len(tests) == 0 {
+	if len(declared) == 0 || len(declared[0]) == 0 {
 		return ""
 	}
-	return checkkit.TestReportEvidence{Declared: tests}.NotCounted()
+	return checkkit.TestReportEvidence{Declared: declared[0]}.NotCounted()
 }
 
-// declaringTests are the tests that declare check at commit in the list of any pull request of its
-// issue that holds commit as its head or held it before a push (checkkit.TestReports.DeclaredAt).
-// It reads the issue's pull requests only where some report binds the check at all.
-func (s *Server) declaringTests(ctx context.Context, q core.Queryer, reports *checkkit.TestReports, check ResolvedCheck, commit string) ([]string, error) {
-	if declared, err := reports.Declares(ctx, check.IssueKey, check.BlockID); err != nil || !declared {
+// declaringTests answers, for each of commits, the tests that declare check there in the list of
+// any pull request of its issue that holds the commit as its head or held it before a push, and
+// that the check applies to (checkkit.TestReports.DeclaredAt). It reads the issue's pull requests
+// and its Verification document once, and only where some report binds the check at all; else it
+// answers nil.
+func (s *Server) declaringTests(ctx context.Context, q core.Queryer, check ResolvedCheck, commits ...string) ([][]string, error) {
+	reports := checkkit.NewTestReports(q)
+	if declares, err := reports.Declares(ctx, check.IssueKey, check.BlockID); err != nil || !declares {
 		return nil, err
 	}
+	doc, err := checkkit.VerificationDocOf(ctx, q, s.Deps.Docs, check.IssueKey)
+	if err != nil {
+		return nil, err
+	}
+	reports.Learn(check.IssueKey, doc)
 	pulls, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	heads, err := reports.HeadsAt(ctx, pulls, commit)
-	if err != nil {
-		return nil, err
+	declared := make([][]string, len(commits))
+	for index, commit := range commits {
+		heads, err := reports.HeadsAt(ctx, pulls, commit)
+		if err != nil {
+			return nil, err
+		}
+		if declared[index], err = reports.DeclaredAt(ctx, check.IssueKey, check.BlockID, heads); err != nil {
+			return nil, err
+		}
 	}
-	return reports.DeclaredAt(ctx, check.IssueKey, check.BlockID, heads)
+	return declared, nil
 }
 
 // refuseCarryByItsImplementer refuses a carry from from when the carrying session filed the accepted

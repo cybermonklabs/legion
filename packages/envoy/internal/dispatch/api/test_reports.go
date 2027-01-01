@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
@@ -342,6 +343,13 @@ func bindMergeGroupReport(ctx context.Context, q store.Queryer, run cipheroauth.
 // issue that does not exist, that has no Verification document, or that the report's results
 // token does not reach.
 type testReportChecks map[string]displaymodel.CheckBlock
+
+// doc is the checks as a reader of test reports learns them (checkkit.TestReports.Learn), in the
+// order of their block IDs.
+func (checks testReportChecks) doc() checkapply.Doc {
+	blocks := slices.SortedFunc(maps.Values(checks), func(a, b displaymodel.CheckBlock) int { return strings.Compare(a.BlockID, b.BlockID) })
+	return checkapply.DocOf(checkkit.CheckapplyChecks(blocks))
+}
 
 // testReportChecksOf reads issue's checks under the access rule of the results token that sent the
 // report: the token names project and is restricted to it, so an issue of any other project,

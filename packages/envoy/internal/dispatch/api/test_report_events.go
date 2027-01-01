@@ -76,15 +76,16 @@ func testReportEventIssues(ctx context.Context, tx pgx.Tx, source testReportSour
 // openHeadEvidence answers, for each of issues of the open pull request head that a pull_request
 // report is bound to (testReportEventIssues), the head's evidence as one comparable string: the
 // declaration list that holds at the head, folded over its pull request's heads, and each declared
-// check's answer at it, as the settler and the results read decide them (checkkit.TestReports). So
-// a report that changes the list at a new head, an older head's list included, changes the
-// evidence. No report and an accepted list that declares nothing are the same evidence. Other
-// reports have none.
+// check's answer at it, as the settler and the results read decide them (checkkit.TestReports),
+// each of the checks that apply to the pull request. So a report that changes the list at a new
+// head, an older head's list included, changes the evidence. No report and an accepted list that
+// declares nothing are the same evidence. Other reports have none.
 func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testReportSource, issues []string) (map[string]string, error) {
 	if source.kind != testReportPullRequest {
 		return nil, nil
 	}
-	head := checkkit.TestReportHead{Repo: source.run.Repository, Number: int(source.pullRequest), Commit: source.commit, Current: true}
+	head := checkkit.TestReportHead{Repo: source.run.Repository, Number: int(source.pullRequest), Commit: source.commit, Current: true,
+		ScopeRepo: source.run.Repository, Branch: source.branch}
 	reports := checkkit.NewTestReports(tx)
 	evidence := make(map[string]string, len(issues))
 	for _, issue := range issues {
@@ -98,7 +99,7 @@ func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testRep
 			if err != nil {
 				return nil, err
 			}
-			held.Declared = declared
+			reports.Learn(issue, checks.doc())
 			for block, tests := range declared {
 				if len(tests) == 0 {
 					continue
@@ -107,6 +108,13 @@ func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testRep
 				if err != nil {
 					return nil, err
 				}
+				if deciding == nil {
+					continue
+				}
+				if held.Declared == nil {
+					held.Declared = map[string][]string{}
+				}
+				held.Declared[block] = tests
 				answer := deciding.Answer
 				held.Deciding[block] = decidingEvidence{State: answer.State, Workflow: answer.Workflow, RunID: answer.RunID,
 					RunAttempt: answer.RunAttempt, Tests: answer.Tests}

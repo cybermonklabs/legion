@@ -92,12 +92,12 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }
-  const report = check.report;
-  if (report !== undefined && !(check.results ?? []).some(countsForSomething)) {
-    return { report, state: reportState(check.pass_stands) };
-  }
   const standing = newestFirst(standingResults(check));
   const here = decidingResult(check, standing.filter(standsAtBasis));
+  const report = check.report;
+  if (report !== undefined && (here === undefined || here.verdict === "pass")) {
+    return { report, state: reportState(check.pass_stands) };
+  }
   if (here !== undefined) {
     return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }

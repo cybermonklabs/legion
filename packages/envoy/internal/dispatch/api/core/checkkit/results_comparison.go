@@ -162,9 +162,13 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 	return model.CheckBasis{}, false
 }
 
+// headSubject is a head the results read decides a check at: its basis, and the repository and
+// branch that decide which checks apply to its pull request (delivery.AttributedHead's Repo and
+// ApplicabilityBranch).
 type headSubject struct {
-	basis model.CheckBasis
-	repo  string
+	basis  model.CheckBasis
+	repo   string
+	branch string
 }
 
 func noBases(reason string) comparison {
@@ -612,6 +616,9 @@ func (c *ComparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
 	}
 	for issue, blocks := range grouped {
 		c.docs[issue] = checkapply.DocOf(blocks)
+		if c.testReports != nil {
+			c.testReports.Learn(issue, c.docs[issue])
+		}
 	}
 }
 
