@@ -1,7 +1,7 @@
 import { expect, type Locator } from "@playwright/test";
 
 export async function expectClearPresses(controls: Locator, where: string): Promise<void> {
-  const read = await readPresses(controls, { free: false });
+  const read = await readPresses(controls);
   expect(read, `the controls read ${where}`).not.toHaveLength(0);
   for (const { face, faults, name, press } of read) {
     const size = `"${name}", ${face.width}x${face.height} px, ${where}`;
@@ -12,12 +12,24 @@ export async function expectClearPresses(controls: Locator, where: string): Prom
   }
 }
 
+interface Size {
+  readonly height: number;
+  readonly width: number;
+}
+
 export interface PressRead {
-  readonly face: { readonly height: number; readonly width: number };
+  readonly face: Size;
   readonly faults: readonly string[];
-  readonly free: { readonly height: number; readonly width: number };
   readonly name: string;
-  readonly press: { readonly height: number; readonly width: number };
+  readonly press: Size;
+}
+
+export interface FreePressRead extends PressRead {
+  readonly free: Size;
+}
+
+interface AskedOfPresses {
+  readonly cover?: string | undefined;
 }
 
 export const TOUCH_PRESS = { height: 44, width: 44 } as const;
@@ -28,18 +40,14 @@ export function faultsBesideOwnCorners({ faults, name }: PressRead): string[] {
 
 export function readPresses(
   controls: Locator,
-  asked: {
-    readonly cover?: string | undefined;
-    readonly free?: boolean;
-    readonly least?: { readonly height: number; readonly width: number };
-  } = {}
-): Promise<PressRead[]> {
-  const reading = {
-    cover: asked.cover,
-    free: asked.free ?? true,
-    least: asked.least ?? TOUCH_PRESS,
-  };
-  return controls.evaluateAll((all, { cover, free: readsFree, least }) => {
+  asked: AskedOfPresses & { readonly least: Size }
+): Promise<FreePressRead[]>;
+export function readPresses(controls: Locator, asked?: AskedOfPresses): Promise<PressRead[]>;
+export function readPresses(
+  controls: Locator,
+  asked: AskedOfPresses & { readonly least?: Size } = {}
+): Promise<(PressRead & Partial<FreePressRead>)[]> {
+  return controls.evaluateAll((all, { cover, least }) => {
     interface Area {
       readonly bottom: number;
       readonly left: number;
@@ -105,10 +113,10 @@ export function readPresses(
       return true;
     };
     const drawn = (element: Element) =>
-      element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
-    const fits = ({ height, width }: PressRead["free"]) =>
-      Math.min(1, height / least.height, width / least.width);
-    const freeOf = (control: Element, area: Area) => {
+      element.getClientRects().length > 0 && element.checkVisibility({ visibilityProperty: true });
+    const freeOf = (control: Element, area: Area, room: Size) => {
+      const fits = ({ height, width }: Size) =>
+        Math.min(1, height / room.height, width / room.width);
       const [left, top] = [Math.floor(area.left) - 1, Math.floor(area.top) - 1];
       const across = Math.ceil(area.right) + 1 - left;
       const above = Array.from({ length: across }, () => 0);
@@ -184,7 +192,7 @@ export function readPresses(
       return {
         face: { height: Math.round(face.height), width: Math.round(face.width) },
         faults: [...faults],
-        free: readsFree ? freeOf(control, area) : { height: 0, width: 0 },
+        ...(least === undefined ? {} : { free: freeOf(control, area, least) }),
         name: nameOf(control),
         press: {
           height: Math.round(area.bottom - area.top),
@@ -192,5 +200,5 @@ export function readPresses(
         },
       };
     });
-  }, reading);
+  }, asked);
 }

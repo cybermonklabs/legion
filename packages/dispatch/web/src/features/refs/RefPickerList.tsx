@@ -112,11 +112,11 @@ export function RefPickerNotes({
 function RefPartsControl({
   picker,
   row,
-  words = REF_PICKER_DEFAULT_WORDS,
+  words,
 }: {
   picker: RefPicker;
   row: RefPickerRow;
-  words?: RefPickerWords;
+  words: RefPickerWords;
 }): ReactNode {
   const tooltips = useTooltips();
   if (row.parts === undefined) return null;

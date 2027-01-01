@@ -14,6 +14,7 @@ const EDGE_PX = 8;
 const SURFACE = (
   <Listbox
     className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 max-h-[min(18rem,var(--available-height))] overflow-y-auto ${POPUP_SURFACE}`}
+    onMouseDown={(event) => event.preventDefault()}
     tabIndex={-1}
   />
 );
@@ -68,12 +69,7 @@ export function TriggerRow({
     if (shownAt !== undefined && element.current !== null) showInList(element.current);
   }, [shownAt]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItem
-      asChild
-      index={index}
-      item={item}
-      onMouseDown={(event) => event.preventDefault()}
-    >
+    <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
       <ListboxRow {...row} active={highlighted} ref={element} />
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );

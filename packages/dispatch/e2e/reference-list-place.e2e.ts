@@ -1,13 +1,7 @@
 /** @stack real the lists' rows are the server's agents and issues and the commands that the live relay
  *  carries, and a document's line is a live document's */
-import { listedSession, setLiveSessions } from "./agents";
-import {
-  createAsk,
-  createIssue,
-  createProject,
-  publishAgentStreamFrame,
-  requestApproval,
-} from "./api";
+import { listedSession, seedCommands, setLiveSessions } from "./agents";
+import { createAsk, createIssue, createProject, requestApproval } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { setDefaultFont } from "./default-font";
 import { DOCUMENT_PAGES } from "./document-pages";
@@ -77,22 +71,21 @@ async function newIssueSpec(page: Page): Promise<Locator> {
     .getByRole("textbox", { name: "Spec (optional)" });
 }
 
-async function seedCommands(): Promise<void> {
-  await setLiveSessions([...crew, relayed]);
-  const commands = ["compact", "model", "effort", "review", "usage", "help"].map((name) => ({
-    description: `Runs ${name} in the session`,
-    name,
-    source: "builtin",
-  }));
-  await publishAgentStreamFrame(
-    relayed.session_id,
-    {
-      frames: [{ commands, kind: "commands", seq: 1, v: 1 }],
-      session_id: relayed.session_id,
-      v: 1,
-    },
-    "replay"
-  );
+const commands = ["compact", "model", "effort", "review", "usage", "help"].map((name) => ({
+  description: `Runs ${name} in the session`,
+  name,
+  source: "builtin",
+}));
+
+async function tapUnder(row: Locator): Promise<void> {
+  const box = await row.boundingBox();
+  if (box === null) throw new Error("the row to tap under is not drawn");
+  const at = { x: box.x + box.width / 2, y: box.y + box.height + 3 };
+  const under = await row
+    .page()
+    .evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute("role"), at);
+  expect(under, "what lies between two rows").toBe("listbox");
+  await row.page().touchscreen.tap(at.x, at.y);
 }
 
 const LONG_QUESTION = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
@@ -238,7 +231,7 @@ test("an open list takes the room that a taller window gives, in an answer box a
 test("the list of slash commands has rows 28 px high, stays whole over an agent's composer with large letters, and takes no focus from Shift+Tab", async ({
   page,
 }) => {
-  await seedCommands();
+  await seedCommands(relayed, commands, crew);
   await page.setViewportSize({ height: 600, width: 1280 });
   await page.goto(`/agents/${relayed.session_id}/live`);
   const field = page.getByTestId("agent-composer").locator("textarea");
@@ -277,7 +270,7 @@ test("the chosen row of the references looks the same over an agent's box and un
       const { backgroundColor, borderRadius, boxShadow, cursor, padding } = getComputedStyle(row);
       return { backgroundColor, borderRadius, boxShadow, cursor, padding };
     });
-  await seedCommands();
+  await seedCommands(relayed, commands, crew);
   await page.goto(`/agents/${relayed.session_id}/live`);
   await page.getByTestId("agent-composer").locator("textarea").fill("@");
   await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
@@ -289,14 +282,14 @@ test("the chosen row of the references looks the same over an agent's box and un
 });
 
 // SLOW(>=2s): three lists are opened over an agent's composer at each of four widths, and every press
-// of their rows is read.
-test("by touch each row of the lists over an agent's composer takes a 44 px press that reaches over no neighbour", async ({
+// of their rows is read, then one is made between two rows.
+test("by touch each row of the lists over an agent's composer takes a 44 px press that reaches over no neighbour, and a press between two rows leaves the typing in the box", async ({
   browser,
 }) => {
   const { issue } = await seedAsk();
   await createIssue({ project: "CORE", title: "Room for a second list" });
   await searchable("room", "issue", issue.key);
-  await seedCommands();
+  await seedCommands(relayed, commands, crew);
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
@@ -316,6 +309,10 @@ test("by touch each row of the lists over an agent's composer takes a 44 px pres
         await field.fill("");
         await expect(page.locator('[role="listbox"]'), "what a closed list leaves").toHaveCount(0);
       }
+      await field.fill("/");
+      await tapUnder(page.getByRole("listbox").getByRole("option", { name: /^\/compact/ }));
+      await page.keyboard.type("he");
+      await expect(field, `typed after a press between two rows at ${width} px`).toHaveValue("/he");
     }
   } finally {
     await context.close();
