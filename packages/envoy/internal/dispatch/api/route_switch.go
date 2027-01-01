@@ -357,9 +357,6 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 	held := cmp.Or(chosen, served.cases[name], served.dry[name])
 	if err == nil {
 		accesslog.NoteCase(w, held.name)
-		if !core.ReachesEntry(r.Context(), held.entry) {
-			return notListed, r, nil
-		}
 	}
 	if looked {
 		if refusal := served.refusalOfTheLookUp(w, admitted, held, err); refusal != nil {
@@ -368,6 +365,9 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if !core.ReachesEntry(r.Context(), held.entry) {
+		return notListed, r, nil
 	}
 	if chosen == nil {
 		return nil, nil, core.InputErrorf(dryRunKey, apicode.InvalidQuery, "dry_run is not taken for %s, and nothing was written", served.caseText(name))
