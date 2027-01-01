@@ -2,7 +2,9 @@ import {
   type Ref,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -56,6 +58,14 @@ import type { DraftHomes } from "./useDraftHomes";
 
 interface ShownAddress extends Address {
   readonly edit: { readonly body: string; readonly id: string } | undefined;
+}
+
+interface KeptField {
+  readonly askOptions: readonly AskOptionDraft[];
+  readonly body: string;
+  readonly multiple: boolean;
+  readonly replacement: string;
+  readonly urgency: AskUrgency;
 }
 
 interface KeptUnder {
@@ -246,7 +256,7 @@ export function useKeptDrafts({
   intake,
   kind,
   listingOf,
-  mountedHeld,
+  mountedHeldRef,
   moves,
   outgoing,
   owner,
@@ -254,7 +264,7 @@ export function useKeptDrafts({
   replaceDraft,
   replyTo,
   seedMentions,
-  seeds,
+  seedsRef,
   standing,
   statement,
   stoppedAside,
@@ -262,25 +272,19 @@ export function useKeptDrafts({
   unsent,
 }: ShownAddress &
   KeptUnder & {
-    readonly field: {
-      readonly askOptions: readonly AskOptionDraft[];
-      readonly body: string;
-      readonly multiple: boolean;
-      readonly replacement: string;
-      readonly urgency: AskUrgency;
-    };
+    readonly field: KeptField;
     readonly discard: RefObject<() => void>;
     readonly homes: DraftHomes;
     readonly initial: MountDraft;
     readonly intake: Ref<DraftIntake> | undefined;
     readonly listingOf: (reply: ReplyTarget) => ReplyListing;
-    readonly mountedHeld: RefObject<boolean>;
+    readonly mountedHeldRef: RefObject<boolean>;
     readonly moves: number;
     readonly outgoing: ComposerSend;
     readonly replaceAsk: (ask: SentRequest["ask"]) => void;
     readonly replaceDraft: (draft: Draft) => void;
     readonly seedMentions: readonly { readonly target: string; readonly title: string }[];
-    readonly seeds?: RefObject<readonly SeededMention[]>;
+    readonly seedsRef?: RefObject<readonly SeededMention[]>;
     readonly stoppedAside: OfferedDraft | undefined;
     readonly takeSeededDraft: (draft: SentDraft) => void;
     readonly unsent: UnsentDrafts;
@@ -313,20 +317,27 @@ export function useKeptDrafts({
   const [changed, setChanged] = useState<SentDraft | undefined>(initial.changed);
   const keepsNothing = useRef(false);
   const seedsField = () =>
-    seeds === undefined || seeds.current.length === 0 ? {} : { seeds: seeds.current };
-  const keepDraft = useRef(() => {});
-  keepDraft.current = () => {
+    seedsRef === undefined || seedsRef.current.length === 0 ? {} : { seeds: seedsRef.current };
+  const keep = (kept: KeptField): void => {
     if (elsewhere !== undefined || changed !== undefined) return;
     outgoing.keep({
-      ask: { multiple, options: submittedAskOptions(askOptions), urgency },
-      draft: { body, replacement },
+      ask: {
+        multiple: kept.multiple,
+        options: submittedAskOptions(kept.askOptions),
+        urgency: kept.urgency,
+      },
+      draft: { body: kept.body, replacement: kept.replacement },
       ...seedsField(),
     });
   };
+  const keepDraft = useRef(() => {});
+  useInsertionEffect(() => {
+    keepDraft.current = () => keep(field);
+  });
+  const keepFields = useEffectEvent(keep);
   useEffect(() => () => keepDraft.current(), []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the draft's own fields are the trigger; the write reads them as they stand
   useLayoutEffect(() => {
-    keepDraft.current();
+    keepFields({ askOptions, body, multiple, replacement, urgency });
   }, [askOptions, body, multiple, replacement, urgency]);
   useEffect(() => {
     const keepNow = () => keepDraft.current();
@@ -352,20 +363,22 @@ export function useKeptDrafts({
         ? "once empty"
         : "here";
   const takeDraft = useRef<DraftIntake["take"]>(() => false);
-  takeDraft.current = (draft, to) => {
-    if (
-      holdsSend ||
-      hasUnsavedInput(body, replacement, askOptions) ||
-      !sameAddress(
-        { anchor, edit, kind, owner, replyTo, statement },
-        { ...to, anchor: undefined, edit: undefined, kind }
-      )
-    ) {
-      return false;
-    }
-    replaceDraft(draft);
-    return true;
-  };
+  useInsertionEffect(() => {
+    takeDraft.current = (draft, to) => {
+      if (
+        holdsSend ||
+        hasUnsavedInput(body, replacement, askOptions) ||
+        !sameAddress(
+          { anchor, edit, kind, owner, replyTo, statement },
+          { ...to, anchor: undefined, edit: undefined, kind }
+        )
+      ) {
+        return false;
+      }
+      replaceDraft(draft);
+      return true;
+    };
+  });
   useImperativeHandle(
     intake,
     () => ({
@@ -374,8 +387,7 @@ export function useKeptDrafts({
     }),
     [discard]
   );
-  const keepAway = useRef((): boolean => false);
-  keepAway.current = () => {
+  const keepAway = useEffectEvent((): boolean => {
     if (
       awayName === undefined ||
       keepsNothing.current ||
@@ -397,21 +409,20 @@ export function useKeptDrafts({
       statement,
     });
     return true;
-  };
-  useEffect(() => () => void keepAway.current(), []);
-  const takeBack = useRef(() => {});
-  takeBack.current = () => {
+  });
+  useEffect(() => () => void keepAway(), []);
+  const takeBack = useEffectEvent(() => {
     if (awayName !== undefined) unsent.forgetAway(awayName, here);
-  };
+  });
   useEffect(() => {
     let keptAsThePageWent = false;
     const going = () => {
-      keptAsThePageWent = keepAway.current();
+      keptAsThePageWent = keepAway();
     };
     const shownAgain = (event: PageTransitionEvent) => {
       if (!event.persisted || !keptAsThePageWent) return;
       keptAsThePageWent = false;
-      takeBack.current();
+      takeBack();
     };
     window.addEventListener("pagehide", going);
     window.addEventListener("pageshow", shownAgain);
@@ -422,9 +433,7 @@ export function useKeptDrafts({
   }, []);
   const editBody = edit?.body;
   const editedFrom = useRef(editBody);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the comment's body is the trigger; the field, the send and the keeps are read as they stand at the change
-  useEffect(() => {
-    if (editBody === undefined || editedFrom.current === editBody) return;
+  const editBodyChanged = useEffectEvent((editBody: string) => {
     const writtenOver = editedFrom.current;
     editedFrom.current = editBody;
     const written = { body, replacement };
@@ -455,6 +464,10 @@ export function useKeptDrafts({
       setChanged(written);
     }
     replaceDraft({ body: editBody });
+  });
+  useEffect(() => {
+    if (editBody === undefined || editedFrom.current === editBody) return;
+    editBodyChanged(editBody);
   }, [editBody]);
   const keepsUnsent = wroteOver(replyTo === null ? "" : replyPrefill(replyTo).body);
   useEffect(() => {
@@ -498,9 +511,9 @@ export function useKeptDrafts({
     if (before.moves !== moves && !arrivesAtOwn) {
       outgoing.carry(before.address, { owner, replyTo, statement });
       homes.carry(before.uploadOwner);
-      if (seeds !== undefined) {
-        const carried = withoutOpeningSeeds(body, seeds.current);
-        seeds.current = [];
+      if (seedsRef !== undefined) {
+        const carried = withoutOpeningSeeds(body, seedsRef.current);
+        seedsRef.current = [];
         if (carried !== body) replaceDraft({ body: carried, replacement });
       }
       return;
@@ -531,12 +544,12 @@ export function useKeptDrafts({
       : (kept?.draft ??
         (offRefusal ? leaving : heldRefusal?.draft.draft) ??
         (replyTo === null ? { body: freshSeededDraft(seedMentions) } : undefined));
-    if (seeds !== undefined) {
-      seeds.current = refusalHere ? heldSeeds(heldRefusal?.request) : (kept?.seeds ?? []);
+    if (seedsRef !== undefined) {
+      seedsRef.current = refusalHere ? heldSeeds(heldRefusal?.request) : (kept?.seeds ?? []);
     }
     if (next === undefined) return;
     replaceDraft(next);
-    if (replyTo !== null) mountedHeld.current = true;
+    if (replyTo !== null) mountedHeldRef.current = true;
   });
   return {
     awayTakes,

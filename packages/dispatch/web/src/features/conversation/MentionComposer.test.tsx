@@ -97,6 +97,7 @@ import type {
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
+import { HeldSends } from "./held-sends";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
@@ -2707,6 +2708,27 @@ test("a Retry of a failed body read takes the failure line and the Retry away wh
   } finally {
     view.unmount();
     getCommentBody.mockRestore();
+  }
+});
+
+test("a composer keeps its draft once per change of its words, and not on a draw of the same words", async () => {
+  const user = userEvent.setup();
+  const keep = spyOn(HeldSends.prototype, "keep");
+  const { rerender, view } = renderComposer();
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    const before = keep.mock.calls.length;
+    await user.keyboard("ab");
+    const typed = keep.mock.calls.slice(before).map(([, kept]) => kept.draft.body);
+    rerender({});
+    rerender({});
+    expect({ drawn: keep.mock.calls.length - before - typed.length, typed }).toEqual({
+      drawn: 0,
+      typed: ["a", "ab"],
+    });
+  } finally {
+    view.unmount();
+    keep.mockRestore();
   }
 });
 
