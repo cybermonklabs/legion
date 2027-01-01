@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"maps"
+	"net/url"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -51,6 +52,9 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
+	"GET /api/v2/artifacts": {
+		{Name: "a conversation's list, on a person's broker token, naming another session", Change: refusalAnotherSessionsFiles, Code: apicode.ActorSessionMismatch},
+	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
 		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
@@ -242,4 +246,10 @@ func refusalUploadedFile(name, contentType, content string) func(*testing.T, *te
 		request.Body = apitest.TourUpload{Fields: map[string]string{"name": name}, Filename: name, ContentType: contentType, Content: []byte(content)}
 		return request
 	}
+}
+
+func refusalAnotherSessionsFiles(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	request.Query = url.Values{"agent": {"session-tour-files"}}
+	return refusalAnotherSession(t, tour, request)
 }

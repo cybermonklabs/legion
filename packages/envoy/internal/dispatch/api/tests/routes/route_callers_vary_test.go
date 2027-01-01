@@ -297,6 +297,10 @@ var callerValueChecks = []callerValueCheck{
 		func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) { query.Set("slug", v.w.Drive.Values["fileSlug"]) }), v.built.Target)
 		}),
+	callerAuthority("GET /api/v2/artifacts (agent)", "the query's slug left out: the list of a conversation's files, where naming one file reads it without person",
+		func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) { query.Set("slug", v.w.Drive.Values["fileSlug"]) }), v.built.Target)
+		}),
 	callerAuthority("PATCH /api/v2/asks/{id}", "the body's asked_of, which hands the ask to a person (askAskedOfAuthority)",
 		func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
