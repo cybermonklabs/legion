@@ -519,7 +519,9 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	m.runningStacks = runningStacks(m.unreadStacks, prior)
 	var stacksEnd time.Time
 	s, stacksEnd = endUnreadStacks(s, m.unreadStacks, m.now, GitHubReadBound)
-	m.wake = sooner(m.wake, stacksEnd)
+	if s.Unread == "" && !s.GiveWay {
+		m.wake = sooner(m.wake, stacksEnd)
+	}
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
