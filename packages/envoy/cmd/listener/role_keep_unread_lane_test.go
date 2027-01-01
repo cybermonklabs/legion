@@ -65,7 +65,7 @@ func TestABlockThatIsFoundDuringTheCountIsCountedToo(t *testing.T) {
 		if filter == bus.KeptFilter() && asked.Add(1) == 2 {
 			walks := &b.cfg.roleKeepDrains.walks
 			b.reads.Block(late)
-			walks.noteUnread(walks.view(keptLane{role: blockedNone}, 0).unread.leader, late)
+			walks.noteUnread(walks.view(keptLane{role: blockedNone}, 0).led.leader, late)
 		}
 	}
 	b.onInfo.Store(&found)
@@ -90,15 +90,15 @@ func TestWhatAFormerLeaderCouldNotReadIsForgottenAtTheCount(t *testing.T) {
 	b.reads.Block(b.block)
 	finishKeptWalk(t, b.cfg)
 	walks := &b.cfg.roleKeepDrains.walks
-	if view := walks.view(keptLane{role: blockedFirst}, 0); len(view.unread.stretches) != 1 {
-		t.Fatalf("the walk noted %+v, want one stretch", view.unread)
+	if view := walks.view(keptLane{role: blockedFirst}, 0); len(view.led.stretches) != 1 {
+		t.Fatalf("the walk noted %+v, want one stretch", view.led.stretches)
 	}
 	leadAnew(b.cfg, newKeptRoleSweep())
 
 	counted := countUnreadKept(testwait.Context(t), b.cfg)
 
-	if view := walks.view(keptLane{role: blockedFirst}, 0); !counted || len(view.unread.stretches) != 0 {
-		t.Errorf("after a count that another leader answered, to be told: %t, the listener still notes %+v, want the lanes told and nothing noted", counted, view.unread)
+	if view := walks.view(keptLane{role: blockedFirst}, 0); !counted || len(view.led.stretches) != 0 {
+		t.Errorf("after a count that another leader answered, to be told: %t, the listener still notes %+v, want the lanes told and nothing noted", counted, view.led.stretches)
 	}
 }
 
@@ -372,13 +372,51 @@ func TestTwoDrainsAtOneUnreadRecordAtTheSameMomentTellOfItOnce(t *testing.T) {
 		t.Fatalf("the head that both drains start from is %+v (%v), want its record unread", head, unread)
 	}
 
-	for i, want := range []error{nil, bus.ErrCursorMoved} {
-		if _, err := goPastUnreadCursor(ctx, drains[i], lane, head, unread); !errors.Is(err, want) {
-			t.Errorf("drain %d from the one head went past the record with %v, want %v", i+1, err, want)
+	for i, cfg := range drains {
+		if past, err := goPastUnreadCursor(ctx, cfg, lane, head, unread); err != nil || !slices.Equal(past.cursor.Gaps, []bus.KeptGap{s.unknownGap()}) {
+			t.Errorf("drain %d from the one head went past the record to %+v (%v), want the one new record", i+1, past.cursor, err)
 		}
 		s.requireLines(t, "with two drains from one head", keptCursorGapLine, 1)
 		if counted := s.counted(t); counted != 1 {
 			t.Errorf("after drain %d the listeners counted %d unreadable subjects, want 1", i+1, counted)
 		}
+	}
+}
+
+func TestADrainWhoseNewRecordComesSecondTellsOfNothing(t *testing.T) {
+	t.Parallel()
+	s := serveInsideABlock(t, false)
+	s.hold(t, s.role)
+	ctx, lane := bus.WithUnreadableUnreported(testwait.Context(t)), keptLane{role: s.role}
+	finishKeptWalk(t, s.cfg)
+	head, unread := readKeptLaneHead(ctx, s.cfg.client, lane)
+	if !head.cursorUnread {
+		t.Fatalf("the head that the drain starts from is %+v (%v), want its record unread", head, unread)
+	}
+	former, err := s.direct.ReadKeptRoleCursor(ctx, s.role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gap := s.unknownGap()
+	body, err := json.Marshal(bus.KeptRoleCursor{Kept: gap.Through, Gaps: []bus.KeptGap{gap}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stretches := s.cfg.roleKeepDrains.walks.unreadStretches()
+	var written atomic.Bool
+	s.reads.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.NextRead && read.Seq == stretches[len(stretches)-1].From && !written.Swap(true) {
+			if _, err := s.direct.PublishCursorAt(ctx, lane.cursorSubject(), body, former.Sequence); err != nil {
+				t.Errorf("another listener's new record: %v", err)
+			}
+		}
+	})
+
+	if _, err := goPastUnreadCursor(ctx, s.cfg, lane, head, unread); !written.Load() || !errors.Is(err, bus.ErrCursorMoved) {
+		t.Errorf("with another listener's record written first (%t) the drain went past with %v, want the cursor moved under its write", written.Load(), err)
+	}
+	s.requireLines(t, "with another listener's record written first", keptCursorGapLine, 0)
+	if counted := s.counted(t); counted != 0 {
+		t.Errorf("with another listener's record written first the listener counted %d unreadable subjects, want none", counted)
 	}
 }

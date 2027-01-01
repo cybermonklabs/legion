@@ -442,8 +442,12 @@ func TestClaimsSearchForThemselvesWhereNoWalkCanBegin(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	far := keepFarFromTheirCursors(t, harness, "kept-no-walk", 0, 2)
+	if _, err := harness.client.JS().Publish("notifications.team.filler", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
 	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 	reads.Fail(bustest.LastRead, bus.KeptTopicPrefix+">", -1)
+	reads.Damage(bus.KeptTopicPrefix+">", streamLastSeq(t, harness.client))
 	clk := clocktest.New(time.Now())
 	walking := *far.lane.deps.delivery
 	walking.client, walking.clock = setupPublishTestClientOn(t, reads.URL()), clk

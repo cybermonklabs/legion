@@ -6,7 +6,7 @@ body: |-
   messages in it go out once another server leads the stream or this one can read them again. That
   holds for a role whose cursor lies in that part too.
   The listener also tells of a single kept message that the server counts and cannot read, with an ERROR
-  line and in `envoy_unreadable_subject_total`. Nobody hands that one over by itself.
+  line and in `envoy_unreadable_subject_total`. It can stay undelivered.
 time: 2026-12-31T20:30:00Z
 custom:
   Issue: INFRA-9913

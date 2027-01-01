@@ -165,16 +165,18 @@ func (h *spoiledHub) lead(t *testing.T, member int) {
 	}
 }
 
-func (h *spoiledHub) spoilTheSecondBlock(t *testing.T) {
+func (h *spoiledHub) spoil(t *testing.T, blocks ...string) {
 	t.Helper()
 	h.cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, streamLastSeq(t, h.direct))
-	path := filepath.Join(h.msgs, "2.blk")
 	h.cluster.Servers[hubSpoiled].Stop(t)
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0o750); err != nil {
-		t.Fatal(err)
+	for _, block := range blocks {
+		path := filepath.Join(h.msgs, block)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.cluster.Servers[hubSpoiled].Start(t)
 	h.cluster.AwaitReady(t)
@@ -319,7 +321,7 @@ func startHubWithASpoiledBlock(t *testing.T) *spoiledHub {
 	}
 	h.keepItem(t, hubAged, "behind", outboxCopy(hubAged, hubOutgoing, "an event behind the block"))
 	h.hold(t, hubFirst, hubSecond, hubNone)
-	h.spoilTheSecondBlock(t)
+	h.spoil(t, "2.blk")
 	h.lead(t, hubSpoiled)
 	h.requireLeaderReads(t, hubFirst, "inside", false)
 	h.requireLeaderReads(t, hubFirst, "behind-0", true)
@@ -555,7 +557,7 @@ func TestOnThreeServersARoleWhoseRecordLiesInTheBlockLosesAndRepeatsNothing(t *t
 	h.keepItem(t, hubAged, "behind", outboxCopy(hubAged, hubOutgoing, "an event behind the block"))
 	h.hold(t, hubServed)
 	told := h.notices(t, hubAged)
-	h.spoilTheSecondBlock(t)
+	h.spoil(t, "2.blk")
 	h.lead(t, hubSpoiled)
 	h.requireLeaderReads(t, hubServed, "inside", false)
 	h.requireLeaderReads(t, hubServed, "done", true)
@@ -620,7 +622,7 @@ func TestOnThreeServersAHolderWhoComesLateGetsEachMessageOfTheBlockOnce(t *testi
 			h.keepItem(t, hubAged, "behind", outboxCopy(hubAged, hubOutgoing, "an event behind the block"))
 			h.hold(t, hubNone)
 			told := h.notices(t, hubAged)
-			h.spoilTheSecondBlock(t)
+			h.spoil(t, "2.blk")
 			h.lead(t, hubSpoiled)
 			h.requireLeaderReads(t, hubFirst, "inside-0", false)
 			h.sweepAll(t)
@@ -675,7 +677,7 @@ func TestOnThreeServersARoleWhoseOnlyMessagesLieInTheBlockIsToldOfOnce(t *testin
 	h.keep(t, hubFirst, "inside-1")
 	h.rollTo(t, "3.blk")
 	h.keep(t, hubNone, "behind")
-	h.spoilTheSecondBlock(t)
+	h.spoil(t, "2.blk")
 	h.lead(t, hubSpoiled)
 	h.requireLeaderReads(t, hubFirst, "inside-0", false)
 
@@ -694,4 +696,189 @@ func TestOnThreeServersARoleWhoseOnlyMessagesLieInTheBlockIsToldOfOnce(t *testin
 	h.sweepAll(t)
 	h.requireHanded(t, "once the leader can read the block", hubFirst, "inside-0", "inside-1")
 	h.requireNoGap(t, "once the leader can read the block", hubFirst)
+}
+
+func (h *spoiledHub) makeRoomForFiveBlocks(t *testing.T) {
+	t.Helper()
+	info, err := h.direct.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Config.MaxBytes = 2 * hubStreamBytes
+	if _, err := h.direct.JS().UpdateStream(&info.Config); err != nil {
+		t.Fatalf("make room for five blocks: %v", err)
+	}
+}
+
+func TestOnThreeServersARoleIsToldOfThoughNoKeptMessageLiesBehindTheBlock(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.listenTwice(t)
+	h.rollTo(t, "2.blk")
+	h.keep(t, hubFirst, "inside")
+	h.rollTo(t, "3.blk")
+	h.spoil(t, "2.blk")
+	h.lead(t, hubSpoiled)
+	h.requireLeaderReads(t, hubFirst, "inside", false)
+
+	for range 3 {
+		h.sweepAll(t)
+	}
+	h.requireLines(t, "with nothing kept behind the block", keptGapLine, hubFirst, 1)
+	h.requireCount(t, "with nothing kept behind the block", 1)
+
+	h.lead(t, hubWhole)
+	h.hold(t, hubFirst)
+	h.sweepAll(t)
+	h.sweepAll(t)
+	h.requireHanded(t, "once the leader can read the block", hubFirst, "inside")
+	h.requireNoGap(t, "once the leader can read the block", hubFirst)
+}
+
+func TestOnThreeServersADamagedMessageIsToldBesideAnotherRolesBlock(t *testing.T) {
+	t.Parallel()
+	const damaged = "hub-damaged"
+	h := startHub(t)
+	h.listen(t, h.cluster.URLs()[hubWhole])
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+damaged, damaged+"-spoiled")
+	item.PayloadSummary = "the one with a changed byte 5c81e7"
+	h.keepItem(t, damaged, "spoiled", item)
+	h.keep(t, hubFirst, "before")
+	h.keep(t, damaged, "after")
+	h.rollTo(t, "2.blk")
+	h.keep(t, hubFirst, "inside")
+	h.rollTo(t, "3.blk")
+	h.cluster.Servers[hubSpoiled].FlipStored(t, bus.Stream, []byte(item.PayloadSummary))
+	h.cluster.AwaitReady(t)
+	h.spoil(t, "2.blk")
+	h.lead(t, hubSpoiled)
+	h.requireLeaderReads(t, damaged, "spoiled", false)
+	h.requireLeaderReads(t, damaged, "after", true)
+	h.requireLeaderReads(t, hubFirst, "inside", false)
+
+	for i := range 2 {
+		if i != 0 {
+			h.listen(t, h.cluster.URLs()[hubWhole])
+		}
+		l := h.listeners[i]
+		sweepAgain(t, l.cfg, l.sweep)
+		h.requireLines(t, "after the first sweep of a listener", keptMissingLine, damaged, i)
+		sweepAgain(t, l.cfg, l.sweep)
+		h.requireLines(t, "after the second sweep of a listener", keptMissingLine, damaged, i+1)
+		if warned := linesIn(l.lane.harness.logs.String(), keptPartLine, map[string]any{"level": "WARN"}); len(warned) == 0 {
+			t.Errorf("listener %d wrote no warning on the block", i)
+		}
+	}
+
+	h.hold(t, damaged, hubFirst)
+	h.sweepAll(t)
+	h.sweepAll(t)
+	h.requireHanded(t, "once the roles are held", damaged, "after")
+	h.requireHanded(t, "once the roles are held", hubFirst, "before")
+	h.requireLines(t, "once the roles are held", keptMissingLine, damaged, 2)
+	h.requireLines(t, "once the roles are held", keptGapLine, damaged, 0)
+	h.requireLines(t, "once the roles are held", keptGapLine, hubFirst, 1)
+	h.requireCount(t, "once the roles are held", 3)
+}
+
+func TestOnThreeServersWhatLiesBetweenTwoBlocksGoesOutAtOnce(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.makeRoomForFiveBlocks(t)
+	h.listenTwice(t)
+	h.keep(t, hubFirst, "before")
+	h.rollTo(t, "2.blk")
+	h.keep(t, hubFirst, "inside-0")
+	h.rollTo(t, "3.blk")
+	h.keep(t, hubFirst, "between-0")
+	for before := h.at[hubFirst]["before"]; streamLastSeq(t, h.direct)+1-before < 2*(h.at[hubFirst]["between-0"]-before); {
+		if _, err := h.direct.JS().Publish("notifications.team.filler", []byte("x")); err != nil {
+			t.Fatalf("store a filler: %v", err)
+		}
+	}
+	h.keep(t, hubFirst, "between-1")
+	h.rollTo(t, "4.blk")
+	h.keep(t, hubFirst, "inside-1")
+	h.rollTo(t, "5.blk")
+	h.keep(t, hubFirst, "behind")
+	h.hold(t, hubFirst)
+	h.spoil(t, "2.blk", "4.blk")
+	h.lead(t, hubSpoiled)
+	h.requireLeaderReads(t, hubFirst, "inside-0", false)
+	h.requireLeaderReads(t, hubFirst, "inside-1", false)
+
+	for range 2 {
+		h.sweepAll(t)
+	}
+	h.requireHanded(t, "with two blocks that cannot be read", hubFirst, "before", "between-0", "between-1", "behind")
+	h.requireLines(t, "with two blocks that cannot be read", keptGapLine, hubFirst, 2)
+	h.requireCount(t, "with two blocks that cannot be read", 2)
+
+	h.lead(t, hubWhole)
+	h.sweepAll(t)
+	h.sweepAll(t)
+	h.requireHanded(t, "once the leader can read both", hubFirst, "before", "between-0", "between-1", "behind", "inside-0", "inside-1")
+	h.requireNoGap(t, "once the leader can read both", hubFirst)
+}
+
+func TestOnThreeServersAClaimWhileTheWalkStandsBetweenTwoBlocksRepeatsNothing(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.makeRoomForFiveBlocks(t)
+	h.listen(t, h.cluster.URLs()[hubWhole])
+	h.keep(t, hubNone, "before")
+	h.rollTo(t, "2.blk")
+	h.keep(t, hubServed, "inside-0")
+	h.rollTo(t, "3.blk")
+	h.keep(t, hubServed, "between-0")
+	h.keep(t, hubServed, "between-1")
+	h.rollTo(t, "4.blk")
+	writeCursor(t, h.direct, hubServed, bus.KeptRoleCursor{Kept: h.at[hubServed]["between-0"]}, 0)
+	h.keep(t, hubServed, "inside-1")
+	h.rollTo(t, "5.blk")
+	h.keep(t, hubServed, "behind")
+	h.hold(t, hubServed)
+	h.spoil(t, "2.blk", "4.blk")
+	h.lead(t, hubSpoiled)
+	h.requireLeaderReads(t, hubServed, "between-0", true)
+	ctx, l := testwait.Context(t), h.listeners[0]
+	walks := &l.cfg.roleKeepDrains.walks
+	end, leader, err := l.cfg.client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walk := walks.begin(0, end, leader)
+	walkTo := func(until uint64) {
+		t.Helper()
+		for walk.through < until {
+			stored, err := nextReadableKept(ctx, l.cfg, leader, walk.through+1, end.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			walks.found(walk, stored)
+		}
+	}
+	walkTo(h.at[hubServed]["between-0"])
+
+	claimed, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := drainKeptRole(claimed, l.cfg, hubServed, l.cfg.now); err == nil {
+		t.Error("the claim's drain ended with no error while the walk stands between the blocks, want it to wait for the walk")
+	}
+	h.requireHanded(t, "while the walk stands between the blocks", hubServed)
+	if stored, err := h.direct.ReadKeptRoleCursor(ctx, hubServed); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("while the walk stands between the blocks the role's record is %+v at %d (%v), want no new one", stored.Cursor, stored.Sequence, err)
+	}
+
+	walkTo(end.Sequence)
+	walks.finish(walk)
+	h.sweepAll(t)
+	h.requireHanded(t, "once the walk is over", hubServed, "behind")
+	h.requireLines(t, "once the walk is over", keptCursorGapLine, hubServed, 1)
+
+	h.lead(t, hubWhole)
+	h.sweepAll(t)
+	h.sweepAll(t)
+	h.requireHanded(t, "once the leader can read both", hubServed, "behind", "between-1", "inside-1")
+	h.requireNoGap(t, "once the leader can read both", hubServed)
 }
