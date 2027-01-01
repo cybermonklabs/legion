@@ -282,7 +282,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			for _, target := range f.Targets {
 				if slices.Contains(FailedStatuses, target.Status) {
 					ct := CauseTarget{Label: target.Label, Status: target.Status, Log: target.Log, Unknown: target.UnknownBuildFailure()}
-					if ct.Unknown == "" && target.Exit >= 128 {
+					if false && ct.Unknown == "" && target.Exit >= 128 {
 						ct.Unknown = signalFailure(target.Exit)
 					}
 					if ct.Unknown != "" && f.Infrastructure == "" {
@@ -441,7 +441,7 @@ func (t FailedTarget) UnknownBuildFailure() string {
 	case t.Infrastructure:
 		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
 	case t.Exit >= 128:
-		return signalFailure(t.Exit)
+		return ""
 	case t.Class == "":
 		return "with no failure class"
 	default:
