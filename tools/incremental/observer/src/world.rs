@@ -13,6 +13,7 @@
 //!    gap; so is every call whose effect is not known here. A gap that nobody accepted makes the record incomplete.
 
 use crate::accept;
+use crate::ahead::{self, Ahead};
 use crate::answer::{self, Born, Directory, Stamp, Stands};
 use crate::cache::Cache;
 use crate::doings::{Doing, Doings};
@@ -95,6 +96,8 @@ struct Answers {
     /// What the file held at the question, where the stamp does not stand for that: somebody has it open for writing or can be in
     /// the middle of a write, or the next change can have the same time.
     held: Option<Result<String, i32>>,
+    /// The read of the file that began at the question, where the stamp stands for what the file held ([`crate::Settings::ahead`]).
+    ahead: Option<Arc<Ahead>>,
     /// When the read was over that gave `held`, in milliseconds since 1970, where nobody can tell who writes to the file. What it holds
     /// then stands for the stamp once a later read gives the same.
     first: Option<i64>,
@@ -1137,7 +1140,12 @@ impl World {
                             // The clock of another machine can be behind this one, so there the content itself has to tell.
                             let tells = mem::tells(&had.path, answer::stamp(&there).ctime);
                             match answer::stands(&had.path, &there) {
-                                Stands::Yes if tells => {}
+                                Stands::Yes if tells => {
+                                    let stamp = answer::stamp(&there);
+                                    if self.settings.ahead && self.digests().get(&stamp).is_none() {
+                                        had.ahead = ahead::begin(&had.path, stamp);
+                                    }
+                                }
                                 Stands::Untold if tells => self.look_once_more(had, &there),
                                 _ => had.held = Some(answer::digest_at(&had.path)),
                             }
@@ -1447,10 +1455,15 @@ impl World {
             || now.map_or_else(is_same, |there| there.as_ref().is_ok_and(|it| answer::stamp(it) == was));
         let content = |sum: &str| if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
         let held = &had.held;
-        let known = if held.is_none() { self.digests().get(&was).map(|sum| content(sum)) } else { None };
+        let known = if held.is_none() { self.digests().get(&was).cloned() } else { None };
+        let known = known.or_else(|| {
+            let sum = had.ahead.take()?.digest()?;
+            self.note(&had.path, was, mode, &sum, None);
+            Some(sum)
+        });
         // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until now.
         had.file = Some(match known {
-            Some(known) if is_known_same() => Got::Found(known),
+            Some(known) if is_known_same() => Got::Found(content(&known)),
             Some(_) => Got::Unknown,
             None => match answer::read_for(&had.path, was, || answer::hash(&had.path)) {
                 // Somebody wrote to it behind the stamp, and the work read it before that, after it or in the middle.
@@ -4839,6 +4852,56 @@ mod tests {
         LATER_MS.set(0);
         Says::All.set();
         assert_eq!(look(None, None), (false, vec![STANDS]));
+        std::fs::remove_file(&at).unwrap();
+    }
+
+    /// A large file that two units meet at the same time is read once for both, while they run. One that is written between the looks of two
+    /// units is read again for the second, also where it has its size and the time of its bytes back: only the time of its state says it.
+    #[test]
+    fn what_is_read_ahead_for_one_unit_is_not_taken_for_another_once_the_file_changed() {
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let at = std::env::temp_dir().join(format!("observer-ahead-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        let write = |byte: u8| {
+            std::fs::write(&at, vec![byte; 2 << 20]).unwrap();
+            let file = std::fs::File::options().write(true).open(&at).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+            drop(file);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            (answer::stamp(&answer::stat(path, true).unwrap()), answer::digest_at(path).unwrap())
+        };
+        let looks = |ahead: bool| {
+            let world = World::new(Settings { ahead, ..Settings::default() }, &[], String::new());
+            world.look(std::process::id().cast_signed(), path);
+            world
+        };
+        let read = |world: &World| {
+            let state = world.state();
+            state.answers[state.places[path]].ahead.clone()
+        };
+        let settled = |world: &World| {
+            let mut state = world.state();
+            let place = state.places[path];
+            world.settle(&mut state.answers[place]);
+            state.answers[place].file.clone().unwrap()
+        };
+        Says::All.set();
+        let (was, first) = write(b'a');
+        let (one, two, without) = (looks(true), looks(true), looks(false));
+        assert!(read(&without).is_none(), "nobody asked for it");
+        let [ahead, other] = [&one, &two].map(|world| read(world).expect("a large file is read ahead"));
+        assert!(Arc::ptr_eq(&ahead, &other), "the second recorder reads the file once more");
+        assert_eq!(ahead.digest().as_ref(), Some(&first));
+        assert_eq!((settled(&two), settled(&without)), (Got::Found(first.clone()), Got::Found(first.clone())));
+        assert_eq!(two.read_now().len(), 1, "each recorder gives the digest to its client");
+
+        let (now, second) = write(b'b');
+        assert_eq!((was.dev, was.ino, was.size, was.mtime), (now.dev, now.ino, now.size, now.mtime));
+        assert!(was.ctime != now.ctime && first != second);
+        // The first recorder is still there, and with it what was read of the file as it was.
+        let after = looks(true);
+        assert_eq!(settled(&after), Got::Found(second), "what the file held before is taken for what it holds now");
+        assert_eq!(settled(&one), Got::Unknown, "nobody knows which of the two the first unit read");
         std::fs::remove_file(&at).unwrap();
     }
 

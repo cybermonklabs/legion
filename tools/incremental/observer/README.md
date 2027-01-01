@@ -371,6 +371,7 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   (Node), Bun, `fsnotify` (Go) and Watchman do not, and `watchfiles` (Python) drops what it hears of them.
 - **A file that a process holds for itself** (`F_SETLEASE` with `F_WRLCK`). To open it takes until that process lets go of it. The
   recorder does not wait, so the content is not known and the record is incomplete.
+  Where the client has large files read while the work runs (`Settings::ahead`), the work gets no such hold on one of them meanwhile.
 - **Ending all of the work where the recorder itself is killed.** There is no record then, and the process that the recorder started is
   killed too. Where it traces the work, so is all that this one started. Else those processes go on until their next call that stops,
   which fails with `ENOSYS`.

@@ -29,6 +29,9 @@ pub struct Watch {
     /// The digests that are known already, so that no file is read for one. They spare the recorder a read, and change no
     /// answer.
     pub stamps: Stamps,
+    /// The digest of a large file is made while the work runs, for a client that waits for the record of work that is soon over
+    /// ([`observer::Settings::ahead`]).
+    pub ahead: bool,
     /// Where the work writes its results. What a process asked about a path below one of these, and then wrote there
     /// itself, is no input: it is the work's own, as the outputs that a unit names are ([`Started::seen`]). A client that
     /// starts one piece of work for itself gives them here, because it has no unit whose outputs say it.
@@ -411,7 +414,8 @@ mod watched {
         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
             let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
             let handed = handover(&self.0, command, root)?;
-            let Watch { given, environment: of_work, accepted, stamps, results, errors_into_output, .. } = &self.0;
+            let Watch { given, environment: of_work, accepted, stamps, ahead, results, errors_into_output, .. } =
+                &self.0;
             let environment = match of_work {
                 Some(of_work) => {
                     let mut all: Vec<(OsString, OsString)> =
@@ -437,6 +441,7 @@ mod watched {
                 mark: handed.mark.clone().map(PathBuf::from),
                 known: Arc::new(stamps.files.values().filter_map(known).collect()),
                 once: Arc::new(stamps.once.values().map(once).collect()),
+                ahead: *ahead,
                 errors_into_output: *errors_into_output,
                 ..Settings::default()
             };

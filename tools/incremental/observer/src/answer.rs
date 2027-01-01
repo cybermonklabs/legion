@@ -669,18 +669,33 @@ pub fn stands(path: &[u8], there: &stat64) -> Stands {
 
 /// The digest of a file's bytes as they are, also where somebody has it open for writing.
 pub fn digest_at(path: &[u8]) -> Result<String, i32> {
-    digest_of(path, open(path)?)
+    digest_of(path, &mut open(path)?)
 }
 
 /// The digest of a file's bytes, and whether somebody has it open for writing ([`is_open_for_writing`]): then its stamp does
 /// not say for how long it holds that.
 pub fn hash(path: &[u8]) -> Result<(String, bool), i32> {
-    let open = open(path)?;
+    let mut open = open(path)?;
     let is_held = is_open_for_writing(&open.file) == Ok(true);
-    Ok((digest_of(path, open)?, is_held))
+    Ok((digest_of(path, &mut open)?, is_held))
 }
 
-fn digest_of(path: &[u8], mut open: Open) -> Result<String, i32> {
+/// The digest of the file that has this stamp, where that is the one at the path, nobody has it open for writing, and it has that stamp
+/// after the read too. The file that is open is asked for its stamp, so one that was at the path only for the read gives nothing.
+pub fn digest_of_stamp(path: &[u8], is: Stamp) -> Option<String> {
+    let mut open = open(path).ok()?;
+    let has_it = |open: &Open| {
+        let mut there: stat64 = unsafe { std::mem::zeroed() };
+        unsafe { fstat64(open.file.as_raw_fd(), &raw mut there) == 0 && stamp(&there) == is }
+    };
+    if !has_it(&open) || is_open_for_writing(&open.file) == Ok(true) {
+        return None;
+    }
+    let sum = digest_of(path, &mut open).ok()?;
+    has_it(&open).then_some(sum)
+}
+
+fn digest_of(path: &[u8], open: &mut Open) -> Result<String, i32> {
     let mut hash = Sha256::new();
     let mut part = vec![0u8; 1 << 17];
     loop {

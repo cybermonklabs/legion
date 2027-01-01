@@ -12,6 +12,7 @@
 #![allow(non_upper_case_globals)] // libc names the call numbers so
 
 pub mod accept;
+mod ahead;
 pub mod answer;
 mod cache;
 mod child;
@@ -178,6 +179,9 @@ pub struct Settings {
     /// What a client has from one read of a file for which one is not enough ([`Digest::first`]): the digest, as in `known`, and when
     /// that read was over.
     pub once: Arc<std::collections::HashMap<answer::Stamp, (String, i64)>>,
+    /// Whether the read of a large file begins when the work first looks at it, for a client that waits for the record. The recorder then
+    /// has the file open while the work runs, so the work can not hold it for itself meanwhile (`F_SETLEASE` with `F_WRLCK`).
+    pub ahead: bool,
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
@@ -200,6 +204,7 @@ impl Default for Settings {
             cache: None,
             known: Arc::default(),
             once: Arc::default(),
+            ahead: false,
             blind: Vec::new(),
             sockets: None,
             errors_into_output: false,

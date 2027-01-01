@@ -1117,8 +1117,8 @@ fn a_run_reads_each_source_once() {
 /// program once, whether one step runs or many: the engine hands the digests that recorders read in the run to the plug-in, and the
 /// recorder of a later step reads a file again only where its stamp moved.
 ///
-/// One job at a time: steps that begin before the record of the first one came each read all programs that they run, and how many
-/// those are is a matter of time.
+/// One job at a time: a step that begins before the record of an earlier one came is given no digest of that one, and how many such
+/// steps there are is a matter of time.
 #[test]
 fn a_run_reads_the_c_compiler_once() {
     let (size, steps): (usize, usize) = (8 << 20, 16);

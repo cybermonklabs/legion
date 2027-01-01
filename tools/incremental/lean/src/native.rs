@@ -792,6 +792,7 @@ fn started(project: &Project, tools: &Tools, args: &[String], given: Stamps, mis
         environment: Some(tools.env.iter().map(|(name, value)| (name.clone(), OsString::from(value))).collect()),
         results,
         stamps: given,
+        ahead: true,
         unmarked: true,
         errors_into_output: true,
         ..Watch::default()
