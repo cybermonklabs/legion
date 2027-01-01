@@ -373,11 +373,12 @@ func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
 	const inPod = "session-in-a-pod"
 	for name, tc := range map[string]struct {
 		storedOwner string
-		adds        bool
+		asks        int
+		lists       bool
 	}{
-		"no stored owner":                     {"", true},
-		"the stored owner is the pod's owner": {apitest.SightRestricted, true},
-		"the stored owner is somebody else":   {apitest.SightControl, false},
+		"no stored owner":                   {"", 1, true},
+		"the stored owner is the reader":    {apitest.SightRestricted, 0, true},
+		"the stored owner is somebody else": {apitest.SightControl, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -387,19 +388,15 @@ func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
 			if tc.storedOwner != "" {
 				apitest.SeedExec(t, f.Rig.Database, "the stored owner of the session", `insert into session_owners (session_id, login) values ($1, $2)`, inPod, tc.storedOwner)
 			}
-			want := 0
-			if tc.adds {
-				want = 1
-			}
 			for _, version := range []string{"/api/v1", "/api/v2"} {
 				target, before := version+"/issues/"+f.Seen.Issue+"/subscribers", reader.bindingReads
 				response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightRestricted)
 				apitest.WantStatus(t, "GET "+target, response, http.StatusOK)
-				if asked := reader.bindingReads - before; asked != want {
-					t.Errorf("GET %s asks %d times which session runs in which pod, want %d", target, asked, want)
+				if asked := reader.bindingReads - before; asked != tc.asks {
+					t.Errorf("GET %s asks %d times which session runs in which pod, want %d", target, asked, tc.asks)
 				}
-				if listed := strings.Contains(response.Body.String(), `"`+inPod+`"`); listed != tc.adds {
-					t.Errorf("GET %s lists the session: %t, want %t: %s", target, listed, tc.adds, response.Body)
+				if listed := strings.Contains(response.Body.String(), `"`+inPod+`"`); listed != tc.lists {
+					t.Errorf("GET %s lists the session: %t, want %t: %s", target, listed, tc.lists, response.Body)
 				}
 			}
 		})
