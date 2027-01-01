@@ -1259,6 +1259,15 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
         self.assertIn("set-v2.jsonl.gz: header declares set version 1", err)
         self.assertNotIn(qid, err)
 
+    def test_read_set_names_a_set_file_that_is_not_gzip_or_is_cut_short(self):
+        path = self.root / "set-v1.jsonl.gz"
+        for case, content in (("not gzip", b"not gzip"), ("cut short", data(agent(), meta=header(1))[:-12])):
+            with self.subTest(case=case):
+                path.write_bytes(content)
+                out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+                self.assertEqual(out, "")
+                self.assertIn("set: invalid gzipped JSON Lines", err)
+
     def test_v3_read_set_names_only_aggregate_agreement_for_untrusted_sample(self):
         path = self.root / "set-v3.jsonl.gz"
         path.write_bytes(data(sourced(agent()), meta=header(3)))
