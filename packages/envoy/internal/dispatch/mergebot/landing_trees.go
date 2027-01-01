@@ -62,7 +62,7 @@ func (b *Bot) compareStaging(ctx context.Context, store LandStore, reads LandRea
 		return err
 	}
 	l := &landing{b: b, store: store, reads: reads, s: s}
-	if _, err := l.remainingMembers(ctx); err != nil {
+	if _, err := l.landingMembers(ctx); err != nil {
 		return err
 	}
 	if err := l.compareTestedTrees(ctx, merges, turn); err != nil {

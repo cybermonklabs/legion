@@ -159,7 +159,7 @@ type gitHubAnswers struct {
 
 func (l *landing) step(ctx context.Context) error {
 	for range l.s.Members {
-		if err := l.stepOnce(ctx); !errors.Is(err, errMemberLeft) {
+		if err := l.stepOnce(ctx); !errors.Is(err, errMembersLeft) {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
@@ -180,7 +180,7 @@ func (l *landing) stepOnce(ctx context.Context) error {
 	}
 	l.clock, l.settled = clock, clock.settled
 	err := l.advance(ctx)
-	if errors.Is(err, errMemberLeft) || l.settled != clock.settled || (l.failure != "") != clock.failing {
+	if errors.Is(err, errMembersLeft) || l.settled != clock.settled || (l.failure != "") != clock.failing {
 		l.restart(clock)
 	}
 	if err == nil {
@@ -188,14 +188,14 @@ func (l *landing) stepOnce(ctx context.Context) error {
 		l.show(ctx, clock, nil)
 		return nil
 	}
-	if errors.Is(err, errMemberLeft) {
+	if errors.Is(err, errMembersLeft) {
 		if settled, countErr := l.countSettled(ctx); countErr == nil {
 			clock.settled, clock.waitsSettled = settled, settled
 		}
 		return err
 	}
 	err = l.hold(ctx, clock, err)
-	if errors.Is(err, errMemberLeft) {
+	if errors.Is(err, errMembersLeft) {
 		since, answers := clock.at, clock.answers
 		l.restart(clock)
 		clock.answers = answers
@@ -227,7 +227,7 @@ func (l *landing) countSettled(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	members, err := l.remainingMembers(ctx)
+	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -418,7 +418,7 @@ func (l *landing) askedMembers(ctx context.Context, awaited Member) (open, merge
 	if err != nil {
 		return nil, nil, err
 	}
-	members, err := l.remainingMembers(ctx)
+	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

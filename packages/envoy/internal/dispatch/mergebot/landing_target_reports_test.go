@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -51,14 +52,14 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 	requireDatabaseInCI(t)
 
 	for _, row := range []struct {
-		name        string
-		proof       mergebot.GroupTargetEvidence
-		wantMerges  int
-		wantOwnFail bool
+		name       string
+		proof      mergebot.GroupTargetEvidence
+		wantMerges []int
+		wantLeft   bool
 	}{
-		{name: "reached_missing", proof: landingTargetProof(false), wantMerges: 2, wantOwnFail: true},
-		{name: "target_omitted", proof: unselectedLandingTargetProof{}, wantMerges: 2, wantOwnFail: true},
-		{name: "all_proved_pass", proof: landingTargetProof(true), wantMerges: 3},
+		{name: "reached_missing", proof: landingTargetProof(false), wantMerges: []int{1, 3}, wantLeft: true},
+		{name: "target_omitted", proof: unselectedLandingTargetProof{}, wantMerges: []int{1, 3}, wantLeft: true},
+		{name: "all_proved_pass", proof: landingTargetProof(true), wantMerges: []int{1, 2, 3}},
 		{name: "batch_incomplete"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -79,8 +80,9 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				staging := finishPostRuleBuild(t, r, finish, nil)
 				result, _ := testerBuildResult(t, r, records, staging, "passed", "")
 				deliverPostRuleReports(t, r, staging, result, records)
-				if row.wantOwnFail {
-					requirePostRuleDeparture(t, r, github, staging, 2)
+				if row.wantLeft {
+					r.landSteps(t, github, 3)
+					requirePostRuleLeftAlone(t, r, github, staging, 2)
 				} else {
 					r.landSteps(t, github, 4)
 					requireBuildTesterLanding(t, r, github, mergebot.StagingPassed)
@@ -104,28 +106,30 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				}
 				return row.proof, nil
 			}
-			if row.wantMerges > 0 {
-				r.landSteps(t, github, row.wantMerges)
+			if len(row.wantMerges) > 0 {
+				r.landSteps(t, github, len(row.wantMerges))
 			} else {
 				r.step(t)
 			}
-			if merges := github.merges(); len(merges) != row.wantMerges {
-				t.Fatalf("merges = %v, want %d", merges, row.wantMerges)
+			var want []string
+			for _, number := range row.wantMerges {
+				want = append(want, fmt.Sprintf("merge #%d head-%d", number, number))
 			}
-			if row.wantOwnFail {
-				if got := github.posts(); slices.Contains(got, "post #2 head-2 success") {
-					t.Fatalf("the member with an unproven check holds a success: %v", got)
-				}
-			} else if row.wantMerges == 0 && len(github.posts()) != 0 {
+			if merges := github.merges(); !slices.Equal(merges, want) {
+				t.Fatalf("merges = %v, want %v; logs=%s", merges, want, r.logs.String())
+			}
+			if row.wantLeft {
+				requirePostRuleLeftAlone(t, r, github, staging, 2)
+			} else if len(row.wantMerges) == 0 && len(github.posts()) != 0 {
 				t.Fatalf("posted before every member had group proof: %v", github.posts())
 			}
 			var excluded bool
 			if err := r.p.QueryRow(t.Context(), `select exists(select from merge_bot_staging_left
-where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='own_failure' and test='c-exact' and unproven_check)`, stagingRepo, staging.ID).Scan(&excluded); err != nil {
+where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='check_not_proven' and test='c-exact')`, stagingRepo, staging.ID).Scan(&excluded); err != nil {
 				t.Fatal(err)
 			}
-			if excluded != row.wantOwnFail {
-				t.Fatalf("group check c-exact recorded as an unproven check: %t, want %t", excluded, row.wantOwnFail)
+			if excluded != row.wantLeft {
+				t.Fatalf("group check c-exact recorded as check_not_proven: %t, want %t", excluded, row.wantLeft)
 			}
 		})
 	}
@@ -142,7 +146,8 @@ where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='own_fail
 			t.Fatalf("R5 verdict = %s; want the matching base failure removed before judging c-exact", got.Verdict)
 		}
 		deliverPostRuleReports(t, r, staging, result, records)
-		requirePostRuleDeparture(t, r, g, staging, 2)
+		r.landSteps(t, g, 3)
+		requirePostRuleLeftAlone(t, r, g, staging, 2)
 	})
 
 	for _, row := range []struct {
@@ -205,7 +210,7 @@ The owner review is present.
 
 	t.Run("failed_member_excluded", func(t *testing.T) {
 		r, g, staging := rejectedPostRuleCase(t, 2, func(*stagingRig) {})
-		requirePostRuleDeparture(t, r, g, staging, 2)
+		requirePostRuleLeftAlone(t, r, g, staging, 2)
 		excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, []mergebot.Member{
 			{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 2, Head: "next-head-2"}, {Number: 3, Head: "head-3"},
 		})
@@ -216,28 +221,109 @@ The owner review is present.
 
 	t.Run("failure_comment", func(t *testing.T) {
 		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) { startIssueTeller(t, r) })
-		requirePostRuleDeparture(t, r, g, staging, 2)
+		requirePostRuleLeftAlone(t, r, g, staging, 2)
 		r.step(t)
 		bodies := forkComments(t, r)
 		if len(bodies) != 1 || !strings.Contains(bodies[0], "#2 at head-2 left merge bot staging "+staging.ID.String()) ||
-			!strings.Contains(bodies[0], "Unproven check:\n```\nc-exact\n```") {
-			t.Fatalf("TEST-2 comments = %q; want one departure comment naming c-exact; departures=%+v logs=%s", bodies, departures(t, r, staging.ID), r.logs.String())
+			!strings.Contains(bodies[0], "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.") ||
+			!strings.Contains(bodies[0], "Check:\n```\nc-exact\n```") || strings.Contains(bodies[0], "reads a file") {
+			t.Fatalf("TEST-2 comments = %q; want one departure comment that says the run did not prove c-exact; departures=%+v logs=%s", bodies, departures(t, r, staging.ID), r.logs.String())
 		}
 		if got := departures(t, r, staging.ID)[2]; got.issue != "TEST-2" || !got.told {
 			t.Fatalf("#2 departure = %+v; want a stored notice on TEST-2", got)
 		}
 	})
 
+	t.Run("other_members_merge_without_a_new_test", func(t *testing.T) {
+		r, g, first := rejectedPostRuleCase(t, 2, func(r *stagingRig) { r.builder.memberCommits = true })
+		requirePostRuleLeftAlone(t, r, g, first, 2)
+		if len(r.builder.sent) != 1 {
+			t.Fatalf("staging pushes = %+v; want only the first group's push, and no push without #2", r.builder.sent)
+		}
+	})
+
+	t.Run("refused_merge_posts_nothing_on_the_member_that_left", func(t *testing.T) {
+		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			r.b.Writes.(*landingGitHub).refuse[4] = "Pull Request is not mergeable"
+		})
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || landingFailure(t, r) != "" || landed(t, r) {
+			t.Fatalf("merges = %v, landing failure %q, landed %t; want #1, #3 and #4 called, #4 refused once, and the landing open for a second call; logs=%s",
+				merges, landingFailure(t, r), landed(t, r), r.logs.String())
+		}
+		w := waitingLandingOn(t, r, g)
+		for range 3 {
+			if !landed(t, r) {
+				w.stepAfter(t, mergebot.MergeCallWait)
+			}
+		}
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4", "merge #4 head-4"}) || landingFailure(t, r) != "" || !landed(t, r) {
+			t.Fatalf("merges = %v, landing failure %q, landed %t; want #4 called twice, refused twice, and the landing finished without it; logs=%s",
+				merges, landingFailure(t, r), landed(t, r), r.logs.String())
+		}
+		if g.check("head-4") != "failure" || g.check("head-2") == "failure" {
+			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on the refused head alone, not on #2, which left; posts=%v",
+				g.check("head-4"), g.check("head-2"), g.posts())
+		}
+		if got := departures(t, r, staging.ID); len(got) != 2 || got[2].reason != "check_not_proven" || got[4].reason != mergebot.LeftNotReady {
+			t.Fatalf("departures = %+v; want #2's departure for its check and #4's not-ready departure after two refusals", got)
+		}
+	})
+
+	t.Run("a_failed_landing_posts_nothing_on_the_member_that_left", func(t *testing.T) {
+		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			g := r.b.Writes.(*landingGitHub)
+			g.onMerge = func() {
+				if g.applied[len(g.applied)-1] == 3 {
+					commit := g.commits[g.main]
+					commit.Parents = append(commit.Parents, "another-parent")
+					g.commits[g.main] = commit
+				}
+			}
+		})
+		if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3"}) || !strings.Contains(failure, "is not a squash") {
+			t.Fatalf("merges = %v, landing failure %q; want #1 and #3 called and the landing failed at #3; logs=%s", merges, failure, r.logs.String())
+		}
+		if g.check("head-4") != "failure" || g.check("head-2") == "failure" {
+			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on #4, which the landing did not reach, and none on #2, which left; posts=%v",
+				g.check("head-4"), g.check("head-2"), g.posts())
+		}
+		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != "check_not_proven" {
+			t.Fatalf("departures = %+v; want #2's departure for its check alone", got)
+		}
+	})
+
+	t.Run("stage_mode_resume_finishes_the_landing", func(t *testing.T) {
+		held := true
+		r, g, _ := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			r.b.Stagings = finishHeld{landingStore: r.s, held: &held}
+		})
+		if merges := g.merges(); len(merges) != 3 || landed(t, r) {
+			t.Fatalf("merges = %v, landed %t; want #1, #3 and #4 merged and the finish held; logs=%s", merges, landed(t, r), r.logs.String())
+		}
+		held = false
+		r.b.Modes = mergebot.Modes{stagingRepo: mergebot.ModeStage}
+		r.step(t)
+		if !landed(t, r) || landingFailure(t, r) != "" {
+			t.Fatalf("landed %t, landing failure %q; want the stage-mode resume to finish the landing that #2 left, whatever tree main holds; logs=%s",
+				landed(t, r), landingFailure(t, r), r.logs.String())
+		}
+	})
+
 	t.Run("checks_before_first_merge", func(t *testing.T) {
+		reads := 0
 		r, g, staging := rejectedPostRuleCase(t, 4, func(r *stagingRig) {
 			r.b.GroupTargets = func(ctx context.Context, s mergebot.Staging, push int) (mergebot.GroupTargetEvidence, error) {
 				if len(githubMergeRows(t, r, s)) != 0 {
 					t.Fatal("the bot journaled a merge before reading the last member's required check")
 				}
+				reads++
 				return r.s.GroupTargetReports(ctx, s, push)
 			}
 		})
-		requirePostRuleDeparture(t, r, g, staging, 4)
+		if reads == 0 {
+			t.Fatal("the bot merged with no read of the group's proof")
+		}
+		requirePostRuleLeftAlone(t, r, g, staging, 4)
 	})
 
 	t.Run("group_only_not_due_at_head", func(t *testing.T) {
@@ -587,6 +673,8 @@ func previousPostRuleStaging(t *testing.T, r *stagingRig, staging mergebot.Stagi
 	return other
 }
 
+// rejectedPostRuleCase runs a group of four whose member number names c-exact, a check that the
+// staging run did not report, through its build and the landing steps of the three other members.
 func rejectedPostRuleCase(t *testing.T, number int, setup func(*stagingRig)) (*stagingRig, *landingGitHub, mergebot.Staging) {
 	t.Helper()
 	r, g, records, finish := testerBuildStaging(t)
@@ -599,7 +687,7 @@ func rejectedPostRuleCase(t *testing.T, number int, setup func(*stagingRig)) (*s
 	staging := finishPostRuleBuild(t, r, finish, nil)
 	result, _ := testerBuildResult(t, r, records, staging, "passed", "")
 	deliverPostRuleReports(t, r, staging, result, records)
-	r.step(t)
+	r.landSteps(t, g, len(staging.Members)-1)
 	return r, g, staging
 }
 
@@ -607,18 +695,47 @@ func hasPostRuleSuccess(g *landingGitHub) bool {
 	return slices.ContainsFunc(g.posts(), func(post string) bool { return strings.HasSuffix(post, " success") })
 }
 
-// requirePostRuleDeparture steps the landing to its end. It fails unless member number alone left it
-// for its unproven check, with no success and no merge, and every other member merged from staging.
-func requirePostRuleDeparture(t *testing.T, r *stagingRig, g *landingGitHub, staging mergebot.Staging, number int) {
+// requirePostRuleLeftAlone requires that member number alone left staging, as check_not_proven with
+// c-exact, the check of its issue that the staging run did not prove, and that each other member
+// merged at its tested head from that same staging commit: one staging with its one run, no new
+// test, no success on number's head, and the full run on main at the last merge.
+func requirePostRuleLeftAlone(t *testing.T, r *stagingRig, g *landingGitHub, staging mergebot.Staging, number int) {
 	t.Helper()
-	for range staging.Members {
-		if !landed(t, r) {
-			r.landSteps(t, g, 1)
+	got := departures(t, r, staging.ID)
+	if d := got[number]; len(got) != 1 || d.reason != "check_not_proven" || d.test != "c-exact" {
+		t.Fatalf("departures = %+v; want one check_not_proven for #%d naming c-exact; logs=%s", got, number, r.logs.String())
+	}
+	var merges, successes []string
+	for _, m := range staging.Members {
+		if m.Number != number {
+			merges = append(merges, fmt.Sprintf("merge #%d %s", m.Number, m.Head))
+			successes = append(successes, fmt.Sprintf("post #%d %s success", m.Number, m.Head))
 		}
 	}
-	got := departures(t, r, staging.ID)
-	if d := got[number]; len(got) != 1 || d.reason != "own_failure" || d.test != "c-exact" {
-		t.Fatalf("departures = %+v; want one own_failure for #%d naming c-exact; logs=%s", got, number, r.logs.String())
+	if got := g.merges(); !slices.Equal(got, merges) {
+		t.Fatalf("merges = %v; want each member but #%d merged in group order: %v; logs=%s", got, number, merges, r.logs.String())
+	}
+	if got := g.posts(); !slices.Equal(got, successes) {
+		t.Fatalf("merge-bot posts = %v; want success only on each head that merged, and none on #%d: %v", got, number, successes)
+	}
+	all := r.all(t)
+	var discarded bool
+	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, staging.ID).Scan(&discarded); err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].ID != staging.ID || len(all[0].Pushes) != len(staging.Pushes) || all[0].EndedAt.IsZero() || discarded || landingFailure(t, r) != "" {
+		t.Fatalf("stagings = %+v, discarded %t, landing failure %q; want the one tested staging landed with no new test; logs=%s",
+			all, discarded, landingFailure(t, r), r.logs.String())
+	}
+	run := "Train-Run: build:" + mergebot.BuildTargetRun(staging, staging.Pushes[len(staging.Pushes)-1].N) + "\n"
+	for i, message := range g.messages {
+		if !strings.HasPrefix(message, run) {
+			t.Fatalf("squash message %d = %q; want the trailers of the staging's one run %q", i, message, run)
+		}
+	}
+	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, staging.ID)
+	if err != nil || len(intents) != 1 || intents[0].MainCommit != g.main {
+		t.Fatalf("main build intents = %+v, %v; want one full run of main at the last merge %s", intents, err, g.main)
 	}
 	var others []int
 	for _, m := range staging.Members {
@@ -724,4 +841,18 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// finishHeld refuses each finish of a landing while held, as a process that stops after the
+// landing's last merge and before its finish leaves it.
+type finishHeld struct {
+	landingStore
+	held *bool
+}
+
+func (s finishHeld) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
+	if *s.held {
+		return false, errors.New("the process stopped before the finish")
+	}
+	return s.landingStore.FinishLanding(ctx, repo, staging)
 }

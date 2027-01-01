@@ -60,7 +60,7 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		BodyType: reflect.TypeOf(route.Body.Type), BodyKind: route.Body.Kind,
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
-		NoSession: route.NoSession, Sensitive: route.Body.Sensitive,
+		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
 	}, route.Body)
 }
 
@@ -101,6 +101,11 @@ func (s *Server) ReadV2Query(decoder *V2Decoder, handler http.HandlerFunc) http.
 func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	switch decoder.BodyKind {
 	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case core.BodyNone:
+		if decoder.Case {
+			return s.refuseBodyForTheSwitch(decoder, handler)
+		}
+		return handler
 	default:
 		return handler
 	}
@@ -115,6 +120,33 @@ func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.H
 			return
 		}
 		handler(w, decoded)
+	}
+}
+
+func (s *Server) refuseBodyForTheSwitch(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody {
+			handler(w, r)
+			return
+		}
+		lift := requestkit.Of(s.Server).ReadFor(w)
+		data, err := core.ReadBounded(r, decoder.BodyLimit)
+		lift()
+		if err == nil {
+			var names []string
+			if members, unread := core.BodyMembers(data); unread == nil {
+				for _, member := range members {
+					names = append(names, member.Name)
+				}
+			}
+			err = decoder.refuseNamesForTheSwitch(names)
+		}
+		if err != nil {
+			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		handler(w, r)
 	}
 }
 
@@ -288,16 +320,67 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 	return d.arms[kind], nil
 }
 
+var errMalformedUpload = core.Errorf(apicode.InvalidBody,
+	"invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it")
+
+type uploadBody struct {
+	io.ReadCloser
+	failed error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.failed = err
+	}
+	return n, err
+}
+
+// NamesDryRun reports whether name is dry_run in any spelling. At an address with cases, a request
+// that writes it where nothing reads it would write in place of the try that it asks for.
+func NamesDryRun(name string) bool {
+	return strings.EqualFold(strings.NewReplacer("_", "", "-", "").Replace(name), "dryrun")
+}
+
+// DryRunOutsideTheQuery refuses such a request.
+func DryRunOutsideTheQuery(name string) error {
+	return core.InputErrorf(name, apicode.InvalidBody, "dry_run is a parameter of the query, and nothing was written")
+}
+
+func (d *V2Decoder) refuseNamesForTheSwitch(names []string) error {
+	if !d.Case {
+		return nil
+	}
+	for _, name := range names {
+		if d.BodyType != nil && core.DeclaresMember(core.MembersDeclaredBy(d.BodyType), name) {
+			continue
+		}
+		if NamesDryRun(name) {
+			return DryRunOutsideTheQuery(name)
+		}
+		for _, read := range strings.Fields(d.SwitchReads) {
+			if field, place, _ := strings.Cut(read, "="); strings.EqualFold(field, name) {
+				return core.StandsInTheBody(field, place)
+			}
+		}
+	}
+	return nil
+}
+
 func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentType != "multipart/form-data" {
-		return d.readJSON(r, decoded)
+		if err := d.readJSON(r, decoded); err != nil {
+			return err
+		}
+		return d.refuseNamesForTheSwitch(slices.Sorted(maps.Keys(decoded.Members)))
 	}
 	limit := d.BodyLimit
-	r.Body = http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)
+	upload := &uploadBody{ReadCloser: http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)}
+	r.Body = upload
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
 	form, err := reader.ReadForm(1 << 20)
 	if err == nil {
@@ -309,6 +392,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		err = core.ReadPastForm(r.Body)
 	}
 	if err != nil {
+		err = errors.Join(err, upload.failed)
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
 		var unread core.BodyReadFailure
@@ -322,7 +406,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
 		}
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
 	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
 	if err != nil {
@@ -342,6 +426,9 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	if len(ignored) > 0 {
 		slices.Sort(ignored)
+		if err := d.refuseNamesForTheSwitch(ignored); err != nil {
+			return err
+		}
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
 	decoded.Body = body

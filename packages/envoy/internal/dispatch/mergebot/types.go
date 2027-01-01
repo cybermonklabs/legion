@@ -341,6 +341,11 @@ const (
 	// layer cannot stay in a group without the layer it stands on. The departure's Test names
 	// that layer as "#<number>". It holds no head out of a later group.
 	LeftLayerBelow = "layer_below_left"
+	// LeftCheckNotProven is a member of a landing whose issue lists a check that the staging run
+	// did not prove: the check did not run, or it did not pass. The departure's Test names the
+	// check ID. The member leaves the landing alone while the others merge from the same staging
+	// commit, and later groups leave its head out until the head changes.
+	LeftCheckNotProven = "check_not_proven"
 	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
 	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
 	// StagingLeft.Staging, and it is recorded once for each head.
@@ -467,9 +472,6 @@ type StagingLeft struct {
 	UnknownCount int
 	RetryAfter   time.Time
 	Named        []int
-	// UnprovenCheck is true where Test names a check of the member's issue that the test of its group
-	// did not prove, not a test that failed: the landing's read of the group's target reports sets it.
-	UnprovenCheck bool
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

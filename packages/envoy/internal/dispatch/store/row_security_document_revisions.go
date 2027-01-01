@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,41 +7,7 @@ import (
 	"strings"
 )
 
-var retainedDocumentRevisionTables = []string{
-	"question_document_revisions",
-	"question_version_revisions",
-	"question_owner_revisions",
-}
-
 var documentRevisionMaintenanceFunctions = []string{"asks_question_revisions", "comments_question_revisions", "messages_question_revisions"}
-
-func documentRevisionRemovalSource() string {
-	return "exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id)"
-}
-
-func documentRevisionSources(classes RowSecurityList) {
-	for _, name := range retainedDocumentRevisionTables {
-		table := classes[name]
-		table.Parents = append([]RowSecurityParent(nil), table.Parents...)
-		for index, parent := range table.Parents {
-			if parent.Table == "artifacts" && parent.On == "p.id = t.artifact_id" {
-				parent.Required = "t.artifact_id is not null and not (" + documentRevisionRemovalSource() + ")"
-				table.Parents[index] = parent
-			}
-		}
-		table.Owner = "case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and " + documentRevisionRemovalSource() + " then 'deployment' end"
-		table.Unfound = "only the revisions of a removed document fall to the deployment, and they hold its id and no words"
-		classes[name] = table
-	}
-}
-
-func documentRevisionSourceComplete(name string) string {
-	document := "(exists (select from public.artifacts source where source.id = t.artifact_id and num_nonnulls(source.subject_project, source.owner) = 1) or (not exists (select from public.artifacts source where source.id = t.artifact_id) and " + documentRevisionRemovalSource() + "))"
-	if name == "question_owner_revisions" {
-		return "((t.issue_key is not null and exists (select from public.issues source where source.key = t.issue_key and source.project_key is not null)) or (t.issue_key is null and " + document + "))"
-	}
-	return document
-}
 
 const retainedDocumentRevisionsHeader = "-- Actual artifact deletion records the source of deployment-owned document revisions.\n"
 

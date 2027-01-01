@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -22,9 +23,14 @@ type memberGroupTargets struct {
 	checks []GroupTargetCheck
 }
 
+// errMembersLeft tells the landing that members left it, with the stack layers above them: the
+// landing lands the others, from its start, without them.
+var errMembersLeft = errors.New("members left the landing alone")
+
 func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTargets, first bool) (bool, error) {
 	if first && slices.ContainsFunc(members, func(m memberGroupTargets) bool { return len(m.checks) > 0 }) {
-		if err := l.proveGroupTargets(ctx, members); err != nil {
+		ok, err := l.proveGroupTargets(ctx, members)
+		if err != nil || !ok {
 			return false, err
 		}
 	}
@@ -50,27 +56,55 @@ func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTar
 	return true, nil
 }
 
-func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTargets) error {
+// proveGroupTargets reads, before the first merge, whether the staging run proved each check that
+// an issue of members names. A member with such a check not selected or not passed leaves alone,
+// as LeftCheckNotProven, with the stack layers above it: the landing answers errMembersLeft, and
+// the others merge from the same staging commit with no new test (spec d-main-moves). Where no
+// member stays, the landing fails, with the departures in the same write.
+func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTargets) (bool, error) {
 	if l.b.GroupTargets == nil {
-		return errors.New("the bot has no group target report reader")
+		return false, errors.New("the bot has no group target report reader")
 	}
 	push, run := stagingPushPosition(l.s.Pushes)
 	evidence, err := l.b.GroupTargets(ctx, l.s, push)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if evidence == nil {
-		return &landWait{reason: "the target reports of the staging's test run are not complete"}
+		return false, &landWait{reason: "the target reports of the staging's test run are not complete"}
 	}
+	var departures []StagingLeft
+	var failures []string
 	for _, group := range members {
 		m := group.member
 		for _, check := range group.checks {
-			if selected, passed := evidence.Proves(m.Number, m.Head, check); !selected || !passed {
-				left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID, nil)
-				left.UnprovenCheck = true
-				return memberLeft(l.depart(ctx, m, m.Head, left))
+			selected, passed := evidence.Proves(m.Number, m.Head, check)
+			if selected && passed {
+				continue
 			}
+			left := stagingLeft(l.s, m, LeftCheckNotProven, run, check.ID, nil)
+			left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, m, left.Head)
+			departures = append(departures, left)
+			failures = append(failures, fmt.Sprintf("#%d's check %s", m.Number, check.ID))
+			break
 		}
 	}
-	return nil
+	if len(departures) == 0 {
+		return true, nil
+	}
+	departures = l.withLayersAbove(departures, run)
+	gone := make(map[int]bool, len(departures))
+	for _, left := range departures {
+		gone[left.Number] = true
+	}
+	reason := "the staging run did not prove " + strings.Join(failures, ", ")
+	if !slices.ContainsFunc(members, func(m memberGroupTargets) bool { return !gone[m.member.Number] }) {
+		return false, l.fail(ctx, reason, departures...)
+	}
+	if err := l.store.RecordLandingDeparture(ctx, departures...); err != nil {
+		return false, err
+	}
+	l.b.log().Info("dispatch: merge bot: members leave the landing alone; the others merge from the same staging commit with no new test",
+		"repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
+	return false, errMembersLeft
 }

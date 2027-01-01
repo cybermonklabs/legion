@@ -126,7 +126,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "shard (x86-64-3)", "Reason: the staging work was cancelled 3 times.\nRun: https://github.com/acme/widgets/actions/runs/401\n", "Cancelled work:\n```\nshard (x86-64-3)\n```", 401},
 		{"start cancelled", mergebot.ModeStage, mergebot.LeftCancelledThrice, "start", "Reason: the staging work was cancelled 3 times.\nRun: none (no staging run was selected)\n", "Cancelled work:\n```\nstart\n```", 0},
 		{"land", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```", 402},
-		{"check not proven", mergebot.ModeLand, mergebot.LeftOwnFailure, "c-exact", "Reason: the test of its group did not prove a check of its issue.", "Run: https://github.com/acme/widgets/actions/runs/402\nUnproven check:\n```\nc-exact\n```", 402},
 		{"failed target named as a check could be", mergebot.ModeLand, mergebot.LeftOwnFailure, "lint", "Reason: the failed test reads a file that this pull request changes.", "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\nlint\n```", 402},
 		{"build_service_failure", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: build:<staging>/2\nFailed test:\n```\n//pkg:x_test\n```", 0},
 		{"not ready", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Run: https://github.com/acme/widgets/actions/runs/403\nNot ready:\n```\ndesign_gate_not_open\n```", 403},
@@ -135,12 +134,14 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"not_ready_after_retried_build_ref", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
 		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404},
 		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#2", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#2\n```", 405},
+		{"check not proven", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: https://github.com/acme/widgets/actions/runs/406\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 406},
+		{"check_not_proven_build", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: build:<staging>/2\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 0},
 		{"stale stack", mergebot.ModeStage, mergebot.LeftStaleStack, "", "Reason: this stacked pull request does not include its current lower layer.", "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buildPushes, createdOnPush int
 			switch tc.name {
-			case "build_service_failure":
+			case "build_service_failure", "check_not_proven_build":
 				buildPushes, createdOnPush = 2, 2
 			case "not_ready_after_build_ref":
 				buildPushes = 1
@@ -150,12 +151,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 			teller, database, left := newTellerCaseLeaving(t, tc.mode, buildPushes, createdOnPush, func(l *mergebot.StagingLeft) {
 				l.Reason, l.Test, l.Run = tc.reason, tc.test, tc.run
 			})
-			if tc.name == "check not proven" {
-				// The landing marks the departure for a check that the group's test did not prove.
-				if _, err := database.Pool.Exec(t.Context(), `update merge_bot_staging_left set unproven_check=true where repo=$1 and staging=$2`, left.Repo, left.Staging); err != nil {
-					t.Fatal(err)
-				}
-			}
 			pending, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10)
 			if err != nil || len(pending) != 1 {
 				t.Fatalf("pending departures = %+v: %v", pending, err)
@@ -928,25 +923,15 @@ func TestMergeBotTellerKeepsTheUnprovenCheckOfALayerBelowOffThePullRequest(t *te
 	t.Parallel()
 	const check = "c-hidden-check"
 	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) {
-		l.Reason, l.Run, l.Test = mergebot.LeftOwnFailure, 402, check
+		l.Reason, l.Run, l.Test = mergebot.LeftCheckNotProven, 402, check
 	})
 	ctx := t.Context()
-	for _, sql := range []string{
-		// The landing marks the departure for a check that the group's test did not prove.
-		`update merge_bot_staging_left set unproven_check=true where repo=$1 and staging=$2`,
-		`insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests)
-			values($1,$2,3,$3,'',$4,402,'#2','{2}')`,
-	} {
-		args := []any{left.Repo, left.Staging}
-		if strings.Contains(sql, "$3") {
-			args = append(args, strings.Repeat("3", 40), mergebot.LeftLayerBelow)
-		}
-		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("%v\n%s", err, sql)
-		}
+	if _, err := database.Pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests)
+		values($1,$2,3,$3,'',$4,402,'#2','{2}')`, left.Repo, left.Staging, strings.Repeat("3", 40), mergebot.LeftLayerBelow); err != nil {
+		t.Fatal(err)
 	}
 	untold, err := mergebotstore.New(database.Pool).UntoldLeft(ctx, left.Repo, 10)
-	if err != nil || len(untold) != 2 || untold[0].Number != 2 || !untold[0].UnprovenCheck || untold[1].Number != 3 || untold[1].IssueKey != "" {
+	if err != nil || len(untold) != 2 || untold[0].Number != 2 || untold[0].Reason != mergebot.LeftCheckNotProven || untold[1].Number != 3 || untold[1].IssueKey != "" {
 		t.Fatalf("setup: owed notices %+v (%v); want #2, for an unproven check, and #3 above it with no issue", untold, err)
 	}
 	pulls := &pullRequestComments{}

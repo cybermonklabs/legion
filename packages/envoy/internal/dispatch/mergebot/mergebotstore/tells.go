@@ -43,15 +43,15 @@ func StagingStartedTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.
 // staging holds no such departure.
 func LayerCauseTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergebot.StagingLeft, bool, error) {
 	cause := mergebot.StagingLeft{Repo: left.Repo, Staging: left.Staging}
-	err := tx.QueryRow(ctx, `with recursive below(number,reason,test,unproven_check,named,depth) as (
-		select l.number,l.reason,l.test,l.unproven_check,l.named_pull_requests,0 from merge_bot_staging_left l
+	err := tx.QueryRow(ctx, `with recursive below(number,reason,test,named,depth) as (
+		select l.number,l.reason,l.test,l.named_pull_requests,0 from merge_bot_staging_left l
 		where l.repo=$1 and l.staging=$2 and l.number=$3 and l.head=$4
 		union all
-		select l.number,l.reason,l.test,l.unproven_check,l.named_pull_requests,b.depth+1 from below b
+		select l.number,l.reason,l.test,l.named_pull_requests,b.depth+1 from below b
 		join merge_bot_staging_left l on l.repo=$1 and l.staging=$2 and l.number=b.named[1]
 		where b.reason=$5 and b.depth<64)
-		select number,reason,test,unproven_check from below where depth>0 and reason<>$5 order by depth limit 1`,
-		left.Repo, left.Staging, left.Number, left.Head, mergebot.LeftLayerBelow).Scan(&cause.Number, &cause.Reason, &cause.Test, &cause.UnprovenCheck)
+		select number,reason,test from below where depth>0 and reason<>$5 order by depth limit 1`,
+		left.Repo, left.Staging, left.Number, left.Head, mergebot.LeftLayerBelow).Scan(&cause.Number, &cause.Reason, &cause.Test)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mergebot.StagingLeft{}, false, nil
 	}
@@ -131,7 +131,7 @@ var untoldLeftQuery = `with departures as materialized(
  and cardinality(told_members)<case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end
  order by id limit $2
 )
-select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,l.detail,l.unknown_count,l.retry_after,l.named_pull_requests,l.unproven_check,
+select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,l.detail,l.unknown_count,l.retry_after,l.named_pull_requests,
  case when l.tester='build' then coalesce((select case when p.sent_at is not null and exists (
    select 1 from merge_bot_build_journal j where (j.repo,j.staging,j.push)=(p.repo,p.staging,p.n)
    and j.kind='job_created' and j.job<>'' and j.payload->>'Name'<>'' and j.payload->>'UID'<>''
@@ -139,7 +139,7 @@ select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,
  from merge_bot_staging_pushes p where p.repo=l.repo and p.staging=l.staging order by p.n desc limit 1),0) else 0 end
 from(
  select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,''::text as detail,0 as unknown_count,
- case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "l.number", "l.head", "s.ended_at", "s.id")) + ` else null end as retry_after,l.named_pull_requests,l.unproven_check,s.tester
+ case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "l.number", "l.head", "s.ended_at", "s.id")) + ` else null end as retry_after,l.named_pull_requests,s.tester
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
  select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(s.departure_issues->>(m->>'number'),m->'rank'->>'issue_key',''),s.verdict,
@@ -158,7 +158,7 @@ func (s *Store) UntoldLeft(ctx context.Context, repo string, limit int) ([]merge
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.StagingLeft, error) {
 		var l mergebot.StagingLeft
 		var retryAfter *time.Time
-		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Log, &l.Detail, &l.UnknownCount, &retryAfter, &l.Named, &l.UnprovenCheck, &l.BuildPush)
+		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Log, &l.Detail, &l.UnknownCount, &retryAfter, &l.Named, &l.BuildPush)
 		if retryAfter != nil {
 			l.RetryAfter = *retryAfter
 		}

@@ -102,8 +102,8 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 		{write: "FailLanding", call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
 			return s.FailLanding(ctx, g.Repo, g.ID, "main moved")
 		}},
-		{write: "RecordLandingDepartures", call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
-			return s.RecordLandingDepartures(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady}})
+		{write: "RecordLandingDeparture", call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
+			return s.RecordLandingDeparture(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady}}...)
 		}},
 		{write: "JournalDrained", call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
 			return s.JournalDrained(ctx, g.Repo, "drain-1")
@@ -301,7 +301,7 @@ func TestTheEndOfALandingOwesNothingToAMemberThatLeft(t *testing.T) {
 	t.Parallel()
 	s, p, g := passedStaging(t)
 	ctx, gone, stayed := t.Context(), g.Members[1], g.Members[0]
-	if err := s.RecordLandingDepartures(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: gone.Number, Head: gone.Head, Reason: mergebot.LeftNotReady, Test: "draft"}}); err != nil {
+	if err := s.RecordLandingDeparture(ctx, []mergebot.StagingLeft{{Repo: g.Repo, Staging: g.ID, Number: gone.Number, Head: gone.Head, Reason: mergebot.LeftNotReady, Test: "draft"}}...); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.Exec(ctx, `insert into merge_bot_tells(repo,number,head,staging,comment_id) values($1,$2,$3,$4,'comment')`, g.Repo, gone.Number, gone.Head, g.ID); err != nil {

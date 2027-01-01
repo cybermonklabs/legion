@@ -128,6 +128,19 @@ func appendDiscardedMainIntent(ctx context.Context, tx pgx.Tx, from, where strin
 		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, args...)
 }
 
+// appendFailedMainIntent writes the main build intent of the last merge of a failed landing whose
+// members each merged or left, where one left. A landing where none left wrote it at its last
+// member's confirmation (appendConfirmedMainIntent).
+func appendFailedMainIntent(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID) error {
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+		return err
+	}
+	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, `s.repo=$1 and s.id=$2 and s.ended_at is null and s.landing_failure<>''
+		and s.verdict in ('passed','lands') and `+everyStagingMemberSettled+` and not (`+everyStagingMemberMerged+`)
+		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, repo, staging)
+}
+
 func appendMainIntent(ctx context.Context, tx pgx.Tx, at time.Time, from, where string, args ...any) error {
 	e := mergebot.BuildEvent{Kind: mergebot.BuildMainIntent, At: at.UTC()}
 	err := tx.QueryRow(ctx, `select s.repo, s.id, p.n+1, coalesce(landed.commit,''), coalesce(landed.parent,''), coalesce(landed.tree,'')

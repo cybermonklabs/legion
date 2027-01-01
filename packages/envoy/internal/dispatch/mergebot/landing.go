@@ -107,7 +107,7 @@ func (l *landing) advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	members, err := l.remainingMembers(ctx)
+	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return err
 	}
@@ -168,6 +168,21 @@ func (l *landing) advance(ctx context.Context) error {
 		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
+		if errors.Is(err, errMembersLeft) {
+			// The proof before the first merge recorded the departure of members whose issue
+			// checks the run did not prove: the landing starts again with the others.
+			stayed := len(members)
+			if members, err = l.landingMembers(ctx); err != nil {
+				return err
+			}
+			if len(members) >= stayed {
+				// The store holds another departure of such a member, one that ends the landing
+				// (failFor), so the landing fails as that departure meant.
+				return l.fail(ctx, "members left the landing, but the store holds a departure that ends it")
+			}
+			units, i, mainAt = StagingUnits(members), -1, l.s.BaseSHA
+			continue
+		}
 		if err != nil || !landedNow {
 			return err
 		}
@@ -180,7 +195,10 @@ func (l *landing) advance(ctx context.Context) error {
 	return l.finish(ctx, lastMerge)
 }
 
-func (l *landing) remainingMembers(ctx context.Context) ([]Member, error) {
+// landingMembers is the staging's members less each one that left its landing at the head that
+// the staging holds: the others merge from the same staging commit, and no group tests again
+// (spec d-main-moves).
+func (l *landing) landingMembers(ctx context.Context) ([]Member, error) {
 	departed, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return nil, err
@@ -1503,8 +1521,10 @@ func (l *landing) end(ctx context.Context, reason string) error {
 	return err
 }
 
-func (l *landing) fail(ctx context.Context, reason string) error {
-	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
+// fail stops the landing for reason and records lefts, the departures that end it, in one durable
+// write (LandStore.FailLanding), then settles what the landing posted.
+func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft) error {
+	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, lefts...); err != nil {
 		return err
 	}
 	l.failure = reason
@@ -1516,13 +1536,11 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 	return l.rollback(ctx, found, reason)
 }
 
-var errMemberLeft = errors.New("a member left the landing")
-
 func memberLeft(err error) error {
 	if err != nil {
 		return err
 	}
-	return errMemberLeft
+	return errMembersLeft
 }
 
 func (l *landing) leave(ctx context.Context, member Member, head, reason, test string, named []int) error {
@@ -1538,7 +1556,7 @@ func (l *landing) depart(ctx context.Context, member Member, head string, left S
 		attrs = append(attrs, "cause", fmt.Sprintf("#%d conflicts with main: git cannot merge its tested head into main as it stands", member.Number))
 	}
 	l.b.log().Warn("dispatch: merge bot: a member leaves its landing", attrs...)
-	return l.store.RecordLandingDepartures(ctx, l.withLayersAbove([]StagingLeft{left}, left.Run))
+	return l.store.RecordLandingDeparture(ctx, l.withLayersAbove([]StagingLeft{left}, left.Run)...)
 }
 
 func (l *landing) withLayersAbove(left []StagingLeft, run int64) []StagingLeft {
@@ -1556,11 +1574,14 @@ func (l *landing) leaveNotReady(ctx context.Context, member Member, head, reason
 	return memberLeft(l.leave(ctx, member, head, LeftNotReady, reason, named))
 }
 
+// failFor fails the landing for reason, a fact of member at head that ends it. The member's departure,
+// with the stack layers above it, and the landing's failure are one write: after a stop between two
+// writes, the next pass would find the departure alone and land the others.
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
-	if err := l.leave(ctx, member, head, LeftNotReady, reason, named); err != nil {
-		return err
-	}
-	return l.fail(ctx, reason)
+	_, run := stagingPushPosition(l.s.Pushes)
+	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
+	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
+	return l.fail(ctx, reason, l.withLayersAbove([]StagingLeft{left}, run)...)
 }
 
 func (l *landing) rollback(ctx context.Context, found settlement, reason string) error {
@@ -1580,7 +1601,12 @@ func (l *landing) rollback(ctx context.Context, found settlement, reason string)
 			attempted[layer.Number] = true
 		}
 	}
-	for _, m := range l.s.Members {
+	// A member that left the landing alone got no success, and its departure comment tells why.
+	members, err := l.landingMembers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
 		if attempted[m.Number] {
 			continue
 		}
@@ -1593,12 +1619,15 @@ func (l *landing) rollback(ctx context.Context, found settlement, reason string)
 	return err
 }
 
+// recoverFinishedLanding finishes, in stage mode, a land-mode landing whose last merge already
+// landed. compareMerges compares each of its merges with the tree that the group tested, as it does
+// for a landing that finished in land mode.
 func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return false, err
 	}
-	members, err := l.remainingMembers(ctx)
+	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return false, err
 	}

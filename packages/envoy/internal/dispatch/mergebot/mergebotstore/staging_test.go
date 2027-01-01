@@ -787,11 +787,11 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
 	const line = "pkg/x.go:3:2: undefined: y"
-	if err := s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{
+	if err := s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
 		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
 		{Repo: g.Repo, Staging: g.ID, Number: 3, Head: "head-3", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:z_test", Log: "FAIL\x00 here"},
-	}); err != nil {
+	}...); err != nil {
 		t.Fatalf("record the departures, #3's with a NUL in its log line: %v", err)
 	}
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
@@ -822,9 +822,9 @@ func landingDepartureState(t *testing.T, s *mergebotstore.Store, p *store.Pool, 
 	return departed, waits
 }
 
-// RecordLandingDepartures writes the departures of one landing, whose wait they end. Departures of
+// RecordLandingDeparture writes the departures of one landing, whose wait they end. Departures of
 // two landings are refused whole: no member leaves, and each landing keeps its wait.
-func TestRecordLandingDeparturesTakesTheDeparturesOfOneLanding(t *testing.T) {
+func TestRecordLandingDepartureTakesTheDeparturesOfOneLanding(t *testing.T) {
 	t.Parallel()
 	s, p, g := stagingFixture(t)
 	other := mergebot.Staging{Repo: "acme/gadgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand}
@@ -836,13 +836,13 @@ func TestRecordLandingDeparturesTakesTheDeparturesOfOneLanding(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	recordErr := s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{
+	recordErr := s.RecordLandingDeparture(t.Context(), []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady},
 		{Repo: other.Repo, Staging: other.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady},
-	})
+	}...)
 	for _, landing := range []mergebot.Staging{g, other} {
 		if departed, waits := landingDepartureState(t, s, p, landing); recordErr == nil || len(departed) != 0 || !waits {
-			t.Fatalf("RecordLandingDepartures of two landings = %v; %s staging %s: departures %v, wait held %t; want a refusal, no departure and the wait",
+			t.Fatalf("RecordLandingDeparture of two landings = %v; %s staging %s: departures %v, wait held %t; want a refusal, no departure and the wait",
 				recordErr, landing.Repo, landing.ID, departed, waits)
 		}
 	}
@@ -865,8 +865,8 @@ func TestAStackLeavesItsLandingWholeOrNotAtAll(t *testing.T) {
 	if _, err := p.Exec(ctx, `alter table merge_bot_staging_left add constraint planted_failure check (number <> 2)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordLandingDepartures(ctx, left); err == nil || !strings.Contains(err.Error(), "planted_failure") {
-		t.Fatalf("RecordLandingDepartures with the upper layer's departure refused = %v; want the planted failure", err)
+	if err := s.RecordLandingDeparture(ctx, left...); err == nil || !strings.Contains(err.Error(), "planted_failure") {
+		t.Fatalf("RecordLandingDeparture with the upper layer's departure refused = %v; want the planted failure", err)
 	}
 	if departed, waits := landingDepartureState(t, s, p, g); len(departed) != 0 || !waits {
 		t.Fatalf("after the upper layer's departure was refused: departures %v, wait held %t; want none and the wait", departed, waits)
@@ -874,7 +874,7 @@ func TestAStackLeavesItsLandingWholeOrNotAtAll(t *testing.T) {
 	if _, err := p.Exec(ctx, `alter table merge_bot_staging_left drop constraint planted_failure`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordLandingDepartures(ctx, left); err != nil {
+	if err := s.RecordLandingDeparture(ctx, left...); err != nil {
 		t.Fatal(err)
 	}
 	if departed, waits := landingDepartureState(t, s, p, g); len(departed) != 2 || departed[1] != "head-1" || departed[2] != "head-2" || waits {

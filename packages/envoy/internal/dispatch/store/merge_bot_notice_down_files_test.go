@@ -22,7 +22,6 @@ func TestTheMergeBotNoticeDownFilesLetTheNextMigrateAddTheirColumnsAgain(t *test
 	}{
 		{20270101101042, "20270101101042_merge_bot_merges_notices", "merge_bot_merges", []string{"notice_issues", "refused_notices"}},
 		{20270101101041, "20270101101041_merge_bot_tells_refused", "merge_bot_tells", []string{"refused"}},
-		{20270101101040, "20270101101040_merge_bot_staging_left_unproven_check", "merge_bot_staging_left", []string{"unproven_check"}},
 	}
 	store := openMigratedTestStore(t, files[0].version)
 	held := func(table string, columns []string) []string {
