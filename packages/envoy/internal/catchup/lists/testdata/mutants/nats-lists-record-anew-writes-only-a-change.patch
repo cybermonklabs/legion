@@ -11,4 +11,4 @@
 +	return k.note(ctx, store, at, nil, edit, false)
  }
  
- // NoteGap is Note with a gap in the same write. It joins a loss with an open one of the same mailbox, and draws the
+ // NoteGap is Note with a gap in the same write. It draws the gap's id. It joins a loss with an open one of the same

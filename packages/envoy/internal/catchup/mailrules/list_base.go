@@ -50,6 +50,12 @@ func unknownListGap(now int64) owedListGap {
 	return owedListGap{true, since, open}
 }
 
+// LostNewest reports whether the loss of the log's end above through took the newest writing of a list.
+// A renewal is one, so its own number counts and never the first one.
+func LostNewest(newest *ListEntry, previousLogID string, through uint64) bool {
+	return newest != nil && newest.LogID == previousLogID && newest.Number > through
+}
+
 func (g owedListGap) join(next owedListGap) owedListGap {
 	if !g.present {
 		return next
@@ -74,7 +80,7 @@ func prepareListBase(f ListBaseFacts) (ListBaseFacts, ListBaseDecision, owedList
 	var gap owedListGap
 	if lost {
 		if original != nil && f.PreviousLogID != "" && original.LogID == f.PreviousLogID {
-			gap = owedListGap{true, f.LogLossAt, false}
+			gap = owedListGap{true, f.LogLossAt, true}
 		} else {
 			gap = unknownListGap(f.Now)
 		}
