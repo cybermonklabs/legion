@@ -1,0 +1,14 @@
+# nats-native-info-not-crossed: fan-out's account takes calls on stores without the server's own answer.
+# package: ./infra/core/
+# must fail: TestEachProgramReachesItsStoresAtNative/fanout-service
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -239,7 +239,7 @@
+ 			n.fail(fmt.Errorf("natslayout: %s is to call %s, and no server keeps the store %q", to, entry, stream))
+ 		}
+ 	}
+-	if takesInfo {
++	if takesInfo && to != FanoutAccount {
+ 		n.service(StoreAccount, to, jsInfo, readResponse)
+ 	}
+ }

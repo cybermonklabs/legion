@@ -1649,6 +1649,9 @@ The four share one module, which pins their dependency versions, and one image; 
 ### The NATS account layout
 
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
+  `native` is the layout of servers that start with it and hold the mail, the role stores, fan-out's state and the session records, without the notification stream.
+  Its crossings follow from the rights in `natsgrant`: each entry that reaches a store there becomes an import from that store's account, and an entry that no store of any server takes stops the declaration with the entry's name.
+  The calls of fan-out stand in `natslayout` by hand, because `natsgrant` has no right for it on these servers.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
   `staticcensus` reads a rendered `auth.conf` through it with nothing allowed.
@@ -1659,6 +1662,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The servers of one hub have configurations that differ around that file, so nats-server's own digest of its configuration cannot name it.
 
 - `natslayout/reviewed` holds the reviewed data that judges a declaration: the placements, the family table and its classification, the closed lists and the fixture writer grants.
+  `native.json` is the same for `native`: its accounts with their stores, each crossing, and the kinds of login that have no place there.
   It is written apart from the code it judges and imports nothing of `natslayout`, so a change to that code cannot move the expectation with it.
   A family that a store captures names that store's account at each step, so the closed-list checks follow a bucket when it moves out of `JETSTREAM`.
   Each family, one that no store captures too, is also judged at the account that holds `ENVOY_NOTIFICATIONS`, and so is a Legion lane without a row.
@@ -1667,6 +1671,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - `natslayout/verify` derives each refusal of a declaration, naming its rule, from the declaration, its occupants' grants and the subjects its streams capture or can take.
   It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
   At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
+  At `native` it refuses a crossing that `reviewed` does not list, a right on a store that nothing carries there, and a crossing that no right needs.
+  It also refuses each way by which the server's answer to a request could reach a session or a store that the request names as its reply address.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
   It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.

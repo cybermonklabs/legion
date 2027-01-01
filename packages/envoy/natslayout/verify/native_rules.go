@@ -1,0 +1,317 @@
+package verify
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
+)
+
+// The rules that judge natslayout.StepNative alone.
+const (
+	RuleReviewedCrossing     Rule = "reviewed-crossing"
+	RuleRightWithoutCrossing Rule = "right-without-crossing"
+	RuleCrossingWithoutRight Rule = "crossing-without-right"
+	RuleExactCrossing        Rule = "exact-crossing"
+	RuleServerCallAlias      Rule = "server-call-alias"
+	RuleCallerShared         Rule = "caller-shared"
+	RuleWritesAndAnswers     Rule = "writes-and-answers"
+	RuleSessionServerCall    Rule = "session-server-call"
+	RuleSessionAnswer        Rule = "session-answer"
+	RuleLiveMailSender       Rule = "live-mail-sender"
+	RuleDaemonAnswers        Rule = "daemon-answers"
+	RuleAuditReports         Rule = "audit-reports"
+)
+
+var readCalls = []string{"INFO", "STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.NAMES", "STREAM.LIST", "CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "DIRECT.GET."}
+
+func readsAlone(subject string) bool {
+	call, ok := strings.CutPrefix(subject, jsAPI)
+	return ok && slices.ContainsFunc(readCalls, func(read string) bool {
+		return call == read || (strings.HasSuffix(read, ".") && strings.HasPrefix(call, read))
+	})
+}
+
+func hears(grant natsgrant.Permissions, pattern string) bool {
+	return slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
+		subject, _, _ := strings.Cut(entry, " ")
+		meet, ok := natsgrant.SubjectsMeet(subject, pattern)
+		return ok && !slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return subjectUnder(meet, deny) })
+	})
+}
+
+func reviewedCrossing(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	written := reviewed.Native().Crossings
+	known := func(crossing reviewed.NativeCrossing) bool {
+		return slices.ContainsFunc(written, func(w reviewed.NativeCrossing) bool {
+			return w.From == crossing.From && w.To == crossing.To && w.Subject == crossing.Subject && w.Local == crossing.Local && (w.Answers == "") == (crossing.Answers == "")
+		})
+	}
+	for _, a := range j.l.Accounts {
+		for _, i := range a.ServiceImports {
+			if !known(reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject(), Answers: reviewed.AnswersOnce}) {
+				j.refuse(RuleReviewedCrossing, a.Name, i.Subject, "no row of reviewed lets this service cross from %s as %s", i.From, i.LocalSubject())
+			}
+		}
+		for _, i := range a.StreamImports {
+			if !known(reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject()}) {
+				j.refuse(RuleReviewedCrossing, a.Name, i.Subject, "no row of reviewed lets this stream cross from %s as %s", i.From, i.LocalSubject())
+			}
+		}
+	}
+}
+
+func (j *judge) reachedStores(grant natsgrant.Permissions) []string {
+	var reached []string
+	for _, a := range j.l.Accounts {
+		if a.JetStream == nil {
+			continue
+		}
+		for _, entry := range grant.Publish {
+			tokens := strings.Split(entry, ".")
+			if slices.ContainsFunc(streamTokens(tokens), func(p int) bool { return p < len(tokens) && slices.Contains(a.JetStream.Streams, tokens[p]) }) {
+				reached = append(reached, entry)
+			}
+		}
+		for _, c := range j.captures(a.Name) {
+			for _, entry := range grant.Publish {
+				if meet, ok := natsgrant.SubjectsMeet(entry, c.subject); ok && publishes(natsgrant.Permissions{Publish: []string{entry}, PublishDeny: grant.PublishDeny}, c.subject) {
+					reached = append(reached, meet)
+				}
+			}
+		}
+	}
+	return reached
+}
+
+func rightWithoutCrossing(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, o := range j.occupants() {
+		a := j.account(o.account)
+		if !o.hasGrant || a == nil || a.JetStream != nil {
+			continue
+		}
+		for _, subject := range j.reachedStores(o.grant) {
+			if !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return subjectUnder(subject, i.LocalSubject()) }) {
+				j.refuse(RuleRightWithoutCrossing, a.Name, subject, "%s may send it, and nothing carries it to the store", occupantName(o.Occupant))
+			}
+		}
+	}
+}
+
+func crossingWithoutRight(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, a := range j.l.Accounts {
+		placed := j.placed(a.Name)
+		if slices.ContainsFunc(placed, func(o occupant) bool { return !o.hasGrant }) {
+			continue
+		}
+		for _, i := range a.ServiceImports {
+			if i.Subject != jsAPI+"INFO" && !slices.ContainsFunc(placed, func(o occupant) bool { return publishes(o.grant, i.LocalSubject()) }) {
+				j.refuse(RuleCrossingWithoutRight, a.Name, i.Subject, "it crosses from %s, and no login of %s may send it", i.From, a.Name)
+			}
+		}
+		for _, x := range j.arrivals {
+			if x.Stream != nil && x.Account == a.Name && !slices.ContainsFunc(placed, func(o occupant) bool { return hears(o.grant, x.Subject) }) {
+				j.refuse(RuleCrossingWithoutRight, a.Name, x.Subject, "it crosses from %s, and no login of %s may hear it", x.From, a.Name)
+			}
+		}
+	}
+}
+
+func exactCrossing(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, a := range j.l.Accounts {
+		for _, i := range a.ServiceImports {
+			if !literal(i.Subject) || readsAlone(i.Subject) {
+				continue
+			}
+			for _, o := range j.placed(a.Name) {
+				if o.hasGrant && !publishes(o.grant, i.LocalSubject()) {
+					j.refuse(RuleExactCrossing, a.Name, i.Subject, "%s may not send it, and could have an answer of the server delivered to it, since it crosses from %s by its exact name", occupantName(o.Occupant), i.From)
+				}
+			}
+		}
+	}
+}
+
+func serverCallAlias(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, a := range j.l.Accounts {
+		for _, i := range a.ServiceImports {
+			if i.Alias != "" && (natsgrant.SubjectsOverlap(i.Subject, "$JS.>") || natsgrant.SubjectsOverlap(i.Alias, "$JS.>")) {
+				j.refuse(RuleServerCallAlias, a.Name, i.Subject, "it calls a store of %s under the name %s, which no right of a store's login names", i.From, i.Alias)
+			}
+		}
+	}
+}
+
+func callerShared(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, a := range j.l.Accounts {
+		for _, i := range a.ServiceImports {
+			switch call := strings.HasPrefix(i.Subject, jsAPI); {
+			case call && !i.Share:
+				j.refuse(RuleCallerShared, a.Name, i.Subject, "the server's report of this call would name %s and not the login that made it", a.Name)
+			case !call && i.Share:
+				j.refuse(RuleCallerShared, a.Name, i.Subject, "%s would get the name and the address of each sender, with each message that it stores", i.From)
+			}
+		}
+	}
+}
+
+func writesAndAnswers(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, o := range j.occupants() {
+		if !o.hasGrant || j.jetStream(o.account) {
+			continue
+		}
+		written := slices.IndexFunc(j.arrivals, func(x arrival) bool {
+			return x.Service != nil && x.From == o.account && j.jetStream(x.Account) && !readsAlone(x.Subject) && publishes(o.grant, x.Service.LocalSubject())
+		})
+		if written < 0 {
+			continue
+		}
+		for _, entry := range o.grant.Publish {
+			first, _, _ := strings.Cut(entry, ".")
+			own := slices.ContainsFunc(o.grant.Subscribe, func(heard string) bool { return subjectUnder(entry, strings.Fields(heard)[0]) })
+			if (strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">") && !own {
+				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), j.arrivals[written].Subject)
+			}
+		}
+	}
+}
+
+func sessionServerCall(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, o := range j.placed(natslayout.SessionAccount) {
+		for _, entry := range o.grant.Publish {
+			allowed := natsgrant.Permissions{Publish: []string{entry}, PublishDeny: o.grant.PublishDeny}
+			if publishes(allowed, "$JS.>") || publishes(allowed, "$SYS.>") {
+				j.refuse(RuleSessionServerCall, o.account, entry, "%s may ask the server itself, whose answer could leave %s by the streams of the sessions' calls", occupantName(o.Occupant), o.account)
+			}
+		}
+	}
+	a := j.account(natslayout.SessionAccount)
+	if a == nil {
+		return
+	}
+	if a.JetStream != nil {
+		j.refuse(RuleSessionServerCall, a.Name, strings.Join(a.JetStream.Streams, ", "), "the sessions' account has stores, and the server answers a session's call on them")
+	}
+	for _, i := range a.ServiceImports {
+		j.refuse(RuleSessionServerCall, a.Name, i.Subject, "the sessions' account takes no service, this one is from %s", i.From)
+	}
+}
+
+func sessionAnswer(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, answer := range natslayout.SessionServices() {
+		if answer == natslayout.LiveSubjects {
+			continue
+		}
+		for _, x := range j.arrivals {
+			switch {
+			case x.Stream != nil && (natsgrant.SubjectsOverlap(x.Subject, answer) || natsgrant.SubjectsOverlap(x.Stream.Subject, answer)):
+				j.refuse(RuleSessionAnswer, x.Account, x.Subject, "the stream from %s carries %s, and with it an answer of the server that somebody aims at a session", x.From, answer)
+			case x.Service == nil || (!natsgrant.SubjectsOverlap(x.Subject, answer) && !natsgrant.SubjectsOverlap(x.Service.LocalSubject(), answer)):
+			case x.Account != natslayout.SessionAccount || x.From != natslayout.ClientsAccount || x.Subject != answer || x.Service.Alias != "":
+				j.refuse(RuleSessionAnswer, x.From, x.Subject, "only %s offers %s, whole and under its own name, and only to %s", natslayout.SessionAccount, answer, natslayout.ClientsAccount)
+			}
+		}
+	}
+}
+
+func liveMailSender(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if o.hasGrant && o.Occupant != roleService && publishes(o.grant, native.SessionLivePrefix+">") {
+			j.refuse(RuleLiveMailSender, o.account, occupantName(o.Occupant), "it may send a session's live mail, which only %s does", occupantName(roleService))
+		}
+	}
+}
+
+func daemonAnswers(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if o.hasGrant && !j.dispatch(o.Occupant) && hears(o.grant, native.DaemonInboxPrefix+">") {
+			j.refuse(RuleDaemonAnswers, o.account, occupantName(o.Occupant), "it hears the answers of daemons under %s", native.DaemonInboxPrefix)
+		}
+	}
+}
+
+func auditReports(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, a := range j.l.Accounts {
+		if a.JetStream == nil {
+			continue
+		}
+		name := natsgrant.AuditAccountSubject(natslayout.AccountWord(a.Name))
+		if !slices.ContainsFunc(j.arrivals, func(x arrival) bool {
+			return x.Stream != nil && x.From == a.Name && x.Account == natslayout.ClientsAccount && x.Stream.Subject == natsgrant.AuditSubject && x.Subject == name
+		}) {
+			j.refuse(RuleAuditReports, a.Name, name, "%s does not pass on the server's reports on its stores to %s under this name", a.Name, natslayout.ClientsAccount)
+		}
+	}
+	for _, o := range j.occupants() {
+		if !o.hasGrant {
+			continue
+		}
+		for _, subject := range []string{natsgrant.AuditSubject, natsgrant.AuditAccountSubjects} {
+			if o.Kind != natsgrant.KindAuditRead && hears(o.grant, subject) {
+				j.refuse(RuleAuditReports, o.account, subject, "%s hears the server's reports, which hold the calls of others", occupantName(o.Occupant))
+			}
+			if publishes(o.grant, subject) {
+				j.refuse(RuleAuditReports, o.account, subject, "%s may send what its reader takes for a report of the server", occupantName(o.Occupant))
+			}
+		}
+	}
+}
+
+func catchupSessionImportAtNative(j *judge) {
+	reached := func(subjects ...string) bool {
+		return slices.ContainsFunc(subjects, func(subject string) bool {
+			return slices.ContainsFunc(natslayout.SessionCallSubjects(), func(call string) bool { return natsgrant.SubjectsOverlap(subject, call) })
+		})
+	}
+	for _, x := range j.arrivals {
+		switch {
+		case x.Service != nil && reached(x.Subject, x.Service.LocalSubject()):
+			j.refuse(RuleCatchupSessionImport, x.From, x.Subject, "a session's call crosses as a stream from %s to %s alone, so its reply address stays the session's own", natslayout.SessionAccount, natslayout.ClientsAccount)
+		case x.Stream == nil || !reached(x.Stream.Subject, x.Subject):
+		case x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject || !slices.Contains(natslayout.SessionCallSubjects(), x.Subject):
+			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "it comes from %s and carries a session's call, which crosses whole and under its own name from %s to %s alone", x.From, natslayout.SessionAccount, natslayout.ClientsAccount)
+		}
+	}
+}
+
+var roleService = natslayout.Occupant{Kind: natsgrant.KindRoleService, User: natscred.RoleServiceUser}

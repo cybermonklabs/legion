@@ -1,0 +1,16 @@
+# nats-native-verifier-calls-as-services: a session's call may cross in every form.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-sessions-call-as-a-service
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-sessions-call-into-another-account
+--- a/packages/envoy/natslayout/verify/native_rules.go
++++ b/packages/envoy/natslayout/verify/native_rules.go
+@@ -298,6 +298,9 @@
+ }
+ 
+ func catchupSessionImportAtNative(j *judge) {
++	if j.onNewServers() {
++		return
++	}
+ 	reached := func(subjects ...string) bool {
+ 		return slices.ContainsFunc(subjects, func(subject string) bool {
+ 			return slices.ContainsFunc(natslayout.SessionCallSubjects(), func(call string) bool { return natsgrant.SubjectsOverlap(subject, call) })
