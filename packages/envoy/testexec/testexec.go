@@ -104,3 +104,5 @@ func runHeldOpen(t testing.TB) error {
 	defer held.Close()
 	return exec.Command(path).Run()
 }
+
+// tester19718 edit
