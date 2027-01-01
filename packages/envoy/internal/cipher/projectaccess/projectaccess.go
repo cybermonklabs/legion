@@ -84,9 +84,6 @@ var outageCodes = []string{"DATABASE_UNAVAILABLE", "DATABASE_BUSY", "OIDC_ISSUER
 const internalCode = "INTERNAL"
 
 func Unanswered(err error) bool {
-	if errors.Is(err, context.Canceled) {
-		return false
-	}
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, dispatchread.ErrNoAnswer) || errors.Is(err, errUnavailable) || errors.Is(err, errStillAsking)
 }
 
