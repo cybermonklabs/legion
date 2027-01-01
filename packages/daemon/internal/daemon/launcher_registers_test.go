@@ -69,6 +69,8 @@ type openedRig struct {
 	// named is the session that the daemon names at the launch. Only an agent that resumes a conversation has that one.
 	named   string
 	readied []claim.Token
+	// task is true while the claim is the one of a task, as each worker's claim is.
+	task atomic.Bool
 	// opened and published count what follows a registration and a ready of the daemon itself.
 	opened, published int
 }
@@ -115,6 +117,7 @@ func (r *openedRig) boot(c supervise.Claim) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		TaskClaim:      func(_ context.Context, token claim.Token) (bool, error) { return r.task.Load() && token == r.token, nil },
 		Secrets:        enrollsEveryPod{},
 		Registrar:      newRegistrar(secrets, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()}),
 		RefreshGate:    supervise.NewRefreshGate(0),
@@ -316,6 +319,38 @@ func TestARefusedRegistrationIsShownAndTriedAgainWithTheNextState(t *testing.T) 
 	}
 	r.names.taken.Store(false)
 	r.want(r.tells(openedPod, 1, conversation, ""), supervise.StateReady, conversation)
+}
+
+// The launcher's word alone makes the agent ready. So it also decides whether the end of the process is a start that
+// failed or the death of an agent at work.
+func TestAProcessThatEndsIsAFailedStartUntilTheLauncherTellsItsConversation(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		told string
+		want supervise.Budgets
+	}{
+		"before":             {"", supervise.Budgets{LaunchFailures: 1}},
+		"after, in its turn": {conversation, supervise.Budgets{Deaths: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRig(t, claim.RoleImplementer)
+			r.task.Store(true)
+			r.tells(openedPod, 1, "", "")
+			if row.told != "" {
+				r.want(r.tells(openedPod, 1, row.told, "turn-1"), supervise.StateWorking, row.told)
+			}
+			r.sup.deps.Runtime.(*fake.Runtime).ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if err := r.machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *r.machine.Claim().Locator, Kind: runtime.Gone, At: r.clock.Now()}}); err != nil {
+				t.Fatalf("observe the end of the process: %v", err)
+			}
+			c := r.taken()
+			if c.Budgets != row.want || c.State != supervise.StateQueued {
+				t.Errorf("the claim is %s and counts %+v, want it queued with %+v", c.State, c.Budgets, row.want)
+			}
+		})
+	}
 }
 
 func TestARestartedDaemonRegistersWhatTheLauncherTellsAgain(t *testing.T) {
