@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -35,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ApproveOnly:   true,
 		ApproveStates: []string{"kept"},
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.BlockMissingRefusal, core.DocumentDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, documentkit.BlockMissingRefusal, core.DocumentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
 			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
 		),

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -223,7 +224,7 @@ func (f *contentWriteFixture) Text(document string) string {
 	if read.Code != http.StatusOK {
 		f.t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
 	}
-	return apitest.DecodeBody[core.ArtifactTextForTest](f.t, read).Markdown
+	return apitest.DecodeBody[documentkit.ArtifactTextForTest](f.t, read).Markdown
 }
 
 func (f *contentWriteFixture) newestVersion(document string) string {
@@ -456,7 +457,7 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 	markDeletedAndRestored(t, handler, database, document.ID, 1)
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
-	token := apitest.DecodeBody[core.ArtifactTextForTest](t, read).Token
+	token := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, read).Token
 	guarded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "Notes, guarded.\n", "precondition": map[string]string{"document": token}, "delete_count": 1,
 	}, "alice")
@@ -510,7 +511,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	})
 
 	read := pageRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, apitest.CurrentPageBuild, true)
-	refused := apitest.DecodeBody[core.OutsideSchemaTextForTest](t, read)
+	refused := apitest.DecodeBody[apiMoveDocuments.OutsideSchemaTextForTest](t, read)
 	if read.Code != http.StatusConflict || refused.Code != "DOC_SCHEMA" || refused.DeleteCount == nil || *refused.DeleteCount != 1 {
 		t.Fatalf("the text read of the document outside the schema answered %d %s, want 409 DOC_SCHEMA naming delete_count 1",
 			read.Code, read.Body.String())
@@ -523,7 +524,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 		"/api/v2/projects/" + document.Project + "/artifacts?include=text,blocks",
 	} {
 		outside := pageRequest(t, handler, http.MethodGet, route, nil, apitest.CurrentPageBuild, true)
-		body := apitest.DecodeBody[core.OutsideSchemaTextForTest](t, outside)
+		body := apitest.DecodeBody[apiMoveDocuments.OutsideSchemaTextForTest](t, outside)
 		if outside.Code != http.StatusConflict || body.Code != "DOC_SCHEMA" || body.DeleteCount == nil || *body.DeleteCount != 1 || body.Error != refused.Error {
 			t.Errorf("GET %s answered %d %s, want 409 DOC_SCHEMA naming delete_count 1 in the words of the old text read", route, outside.Code, outside.Body.String())
 		}
@@ -546,7 +547,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 		t.Fatalf("the repair naming the count its read answered answered %d %s, want 201", status, code)
 	}
 	repaired := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
-	if text := apitest.DecodeBody[core.ArtifactTextForTest](t, repaired); repaired.Code != http.StatusOK || text.Markdown != "Notes, repaired.\n" {
+	if text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, repaired); repaired.Code != http.StatusOK || text.Markdown != "Notes, repaired.\n" {
 		t.Fatalf("after the repair the text read answered %d %s, want the repaired text", repaired.Code, repaired.Body.String())
 	}
 }

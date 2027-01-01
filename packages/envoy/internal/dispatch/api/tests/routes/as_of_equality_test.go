@@ -18,7 +18,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -296,7 +297,7 @@ func movedSinceTheCut(then, present apitest.AsOfAnswer) bool {
 }
 
 func servedAtTheCut(route string, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
-	needsPerson := slices.Contains(api.CallerRuleScopesForTest(testserver.Declared(route).Caller), model.ScopePerson)
+	needsPerson := slices.Contains(requestkit.CallerRuleScopesForTest(testserver.Declared(route).Caller), model.ScopePerson)
 	if needsPerson && !caller.Person {
 		var refusal apitest.RefusalAnswer
 		_ = json.Unmarshal(answer.Body, &refusal)

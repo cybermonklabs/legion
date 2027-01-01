@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -36,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:          v2MessageIDs(),
 		AbsentFields: slices.Concat(messageFieldsV2(""), messageFieldsV2("/replies/*")),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
 			core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal, core.FormNotServedAtACutRefusal,
 		},
 	}

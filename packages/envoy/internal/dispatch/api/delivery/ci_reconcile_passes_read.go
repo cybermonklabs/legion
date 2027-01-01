@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,24 +21,24 @@ const ciPassesWithinStatement = `
 	  and ($3::timestamptz is null or p.started_at < $3)
 	order by p.started_at desc, p.id desc`
 
-func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Duration, from, to *time.Time) ([]core.PassRecord, error) {
-	held, err := duty.LeaseHeld(ctx, pool, core.CiReconcileLease)
+func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Duration, from, to *time.Time) ([]PassRecord, error) {
+	held, err := duty.LeaseHeld(ctx, pool, CiReconcileLease)
 	if err != nil {
 		return nil, err
 	}
-	passes := []core.PassRecord{}
+	passes := []PassRecord{}
 	err = store.AsOwnerIn(ctx, pool, store.OwnerReadsCIReconcilePasses, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, ciPassesWithinStatement, liveWindow.Seconds(), from, to, core.CiPassWindow.Seconds())
+		rows, err := q.Query(ctx, ciPassesWithinStatement, liveWindow.Seconds(), from, to, CiPassWindow.Seconds())
 		if err != nil {
 			return fmt.Errorf("read the CI reconcile passes: %w", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
-			pass, live, newest, err := core.ScanCIPass(rows)
+			pass, live, newest, err := ScanCIPass(rows)
 			if err != nil {
 				return err
 			}
-			pass.State = core.CiPassStateOf(pass, live && held && newest)
+			pass.State = CiPassStateOf(pass, live && held && newest)
 			passes = append(passes, pass)
 		}
 		if err := rows.Err(); err != nil {
@@ -50,4 +50,57 @@ func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Durat
 		return nil, err
 	}
 	return passes, nil
+}
+
+const (
+	CiPassWindow     = 24 * time.Hour
+	CiReconcileLease = "ci-reconcile"
+)
+
+type ciPassState string
+
+const (
+	ciPassRunning   ciPassState = "running"
+	ciPassAbandoned ciPassState = "ended_without_completing"
+)
+
+type PassRecord struct {
+	ID        int64       `json:"id"`
+	Instance  string      `json:"instance"`
+	StartedAt time.Time   `json:"started_at"`
+	EndedAt   *time.Time  `json:"ended_at"`
+	State     ciPassState `json:"state"`
+	Counts    *passCounts `json:"counts"`
+}
+
+type passCounts struct {
+	RESTRequests int `json:"rest_requests"`
+	Records      int `json:"records"`
+	Heads        int `json:"heads"`
+	HeadsKnown   int `json:"heads_known"`
+}
+
+func CiPassStateOf(pass PassRecord, running bool) ciPassState {
+	switch {
+	case pass.EndedAt != nil:
+		return pass.State
+	case running:
+		return ciPassRunning
+	default:
+		return ciPassAbandoned
+	}
+}
+
+func ScanCIPass(row pgx.Row) (pass PassRecord, live, newest bool, err error) {
+	var outcome *string
+	var counts passCounts
+	if err := row.Scan(&pass.ID, &pass.Instance, &pass.StartedAt, &pass.EndedAt, &outcome,
+		&counts.RESTRequests, &counts.Records, &counts.Heads, &counts.HeadsKnown, &live, &newest); err != nil {
+		return PassRecord{}, false, false, fmt.Errorf("read the CI reconcile passes: %w", err)
+	}
+	if outcome != nil {
+		pass.State = ciPassState(*outcome)
+		pass.Counts = &counts
+	}
+	return pass, live, newest, nil
 }

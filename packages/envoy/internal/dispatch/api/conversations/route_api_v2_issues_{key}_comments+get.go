@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -24,6 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        issueCommentsV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		AbsentFields: commentFieldsV2("/items/*"),
-		Refusals:     core.ListRefusals(core.IssueMissingRefusal),
+		Refusals:     core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

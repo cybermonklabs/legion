@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -72,7 +73,7 @@ func (s *Server) IssueReadV2AtTheCut(ctx context.Context, answer *IssueReadV2, t
 		}
 	}
 	if answer.ApprovalGate != nil {
-		core.ApprovalGateAtTheCut(ctx, *answer.ApprovalGate, "")
+		documentkit.ApprovalGateAtTheCut(ctx, *answer.ApprovalGate, "")
 	}
 	if answer.Progress != nil {
 		tasks, err := s.TasksAtTheCut(ctx, []string{answer.Key})

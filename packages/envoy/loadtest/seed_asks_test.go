@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -298,7 +299,7 @@ func TestTheSeedFollowsEachCensusDistribution(t *testing.T) {
 			if row.name == "right twenty largest references, short p90" {
 				for i := range 20 {
 					check := askSeedCheck{Member: fmt.Sprintf("largest-%d", i), Largest: true,
-						Counts: []seedCount{{Population: "references", Field: "edges", Want: 100}}}
+						Counts: []seedCount{{Population: "references", Field: "items", Want: 100}}}
 					sample = append(sample, seedObservation{Check: check, Counts: []int{100}, Bytes: 500})
 				}
 			}
@@ -322,7 +323,7 @@ func TestTheSeedTakesADocumentsTopicFromItsCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LGA/artifacts" {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/projects/LGA/artifacts" {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL)
 				}
 				if _, err := fmt.Fprintf(w, `{"artifact":%s}`, tc.artifact); err != nil {
@@ -342,19 +343,19 @@ func TestTheSeedTakesADocumentsTopicFromItsCreate(t *testing.T) {
 func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/asks/ask-largest" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/asks/ask-largest" || r.URL.Query().Get("include") != "thread" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
 			return
 		}
-		if _, err := fmt.Fprint(w, `{"ask":{"id":"ask-largest","question":"x"},"replies":[{"body":"x"},{"body":"x"}],"edits":[],"answers":[]}`); err != nil {
+		if _, err := fmt.Fprint(w, `{"id":"ask-largest","question":"x","thread":{"replies":[{"body":"x"},{"body":"x"}],"edits":[],"answers":[]}}`); err != nil {
 			t.Error(err)
 		}
 	}))
 	defer srv.Close()
 	err := verifySeedAsks(context.Background(), newAPI(srv.URL, "test", 1), []askSeedCheck{{
-		Member: "ask-largest", Path: "/api/v1/asks/ask-largest", Largest: true,
-		Counts: []seedCount{{Population: "ask_replies", Field: "replies", Want: 3}},
+		Member: "ask-largest", Path: "/api/v2/asks/ask-largest?include=thread", Largest: true,
+		Counts: []seedCount{{Population: "ask_replies", Field: "thread.replies", Want: 3}},
 	}})
 	for _, want := range []string{"ask-largest", "ask_replies", "got 2", "want 3"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -362,8 +363,8 @@ func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 		}
 	}
 	err = verifySeedAsks(context.Background(), newAPI(srv.URL, "test", 1), []askSeedCheck{{
-		Member: "ask-largest", Path: "/api/v1/asks/ask-largest", TextBytes: 30,
-		Counts: []seedCount{{Population: "ask_replies", Field: "replies", Want: 2}},
+		Member: "ask-largest", Path: "/api/v2/asks/ask-largest?include=thread", TextBytes: 30,
+		Counts: []seedCount{{Population: "ask_replies", Field: "thread.replies", Want: 2}},
 	}})
 	if err == nil || !strings.Contains(err.Error(), "got 3 answer text bytes, want at least 27") {
 		t.Fatalf("got %v, want short text refusal despite sufficient total response bytes", err)
@@ -374,22 +375,22 @@ func TestTheReadBackCountsLargestReferenceKinds(t *testing.T) {
 	t.Parallel()
 	const ref = "dispatch://LGA/artifact/notes"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/references" || r.URL.Query().Get("to") != ref {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/references" || r.URL.Query().Get("to") != ref {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
 			return
 		}
-		if _, err := fmt.Fprint(w, `{"node":{"kind":"artifact"},"edges":[{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"comment"}}},{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"artifact"}}},{"kind":"owned_by","direction":"in","node":{"kind":"comment"}}]}`); err != nil {
+		if _, err := fmt.Fprint(w, `{"node":{"kind":"artifact"},"total":3,"items":[{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"comment"}}},{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"artifact"}}},{"kind":"owned_by","direction":"in","node":{"kind":"comment"}}]}`); err != nil {
 			t.Error(err)
 		}
 	}))
 	defer srv.Close()
 	a := newAPI(srv.URL, "test", 1)
 	counts := []seedCount{
-		{Population: "references", Field: "edges", Want: 3},
-		{Population: "references_comment_block", Field: "edges:comment_block", Want: 1},
-		{Population: "references_block", Field: "edges:block", Want: 2},
-		{Population: "references_comment", Field: "edges:comment", Want: 1},
+		{Population: "references", Field: "items", Want: 3},
+		{Population: "references_comment_block", Field: "items:comment_block", Want: 1},
+		{Population: "references_block", Field: "items:block", Want: 2},
+		{Population: "references_comment", Field: "items:comment", Want: 1},
 	}
 	if err := verifySeedAsks(t.Context(), a, []askSeedCheck{seedReferenceCheck(ref, true, counts)}); err != nil {
 		t.Fatal(err)
@@ -400,5 +401,62 @@ func TestTheReadBackCountsLargestReferenceKinds(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("got %v, want refusal naming %s", err, want)
 		}
+	}
+}
+
+func TestTheReadBackReadsEveryPageOfAList(t *testing.T) {
+	t.Parallel()
+	const rows = 450
+	served := rows
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		limit, start := 50, 0
+		if text := query.Get("limit"); text != "" {
+			limit, _ = strconv.Atoi(text)
+		}
+		if limit < 1 || limit > 200 {
+			http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+			return
+		}
+		answer := map[string]any{"total": rows}
+		switch before := query.Get("before"); {
+		case query.Get("state") != "dismissed":
+			start, _ = strconv.Atoi(query.Get("offset"))
+		case before != "":
+			at, id, _ := strings.Cut(before, ",")
+			last, _ := strconv.Atoi(id)
+			if at != fmt.Sprintf("at-%d", last) {
+				t.Errorf("a page before %q, which no row has", before)
+			}
+			start = last + 1
+			fallthrough
+		default:
+			answer["total"] = nil
+		}
+		items := []map[string]any{}
+		for n := start; n < min(start+limit, served); n++ {
+			items = append(items, map[string]any{"thread_id": strconv.Itoa(n), "dismissed_at": fmt.Sprintf("at-%d", n), "subject": "ten  bytes",
+				"waiting_on": []string{"agent", "human"}[n%2], "waiting_on_person": fmt.Sprintf("person-%d", n%7)})
+		}
+		answer["items"] = items
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "test", 1)
+	checks := []askSeedCheck{
+		{Member: "every open ask", Path: "/api/v2/asks?state=open", Largest: true, TextBytes: 10 * rows, Counts: []seedCount{
+			{Population: "open_asks", Field: "items", Want: rows}, {Population: "open_asks_human", Field: "waiting_on:human", Want: rows / 2},
+			{Population: "open_asks_people", Field: "waiting_on_person", Want: 7}}},
+		{Member: "reader", Path: "/api/v2/me/threads?state=dismissed", Largest: true, Counts: []seedCount{{Population: "reader_threads_dismissed", Field: "items", Want: rows}}},
+	}
+	if err := verifySeedAsks(t.Context(), a, checks); err != nil {
+		t.Fatal(err)
+	}
+	served = 300
+	if err := verifySeedAsks(t.Context(), a, checks[:1]); err == nil || !strings.Contains(err.Error(), "300 of its 450 rows") {
+		t.Errorf("a list that ends early gave %v", err)
+	}
+	if err := verifySeedAsks(t.Context(), a, checks[1:]); err == nil || !strings.Contains(err.Error(), "got 300, want 450") {
+		t.Errorf("a short list with no total gave %v", err)
 	}
 }

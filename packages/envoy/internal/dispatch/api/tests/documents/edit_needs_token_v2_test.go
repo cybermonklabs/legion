@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -509,7 +510,7 @@ func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 				if len(reads) == 0 {
 					t.Fatalf("the refusal %q names no read", says)
 				}
-				read := apitest.DecodeBody[core.ArtifactV2](t, apitest.WantStatus(t, "the read that the refusal names for block tokens", apitest.DispatchRequest(
+				read := apitest.DecodeBody[documentkit.ArtifactV2](t, apitest.WantStatus(t, "the read that the refusal names for block tokens", apitest.DispatchRequest(
 					t, handler, http.MethodGet, strings.ReplaceAll(reads[len(reads)-1][1], "{id}", document), nil, "alice"), http.StatusOK))
 				if present := apitest.ReadDocumentPrecondition(t, handler, document).Markdown; read.Markdown == nil || *read.Markdown != present || read.Blocks == nil {
 					t.Fatalf("the read %q does not show the text that its tokens guard", reads[len(reads)-1][1])

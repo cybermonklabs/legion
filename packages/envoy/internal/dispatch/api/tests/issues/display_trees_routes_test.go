@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -124,9 +126,9 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.SessionAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the session answers reads", Only: nil},
 	{Row: model.TextAsk{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the text reads' asks", Only: nil},
 	{Row: model.TextAsk{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the text reads' asks", Only: nil},
-	{Row: core.ArtifactTextForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "the document text reads", Only: nil},
-	{Row: core.ArtifactVersionTextForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "the version reads", Only: nil},
-	{Row: core.ArtifactV2ForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "include=text of /api/v2's document reads", Only: nil},
+	{Row: documentkit.ArtifactTextForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "the document text reads", Only: nil},
+	{Row: apiMoveDocuments.ArtifactVersionTextForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "the version reads", Only: nil},
+	{Row: documentkit.ArtifactV2ForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "include=text of /api/v2's document reads", Only: nil},
 	{Row: model.ArtifactApproval{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "every document read", Only: nil},
 	{Row: model.ArtifactReview{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "the reviews reads", Only: nil},
 	{Row: model.Handoff{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "one handoff and the latest of a phase", Only: nil},
@@ -154,10 +156,10 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.ReferencedBy{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the artifact references reads", Only: nil},
 	{Row: apiMoveDocuments.ArtifactReferenceV2ForTest{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/artifacts/{id}/references", Only: nil},
 	{Row: model.ReferenceLink{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "the issue references reads", Only: nil},
-	{Row: core.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
+	{Row: issues.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
 	{Row: displaymodel.MyReplyRow{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's replies read", Only: nil},
 	{Row: displaymodel.MyReplyReply{}, Field: "FirstLine", Form: apitest.TreeSibling, Mode: replyLineMode, Reads: "the caller's replies read", Only: nil},
-	{Row: core.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", Only: nil},
+	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", Only: nil},
 	{Row: displaymodel.SearchResult{}, Field: "Snippet", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the search reads", Only: nil},
 	{Row: displaymodel.WriteSuggestion{}, Field: "Snippet", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the related reads", Only: nil},
 	{Row: issues.ConstraintReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
@@ -176,15 +178,15 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensFindingReadForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensReadKindForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "Heading", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "EarlyWarning", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
+	{Row: graphkit.RiskTextsForTest{}, Field: "Heading", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
+	{Row: graphkit.RiskTextsForTest{}, Field: "EarlyWarning", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
+	{Row: graphkit.RiskTextsForTest{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
 	{Row: issues.LensInvokedForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens write", Only: nil},
 	{Row: issues.LensFindingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens and finding writes", Only: nil},
 	{Row: apiMoveDocuments.PremortemLens{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the pre-mortem conversion", Only: nil},
-	{Row: core.LensKindReadForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
-	{Row: core.LensKindSourceReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
-	{Row: core.LensKindSourceReadForTest{}, Field: "Reference", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
+	{Row: graphkit.LensKindReadForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
+	{Row: graphkit.LensKindSourceReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
+	{Row: graphkit.LensKindSourceReadForTest{}, Field: "Reference", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
 	{Row: displaymodel.ReferenceTarget{}, Field: "Name", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the reference targets reads", Only: nameTreeTarget},
 	{Row: displaymodel.ReferenceTargetPin{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "a document block's historical text in the reference targets reads", Only: nil},
 	{Row: model.Event{}, Field: "Payload", Form: apitest.TreeEventEnvelope, Mode: nil, Reads: "the event logs", Only: nil},
@@ -205,7 +207,7 @@ var plainTextFields = []plainTextField{
 	{model.IssueChild{}, "Title", plainIssueTitle},
 	{model.IssueBlocker{}, "Title", plainIssueTitle},
 	{displaymodel.IssueSummary{}, "Title", plainIssueTitle},
-	{core.IssueSummaryForTest{}, "Title", plainIssueTitle},
+	{issues.IssueSummaryForTest{}, "Title", plainIssueTitle},
 	{displaymodel.InboxIssue{}, "Title", plainIssueTitle},
 	{issues.IssueMapHeadForTest{}, "Title", plainIssueTitle},
 	{issues.IssueMapOutsideForTest{}, "Title", plainIssueTitle},
@@ -219,9 +221,9 @@ var plainTextFields = []plainTextField{
 	{model.ArchitectureTreeNone{}, "Title", plainIssueTitle},
 	{displaymodel.IssueTreeParent{}, "FirstLine", "it names the parent, whose own row carries the tree of its text"},
 	{model.Artifact{}, "Name", plainDocumentName},
-	{core.ArtifactV2ForTest{}, "Name", plainDocumentName},
-	{core.DocumentSummaryForTest{}, "Name", plainDocumentName},
-	{core.IssueSummaryDocumentForTest{}, "Name", plainDocumentName},
+	{documentkit.ArtifactV2ForTest{}, "Name", plainDocumentName},
+	{apiMoveDocuments.DocumentSummaryForTest{}, "Name", plainDocumentName},
+	{issues.IssueSummaryDocumentForTest{}, "Name", plainDocumentName},
 	{displaymodel.InboxDocument{}, "Name", plainDocumentName},
 	{model.OpenAskDocument{}, "Name", plainDocumentName},
 	{model.MyReviewDocument{}, "Name", plainDocumentName},

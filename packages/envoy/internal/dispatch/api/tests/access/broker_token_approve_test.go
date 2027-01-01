@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -159,7 +160,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	}
 	probed := 0
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if !slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopePerson) {
+		if !slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

@@ -9,6 +9,7 @@ import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delive
 import {
   blockInvalidDescription,
   checkStateSentence,
+  closedAs,
   nodeChangeSentence,
   noRoleRecorder,
   pullRequestCloseLine,
@@ -133,7 +134,7 @@ function describe(
         ? `reopened the issue into ${event.payload.status}`
         : "updated the issue";
     case "issue.closed":
-      return "closed the issue";
+      return `closed the issue${closedAs(event.payload.close)}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "claimed the issue"
@@ -163,6 +164,13 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.role_failed": {
+      const { cause, kind, launch, role, task } = event.payload;
+      const of = task === undefined ? `the ${role}` : `the ${role} of task ${task}`;
+      return kind === "start_failed"
+        ? `recorded that ${of} failed to start, launch ${launch} (${cause})`
+        : `recorded that ${of} lost its process, launch ${launch} (${cause})`;
+    }
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "marked the issue ready to start"

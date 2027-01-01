@@ -28,8 +28,14 @@ func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
-var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
+var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, liveEventReaderSQL) + ` and ` + stepWriterVisibleSQL + `)`
+
+var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
+	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
+		select from public.workflow_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
+			and ` + access.WorkflowWriterClause(`run.made_by`, liveEventReaderSQL) + `
+		offset 0))`
 
 var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
 	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL) + `)`
@@ -191,4 +197,8 @@ func (s *Server) EventFeedHead(ctx context.Context) (int64, error) {
 	}
 	slog.Warn("dispatch: whoami has no event_head to answer: no horizon is proven yet and an event insert of this database has been open since before every mark", "wait", eventFeedHeadWait)
 	return 0, ErrEventHeadUnproven
+}
+
+func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.ReadEventPage(ctx, who, core.PlainEventRows, query, arguments...)
 }

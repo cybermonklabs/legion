@@ -79,7 +79,7 @@ var replacedLabels = toolspec.ToolField{
 }
 
 func issueUpdateProblem(args goingtools.Arguments) error {
-	for _, name := range []string{"remove_external_link", "reason"} {
+	for _, name := range []string{"remove_external_link", "reason", "ended"} {
 		if _, named := args[name]; named {
 			return refusal("argument %q is a separate CLI operation and cannot be part of this field row", name)
 		}

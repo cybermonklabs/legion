@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "changes", Kind: core.KindReportForAPI,
 		Query: artifactChangesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: documents.ArtifactChanges{}},
-		IDs:   core.V2DocumentIDs(),
+		IDs:   documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal,

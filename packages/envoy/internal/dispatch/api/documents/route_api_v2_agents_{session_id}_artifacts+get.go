@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -17,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and its versions made by then, which latest_version and version_count count. One made after the cut is not listed, "+
 			"nor is one removed since, whose removal deleted its row. At a cut a list with no slug is 400 "+contracts.DispatchAsOfNotServed+"."),
 		Description: "List the files and images of an agent's conversation. sort=created_at, the default, lists the oldest " +
-			"first, and sort=-created_at the newest. " + core.ArtifactRowText +
+			"first, and sort=-created_at the newest. " + ArtifactRowText +
 			" slug=<slug> keeps the one at ref_key agent/<session_id>/<slug>, as dispatch://agent/<session_id>/artifact/<slug> " +
 			"names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset" +
 			". A session Dispatch holds no file of, or whose conversation the caller may not read, answers the empty list; a session_id that " +
@@ -27,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listAgentArtifactsV2,
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:        agentArtifactsV2Query{},
-		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[documentkit.ArtifactV2]{}},
 		Authorities:  []core.AuthorityRuleForAPI{agentArtifactListAuthority},
 		AbsentFields: []asof.AbsentField{},
 		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal,

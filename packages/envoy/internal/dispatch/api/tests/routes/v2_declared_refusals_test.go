@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -24,7 +25,7 @@ func probeRoute(t *testing.T, row core.RouteRowForTest, name string, handler htt
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	row.Versions, row.Pattern, row.Handler = core.OnlyV2ForTest, "/probe-"+name, handler
-	routes := api.MountRowForTest(row)
+	routes := requestkit.MountRowForTest(row)
 	if len(routes) != 1 {
 		t.Fatalf("a row served at /api/v2 alone is mounted %d times", len(routes))
 	}
@@ -122,7 +123,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				name := "layer-" + strings.NewReplacer(" ", "-").Replace(layer.name)
 				row := declaring(layer.plain)
 				row.Versions, row.Pattern = core.OnlyV2ForTest, "/probe-"+name
-				route := api.MountRowForTest(row)[0]
+				route := requestkit.MountRowForTest(row)[0]
 				mux := http.NewServeMux()
 				mux.HandleFunc(route.Method+" "+route.Pattern, api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, writesCode(layer.wrote)))
 				response := httptest.NewRecorder()
@@ -144,7 +145,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 		t.Parallel()
 		row := declaring(false)
 		row.Pattern = "/probe-another-mount"
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			if route.Version == core.ApiV1ForTest && api.RouteRefusalPolicyForTest(route) != nil {
 				t.Errorf("%s carries a refusal policy", route.Pattern)
 			}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -190,7 +191,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 			label := name(statement.SQL)
 			stage = append(stage, label)
 			if statement.Failed {
-				if label != "routeRosterQuery" || statement.Code != pgerrcode.UndefinedTable {
+				if label != "routeRosterQuery" || !store.SQLStateOf(statement.Code).Is(pgerrcode.UndefinedTable) {
 					t.Errorf("%s failed with SQLSTATE %s", label, statement.Code)
 				}
 				label += "!" + statement.Code
@@ -205,7 +206,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 		for _, refusal := range trip.Refused {
 			label := name(refusal.SQL)
 			x.refused = append(x.refused, label+"!"+string(refusal.Phase)+":"+refusal.Code)
-			if label != "routeRosterQuery" || refusal.Code != pgerrcode.UndefinedTable {
+			if label != "routeRosterQuery" || !store.SQLStateOf(refusal.Code).Is(pgerrcode.UndefinedTable) {
 				t.Errorf("unexpected statement refusal: %s", x.refused[len(x.refused)-1])
 			}
 			stage = append(stage, label)
