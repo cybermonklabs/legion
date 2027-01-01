@@ -54,8 +54,8 @@ type SessionUse struct {
 // session's first use. The first credential that is held to one project gives the session that
 // project for good: a broker token of one project, or a token of a limited member whose list names
 // one. A limited member's personal token gives it only while that member is the session's only user,
-// and after the first use only where dispatch_session_reader_person says so: the row can miss a use
-// from before it was made.
+// and after the first use only where dispatch_session_reader_person says so: a session that was used
+// before its row was made can have had another one.
 // The row lists each project that a credential's list named (target_project_keys), a lost one too: whoever may not see
 // one of them does not find the agent. A lost project never becomes the session's own: of a limited member's list, only
 // the projects that it still reaches count.
@@ -70,8 +70,8 @@ type SessionUse struct {
 // before the row.
 //
 // It answers false while a later identical use can still place the session: its project may not
-// exist yet, its only project is not held until the person becomes a limited member, or nothing
-// proves yet that the person is the session's only user.
+// exist yet, its only project is not held until the person becomes a limited member. So does a
+// limited member's personal token that cannot place a session from before its row.
 //
 // Every write that names a session with no row waits for that session's first use, and a process that hangs ends
 // nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and
