@@ -1206,7 +1206,7 @@ func consumerCreateOnly(data []byte) bool {
 }
 
 func createByAction(msg *nats.Msg) bool {
-	rest, ok := strings.CutPrefix(msg.Subject, "$JS.API.")
+	rest, ok := apiRequestOf(msg.Subject)
 	if !ok || !consumerCreateOnly(msg.Data) {
 		return false
 	}
@@ -1215,6 +1215,14 @@ func createByAction(msg *nats.Msg) bool {
 	}
 	named, ok := strings.CutPrefix(rest, "CONSUMER.CREATE.")
 	return ok && strings.Contains(named, ".")
+}
+
+func apiRequestOf(subject string) (string, bool) {
+	at := strings.Index(subject, ".API.")
+	if at <= 0 {
+		return "", false
+	}
+	return subject[at+len(".API."):], true
 }
 
 func sendsSafelyTwice(msg *nats.Msg) bool {

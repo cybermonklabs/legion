@@ -680,3 +680,36 @@ func TestADefiniteAskThroughAPlainDialGetsTheRefusalOfItsReplySubscription(t *te
 		t.Fatalf("the definite ask through a plain dial answered %v, %v, want the refusal of its reply subscription", got.reply, got.err)
 	}
 }
+
+// TestANamedCreateUnderAnyAPIPrefixGoesNoSecondTimeToAServerBefore210 sends a named consumer create with
+// the action "create" again through AskDefinitely, as the log reader does, to a server that reports 2.9.25,
+// under the API prefix of a JetStream domain and under an imported one. Such a server reads no action,
+// so a second copy could update the consumer. The ask must give no definite answer and send nothing. It
+// catches a guard that knows only the subjects under $JS.API.
+func TestANamedCreateUnderAnyAPIPrefixGoesNoSecondTimeToAServerBefore210(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartAnnouncing(t, "2.9.25")
+	const stream, name = "ACTION_READ", "created-once"
+	data, err := consumerActionBody(stream, &nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckExplicitPolicy}, "create")
+	if err != nil {
+		t.Fatalf("encode the create of %s: %v", name, err)
+	}
+	for _, subject := range []string{
+		"$JS.hub.API.CONSUMER.CREATE." + stream + "." + name,
+		"$JS.hub.API.CONSUMER.DURABLE.CREATE." + stream + "." + name,
+		"JS.imported.API.CONSUMER.CREATE." + stream + "." + name + ".action-read.>",
+	} {
+		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
+			var sent atomic.Uint64
+			_, err := DefiniteOn(testnats.Context(t), DialWith(uri), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+				reply, err := AskDefinitely(ctx, nc, &nats.Msg{Subject: subject, Data: data})
+				sent.Store(nc.Stats().OutMsgs)
+				return reply, err
+			})
+			if !errors.Is(err, ErrNoDefiniteAnswer) || !errors.Is(err, errCreateActionUnread) || sent.Load() != 0 {
+				t.Fatalf("the create on %s sent again to a server that reports 2.9.25 = %v after %d messages; want no definite answer, as a server before 2.10 reads no action, and no message sent", subject, err, sent.Load())
+			}
+		})
+	}
+}
