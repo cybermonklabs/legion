@@ -35,7 +35,7 @@ export function DisclosureButton({
       <svg
         {...palette}
         aria-hidden="true"
-        className={`size-2.5 shrink-0 ${dense ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
+        className={`size-2.5 shrink-0 ${dense ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-45 ml-1" : ""}`}
         fill="currentColor"
         viewBox="3 3 10 10"
       >

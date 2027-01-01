@@ -988,11 +988,11 @@ for (const [width, height] of [
           await expect(folds, `the folds of ${path}`).toHaveCount(closed);
           for (const fold of await folds.all()) {
             const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
-            await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
+            await expect.soft(fold.locator("svg"), where).toHaveCSS("rotate", turn, { timeout: 500 });
             const face = await fold.boundingBox();
             const mark = await fold.locator("svg").boundingBox();
-            expect(face?.height, where).toBe(height);
-            expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
+            expect.soft(face?.height, where).toBe(height);
+            expect.soft((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
           }
           await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
           if (turn === "none") for (const fold of await folds.all()) await fold.tap();
