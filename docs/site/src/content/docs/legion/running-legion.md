@@ -724,10 +724,9 @@ What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
   each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
-- **`projects.<KEY>.production_check`** (optional) decides whether the close of one of the
-  project's issues waits for a
-  [production check](/legion/legion/concepts/#the-production-check) after its merge, and which
-  role works it. It
+- **`projects.<KEY>.production_check`** (optional) names the role the daemon passes to Dispatch as
+  the `production_check_role` of each plan it imports
+  ([the production check](/legion/legion/concepts/#the-production-check)). It
   takes `off` or `tester`, and a project that names no key gets `tester`:
 
   ```yaml
@@ -736,16 +735,9 @@ What each part is for:
       production_check: tester
   ```
 
-  With `tester`, the first read of the issue's checks after its merge hands the tester the check's
-  first look in its session, a fresh one where the task had no tester step. An open production
-  check or retro can keep its session and pod after close. With `off`, no production check opens.
-  The loader refuses any other value and names the key and value it read. The check's record carries
-  the role it opened with, so changing the key leaves an open check with that role, and a check
-  opened before this release keeps the implementer.
-
-  The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else starts a look of a check. Between looks a message to the checking
-  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  With `off`, the daemon passes an empty role. The daemon opens no production check and starts no
+  look of one with either value. The loader refuses any other value and names the key and value it
+  read. `projects.<KEY>.deploys` is still
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
@@ -1297,10 +1289,7 @@ What each part is for:
 - **`controller`** (optional) is who runs the project's controller: `operator` (the default), you,
   with `legion controller start`, or `daemon`, a pod the daemon launches and keeps running
   ([Start the controller](#start-the-controller)).
-- Workflow limits, all optional: `linger_hours` (72), `production_check_hours` (336: how long an
-  issue's production check runs, counted from its open, before its last look, 14 days by default,
-  decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
-  pass, as [the close](/legion/legion/concepts/#the-close) says),
+- Workflow limits, all optional: `linger_hours` (72),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
   `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
@@ -1314,6 +1303,11 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
+- **`production_check_hours`** is a removed key: any value loads and sets nothing, since no time
+  limit applies to a production check. The loader warns once when the key is
+  set, `legion start` logs the warning as it boots, and `legion config check` prints it after its
+  `Config OK` line and exits 0. Remove the key. At boot the daemon closes as not run each open
+  production check, which only an earlier release opened.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
   waits for its roles; decimals are allowed.
   A repository cache that is not ready can keep the pod past that bound.
@@ -1951,7 +1945,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
    When an issue leaves the workflow (a move to `backlog` or `icebox`), when a claim moves to
-   another tree, for the checking role when a look of a production check ends, at a project pause
+   another tree, at a project pause
    and at a root agent's exit, the daemon ends the session and keeps it; when the desired state
    wants the agent again, it starts it, resuming its saved conversation where one is kept.
    A boot session-name conflict fails the claim.
@@ -1986,7 +1980,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
   plan-length: 4 issues — 2 control (random), 2 long (random)
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
-  open production checks: 1; the oldest, WIDGETS-12 #42 at 4b7d2a1, worked by the tester, look 1 woken by merge at 2026-10-03T10:15:02Z, next look 2026-10-17T10:15:02Z
+  open production checks: none
   open update rounds: none
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
@@ -2190,21 +2184,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   the architect itself on the pass that reads the answer, taking no further slot for it.
 
   The `open production checks` line counts the production checks still open and names the
-  oldest: its pull request, merge commit, the role working it, which look it
-  is on, what woke that look (`merge`, `check wake` for a scheduled look or retry, or `bound`),
+  oldest. The daemon opens no check now, and it closes as not run at each boot each check an
+  earlier release opened, so the count reads 0 after a boot. The line names the check's pull
+  request, merge commit, the role working it, which look it
+  is on, what woke that look (`merge`, `check wake` for a scheduled look or retry, or `result` for a recorded result),
   when it woke, and when its next look is due (`none` when no check is open).
   The role is on the line because a check opened before the release that gave the project
   `production_check` is worked by the implementer, and one opened after it by the role that
   setting names.
-
-  To move a production check's next wake earlier, run `legion project reschedule-check --issue <key> --opened-at <openedAt> --looks <looks> --wake-at <time> --operator-token-file <file>`.
-  Read `openedAt` and `looks` for that check from `legion state --json` and give the new wake as an RFC 3339 timestamp at least one minute ahead.
-  The check must be waiting between looks, and the new time must precede its next wake and final bound.
-  A check in parked verification waits for verification to resume.
-  After a failed look, the new wake must be at or after the earliest retry time.
-  Queued start-hold retries keep their scheduled times.
-  Each check accepts one override every two hours.
-  Repeating the same time succeeds without extending that interval.
 
   The `agents in a tool call` line names every claim in a turn whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,
@@ -2340,10 +2327,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   An answered root in the admission line reads `waiting`, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow.
-  For a closed issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
+  For an issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
   the role the check recorded as the one that works it — `looks`,
   `lookOpen`, `lastWake` with its `kind`, `detail` and `at`, `nextWakeAt`, when the next look is
-  due, and `last`), the
+  due, and `last`, which is always `false`), the
   `controllerLocator`, `pendingStatusWrites`,
   `heldOutboxRows` ([An issue's stop or start waits behind its own launch](/legion/legion/troubleshooting/#an-issues-stop-or-start-waits-behind-its-own-launch)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
@@ -2391,8 +2378,7 @@ Closing the terminal leaves the project without one, and the daemon logs
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried. A production check's retry of a claim whose launches ran out keeps the
-    count one short of the limit.
+    claim was last retried.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 
