@@ -67,7 +67,7 @@ func TestAPasskeySignInRefusesAFullMemberWhomNoAdminRegistered(t *testing.T) {
 	h.registerMember(t, email, "full")
 	device, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
 	h.requireMember(t, session, email, "full")
-	h.write(t, http.MethodDelete, "/api/v2/members/"+url.PathEscape(email), nil, http.StatusOK)
+	h.write(t, http.MethodPatch, "/api/v2/people/"+url.PathEscape(email), map[string]any{"member_kind": nil}, http.StatusOK)
 	h.requireSessionEnded(t, session)
 	row := func() string {
 		t.Helper()

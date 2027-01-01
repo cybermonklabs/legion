@@ -2,8 +2,9 @@
 -- (INFRA-7943).
 --
 -- registered_at is when an admin registered the person (PUT /api/v2/members/{email}, through
--- access.SetMemberKind), null where no registration stands; DELETE /api/v2/members/{email}
--- (access.RemoveRegistration) clears it. A standing registration invites its email (access.InvitedSQL).
+-- access.SetMemberKind), null where no registration stands; PATCH /api/v2/people/{email} with a null
+-- member_kind (access.RemoveRegistration) clears it. A standing registration invites its email
+-- (access.InvitedSQL).
 -- The migration registers no row: no release before this one recorded a registration.
 --
 -- invited_sign_in is whether the person's last Google sign-in was admitted by an invitation rather

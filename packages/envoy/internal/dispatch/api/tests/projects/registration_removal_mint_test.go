@@ -22,10 +22,10 @@ import (
 )
 
 // A personal token that an outside person mints while an administrator removes their full
-// registration (DELETE /api/v2/members/{email}) does not outlive the removal, whichever of the two
-// takes the person's row first. A mint that takes it first commits before the removal revokes, and
-// the removal revokes the new token with the others. A mint that waits for the removal finds that
-// the removal ended its credential, is refused with 401, and leaves no token.
+// registration (PATCH /api/v2/people/{email} with member_kind null) does not outlive the removal,
+// whichever of the two takes the person's row first. A mint that takes it first commits before the
+// removal revokes, and the removal revokes the new token with the others. A mint that waits for the
+// removal finds that the removal ended its credential, is refused with 401, and leaves no token.
 func TestATokenMintThatMeetsARemovalLeavesNoLiveToken(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{ProjectsTestOptions: testserver.ProjectsTestOptions{
@@ -42,7 +42,7 @@ func TestATokenMintThatMeetsARemovalLeavesNoLiveToken(t *testing.T) {
 		apitest.SeedExec(t, f.Database, "give "+email+" a browser session", `insert into user_sessions (login, generation) values ($1, 3)`, email)
 	}
 	removal := func(t *testing.T, ctx context.Context, email string) <-chan *httptest.ResponseRecorder {
-		return serveAsync(f.Handler, apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/members/"+email, nil, apitest.AccessAdmin).WithContext(ctx))
+		return serveAsync(f.Handler, apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/people/"+email, map[string]any{"member_kind": nil}, apitest.AccessAdmin).WithContext(ctx))
 	}
 	mintBody := func(name string, scopes ...string) map[string]any {
 		return map[string]any{"name": name, "scopes": scopes}
