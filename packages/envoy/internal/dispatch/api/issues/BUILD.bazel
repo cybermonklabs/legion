@@ -243,6 +243,7 @@ go_library(
         "route_api_v2_issues_{key}_steps_{id}_rating+put.go",
         "route_api_v2_issues_{key}_subscribers+get.go",
         "route_api_v2_issues_{key}_subscribers_{session_id}+delete.go",
+        "route_api_v2_issues_{key}_timeline+get.go",
         "route_api_v2_priorities+get.go",
         "route_api_v2_priorities+post.go",
         "route_api_v2_priorities_{id}+delete.go",
@@ -275,6 +276,8 @@ go_library(
         "task_review_comparison.go",
         "task_text.go",
         "text_scopes.go",
+        "timeline.go",
+        "timeline_outputs.go",
         "v2_issues.go",
         "v2_lenses.go",
         "v2_logs.go",
@@ -365,13 +368,18 @@ go_library(
 go_test(
     name = "issues_test",
     size = "small",  # keep
-    srcs = ["server_stand_ins_test.go"],
+    srcs = [
+        "server_stand_ins_test.go",
+        "timeline_test.go",
+    ],
     embed = [":issues"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/workflowstore",
     ],
 )
 

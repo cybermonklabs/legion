@@ -2028,6 +2028,7 @@ test("closing a pull request does not refresh verification results", () => {
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
     { queryKey: ["issues", "query"], when: expect.any(Function) },
+    { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
@@ -2397,15 +2398,44 @@ test("a live accepted run report refreshes its issue without a reload", () => {
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
-  "a %s refreshes Finished for the issue's project without a reload",
+  "a %s refreshes its issue's timeline and Finished for the issue's project without a reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
     expect(eventRefreshTargets(incoming, "alice")).toEqual([
       { queryKey: ["project-plans", "CORE"] },
+      { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     ]);
   }
 );
+
+const TIMELINE_KEY = { exact: true, queryKey: ["issue", "CORE-1", "timeline"] };
+
+test.each([
+  ["a pull request that opens", () => eventsByType["issue.pull_request_attribution_changed"]],
+  ["a pull request that merges or closes", () => eventsByType["pull_request.finalized"]],
+  ["a pull request Dispatch closes", () => eventsByType["issue.pull_request_closed"]],
+  ["a new document", () => eventsByType["artifact.created"]],
+  ["a document version", () => eventsByType["artifact.version"]],
+  ["a renamed document", () => eventsByType["artifact.renamed"]],
+  ["a removed document", () => eventsByType["artifact.removed"]],
+  ["a restored document", () => eventsByType["artifact.restored"]],
+  ["a retired document", () => eventsByType["document.retired"]],
+  ["a task that moves", () => eventsByType["workflow.task.changed"]],
+  ["the issue closing", () => eventsByType["issue.closed"]],
+  ["the issue opening again", () => event("issue.updated", { changed: ["status"], key: "CORE-1" })],
+  ["a new due date", () => event("issue.updated", { changed: ["due_date"], key: "CORE-1" })],
+  ["a new title", () => event("issue.updated", { changed: ["title"], key: "CORE-1" })],
+] as const)("%s refreshes the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).toContainEqual(TIMELINE_KEY);
+});
+
+test.each([
+  ["a change of labels", () => event("issue.updated", { changed: ["labels"], key: "CORE-1" })],
+  ["a comment", () => eventsByType["comment.created"]],
+] as const)("%s does not refresh the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
+});
 
 test.each(["access_group.changed", "github_repository.invalidated"] as const)(
   "a live %s requests no reload",

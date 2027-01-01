@@ -1249,6 +1249,29 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function changesTimeline(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "document.retired":
+    case "issue.pull_request_attribution_changed":
+    case "issue.pull_request_closed":
+    case "pull_request.finalized":
+      return true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return (
+        changesSteps(event) || changes?.has("due_date") === true || changes?.has("title") === true
+      );
+    }
+    default:
+      return changesSteps(event);
+  }
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1355,7 +1378,7 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   },
   {
     queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    matchesKey: (key) => key.length === 3 && (key[2] === "steps" || key[2] === "timeline"),
     discardData: true,
   },
 ];
@@ -1449,7 +1472,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return document === undefined ? [] : indexedDocumentTargets(document);
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
+    const issue = event.payload.issue;
+    return [
+      { queryKey: ["project-plans", event.project || issueProject(issue)] },
+      { exact: true, queryKey: ["issue", issue, "timeline"] },
+    ];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1545,6 +1572,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (changesTimeline(event)) {
+    targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
   if (
     event.type === "issue.closed" ||

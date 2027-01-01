@@ -1,8 +1,7 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type ReactNode,
-  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -15,48 +14,28 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery } from "../../../api/queries";
-import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
-import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
+import { artifactBlocksQuery, issueTimelineQuery } from "../../../api/queries";
+import type { ArtifactBlock, IssueDetails, TimelineTask } from "../../../api/types";
+import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
-import {
-  type KnownReferences,
-  namesBlockByLine,
-  PublishedReferenceNames,
-  type PublishedReferences,
-  useKnownReferences,
-} from "../../refs/reference-names";
+import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { conversationPath } from "../decisions-filter/decisions-parts";
-import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
-import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
+import { documentOfNode } from "../issue-artifacts";
+import { heldBy, type NodeFact, type TreeNode } from "../issue-tree";
 import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import { Timeline } from "../timeline/Timeline";
 import type { FailedRead } from "../tree-read-state";
-import { GanttChart, type GanttChartProps } from "./GanttChart";
-import { useMinute } from "./gantt-clock";
-import { DEFAULT_TASK, estimateWords, planTaskRows } from "./gantt-rows";
-import {
-  type GanttEntry,
-  type GanttRow,
-  neededIds,
-  needsChip,
-  planChart,
-  planOrder,
-  taskDocumentIds,
-  writtenOrder,
-} from "./plan-order";
+import { estimateWords, planTaskRows } from "./gantt-rows";
+import { planOrder, taskDocumentIds, writtenOrder } from "./plan-order";
 
-/** The three reads the Plan view is drawn from (`slots/view-plan.tsx`): the plan document's
- *  blocks, which are its tasks and their estimates, the spec's blocks, which are the statements a
- *  task serves, and the issue's steps read, the runs Legion recorded, which the chart's actual
- *  bars come from. */
 export type PlanRead = "plan" | "statements" | "steps";
 
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
@@ -77,7 +56,6 @@ export type PlanReads =
 
 export function PlanFilterBody({
   children,
-  due,
   emptyLine,
   filtered,
   issue,
@@ -86,25 +64,15 @@ export function PlanFilterBody({
   published,
   reads,
   root,
-  stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
   children?: (steps: boolean) => ReactNode;
-  /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
-   *  reader's zone, and nothing where none is given. */
-  due?: string | undefined;
-  /** Whether a words filter is on, under which the chart draws the view's tasks alone and no row
-   *  that no task stands behind. */
   filtered: boolean;
-  /** The issue's read, as the slot is handed it: its close, and which of its documents is its
-   *  plan (`planTaskRows`). */
   issue: IssueDetails;
   namesLine: OutlineReads["names"];
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
-  /** The issue's steps read, where it holds an answer. */
-  stepsRead: IssueSteps | undefined;
 }): ReactNode {
   const [steps, setSteps] = useState(false);
   const { artifacts } = tree;
@@ -122,8 +90,6 @@ export function PlanFilterBody({
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), enabled: false })),
   });
   const planId = roleDocument(issue, "plan")?.id;
-  // The chart's rows and their order, from every task of the plan, so a words filter changes no
-  // row's times or place.
   const entries = useMemo(() => {
     const held = new Map<string, readonly string[]>();
     for (const [rank, id] of documentIds.entries()) {
@@ -138,13 +104,10 @@ export function PlanFilterBody({
       planTaskRows({
         blocks: planId === undefined ? undefined : written[documentIds.indexOf(planId)],
         issue,
-        steps: stepsRead,
         tasks: writtenOrder(plan, artifacts, held),
       })
     );
-  }, [artifacts, documentIds, issue, plan, planId, stepsRead, written]);
-  // The reader's zone, which the chart is drawn in (`PlanChart`).
-  const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  }, [artifacts, documentIds, issue, plan, planId, written]);
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
   // drawn are those holding one of them, and none until the reads have answered, or until only
   // the steps read stands failed (`slots/view-plan.tsx`).
@@ -155,11 +118,12 @@ export function PlanFilterBody({
     for (const node of root.children) if (!held.has(node.id)) held.set(node.id, node);
     return held;
   }, [drawsRows, root]);
-  // Whether the chart draws the row of `key`: a task's where the view holds it, and a row that
-  // no task stands behind while no words filter is on.
-  const draws = useCallback(
-    (key: string) => (tasks.has(key) ? inView.has(key) : drawsRows && !filtered),
-    [drawsRows, filtered, inView, tasks]
+  const only = useMemo(
+    () =>
+      filtered
+        ? new Set([...inView.keys()].flatMap((id) => documentOfNode(id, artifacts)?.blockId ?? []))
+        : undefined,
+    [artifacts, filtered, inView]
   );
   const cycles = useMemo(
     () =>
@@ -201,12 +165,40 @@ export function PlanFilterBody({
     setTaken(revealed);
     setSteps(next);
   };
-  // A view with no row to draw - none in the view, or the reads not yet answered - draws no
-  // slot hands on (`emptyLine`) once the reads have answered. A view with no task but a row of
-  // Legion's run draws the switch and that row. The chart draws one line for each entry, in their
-  // order, holding the entry's own rows (`planChart`), so the entries say which rows it draws.
+  const landingHold = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => landingHold.current?.abort(), []);
+  const { addressActs } = tree;
+  const land = useCallback(
+    (row: HTMLElement) => {
+      setTaken(revealed);
+      landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
+    },
+    [addressActs, revealed]
+  );
+  const landOn =
+    landing && revealed !== undefined ? documentOfNode(revealed, artifacts)?.blockId : undefined;
+  const byBlock = useMemo(() => {
+    const held = new Map<string, TreeNode>();
+    for (const node of tasks.values()) {
+      const blockId = documentOfNode(node.id, artifacts)?.blockId;
+      if (blockId !== undefined && !held.has(blockId)) held.set(blockId, node);
+    }
+    return held;
+  }, [artifacts, tasks]);
+  const navigate = useNavigate();
+  const setFocusedNode = useSetFocusedNode();
+  const nodeOfRow = (task: TimelineTask): TreeNode | undefined => byBlock.get(task.key);
+  const focusRow = (task: TimelineTask): void => {
+    const node = nodeOfRow(task);
+    setFocusedNode(node === undefined ? undefined : focusedNodeOf(node));
+  };
+  const enterRow = (task: TimelineTask): void => {
+    const node = nodeOfRow(task);
+    const path = node === undefined ? undefined : conversationPath(node);
+    if (path !== undefined) navigate(path);
+  };
   const empty = !entries.some((entry) =>
-    entry.kind === "row" ? draws(entry.row.key) : entry.rows.some((row) => draws(row.key))
+    entry.kind === "row" ? inView.has(entry.row.key) : entry.rows.some((row) => inView.has(row.key))
   );
   const unreadable = reads.state === "failed" ? reads.failed : [];
   const failedLines = [
@@ -219,7 +211,15 @@ export function PlanFilterBody({
     })),
     ...namesLine,
   ];
-  const saysEmpty = empty && drawsRows && emptyLine !== undefined;
+  const timelineTasks = useQuery({
+    ...issueTimelineQuery(issue.key),
+    enabled: empty && drawsRows && !filtered,
+  }).data?.tasks;
+  const saysEmpty =
+    empty &&
+    drawsRows &&
+    emptyLine !== undefined &&
+    (filtered || timelineTasks?.some((task) => task.in_plan) === false);
   const emptyLineId = useId();
   const leaves = useContext(FailedLineLeaves);
   const treeBox = useCallback(
@@ -231,41 +231,6 @@ export function PlanFilterBody({
           },
     [leaves]
   );
-
-  // The chart's handlers, the issue page's, as the outline's are. The focus on a task's row puts
-  // its task in Details by the outline's own facts of it (`focusedNodeOf`: who wrote it, the item
-  // it is, its address, its state, its first line as its title, its kind), so a step's facts in
-  // Details are the same in the chart and under "Steps"; a row that no task stands behind puts the
-  // issue's own facts back. Enter on a task's row goes to it in the conversation, where it is
-  // edited, and on any other row nowhere.
-  const navigate = useNavigate();
-  const setFocusedNode = useSetFocusedNode();
-  const focusRow = (key: string): void => {
-    const task = tasks.get(key);
-    setFocusedNode(task === undefined ? undefined : focusedNodeOf(task));
-  };
-  const enterRow = (key: string): void => {
-    const task = tasks.get(key);
-    const path = task === undefined ? undefined : conversationPath(task);
-    if (path !== undefined) navigate(path);
-  };
-  // A task's row carries its node's marks, so the page's `[data-node-row]` readers (`t p`,
-  // Details) reach it as any row, and a row that no task stands behind its key.
-  const rowMarks = (key: string): Readonly<Record<string, string>> => {
-    const task = tasks.get(key);
-    return {
-      "data-node-id": key,
-      "data-node-row": "",
-      ...(task === undefined ? {} : { "data-node-type": task.type }),
-    };
-  };
-  // Each row's words: a task's own line; Legion's run in the page's words, and any other Legion
-  // task by its id.
-  const label = (row: GanttRow): ReactNode => {
-    const task = tasks.get(row.key);
-    if (task !== undefined) return <TaskLine task={task} />;
-    return <span {...(row.key === DEFAULT_TASK ? pageChrome : authorText)}>{row.label}</span>;
-  };
 
   const drawnBody = (
     <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
@@ -326,6 +291,9 @@ export function PlanFilterBody({
               {emptyLine}
             </p>
           ) : null}
+          {drawsRows && !filtered ? (
+            <Timeline holdsEscape={tree.holdsEscape} issueKey={issue.key} onFocusRow={focusRow} />
+          ) : null}
         </div>
       ) : steps ? (
         <>
@@ -341,99 +309,20 @@ export function PlanFilterBody({
           />
         </>
       ) : (
-        <PlanChart
-          {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
-          draws={draws}
-          due={due}
-          entries={entries}
-          heading={PLAN_WORDS.steps}
+        <Timeline
           holdsEscape={tree.holdsEscape}
-          land={landing ? revealed : undefined}
+          issueKey={issue.key}
+          land={landOn}
           onEnterRow={enterRow}
           onFocusRow={focusRow}
-          onLanded={setTaken}
-          reveal={revealed}
-          rowMarks={rowMarks}
-          thirdHeading={PLAN_WORDS.serves}
-          timeZone={timeZone}
-        >
-          {(part) => {
-            switch (part.kind) {
-              case "cycle":
-                return (
-                  <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
-                );
-              case "facts": {
-                const task = tasks.get(part.row.key);
-                return task === undefined ? (
-                  <EstimateWords minutes={part.row.estimate} />
-                ) : (
-                  <TaskFacts row={part.row} task={task} tasks={tasks} />
-                );
-              }
-              case "label":
-                return label(part.row);
-              case "third": {
-                const task = tasks.get(part.row.key);
-                return task === undefined ? null : (
-                  <TaskServes readings={published.readings} task={task} />
-                );
-              }
-              default:
-                return part satisfies never;
-            }
-          }}
-        </PlanChart>
+          onLand={land}
+          only={only}
+        />
       )}
       {children?.(steps)}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
-}
-
-/**
- * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
- * the reader's zone, with at most 12 ticks, which the chart lays again for the width of its axis
- * column. The body draws it only where it draws the chart, so the minute's timer and its render
- * reach the chart alone, and not the body under Steps, while its reads are out, or on an empty
- * view.
- *
- * An address that names a task puts the focus on its row, a cycle's included, and holds the row
- * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
- * the rows around it are still arriving and push it down the page. The hold is the chart's, and
- * ends as it leaves the page. The landing takes the following's acts (`addressActs`), including
- * the frame before focus; see the module doc of `components/focus-place.ts`.
- */
-function PlanChart({
-  addressActs,
-  due,
-  entries,
-  onLanded,
-  ...chart
-}: Omit<GanttChartProps, "layout" | "onLand"> & {
-  readonly addressActs?: RefObject<AbortController | undefined>;
-  /** The issue's due date, `YYYY-MM-DD`, where it has one. */
-  readonly due: string | undefined;
-  /** The chart's rows in their order (`planOrder`). */
-  readonly entries: readonly GanttEntry[];
-  readonly onLanded: (key: string) => void;
-}): ReactNode {
-  const now = useMinute();
-  const { timeZone } = chart;
-  const layout = useMemo(
-    () => planChart(entries, { due, now, ticks: 12, timeZone }),
-    [due, entries, now, timeZone]
-  );
-  const landingHold = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => landingHold.current?.abort(), []);
-  const land = useCallback(
-    (row: HTMLElement, key: string) => {
-      onLanded(key);
-      landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
-    },
-    [addressActs, onLanded]
-  );
-  return <GanttChart {...chart} layout={layout} onLand={land} />;
 }
 
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
@@ -451,17 +340,6 @@ function blocksOf(
   return answers.map((answer) => answer.data);
 }
 
-/** An estimate as the chart's facts draw it (`estimateWords`): "No estimate" is the page's own
- *  words, and an estimate's minutes and hours are a value (`authorText`), as a fact's value is
- *  (`NodeFacts.tsx`). */
-function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode {
-  return minutes === undefined ? (
-    <span {...pageChrome}>{PLAN_WORDS.no_estimate}</span>
-  ) : (
-    <span {...authorText}>{estimateWords(minutes)}</span>
-  );
-}
-
 /** The estimate a step's row draws in its body under Steps, which the chart draws in the row's
  *  facts: its size in words (`estimateWords`), or "No estimate" where it holds none. */
 function estimateFact(minutes: number | undefined): NodeFact {
@@ -470,13 +348,7 @@ function estimateFact(minutes: number | undefined): NodeFact {
     : { draw: "text", name: "size", value: estimateWords(minutes) };
 }
 
-function CycleLine({
-  inChart = false,
-  tasks,
-}: {
-  inChart?: boolean;
-  tasks: readonly TreeNode[];
-}): ReactNode {
+function CycleLine({ tasks }: { tasks: readonly TreeNode[] }): ReactNode {
   return (
     <p
       className={`mb-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm ${pageMutedText}`}
@@ -484,34 +356,13 @@ function CycleLine({
     >
       <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
       {tasks.map((task) => (
-        <TaskLink inChart={inChart} key={task.id} task={task} />
+        <TaskLink key={task.id} task={task} />
       ))}
     </p>
   );
 }
 
-/** A task's chart label and its name in another task's dependencies. */
-function TaskLine({ task }: { task: TreeNode }): ReactNode {
-  const title = useNodeLine(task, { surface: "plan-task-line" });
-  return (
-    <span {...(title.line === "" ? pageChrome : authorText)}>
-      {title.reads}
-      {renderNodeLineName(title, task.type)}
-    </span>
-  );
-}
-
-function chipLine(
-  chip: Pick<NodeChip, "reading" | "ref"> | undefined,
-  { lines, names }: KnownReferences
-): string {
-  if (chip?.reading === undefined) return "";
-  const route = parseNodeReference(chip.ref);
-  const name = namesBlockByLine(route, chip.reading) ? lines.get(chip.ref) : names.get(chip.ref);
-  return name === undefined ? "" : chipName(route, name);
-}
-
-function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): ReactNode {
+function TaskLink({ task }: { task: TreeNode }): ReactNode {
   const route = task.reference === undefined ? undefined : parseNodeReference(task.reference);
   const href = route === undefined ? undefined : referenceHref(route);
   const title = useNodeLine(task, { surface: "plan-task-line" });
@@ -525,7 +376,6 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
   ) : (
     <Link
       className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
-      {...(inChart ? { tabIndex: -1 } : {})}
       to={href}
       {...marks}
     >
@@ -533,106 +383,4 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
       {words}
     </Link>
   );
-}
-
-/**
- * A task's facts in the chart: its estimate in words, or "No estimate" (`EstimateWords`), and what
- * it needs, each by the task's own `needs` chip for it (`needsChip`), as the tree names it and the
- * steps' row draws it, in the needed task's marks: the author's words, or the page's own where
- * that task holds none, since the tree names it then by its kind's word. A chip the tree has not
- * named, or names by no words, names no task, so the row draws no need for it, names none from
- * the needed task's own node, and draws "· needs" only before a need it draws. The arrows are the
- * chart's, and join two drawn rows whatever the names.
- */
-function TaskFacts({
-  row,
-  task,
-  tasks,
-}: {
-  row: GanttRow;
-  task: TreeNode;
-  tasks: ReadonlyMap<string, TreeNode>;
-}): ReactNode {
-  const known = useKnownReferences();
-  const needs = neededIds(task).flatMap((id) => {
-    const needed = tasks.get(id);
-    if (needed === undefined) return [];
-    const words = chipLine(needsChip(task, needed), known);
-    const marks =
-      needed.reference !== undefined && known.lines.has(needed.reference) ? authorText : pageChrome;
-    return words === "" ? [] : [{ marks, needed, words }];
-  });
-  return (
-    <>
-      <EstimateWords minutes={row.estimate} />
-      {needs.length === 0 ? null : (
-        <>
-          <span {...pageChrome}>· {PLAN_WORDS.needs}</span>
-          {needs.map(({ marks, needed, words }) => (
-            <span data-plan-need={needed.id} key={needed.id} {...marks}>
-              {words}
-            </span>
-          ))}
-        </>
-      )}
-    </>
-  );
-}
-
-function TaskServes({
-  readings,
-  task,
-}: {
-  readings: PublishedReferences["readings"];
-  task: TreeNode;
-}): ReactNode {
-  const known = useKnownReferences();
-  const keyed = new Map<string, number>();
-  const parent = task.parentLine;
-  const serves = [
-    ...(parent?.type !== "requirement" || parent.reference === undefined
-      ? []
-      : [{ reading: readings.get(parent.reference), ref: parent.reference }]),
-    ...task.alsoUnder,
-  ]
-    .flatMap((chip) => {
-      const line = chipLine(chip, known);
-      return line === ""
-        ? []
-        : [{ line, reference: chip.ref, route: parseNodeReference(chip.ref) }];
-    })
-    .map((one) => {
-      const base = `ref:${one.reference}`;
-      const before = keyed.get(base) ?? 0;
-      keyed.set(base, before + 1);
-      return { ...one, key: before === 0 ? base : `${before} ${base}` };
-    });
-  return serves.map((one) => {
-    const href = one.route === undefined ? undefined : referenceHref(one.route);
-    // The chip is a box of its own, `data-plan-serve` for either kind, which draws its border and
-    // padding and wraps a long first word inside the column rather than run past it. A linked
-    // chip's link inside it draws none: below 1280 px a `dispatch-inline-link` takes 6 px of
-    // padding above and below (`styles.css`), which an inline link inside the box's 16 px line
-    // takes without growing the box. The chip draws a border and padding around its link, so the
-    // link is stretched over the whole box, its border included (the link's `::after`, laid over
-    // the box it is `relative` to): a press anywhere on the chip opens the statement, where a
-    // press on its edge would land on the row and give the row the focus.
-    const look = `min-w-0 rounded-md border px-2 py-px text-xs font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
-    return href === undefined ? (
-      <span className={look} data-plan-serve="" key={one.key} {...authorText}>
-        {one.line}
-      </span>
-    ) : (
-      <span className={`relative ${look}`} data-plan-serve="" key={one.key}>
-        <Link
-          className="dispatch-inline-link after:absolute after:-inset-px after:content-['']"
-          tabIndex={-1}
-          to={href}
-          {...authorText}
-        >
-          {one.line}
-        </Link>
-      </span>
-    );
-  });
 }

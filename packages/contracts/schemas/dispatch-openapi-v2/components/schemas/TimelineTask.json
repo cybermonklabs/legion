@@ -1,0 +1,56 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "done_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "estimate_minutes": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "in_plan": {
+      "type": "boolean"
+    },
+    "key": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "outputs": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineOutput"
+      },
+      "type": "array"
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineRun"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "key",
+    "label",
+    "estimate_minutes",
+    "needs",
+    "in_plan",
+    "done_at",
+    "runs",
+    "outputs"
+  ],
+  "type": "object"
+}

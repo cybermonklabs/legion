@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch v2 API contract describes the issue timeline, including the issue's current closure time, tasks, runs, and outputs. Pull request outputs include `awaits_first_review`.
+time: 2027-01-01T03:19:27Z
+custom:
+    Issue: issue-timeline

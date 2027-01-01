@@ -33,6 +33,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { noteDispatchTime } from "./dispatch-clock";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -372,6 +373,18 @@ export const issueStepsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
+    meta: { discardOnAccessRefusal: true },
+  });
+
+export const issueTimelineQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "timeline"],
+    queryFn: async () => {
+      const read = await api.getIssueTimeline(key);
+      const asOf = Date.parse(read.as_of);
+      if (Number.isFinite(asOf)) noteDispatchTime(asOf);
+      return read;
+    },
     meta: { discardOnAccessRefusal: true },
   });
 

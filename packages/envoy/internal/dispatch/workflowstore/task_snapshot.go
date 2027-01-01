@@ -279,16 +279,9 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 				return nil, err
 			}
 		}
-		if err := w.readMergeInclusions(ctx, q); err != nil {
+		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
 			return nil, err
 		}
-		if err := w.ResolveDependencies(ctx, q); err != nil {
-			return nil, err
-		}
-		if w.dependencies == nil {
-			w.dependencies = make(map[string]resolvedTaskDependencies)
-		}
-		w.derive()
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
 			return nil, err
 		}
@@ -300,6 +293,20 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 	}
 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
 	return w, nil
+}
+
+func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {
+	if err := w.readMergeInclusions(ctx, q); err != nil {
+		return err
+	}
+	if err := w.ResolveDependencies(ctx, q); err != nil {
+		return err
+	}
+	if w.dependencies == nil {
+		w.dependencies = make(map[string]resolvedTaskDependencies)
+	}
+	w.derive()
+	return nil
 }
 
 func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
@@ -381,26 +388,38 @@ func IssueHasTaskAttempts(ctx context.Context, q store.Queryer, issue string) (b
 }
 
 // IssueNativeSteps reads the native attempt records used by the mounted Steps
-// routes. The positional reader remains the source of historical positional rows.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]model.StepRecord, error) {
+// routes, and optionally the dates of the passes that still stand in the selected plan.
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, includeDoneAt bool) ([]model.StepRecord, map[string]*time.Time, error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
-		return nil, err
+		return nil, nil, err
 	}
 	w, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if includeDoneAt && w.Plan.TaskForm() {
+		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := w.ProjectNativeSteps(ctx, q, plans, visible); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	steps := make([]model.StepRecord, 0, len(w.Attempts))
+	var doneAt map[string]*time.Time
 	for _, attempt := range w.Attempts {
 		if attempt.PlanID != "" && attempt.Step != nil {
 			steps = append(steps, *attempt.Step)
+			if includeDoneAt && attempt.PassStands && attempt.Step.EndedAt != nil {
+				if doneAt == nil {
+					doneAt = make(map[string]*time.Time)
+				}
+				doneAt[w.Slot(attempt.TaskKey).ID] = attempt.Step.EndedAt
+			}
 		}
 	}
-	return steps, nil
+	return steps, doneAt, nil
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
@@ -2264,6 +2283,28 @@ func (task PlanTask) Joins() bool { return task.Role == "joiner" || task.Type ==
 
 func (task PlanTask) ProducesWork() bool {
 	return task.Role == "implementer" || task.Type == "implementation" || task.Joins()
+}
+
+// StepPhase names the phase shown for a workflow run by its kind, role or type.
+// It returns an empty string for a run without a recognized phase.
+func StepPhase(kind, role, roleType string) string {
+	task := PlanTask{Role: role, Type: roleType}
+	switch {
+	case kind == StepKindMerge || role == "merger":
+		return "merge"
+	case role == RoleAcceptance:
+		return "accept"
+	case role == "planner" || roleType == "planning":
+		return "plan"
+	case task.Testing():
+		return "test"
+	case task.ReviewsWork():
+		return "review"
+	case task.ProducesWork():
+		return "implement"
+	default:
+		return ""
+	}
 }
 
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {

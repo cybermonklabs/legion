@@ -1,22 +1,40 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
-import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
+import { artifactBlocksQuery, issueTimelineQuery } from "../../api/queries";
+import type {
+  Artifact,
+  IssueTimeline,
+  ReferenceTarget,
+  StepRecord,
+  TimelineTask,
+} from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { keptConversationSwitch } from "../issue/conversation-switch";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
-import { parseNodeReference } from "../refs/routes";
+import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   StepHistory,
@@ -28,6 +46,19 @@ import {
 import { stepVariant } from "../steps/steps-model";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
+
+const Timeline = lazy(() =>
+  import("../issue-page/timeline/Timeline").then((module) => ({ default: module.Timeline }))
+);
+
+// The timeline lists every document of the issue, so the plan's own document stands in it for
+// every plan; a chart of it alone shows nothing the tab does not.
+function showsWork(read: IssueTimeline, plan: string | undefined): boolean {
+  return (
+    read.tasks.length > 0 ||
+    read.outputs.some((output) => output.kind !== "document" || output.ref !== plan)
+  );
+}
 
 function BlockLink({
   reference,
@@ -225,6 +256,7 @@ function Tasks({
   documentPending = false,
   legacy,
   markEmpty,
+  onOpenStep,
 }: {
   active: boolean;
   addressed: string | undefined;
@@ -234,6 +266,7 @@ function Tasks({
   documentPending?: boolean;
   legacy: boolean;
   markEmpty: boolean;
+  onOpenStep: ((stepId: string) => void) | undefined;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
   const query = useStepRecords(
@@ -301,9 +334,52 @@ function Tasks({
     legacy && artifact !== undefined && target === undefined && query.data === undefined;
   const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
-  // The editor above the cards can gain its height after the runs arrive.
+
+  const timeline = useQuery(issueTimelineQuery(issueKey));
+  const planReference = useMemo(
+    () => (artifact === undefined ? undefined : buildDispatchReference(documentRoute(artifact))),
+    [artifact]
+  );
+  const charted =
+    timeline.data === undefined ? timeline.isError : showsWork(timeline.data, planReference);
+  const [chartDrawn, setChartDrawn] = useState(false);
+  const chartBox = useCallback((box: HTMLDivElement | null) => {
+    if (box !== null) setChartDrawn(true);
+  }, []);
+  const chartPending = charted ? !chartDrawn : timeline.data === undefined && !timeline.isError;
+  const order = useMemo(() => tasks.map((task) => task.id), [tasks]);
+  const navigate = useNavigate();
+  const { search } = useLocation();
+  const openRow = (row: TimelineTask): void => {
+    if (onOpenStep !== undefined && order.includes(row.key)) {
+      onOpenStep(row.key);
+      return;
+    }
+    const address = new URLSearchParams(keptConversationSwitch(search));
+    address.set("task", row.key);
+    navigate(`${buildIssuePath({ key: issueKey, kind: "plan" })}?${address}`);
+  };
+  const chart = charted ? (
+    <Suspense fallback={null}>
+      <div data-testid="plan-timeline" ref={chartBox}>
+        <Timeline
+          issueKey={issueKey}
+          onEnterRow={openRow}
+          onPressRow={openRow}
+          order={order}
+          pageKeys={false}
+        />
+      </div>
+    </Suspense>
+  ) : null;
+
+  // The editor and the chart above the cards can gain their height after the runs arrive.
   const placement = (addressed: boolean) =>
-    loadingRuns ? "loading" : addressed && documentPending ? "before-text" : "ready";
+    loadingRuns
+      ? "loading"
+      : addressed && (documentPending || chartPending)
+        ? "before-text"
+        : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
@@ -380,6 +456,7 @@ function Tasks({
 
   return (
     <>
+      {chart}
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {awaitingTarget ? notice : null}
       {cards}
@@ -394,6 +471,7 @@ export function PlanTab({
   children,
   documentHasWords,
   issueKey,
+  onOpenStep,
 }: RoleDocumentTabProps): ReactNode {
   const { key, pathname, search } = useLocation();
   const legacy = pathname.endsWith("/steps");
@@ -428,6 +506,7 @@ export function PlanTab({
           issueKey={issueKey}
           legacy={legacy}
           markEmpty={false}
+          onOpenStep={onOpenStep}
         />
       </div>
     );
@@ -448,6 +527,7 @@ export function PlanTab({
         issueKey={issueKey}
         legacy={legacy}
         markEmpty={documentHasWords === false}
+        onOpenStep={onOpenStep}
       />
     </section>
   );

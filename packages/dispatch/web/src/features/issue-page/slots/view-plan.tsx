@@ -163,7 +163,6 @@ export function ViewPlanSlot({
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
           context={view.context}
-          due={issue.due_date ?? undefined}
           emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
           filtered={address.filter !== ""}
           filtering={view.filtering}
@@ -180,7 +179,6 @@ export function ViewPlanSlot({
           reveal={savedSteps || address.task !== undefined ? undefined : reveal}
           root={view.root}
           rootRow={view.rootRow}
-          stepsRead={stepsRead.data}
         >
           {(steps) => {
             if (!answered || (!steps && task === undefined && !fromSteps)) return null;

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/timeline` returns an issue's plan and historical tasks, their runs, and visible pull requests and documents. It includes recorded estimates, the due date, and the issue's current closure time. Pull request outputs include the recorded first review time and whether Dispatch is waiting for a first review.
+time: 2027-01-01T03:19:27Z
+custom:
+    Issue: issue-timeline

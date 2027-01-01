@@ -61,6 +61,11 @@ func init() {
 	ReadRowDrives["GET /api/v2/issues/{key}/checks"] = checks
 	copyRead("/issues/{key}/role-holder-set", "/issues/{key}/role-holders", "/issues/$issue/role-holder-set")
 	copyRead("/issues/{key}/step-tasks", "/issues/{key}/steps", "/issues/$issue/step-tasks")
+	timeline := ReadRowDrives["GET /api/v2/issues/{key}/step-tasks"]
+	timeline.Target = "/api/v2/issues/$issue/timeline"
+	timeline.Statement = apitest.StatementOf(`\btransaction_timestamp\(\) from issues where\b`)
+	timeline.Volatile = []apitest.VolatileMember{{Path: "as_of", Reason: "the timeline dates each read at its database snapshot"}}
+	ReadRowDrives["GET /api/v2/issues/{key}/timeline"] = timeline
 	copyRead("/known-sessions", "/agents/known", "/known-sessions?id=$session")
 	copyRead("/limit-set", "/limits", "/limit-set")
 	copyRead("/me", "/whoami", "/me")

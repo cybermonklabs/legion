@@ -1,0 +1,805 @@
+/** @stack real the timeline reads the runs, plans, pull requests and documents the server stored,
+ *  and hides from a reader the pull requests of issues that reader does not see */
+import type { PlanRecordInput } from "@legion/contracts";
+import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
+
+import type { IssueTimeline } from "../web/src/api/types";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline-words";
+import { pageGanttLink } from "../web/src/theme/classes";
+import {
+  baseUrl,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  e2eAgentToken,
+  editArtifact,
+  patchIssue,
+  putStep,
+} from "./api";
+import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
+import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
+import { daemonOf, focusedNodeFacts, putPlan } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
+import { expect, test } from "./test";
+import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
+
+const HOUR = 3_600_000;
+const RUN_DAY = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+const NOW = Date.parse(`${RUN_DAY}T12:00:00Z`);
+const REPO = "acme/widgets";
+const STEPS = ["planner", "implementer", "tester", "reviewer"] as const;
+const ROLES = {
+  implement: { role: "implementer", step: 2, type: "implementation" },
+  plan: { role: "planner", step: 1, type: "planning" },
+  review: { role: "reviewer", step: 4, type: "review" },
+  test: { role: "tester", step: 3, type: "testing" },
+} as const;
+const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const CLOCK = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  hourCycle: "h23",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+function at(hours: number): string {
+  return new Date(NOW + hours * HOUR).toISOString();
+}
+
+function day(hours: number): string {
+  return DAY.format(NOW + hours * HOUR);
+}
+
+function when(hours: number): string {
+  return `${day(hours)} ${CLOCK.format(NOW + hours * HOUR)}`;
+}
+
+function ran(name: string, from: number, to: number, result = "passed"): string {
+  return `${name}, started ${when(from)}, ended ${when(to)}, ${result}`;
+}
+
+interface PlannedTask {
+  readonly id: string;
+  readonly label: string;
+  readonly minutes?: number;
+  readonly needs?: readonly string[];
+}
+
+async function seedPlan(
+  key: string,
+  tasks: readonly PlannedTask[]
+): Promise<{ id: string; slug: string }> {
+  const content = tasks
+    .map(({ id, label, minutes, needs = [] }) => {
+      const size = minutes === undefined ? "" : ` size="${minutes}"`;
+      const refs = needs.map((need) => `dispatch://${key}/artifact/plan-md#b-${need}`).join(" ");
+      return `:::plan_task{#${id}${size}${refs === "" ? "" : ` needs="${refs}"`}}\n${label}\n:::\n`;
+    })
+    .join("\n");
+  const { artifact } = await createIssueArtifact(key, { content, name: "plan.md" });
+  await putPlan(
+    key,
+    tasks.map(({ id, needs = [] }) => ({ id, needs: [...needs], steps: [...STEPS] })),
+    artifact.id
+  );
+  return artifact;
+}
+
+async function putPlanAgain(
+  key: string,
+  tasks: readonly string[],
+  artifactId: string
+): Promise<void> {
+  const response = await fetch(
+    new URL(`/api/v1/issues/${key}/plans/${crypto.randomUUID()}`, baseUrl),
+    {
+      body: JSON.stringify({
+        actor: daemonOf(key.split("-")[0] ?? key).actor,
+        artifact_id: artifactId,
+        generation: 2,
+        source: "owner",
+        tasks: tasks.map((id) => ({ id, needs: [], steps: [...STEPS] })),
+        version: 2,
+      } satisfies PlanRecordInput),
+      headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+      method: "PUT",
+    }
+  );
+  if (!response.ok) throw new Error(`the second plan of ${key}: ${await response.text()}`);
+}
+
+async function run(
+  key: string,
+  task: string,
+  phase: keyof typeof ROLES,
+  from: number,
+  to: number | null,
+  {
+    pull,
+    result = "passed",
+    session,
+  }: { pull?: number; result?: "failed" | "passed"; session: string }
+): Promise<void> {
+  const { role, step, type } = ROLES[phase];
+  await putStep(key, crypto.randomUUID(), {
+    agent: `legion-${role}`,
+    generation: 1,
+    kind: "step",
+    role,
+    session,
+    started_at: at(from),
+    step,
+    task,
+    type,
+    ...(to === null ? {} : { ended_at: at(to), result }),
+    ...(result === "failed" ? { returned_to: ROLES.implement.step } : {}),
+    ...(pull === undefined ? {} : { pull_request: pull, repo: REPO }),
+  });
+}
+
+async function merged(key: string, task: string, hours: number): Promise<void> {
+  await putStep(key, crypto.randomUUID(), {
+    ended_at: at(hours),
+    generation: 1,
+    kind: "merge",
+    result: "passed",
+    role: "merger",
+    step: 0,
+    task,
+  });
+}
+
+async function pullRequest(row: {
+  readonly issue: string;
+  readonly merged?: number;
+  readonly number: number;
+  readonly opened: number;
+  readonly reviewed?: number;
+  readonly title: string;
+}): Promise<void> {
+  const sha = String(row.number).padStart(40, "0");
+  const mergedAt = row.merged === undefined ? "NULL" : `'${at(row.merged)}'`;
+  await sql(
+    `INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, attribution_source, title, url, opened_at, merged_at, event_at, checked_at)
+     VALUES ('${REPO}', ${row.number}, '${sha}', '${row.merged === undefined ? "open" : "merged"}', ${sqlLiteral(row.issue)}, 'title_body', ${sqlLiteral(row.title)}, 'https://github.com/${REPO}/pull/${row.number}', '${at(row.opened)}', ${mergedAt}, now(), now())`
+  );
+  if (row.reviewed !== undefined) {
+    await sql(
+      `INSERT INTO pull_request_window_facts (repo, number, head_sha, first_review_at)
+       VALUES ('${REPO}', ${row.number}, '${sha}', '${at(row.reviewed)}')`
+    );
+  }
+}
+
+async function documentAt(
+  key: string,
+  name: string,
+  hours: number,
+  session?: string
+): Promise<void> {
+  const { artifact } = await createIssueArtifact(key, { content: `# ${name}\n\nWords.\n`, name });
+  const authors =
+    session === undefined
+      ? "authors"
+      : `jsonb_build_array(jsonb_build_object('kind', 'session', 'id', ${sqlLiteral(session)}))`;
+  await sql(
+    `update artifact_versions set created_at = '${at(hours)}', authors = ${authors} where artifact_id = '${artifact.id}'`
+  );
+}
+
+async function readerOn(
+  browser: Browser,
+  login: string,
+  size: { height: number; width: number } = DESKTOP,
+  clock: "fixed" | "running" = "fixed"
+): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await asUser(browser, login, { timezoneId: "UTC" });
+  await withIssuePage(context, login);
+  await context.route(
+    (url) => /^\/api\/v2\/issues\/[^/]+\/timeline$/.test(url.pathname),
+    async (route) => {
+      const response = await route.fetch();
+      const read = (await response.json()) as IssueTimeline;
+      await route.fulfill({ json: { ...read, as_of: at(0) }, response });
+    }
+  );
+  const page = await context.newPage();
+  if (clock === "fixed") await page.clock.setFixedTime(NOW);
+  await page.setViewportSize(size);
+  return { context, page };
+}
+
+async function openTimeline(page: Page, key: string, rest = ""): Promise<IssueTimeline> {
+  const answer = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/timeline`
+  );
+  await gotoIssue(page, `${presetPath(key, "plan")}${rest}`);
+  const read = (await (await answer).json()) as IssueTimeline;
+  await expect(timeline(page)).toBeVisible();
+  return read;
+}
+
+function timeline(page: Page): Locator {
+  return page.locator("section[data-timeline]");
+}
+
+function row(page: Page, key: string): Locator {
+  return timeline(page).locator(`[data-timeline-task="${key}"]`);
+}
+
+function stateOf(page: Page, key: string): Locator {
+  return row(page, key).locator(".sr-only[data-page-chrome]");
+}
+
+function marks(page: Page, key: string): Promise<(string | null)[]> {
+  return row(page, key)
+    .locator("[data-timeline-track] [role=img]")
+    .evaluateAll((all) => all.map((one) => one.getAttribute("aria-label")));
+}
+
+function facts(page: Page, key: string): Locator {
+  return row(page, key)
+    .locator(":scope > div")
+    .first()
+    .locator(
+      ":scope > span.block.text-xs:not([data-timeline-hours], [data-timeline-waits], [data-timeline-links])"
+    );
+}
+
+function hours(page: Page, key: string): Locator {
+  return row(page, key).locator("[data-timeline-hours]");
+}
+
+function links(locator: Locator): Promise<(string | null)[]> {
+  return locator.locator("a[href]").evaluateAll((all) => all.map((one) => one.textContent));
+}
+
+function outputsOf(read: IssueTimeline, key: string): (number | string)[] {
+  return (read.tasks.find((task) => task.key === key)?.outputs ?? []).map((output) =>
+    output.kind === "pull_request" ? output.number : output.name
+  );
+}
+
+test.use({ timezoneId: "UTC" });
+
+// SLOW(>=2s): seeds a plan of four tasks with eleven runs, two pull requests and two documents,
+// and reads the timeline as two readers.
+test("the timeline draws each task's runs, sent-back sign, done ring, pull requests and documents, and a second reader sees no hidden pull request", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLA", name: "Timeline" });
+  await createProject({ key: "TLH", name: "Hidden work" });
+  const hidden = await createIssue({ project: "TLH", title: "A change nobody else sees" });
+  await sql("update projects set owner = 'alice', visibility = 'private' where key = 'TLH'");
+  const { key } = await createIssue({ project: "TLA", title: "Ship the widget" });
+  await seedPlan(key, [
+    { id: "t1", label: "Build the parser", minutes: 480 },
+    { id: "t2", label: "Wire the parser in", minutes: 360, needs: ["t1"] },
+    { id: "t3", label: "Read the wired rows back", minutes: 120, needs: ["t2"] },
+    { id: "t4", label: "Write the notes" },
+  ]);
+  await run(key, "t1", "implement", -30, -27, { session: "a-implementer" });
+  await run(key, "t1", "test", -27, -26, { result: "failed", session: "a-tester" });
+  await run(key, "t1", "implement", -26, -24, { session: "a-implementer" });
+  await run(key, "t1", "test", -24, -23, { session: "a-tester" });
+  await run(key, "t1", "review", -23, -22, { session: "a-reviewer" });
+  await merged(key, "t1", -21);
+  await run(key, "t2", "implement", -6, -4, { pull: 41, session: "b-implementer" });
+  await run(key, "t2", "test", -5, -4, { session: "b-tester" });
+  await run(key, "t2", "implement", -2, null, { pull: 42, session: "b-implementer" });
+  await pullRequest({ issue: key, merged: -3, number: 41, opened: -5, title: "Parse the rows" });
+  await pullRequest({ issue: hidden.key, number: 42, opened: -1, title: "Wire the hidden rows" });
+  await documentAt(key, "parser-notes.md", -25, "a-implementer");
+  await documentAt(key, "handbook.md", -8);
+
+  const alice = await readerOn(browser, "alice");
+  try {
+    const { page } = alice;
+    const read = await openTimeline(page, key);
+    expect(outputsOf(read, "t2")).toEqual([41, 42]);
+    expect(await marks(page, "t1")).toEqual([
+      TIMELINE_WORDS.no_step,
+      ran("Implement 3h", -30, -27),
+      ran("Test 1h", -27, -26, "sent back"),
+      ran("Implement 2h", -26, -24),
+      ran("Test 1h", -24, -23),
+      ran("Review 1h", -23, -22),
+    ]);
+    await expect(
+      row(page, "t1").getByRole("img", { name: ran("Test 1h", -27, -26, "sent back") })
+    ).toHaveClass(/border-page-failed/);
+    await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
+    await expect(facts(page, "t1")).toHaveText(`${day(-21)} · ${TIMELINE_WORDS.agent_count(3)}`);
+    await expect(hours(page, "t1")).toHaveText("8h of 8h expected");
+    await expect(row(page, "t1").locator("[data-timeline-sign]")).toHaveText(
+      TIMELINE_WORDS.sent_back(1)
+    );
+    expect(await links(row(page, "t1"))).toEqual([`Document parser-notes.md, ${day(-25)}`]);
+
+    await expect(stateOf(page, "t2")).toHaveText(`${TIMELINE_WORDS.states.under_way}: `);
+    expect((await marks(page, "t2")).slice(-2)).toEqual([
+      `Implement 2h, started ${when(-2)}, still running`,
+      "Still expected, 2h",
+    ]);
+    expect(await links(row(page, "t2"))).toEqual([
+      `#41 Parse the rows, ${TIMELINE_WORDS.pull_request.merged(day(-3))}`,
+      `#42 Wire the hidden rows, ${TIMELINE_WORDS.pull_request.open}`,
+    ]);
+    await expect(stateOf(page, "t4")).toHaveText(`${TIMELINE_WORDS.states.not_started}: `);
+    expect(await marks(page, "t4")).toEqual([]);
+    await expect(
+      timeline(page).locator(`svg path.${pageGanttLink}`),
+      "no arrow joins t2 to t3, which waits for it"
+    ).toHaveAttribute("d", /^M[\d.]+ [\d.]+H[\d.]+V[\d.]+/);
+    await expect(timeline(page).locator("[data-timeline-agents]")).toContainText(
+      TIMELINE_WORDS.agents_now(1, 2)
+    );
+    const outputs = timeline(page).locator("[data-timeline-outputs]");
+    expect(await links(outputs)).toContain(`Document handbook.md, ${day(-8)}`);
+    expect(await links(outputs)).not.toContain(`Document parser-notes.md, ${day(-25)}`);
+  } finally {
+    await alice.context.close();
+  }
+
+  const bob = await readerOn(browser, "bob");
+  try {
+    const { page } = bob;
+    const answer = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/timeline`
+    );
+    await gotoIssue(page, presetPath(key, "plan"));
+    const body = await (await answer).text();
+    const read = JSON.parse(body) as IssueTimeline;
+    expect(outputsOf(read, "t2")).toEqual([41]);
+    expect(body).not.toContain("Wire the hidden rows");
+    expect(body).not.toContain("/pull/42");
+    expect(body).not.toContain(hidden.key);
+    await expect(timeline(page)).toBeVisible();
+    expect(await links(row(page, "t2"))).toEqual([
+      `#41 Parse the rows, ${TIMELINE_WORDS.pull_request.merged(day(-3))}`,
+    ]);
+  } finally {
+    await bob.context.close();
+  }
+});
+
+// SLOW(>=2s): seeds five tasks with five runs and a due date, and reads the timeline once.
+test("the timeline reads hours against estimates, forecasts what is still expected, and flags the due day", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLB", name: "Timeline hours" });
+  const { key } = await createIssue({ project: "TLB", title: "Plan the hours" });
+  await seedPlan(key, [
+    { id: "t1", label: "Draw the chart", minutes: 480 },
+    { id: "t2", label: "Read the chart back", minutes: 240, needs: ["t1"] },
+    { id: "t3", label: "Tidy the rows", minutes: 120 },
+    { id: "t4", label: "Write the notes" },
+    { id: "t5", label: "Send the notes", minutes: 60, needs: ["t4"] },
+  ]);
+  await run(key, "t1", "plan", -8, -6, { session: "c-planner" });
+  await run(key, "t1", "implement", -6, -3, { session: "c-implementer" });
+  await run(key, "t1", "test", -5, -4, { session: "c-tester" });
+  await run(key, "t3", "implement", -10, -5, { session: "c-tidier" });
+  await patchIssue(key, { due_date: RUN_DAY });
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    await openTimeline(page, key);
+    await expect(hours(page, "t1")).toHaveText("3h of 8h expected");
+    await expect(row(page, "t1").getByRole("img", { name: "Still expected, 5h" })).toHaveCount(1);
+    await expect(facts(page, "t1")).toHaveText(
+      `${TIMELINE_WORDS.by(day(5))} · ${TIMELINE_WORDS.agent_count(3)}`
+    );
+    await expect(hours(page, "t2")).toHaveText(TIMELINE_WORDS.expected("4h"));
+    await expect(row(page, "t2").getByRole("img", { name: "Still expected, 4h" })).toHaveCount(1);
+    await expect(facts(page, "t2")).toHaveText(TIMELINE_WORDS.by(day(9)));
+    await expect(row(page, "t2").locator("[data-timeline-waits]")).toHaveText(
+      TIMELINE_WORDS.waits_for("Draw the chart", 0)
+    );
+    await expect(row(page, "t1").locator("[data-timeline-waits]")).toHaveCount(0);
+    await expect(hours(page, "t3")).toHaveText("5h of 2h expected");
+    await expect(hours(page, "t3").locator("b.text-page-failed")).toHaveText("5h");
+    await expect(row(page, "t3").locator("[aria-hidden=true] .bg-page-failed")).toHaveCount(1);
+    await expect(hours(page, "t4")).toHaveText(TIMELINE_WORDS.no_estimate);
+    await expect(row(page, "t4")).not.toContainText("by ");
+    await expect(facts(page, "t5")).toHaveText(TIMELINE_WORDS.no_date_estimate("Write the notes"));
+    await expect(row(page, "t5").getByRole("img", { name: /^Still expected/ })).toHaveCount(0);
+    await expect(timeline(page).locator("[data-timeline-due]")).toHaveText(
+      TIMELINE_WORDS.due(day(11))
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds two tasks with two runs, closes the issue, and reads the timeline once.
+test("a closed issue's timeline ends at its close and forecasts nothing", async ({ browser }) => {
+  await createProject({ key: "TLC", name: "Timeline closed" });
+  const { key } = await createIssue({ project: "TLC", title: "Finish the widget" });
+  await seedPlan(key, [
+    { id: "t1", label: "Build the widget", minutes: 120 },
+    { id: "t2", label: "Check the widget", minutes: 60, needs: ["t1"] },
+  ]);
+  await run(key, "t1", "implement", -5, -4, { session: "d-implementer" });
+  await run(key, "t1", "test", -3, null, { session: "d-tester" });
+  await patchIssue(key, { status: "done" });
+  await sql(`update issues set closed_at = '${at(-1)}' where key = ${sqlLiteral(key)}`);
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    const read = await openTimeline(page, key);
+    expect(read.closed_at === null ? null : Date.parse(read.closed_at)).toBe(NOW - HOUR);
+    await expect(timeline(page).locator("[data-timeline-now]")).toHaveText(TIMELINE_WORDS.closed);
+    expect(await marks(page, "t1")).toEqual([
+      TIMELINE_WORDS.no_step,
+      ran("Implement 1h", -5, -4),
+      `Test 2h, started ${when(-3)}`,
+    ]);
+    await expect(timeline(page).getByRole("img", { name: /^Still expected/ })).toHaveCount(0);
+    await expect(timeline(page).locator("[role=tree]")).not.toContainText("by ");
+    await expect(timeline(page)).not.toContainText("no date");
+    await expect(timeline(page).locator("[data-timeline-agents]")).toContainText(
+      TIMELINE_WORDS.agents_most(1)
+    );
+    await expect(timeline(page).locator("[data-timeline-agents]")).not.toContainText(" now,");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds two tasks with two pull requests and a merge, writes a second plan, and reads
+// the timeline once.
+test("a pull request with no known review is open, one with a review is reviewed, and a pass before a new plan keeps its task done", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLD", name: "Timeline reviews" });
+  const { key } = await createIssue({ project: "TLD", title: "Review the widget" });
+  const plan = await seedPlan(key, [
+    { id: "t1", label: "Ship the parser", minutes: 60 },
+    { id: "t2", label: "Ship the reader", minutes: 60 },
+  ]);
+  await run(key, "t1", "implement", -6, -5, { pull: 71, session: "e-parser" });
+  await merged(key, "t1", -4);
+  await run(key, "t2", "implement", -3, -2, { pull: 72, session: "e-reader" });
+  await pullRequest({ issue: key, number: 71, opened: -5.5, title: "Parse the input" });
+  await pullRequest({
+    issue: key,
+    number: 72,
+    opened: -2.5,
+    reviewed: -1.5,
+    title: "Read the output",
+  });
+  await editArtifact(
+    plan.id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: ':::plan_task{#t3 size="60"}\nShip the notes\n:::\n',
+          op: "insert",
+        },
+      ],
+    },
+    { as: "agent" }
+  );
+  await putPlanAgain(key, ["t1", "t2", "t3"], plan.id);
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    const read = await openTimeline(page, key);
+    expect(read.tasks.map((task) => task.key)).toEqual(["t1", "t2", "t3"]);
+    expect(await links(row(page, "t1"))).toEqual([
+      `#71 Parse the input, ${TIMELINE_WORDS.pull_request.open}`,
+    ]);
+    expect(await links(row(page, "t2"))).toEqual([
+      `#72 Read the output, ${TIMELINE_WORDS.pull_request.reviewed}`,
+    ]);
+    const pieces = async (task: string) => [
+      await row(page, task).locator("i.border-page-decision").count(),
+      await row(page, task).locator("i.bg-page-decision").count(),
+    ];
+    expect(await pieces("t1"), "t1's pull request waits for a review of no known time").toEqual([
+      0, 1,
+    ]);
+    expect(await pieces("t2"), "t2's pull request does not wait up to its first review").toEqual([
+      1, 1,
+    ]);
+    await expect(stateOf(page, "t1")).toHaveText(`${TIMELINE_WORDS.states.done}: `);
+    await expect(facts(page, "t1")).toHaveText(`${day(-4)} · ${TIMELINE_WORDS.agent_count(1)}`);
+    await expect(stateOf(page, "t3")).toHaveText(`${TIMELINE_WORDS.states.not_started}: `);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds one task that Legion made with one run, and reads the timeline once.
+test("a single task Legion made is in the plan, named by the issue's title", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLE", name: "Timeline single task" });
+  const title = "Tidy the release notes";
+  const { key } = await createIssue({ project: "TLE", title });
+  await putPlan(key, [{ id: "tidy", needs: [], steps: [...STEPS] }]);
+  await run(key, "tidy", "implement", -2, -1, { session: "f-tidier" });
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    const read = await openTimeline(page, key);
+    expect(read.tasks.map(({ in_plan, key: id, label }) => [id, label, in_plan])).toEqual([
+      ["tidy", title, true],
+    ]);
+    await expect(row(page, "tidy").locator("[data-author-text]")).toHaveText(title);
+    await expect(hours(page, "tidy")).toHaveText(`1h · ${TIMELINE_WORDS.no_estimate}`);
+    await expect(
+      page.locator("[data-plan-body]").getByText(EMPTY_STATE_LINES.plan),
+      "the Plan view says the issue has no plan tasks over the task Legion made"
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+async function seedWalk(): Promise<{ key: string; slug: string }> {
+  await createProject({ key: "TLF", name: "Timeline keys" });
+  const { key } = await createIssue({ project: "TLF", title: "Walk the timeline" });
+  const { slug } = await seedPlan(key, [
+    { id: "t1", label: "Stand the harness up", minutes: 60 },
+    { id: "t2", label: "Read the rows back", minutes: 60, needs: ["t1"] },
+    { id: "t3", label: "Write the notes down", minutes: 60, needs: ["t2"] },
+  ]);
+  await run(key, "t1", "implement", -3, -2, { pull: 61, session: "g-harness" });
+  await pullRequest({ issue: key, number: 61, opened: -2.5, title: "Stand the harness up" });
+  await documentAt(key, "handbook.md", -5);
+  return { key, slug };
+}
+
+// SLOW(>=2s): seeds three tasks, lands on one, and walks the rows and links by the keyboard.
+test("an addressed task is landed, the keys move through the rows and the links of work not tied to a task, focus fills Details and Enter opens the task", async ({
+  browser,
+}) => {
+  const { key, slug } = await seedWalk();
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    await openTimeline(page, key, "#b-t2");
+    await expect(row(page, "t2"), "#b-t2 does not land on its row").toBeFocused();
+    await openDetails(page);
+    await row(page, "t2").click({ position: { x: 40, y: 10 } });
+    await expect(row(page, "t2")).toBeFocused();
+    await expect(focusedNodeFacts(page)).toHaveAttribute(
+      "data-focused-node",
+      blockNodeId(slug, "t2")
+    );
+    const reach = async (press: string, task: string) => {
+      await page.keyboard.press(press);
+      await expect(row(page, task), `${press} does not reach ${task}`).toBeFocused();
+      await expect(focusedNodeFacts(page)).toHaveAttribute(
+        "data-focused-node",
+        blockNodeId(slug, task)
+      );
+    };
+    await reach("j", "t3");
+    await reach("k", "t2");
+    await reach("Home", "t1");
+    await reach("End", "t3");
+    await reach("Home", "t1");
+    await page.keyboard.press("f");
+    await expect(
+      row(page, "t1").getByRole("img", { name: ran("Implement 1h", -3, -2) }),
+      "f does not reach t1's run"
+    ).toBeFocused();
+    await page.keyboard.press("f");
+    const pullLink = row(page, "t1").getByRole("link", {
+      name: `#61 Stand the harness up, ${TIMELINE_WORDS.pull_request.open}`,
+    });
+    await expect(pullLink).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(marginShell(page), "Escape does not close Details first").toBeHidden();
+    await expect(pullLink).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(row(page, "t1")).toBeFocused();
+    const outputs = timeline(page).locator("[data-timeline-outputs] a[href]");
+    const count = await outputs.count();
+    expect(await links(timeline(page).locator("[data-timeline-outputs]"))).toContain(
+      `Document handbook.md, ${day(-5)}`
+    );
+    for (let index = 0; index < count; index += 1) {
+      await page.keyboard.press("Tab");
+      await expect(outputs.nth(index), `Tab ${index + 1} from t1's row`).toBeFocused();
+    }
+    for (let index = 0; index < count; index += 1) await page.keyboard.press("Shift+Tab");
+    await expect(row(page, "t1")).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(row(page, "t3")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page, "Enter on t3 does not open it in the conversation").toHaveURL(
+      new RegExp(`${presetPath(key, "conversation")}#b-t3$`)
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+// The shell draws one Suspense fallback while a route's code loads (`web/src/app.tsx`), which
+// hides the page the reader leaves instead of taking it away. This row holds the Inbox's code
+// back, presses the rail's Dispatch link and goes Back before that code arrives, so the shell
+// draws the same timeline again with the state it held, and the timeline lands the address's
+// task again: the browser dropped the focus of the row while the page was hidden.
+// SLOW(>=2s): seeds three tasks, lands on one, and makes one trip away and back.
+test("the timeline drawn again after the shell's fallback lands the address's task again", async ({
+  browser,
+}) => {
+  const { key } = await seedWalk();
+  const { context, page } = await readerOn(browser, "alice");
+  const inboxCode = Promise.withResolvers<void>();
+  try {
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    await openTimeline(page, key, "#b-t2");
+    await expect(row(page, "t2")).toBeFocused();
+    await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
+    await expect
+      .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+      .toBeGreaterThan(0);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}#b-t2$`));
+    await expect(row(page, "t2"), "the timeline drawn again lands on no row").toBeFocused();
+  } finally {
+    inboxCode.resolve();
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and reads the timeline at 390 px.
+test("on a phone each name stands above its bar and the page does not scroll sideways @phone", async ({
+  browser,
+}) => {
+  const { key } = await seedWalk();
+  const { context, page } = await readerOn(browser, "alice", PHONE);
+  try {
+    await openTimeline(page, key);
+    const places = await timeline(page)
+      .locator("[data-timeline-task], [data-timeline-agents], [data-timeline-outputs]")
+      .evaluateAll((all) =>
+        all.map((one) => {
+          const [name, track] = [...one.children].map((part) => part.getBoundingClientRect());
+          return { name: (name?.bottom ?? 0) <= (track?.top ?? 0) + 1, width: track?.width };
+        })
+      );
+    expect(places.length).toBe(5);
+    for (const place of places) expect(place).toEqual({ name: true, width: expect.any(Number) });
+    await expect(timeline(page).locator(`svg:has(path.${pageGanttLink})`)).toBeHidden();
+    await assertPageFits(page);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and a run near now, and focuses each run at 390 and 320 px.
+test("on a phone at 390 and 320 px a run's name on focus stays whole inside its track @phone", async ({
+  browser,
+}) => {
+  const { key } = await seedWalk();
+  await run(key, "t2", "implement", -0.5, null, { session: "g-phone" });
+  const { context, page } = await readerOn(browser, "alice", PHONE);
+  try {
+    await openTimeline(page, key);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ height: PHONE.height, width });
+      const runs = timeline(page).locator("[data-timeline-run]");
+      const count = await runs.count();
+      expect(count, "the timeline draws no run").toBeGreaterThan(1);
+      for (let index = 0; index < count; index += 1) {
+        await runs.nth(index).focus();
+        const place = await runs.nth(index).evaluate((mark) => {
+          const name = mark.parentElement?.querySelector<HTMLElement>("[data-timeline-run-name]");
+          const track = mark.closest("[data-timeline-track]");
+          if (name === null || name === undefined || track === null) return null;
+          mark.scrollIntoView({ block: "center" });
+          const [own, box] = [name.getBoundingClientRect(), track.getBoundingClientRect()];
+          name.style.pointerEvents = "auto";
+          const corners = [
+            [own.left + 1, own.top + 1],
+            [own.right - 1, own.top + 1],
+            [own.left + 1, own.bottom - 1],
+            [own.right - 1, own.bottom - 1],
+          ].filter(([x, y]) => name.contains(document.elementFromPoint(x ?? 0, y ?? 0))).length;
+          name.style.pointerEvents = "";
+          return {
+            corners,
+            inside: own.width > 0 && own.left >= box.left - 0.5 && own.right <= box.right + 0.5,
+            said: name.textContent === mark.getAttribute("aria-label"),
+          };
+        });
+        expect(place, `run ${index + 1} at ${width} px`).toEqual({
+          corners: 4,
+          inside: true,
+          said: true,
+        });
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and a bare issue, and presses t p on each from its conversation.
+test("t p lands on the first task row, and on an issue with no plan keeps the focus in the page and says it has no plan tasks", async ({
+  browser,
+}) => {
+  const { key } = await seedWalk();
+  await createProject({ key: "TLG", name: "Timeline bare" });
+  const bare = await createIssue({ project: "TLG", title: "Nothing planned" });
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectOpeningLanded(page);
+    await focusThePage(page);
+    await page.keyboard.press("t");
+    await page.keyboard.press("p");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}$`));
+    await expect(row(page, "t1"), "t p lands on no task row").toBeFocused();
+    await expect(page.locator("[data-plan-body]").getByText(EMPTY_STATE_LINES.plan)).toHaveCount(0);
+
+    await gotoIssue(page, presetPath(bare.key, "conversation"));
+    await focusThePage(page);
+    await page.keyboard.press("t");
+    await page.keyboard.press("p");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(bare.key, "plan")}$`));
+    const body = page.locator("[data-plan-body]");
+    await expect(body.getByText(EMPTY_STATE_LINES.plan)).toBeVisible();
+    const tree = body.locator('[role="tree"]').first();
+    await expect(tree, "t p on an issue with no plan leaves the focus nowhere").toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(tree, "Tab does not leave the empty tree").not.toBeFocused();
+    expect(
+      await page.evaluate(() => document.activeElement?.tagName),
+      "Tab from the empty tree drops the focus"
+    ).not.toBe("BODY");
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(bare.key, "spec")}$`));
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks, opens the timeline, and starts a run while it is open.
+test("a run that starts while the timeline is open shows on its row without a reload", async ({
+  browser,
+}) => {
+  const { key } = await seedWalk();
+  const { context, page } = await readerOn(browser, "alice", DESKTOP, "running");
+  try {
+    await openTimeline(page, key);
+    await expect(row(page, "t2").locator("[data-timeline-run]")).toHaveCount(0);
+    await page.evaluate(() => {
+      (window as unknown as { stayed?: boolean }).stayed = true;
+    });
+    await run(key, "t2", "implement", -1, null, { session: "g-reader" });
+    await expect(
+      row(page, "t2").getByRole("img", {
+        name: `Implement 1h, started ${when(-1)}, still running`,
+      }),
+      "the run that started does not show on its row"
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed),
+      "the page reloaded to show the run"
+    ).toBe(true);
+  } finally {
+    await context.close();
+  }
+});

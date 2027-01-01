@@ -289,6 +289,7 @@ export type {
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
+  IssueTimeline,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -306,11 +307,18 @@ export type {
   SearchResult,
   SearchResultsV2,
   Suggestions,
+  TimelineOutput,
+  TimelineRun,
+  TimelineTask,
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  SignedInUserV2,
+  TimelineOutput,
+  TimelineRun,
+} from "@legion/contracts/dispatch-api-v2";
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
 
@@ -324,3 +332,9 @@ export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
 };
 
 export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
+
+export type TimelineRole = TimelineRun["role"];
+
+export type TimelinePullRequest = Extract<TimelineOutput, { kind: "pull_request" }>;
+
+export type TimelineDocument = Extract<TimelineOutput, { kind: "document" }>;

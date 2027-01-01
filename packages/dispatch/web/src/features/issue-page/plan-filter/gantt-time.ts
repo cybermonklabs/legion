@@ -1,8 +1,8 @@
 /**
- * The Gantt chart's local-time calendar: the reader's wall clock in a time zone (`wallClock`),
- * the end of a due day (`dayEnd`), and the axis with its ticks (`axisOf`), for every year the
- * API accepts, 1 to 9999. `planChart` (`plan-order.ts`) lays its axis out with them. All of it is
- * pure: no React, reads or clock.
+ * The timeline's local-time calendar: the reader's wall clock in a time zone (`wallClock`), the
+ * end of a due day (`dayEnd`), and the axis with its ticks (`axisOf`), for every year the API
+ * accepts, 1 to 9999. `timeline/Timeline.tsx` lays its axis out with them. All of it is pure: no
+ * React, reads or clock.
  */
 
 export const MINUTE = 60_000;

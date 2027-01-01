@@ -547,23 +547,61 @@ func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte
 }
 
 func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
+	facts, err := issueStepFacts(ctx, q, key, false)
+	return facts.steps, err
+}
+
+type issueStepsFacts struct {
+	steps        model.IssueSteps
+	versions     []workflowstore.MadePlan
+	selectedPlan *workflowstore.MadePlan
+	doneAt       map[string]*time.Time
+}
+
+func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
 	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
 	if err != nil {
-		return model.IssueSteps{}, err
+		return issueStepsFacts{}, err
 	}
 	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
 	if err != nil {
-		return model.IssueSteps{}, err
+		return issueStepsFacts{}, err
 	}
-	versions := plans[key].Versions
-	if err := RedactVisiblePlanVersions(ctx, q, versions); err != nil {
-		return model.IssueSteps{}, err
+	held := plans[key]
+	versions := held.Versions
+	facts := issueStepsFacts{versions: versions}
+	toRedact := versions
+	if includeDoneAt {
+		facts.selectedPlan = held.SelectedPlan()
+		if facts.selectedPlan != nil {
+			toRedact = append(toRedact, *facts.selectedPlan)
+		}
 	}
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
+	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
+		return issueStepsFacts{}, err
+	}
+	native, nativeDoneAt, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), includeDoneAt)
 	if err != nil {
-		return model.IssueSteps{}, err
+		return issueStepsFacts{}, err
 	}
 	read := IssueStepTasks(key, versions, steps)
+	if includeDoneAt {
+		facts.doneAt = make(map[string]*time.Time)
+		for _, task := range read.Tasks {
+			if at := positionalTaskDoneAt(task.Steps); at != nil {
+				facts.doneAt[task.Task] = at
+			}
+		}
+		if selected := facts.selectedPlan; selected != nil && selected.Plan.TaskForm() {
+			for _, task := range selected.Plan.Tasks {
+				delete(facts.doneAt, task.ID)
+			}
+		}
+		for _, step := range native {
+			delete(facts.doneAt, step.Task)
+		}
+		maps.Copy(facts.doneAt, nativeDoneAt)
+	}
 	if len(native) != 0 {
 		recorded := make(map[string]bool, len(steps))
 		for _, step := range steps {
@@ -572,7 +610,24 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
 		read.Tasks = appendNativeStepTasks(read.Tasks, native)
 	}
-	return read, nil
+	facts.steps = read
+	return facts, nil
+}
+
+func positionalTaskDoneAt(steps []model.StepRecord) *time.Time {
+	var mergedAt *time.Time
+	for _, step := range steps {
+		if step.Kind == workflowstore.StepKindMerge && step.Result == workflowstore.ResultPassed && step.EndedAt != nil &&
+			(mergedAt == nil || step.EndedAt.After(*mergedAt)) {
+			mergedAt = step.EndedAt
+		}
+	}
+	if mergedAt != nil && slices.ContainsFunc(steps, func(step model.StepRecord) bool {
+		return step.Kind == workflowstore.StepKindStep && step.StartedAt != nil && step.StartedAt.After(*mergedAt)
+	}) {
+		return nil
+	}
+	return mergedAt
 }
 
 func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
