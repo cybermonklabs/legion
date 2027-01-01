@@ -1182,9 +1182,9 @@ The six share one module, which pins their dependency versions, and one image; t
   An index that no release reads, such as `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, can go in the release that stops building it.
 
 - The release path runs no marked build on a table larger than the store's bound, 64 MiB: the store's migration runner records every such build as owed, unless the release retires its index, and a background job of the processes whose roles include `worker`, one at a time under an advisory key, builds it (`internal/dispatch/store/background-index-builds.md`).
-  The runner cancels a background build or drop only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.
+  The runner cancels a background build or drop, or a `VACUUM` of the HNSW freeze pass, only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.
   Boot and migrate leave an INVALID search index to the background task, since dropping it can wait behind the transaction whose snapshot held its cancelled build.
-  Cancellation requires the job's `application_name` and any key of its give-way list, the owed, search, meaning-vector, graph-build or retirement key, because a role or database default can give any session that name.
+  Cancellation requires the job's `application_name` and any key of its give-way list, the owed, search, meaning-vector, graph-build or retirement key or the freeze pass's work guard, because a role or database default can give any session that name.
   Within the run's retry budget, it tries again every attempt that lost a deadlock, whatever the other session, since a retry cancels nothing; only a build within the step's budget is recorded as owed instead.
   Each `bm25` build sets its own name before reading the migration run's shared session key, so no watch cancels it and no second build starts while a run tries.
   The run holds that key outside its pool through retry pauses, renews the session every 20 seconds and sets a 60-second idle timeout.
@@ -3139,7 +3139,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   They do not belong in the opening: while the create works on its document, another write whose event needs such a row would wait, and the live feed waits for each write that has written an event.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
-- A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
+- A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its opening or its work is stopped when it keeps its locks for as long as it may.
   One step has no such limit: `meaning-vector-attach`.
   A stopped step saves nothing and its next try does the same work again, so with a limit the largest project would never get its partition of the meaning vectors: the attach reads the whole table that the vectors leave.
   It holds the project, once, and no issue.
@@ -3954,10 +3954,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
-  Access can end while the agent answers, so a page of history that arrived, and each outcome of a stop that reached the agent, its timeout included, first asks once more with the caller's projects read again (`ViewerAfterWait`).
-  A broadcast asks again in the same way after the listener has answered for its sessions, and leaves out one that the sender lost as it leaves out one that is not live; the stop and the broadcast share one function for that (`SeesAgentsAfterWait`, `internal/dispatch/api/core/agents.go`).
+  Access can end while the agent answers, so a page of history and a stop ask once more after the request to the agent, whether it answered or not, with the caller's projects read again (`ViewerAfterWait`).
+  A broadcast asks again in the same way after the listener has answered for its sessions, and leaves out one that the sender lost as it leaves out one that is not live (`SeesAgentsAfterWait`, `internal/dispatch/api/core/agents.go`).
   A caller who lost the agent gets `AGENT_HISTORY_NO_ANSWER` for the page and `AGENT_NO_ANSWER` with the cause `no_responder` for the stop, and what the stop took back stays recorded.
-  That question reads nothing while the caller saw every row and the access epoch of that read still stands, so a failed read of access withholds no answer while nothing is restricted.
+  That question reads the caller's projects after each wait.
+  An answer from the server's memory is no wait: a read of agents decides again only where the pod reader read the bindings or the series, or joined such a read.
+  Where that read fails, the page and the stop stand on the first one while the caller saw every row and its access epoch still stands, so a failed read of access withholds no answer while nothing is restricted, and the server logs the route.
+  A read that goes on to the database after its wait, as the lists of agents and the broadcast do, ends with the error.
+  After a wait, a read repeats each check that stood before its handler, and a route for full members then answers `RESTRICTED_MEMBER`, for a page of history and a stop too.
+  A handler whose path names an issue or a document asks for that row again itself.
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
   An open view asks again each time the socket's access epoch closes, which the check above does within five seconds of a change, and waits three seconds for the answer, so it sends nothing more ten seconds after its reader lost the agent.
   The limit of three seconds also covers the wait for another view of the socket that is reading the same reader.
@@ -5360,7 +5365,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each session of a Dispatch server process ends its `application_name` with the process's identity, a random UUID (`store.WithIdentity`), and the events outbox's hold names its holder by it.
   A take-over cannot find a session that hides the identity (a name set by hand, a connection opened outside `store.Pool`), so name one through `Pool.SessionName`.
-  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, the write-out of a keyword index, an index build's session and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
+  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, the write-out of a keyword index, an index build's session, the HNSW freeze's session during each `VACUUM` and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
   If such a process freezes inside a transaction, only the session's idle limit of 15 seconds ends it.
   None of them locks a row that the outbox needs, so the first batch does not wait for them.
 
