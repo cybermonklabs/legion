@@ -25,6 +25,7 @@ import {
   writeProbeSpec,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
+import { runDispatchCli } from "../dispatch-cli";
 import { spawnWatched } from "../process-group";
 
 const { PATH: SHELL_PATH = "" } = process.env;
@@ -300,6 +301,22 @@ describe.skipIf(!dispatchStackEnabled)(
         DISPATCH_HOST: "omp",
         DISPATCH_SESSION_ID: SESSION,
       };
+    }
+
+    async function list(args: readonly string[]): Promise<Ran> {
+      let stdout = "";
+      let stderr = "";
+      const code = await runDispatchCli(["results", ...args], asSession(), {
+        stdout: (text) => {
+          stdout += text;
+        },
+        stderr: (text) => {
+          stderr += text;
+        },
+        readText: () => "",
+        cwd: cliState,
+      });
+      return { code, stdout, stderr };
     }
 
     beforeAll(async () => {
@@ -606,12 +623,9 @@ console.log(JSON.stringify(answers));
         { headers: { Authorization: `Bearer ${dispatch.token}` } }
       );
       const { results } = (await unpaged.json()) as { results: StoredResult[] };
-      const list = ["results", "--project", project, "--commit", at];
 
-      const [rows, lines] = await Promise.all([
-        cli([...list, "--json"], asSession()),
-        cli(list, asSession()),
-      ]);
+      const rows = await list(["--project", project, "--commit", at, "--json"]);
+      const lines = await list(["--project", project, "--commit", at]);
 
       expect(new Set(results.map(({ id }) => id)).size).toBe(205);
       expect(rows).toEqual({
@@ -627,7 +641,7 @@ console.log(JSON.stringify(answers));
     });
 
     test("dispatch results of a project that does not exist is refused", async () => {
-      const ran = await cli(["results", "--project", "NOPE", "--commit", commit("e")], asSession());
+      const ran = await list(["--project", "NOPE", "--commit", commit("e")]);
 
       refused(ran, "PROJECT_NOT_FOUND");
     });
