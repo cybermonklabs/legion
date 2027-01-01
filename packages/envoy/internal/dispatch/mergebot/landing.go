@@ -797,7 +797,10 @@ func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool
 		}
 	}
 	if len(train) == 0 {
-		return allowMissing, nil
+		// A staging whose last push has no run, such as a GitHub-tested one that passed on its
+		// checks where the bot never saw the push's run, lands with no Train trailer (landMessage):
+		// its squash has none to carry.
+		return allowMissing || run == "", nil
 	}
 	return strings.Join(train, "\n") == landTrailers(run, members), nil
 }

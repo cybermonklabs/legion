@@ -93,28 +93,26 @@ func parseStagingCheckLists(raw string, repos []string, listed bool) (StagingChe
 	return lists, nil
 }
 
-// dispatchPosts reports whether Dispatch posts the check name itself: such a check is on no list.
+// dispatchPosts reports whether Dispatch posts the check name itself (checknames.DispatchWritten):
+// such a check is on no list.
 func dispatchPosts(name string) bool {
-	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck ||
-		name == checknames.DispatchVerificationCheck || name == checknames.LegionVerificationCheck
+	return checknames.DispatchWritten(name)
 }
 
 // stagingApps is the Apps that the rules take the check name from at a staging commit, none for any
 // App, and whether the commit owes that check at all (spec R21): Dispatch posts its own checks on
-// pull request heads alone, so none of them is asked for there.
+// pull request heads alone, so none of them is asked for there. merge-bot is owed only where the
+// rules take it from another App than the bot's.
 func stagingApps(s mergewindow.Snapshot, name string) ([]int64, bool) {
 	pins := s.Rules.CheckApps[name]
-	var own int64
 	switch {
-	case name == checknames.DispatchVerificationCheck, name == checknames.LegionVerificationCheck:
-		return nil, false
 	case name == checknames.MergeBotCheck:
-		own = mergewindow.MergeBotApp
-	default:
-		return pins, true
+		pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == mergewindow.MergeBotApp })
+		return pins, len(pins) > 0
+	case dispatchPosts(name):
+		return nil, false
 	}
-	pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == own })
-	return pins, len(pins) > 0
+	return pins, true
 }
 
 // stagingCheckList is the default list of checks that must pass at a staging commit (spec R21): the
@@ -128,7 +126,7 @@ func stagingCheckList(s mergewindow.Snapshot) []string {
 		}
 	}
 	for _, name := range s.RequiredChecks {
-		if name != checknames.MergeWindowCheck && name != checknames.MergeOrderCheck && !slices.Contains(list, name) {
+		if !slices.Contains(list, name) {
 			list = append(list, name)
 		}
 	}

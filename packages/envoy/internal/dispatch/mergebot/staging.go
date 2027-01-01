@@ -549,12 +549,14 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return dbNow.Sub(completedAt) >= b.checkWaits()
 	}
 	// judge judges the checks with what the bot read of the run, and gives the push no result
-	// where its wait ended with no verdict: a read of the failure's evidence that still fails, or a
-	// judgment of the window that still does not come.
+	// where its wait ended on a read of the failure's evidence that still fails. Any other end with
+	// no verdict keeps the push and its run: a judgment of the window that has not come, a peer
+	// read that is pending, or a store write that failed waits for the next step, and the stall
+	// bounds still apply.
 	judge := func(jobs []RunJob, failedJobs []FailedJob) (bool, error) {
 		waitEnded := ended()
 		moved, err := b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, waitEnded, dbNow, cache)
-		if moved || !waitEnded {
+		if moved || !waitEnded || !unreadEvidence(err) {
 			return moved, err
 		}
 		return lostWork(lostChecks()...)
@@ -568,12 +570,12 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	lostStart := completionErr == nil && pushRun.ID == 0 && push.CompletedAt.IsZero() && !storedTimeout &&
 		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace && !(readable && checks.Running)
 	var judgeErr error
-	if unseen && readable && (state == RunGreen || len(s.Pushes) == 1 && !wait) {
-		// The checks decide without the push's run where they all passed, and on the staging's
-		// first push where they ended otherwise. A later push decides only on a pass here. A
-		// verdict whose evidence the bot cannot read yet falls to the deadlines of an unseen run.
+	if unseen && readable && !wait {
+		// The checks decide without the push's run once they all ended, on a later push too: its
+		// checks leave out the earlier push's (pushChecks). A verdict whose evidence the bot cannot
+		// read yet falls to the deadlines of an unseen run; any other end with no verdict waits.
 		moved, err := judge(nil, nil)
-		if moved {
+		if moved || !unreadEvidence(err) {
 			return moved, err
 		}
 		judgeErr = err
@@ -741,6 +743,21 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	return judge(jobs, failedJobs)
 }
 
+// unreadEvidenceError is a read of a failure's evidence that failed in judgeStagingChecksRun: the
+// Actions runs behind the failed checks, or their failed-test files or members' changes. It is the
+// one judgment error that the end of a push's wait makes lost work.
+type unreadEvidenceError struct{ err error }
+
+func (e unreadEvidenceError) Error() string { return e.err.Error() }
+
+func (e unreadEvidenceError) Unwrap() error { return e.err }
+
+// unreadEvidence is whether err is a read of a failure's evidence that failed (unreadEvidenceError).
+func unreadEvidence(err error) bool {
+	var unread unreadEvidenceError
+	return errors.As(err, &unread)
+}
+
 // unreadChecksWork, unreadJobsWork and unreadEvidenceWork are the lost work of a push whose listed
 // checks, whose run's jobs, or whose run's failure evidence the bot could not read until its wait
 // ended.
@@ -831,7 +848,7 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 			if len(actions) > 0 {
 				if evidence, err = b.StagingGitHub.ActionsRunsOfChecks(ctx, s.Repo, s.SHA, actions); err != nil {
 					if !checks.Foreign || !waitEnded {
-						return false, err
+						return false, unreadEvidenceError{err}
 					}
 					evidence = nil
 				}
@@ -854,14 +871,14 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 		cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, evidence, ids, members, cache)
 		if err != nil {
 			if !checks.Foreign || !waitEnded {
-				return false, err
+				return false, unreadEvidenceError{err}
 			}
 			// A failed status, or a failed check run of another App, fails the group whatever the
 			// Actions runs' failed-test files say: once both waits end, the bot judges it with no
 			// file, as where it cannot list those runs.
 			causeRun = evidenceRun
 			if cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, nil, ids, members, cache); err != nil {
-				return false, err
+				return false, unreadEvidenceError{err}
 			}
 		}
 		timedOut := ""

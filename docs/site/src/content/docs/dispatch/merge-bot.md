@@ -75,10 +75,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
   `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_MERGE_BOT_STAGING_CHECKS` is a JSON object from `owner/name` to a list of check names,
-  such as `{"acme/widgets": ["ci-ok"]}`: a deployment's own list of the checks that must pass at a
+  such as `{"acme/widgets": ["ci"]}`: a deployment's own list of the checks that must pass at a
   GitHub-tested staging commit. A repository it names no list for takes the checks that its default
-  branch's rules require, less `merge-window`, `merge-order`, `dispatch-verification` and
-  `merge-bot`, which Dispatch posts on pull request heads alone. Name a list where a required check
+  branch's rules require, less `merge-window`, `Legion merge order`, `Dispatch verification`,
+  `Legion verification` and `legion-verdict`, which Dispatch and Legion post on pull request heads
+  alone, and less `merge-bot` unless the rules take it from another App. Name a list where a required check
   does not run on a test branch, such as a check of pull requests alone (`pr-title`): a listed
   check that never comes leaves each group with no result. The bot finds each listed check by its
   name and by the App the rules take it from, never by a job's name. `success`, `neutral` and
@@ -430,7 +431,8 @@ For a repository that publishes GitHub Actions CI on staging pushes, the staging
 `push` run of `ci.yaml` on the intended branch and staged commit, the lowest matching run ID, for
 the run's completion and its recovery. The verdict is the checks of the staging's list at the
 staged commit: by default the checks that the rules of `main` require, less the checks Dispatch
-posts itself (`merge-bot`, `merge-window`, the merge order and the verification checks), or the
+and Legion post on pull request heads (`merge-bot`, `merge-window`, the merge order, the
+verification checks and `legion-verdict`), or the
 deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each check by its name
 and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
 pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
@@ -456,7 +458,10 @@ push's: it counts a GitHub Actions check run only in a check suite of a run on i
 a check run of another App or a status only where it did not start, end or get set before the push
 was intended. Of those, it takes the newest run of each name from each App, so a newer rerun of the
 earlier push's run does not hide the push's own. The landing's read of the checks keeps the same
-checks. A listed check that is
+checks. Where the bot cannot see the push's run, the checks decide on any push once they all
+ended, as those of a push's own run do. A verdict that waits for the window's judgment, or for a
+peer's read, keeps the completed run past the check waits: only failure evidence that the bot
+cannot read ends the wait with no result. A listed check that is
 missing or still runs, a pending status included, waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT`
 from the run's completion as GitHub gives it, or from 10 minutes after the send where the bot
 cannot see the push's run, and while the run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
@@ -917,7 +922,10 @@ each unit not merged yet it:
    bot parses each layer's squash footer with `git interpret-trailers --parse --no-divider`.
    If `git` is missing or fails, the bot leaves the squash unconfirmed and retries. A squash
    returned by the bot's direct merge call must carry the exact `Train-Run` and ordered
-   `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by` or
+   `Train-Member` trailers for the unit. Where the staging's last push has no run, such as a
+   GitHub-tested push that passed on its checks while the bot never saw its Actions run, the bot
+   sent no trailers, so a squash with none is the bot's own, also after a lost reply and for a
+   stack; a squash that carries Train trailers is not. Other Git trailers, such as `Signed-off-by` or
    `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
    request. A refused proxy
    tunnel or an HTTP 407 marked `Cipher-Proxy-Forwarded: false` clears that attempt. If the

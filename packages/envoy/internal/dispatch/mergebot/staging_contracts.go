@@ -30,8 +30,9 @@ type StagingReads interface {
 	ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[int64]string, error)
 	// ActionsRunsOfChecks is the GitHub Actions run and attempt behind each check run of checks at
 	// the commit sha of repo, each run and attempt once: it lists the jobs of each attempt of each
-	// Actions run of the commit, and keeps the run and attempt of a job whose check_run_url names one
-	// of checks. A check run no job names, such as one another App posted, gives none.
+	// Actions run of the commit whose check suite holds one of checks (of each run where a check has
+	// no suite), and keeps the run and attempt of a job whose check_run_url names one of checks. A
+	// check run no job names, such as one another App posted, gives none.
 	ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []StagingCheck) ([]GroupRun, error)
 }
 

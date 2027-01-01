@@ -140,9 +140,11 @@ func (r Reads) ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[
 }
 
 // ActionsRunsOfChecks is the Actions run and attempt behind each check run of checks at the commit
-// sha of repo, each run and attempt once, in order of run and attempt. It lists every Actions run of
-// the commit, of any workflow and event, and the jobs of each attempt of each run; a job whose
-// check_run_url names one of checks gives its run and attempt (delivery.FetchedJob.CheckRunID).
+// sha of repo, each run and attempt once, in order of run and attempt. It lists the Actions runs of
+// the commit, of any workflow and event, and reads the jobs of each attempt of each run whose check
+// suite holds one of checks, of every run where GitHub gave a check no suite: the runs of an earlier
+// push of the same commit, in other suites, are not read. A job whose check_run_url names one of
+// checks gives its run and attempt (delivery.FetchedJob.CheckRunID).
 // GitHub does not document that a job's id is its check run's, so the match reads that URL alone.
 // A check run that no job names, such as one another App posted, gives none. Each attempt carries
 // its own conclusion where it completed: the run's for the newest, and GitHub's read of the attempt
@@ -152,8 +154,14 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 		return nil, nil
 	}
 	ids := make([]int64, len(checks))
+	suites, everyRun := map[int64]bool{}, false
 	for i, check := range checks {
 		ids[i] = check.ID
+		if check.Suite > 0 {
+			suites[check.Suite] = true
+		} else {
+			everyRun = true
+		}
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -165,7 +173,7 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 	}
 	var out []mergebot.GroupRun
 	for _, run := range runs {
-		if run.HeadSHA != sha {
+		if run.HeadSHA != sha || !everyRun && !suites[run.CheckSuiteID] {
 			continue
 		}
 		last := 1
