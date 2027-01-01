@@ -22,7 +22,7 @@ if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == repos/example/project/releases/
     prerelease | draft-over-prerelease) release='{"draft":false,"prerelease":true}' ;;
     *) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   esac
-  jq '.published_at = (now - ((env.AGE // "3600") | tonumber) | todateiso8601)' <<< "$release" | jq -r "$4"
+  jq '.published_at = (((env.RELEASE_TEST_NOW // now) | tonumber) - ((env.AGE // "3600") | tonumber) | todateiso8601)' <<< "$release" | jq -r "$4"
   exit
 fi
 [[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request or a release by tag: $*" >&2; exit 2; }
@@ -75,7 +75,7 @@ answer=$(jq -Rnc '
   | {data: {repository: ($rows | map({key: .alias, value: (
       if .state == "public" then {isDraft: false, isPrerelease: false, publishedAt:
         (if env.AGE == "missing" then null elif env.AGE == "invalid" then "bad-date"
-         else (now - ((env.AGE // "3600") | tonumber) | todateiso8601) end)}
+         else (((env.RELEASE_TEST_NOW // now) | tonumber) - ((env.AGE // "3600") | tonumber) | todateiso8601) end)}
       elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
       elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
       else null end)}) | from_entries)}}
@@ -1028,7 +1028,14 @@ fi
 cp "$RETRY_DIR/same.tgz" "$4/previous.tgz"
 SH
   printf '%s\n' '#!/usr/bin/env bash' 'echo "$1" >> "$RETRY_DIR/waits"' > "$fake/sleep"
-  chmod +x "$fake"/{npm,bun,sleep}
+  cat > "$fake/date" <<'SH'
+#!/usr/bin/env bash
+[[ $* == '-u +%s' ]] || exit 2
+awk -v start="$RELEASE_TEST_NOW" '{start+=$1} END {print start}' "$RETRY_DIR/waits"
+SH
+  chmod +x "$fake"/{npm,bun,sleep,date}
+  RELEASE_TEST_NOW=$(date -u +%s)
+  export RELEASE_TEST_NOW
   checkout "$initial"
   unset LEGION_LAZY_BUN_CHECKOUT_INSTALL LEGION_LAZY_BUN_CHECKOUT_TOOL
   check_download() {
@@ -1056,6 +1063,10 @@ SH
       [[ $status != 0 && -z $result ]] || fail 'planned a release with unknown prior content'
       grep -Eq 'cannot establish prior content|pack comparison against npm .* failed' "$work/error" || fail 'missing comparison failure'
       if [[ $code == *,* ]]; then
+        if [[ $code == E500,E403 ]]; then
+          grep -Fq 'could not download example@1.0.0' "$work/error" || fail 'lost the failing primary package'
+          grep -Fq 'npm error code E500' "$work/error" || fail 'lost the server error'
+        fi
         local denied=example
         if [[ $code == *,E403 ]]; then denied=alias; fi
         grep -Fq "could not download $denied@1.0.0" "$work/error" || fail 'reported the wrong package name'
@@ -1063,10 +1074,17 @@ SH
       fi
     fi
   }
+  check_download 30 E500,E403 2 2 0 fail public alias
   check_download 120 ETARGET 1 2 30 skip
   check_download 650 E404 2 3 60 skip
   check_download 30 E404 1 2 30 skip draft-over-public
-  check_download 30 E404 7 7 180 fail
+  check_download 104 ETARGET 10 11 300 skip
+  check_download 30 E404 20 21 600 skip
+  check_download 90 E404 48 49 1440 skip
+  check_download 1655 ETARGET 5 6 145 skip
+  check_download 1655 E404 6 6 145 fail
+  check_download 1799 E404 2 2 1 fail
+  check_download 0 ETARGET 61 61 1800 fail
   check_download 3600 E404 1 1 0 fail
   check_download 30 E403 1 1 0 fail
   check_download -600 E404 1 1 0 fail
@@ -1079,7 +1097,6 @@ SH
   check_download invalid E404 1 1 0 fail
   check_download 30 E404 1 1 0 fail bare
   check_download 1800 E404 1 1 0 fail
-  check_download 3600 ETARGET 1 1 0 fail
 )
 
 scenarios=("$@")

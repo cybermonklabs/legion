@@ -211,15 +211,11 @@ if [ -n "$previous_tarball" ]; then
   cp "$previous_tarball" "$prev_dest/"
 else
   downloaded=false
-  download_error=""
-  retries=0
-  if jq -en --arg at "$published_at" '
-    (now - ($at | fromdateiso8601?)) as $age | $age >= 0 and $age < 1800
-  ' >/dev/null; then
-    retries=6
-  fi
+  readonly max_release_age=1800 retry_interval=30
+  published=$(jq -nr --arg at "$published_at" '$at | fromdateiso8601?')
   while true; do
     missing=true
+    errors=()
     for name in "${npm_names[@]}"; do
       attempt=$(mktemp -d "$work/download.XXXXXX")
       if output=$(npm pack "$name@$previous" --pack-destination "$attempt" --prefer-online 2>&1); then
@@ -227,19 +223,20 @@ else
         downloaded=true
         break
       fi
-      if $missing; then
-        failed_name="$name"
-        download_error="$output"
-        grep -Eq '^npm (error|ERR!) code (E404|ETARGET)$' <<< "$output" || missing=false
-      fi
+      errors+=("release-pack-decision.sh: could not download $name@$previous" "$output")
+      grep -Eq '^npm (error|ERR!) code (E404|ETARGET)$' <<< "$output" || missing=false
     done
-    if $downloaded || ! $missing || (( retries == 0 )); then break; fi
-    printf 'release-pack-decision.sh: npm has no archive yet for %s@%s. Retrying in 30 seconds.\n' "${npm_names[0]}" "$previous" >&2
-    sleep 30
-    retries=$((retries - 1))
+    if $downloaded || ! $missing || [[ -z $published ]]; then break; fi
+    now=$(date -u +%s)
+    age=$((now - published))
+    if (( age < 0 || age >= max_release_age )); then break; fi
+    delay=$((max_release_age - age))
+    if (( delay > retry_interval )); then delay=$retry_interval; fi
+    printf 'release-pack-decision.sh: npm has no archive yet for %s@%s. Retrying in %s seconds.\n' "${npm_names[0]}" "$previous" "$delay" >&2
+    sleep "$delay"
   done
   if ! $downloaded; then
-    printf 'release-pack-decision.sh: could not download %s@%s\n%s\n' "$failed_name" "$previous" "$download_error" >&2
+    printf '%s\n' "${errors[@]}" >&2
     exit 1
   fi
 fi

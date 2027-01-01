@@ -201,7 +201,7 @@ fi
 sorted=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
 versions=() states=() requests=0 asked=0 reached=0
 [ -z "$sorted" ] || mapfile -t versions <<< "$sorted"
-base='' previous=0.0.0 reservation='' highest_merged='' shipped=false
+base='' previous=0.0.0 published_at='' reservation='' highest_merged='' shipped=false
 for ((index = 0; index < ${#versions[@]}; index++)); do
   reached=$((index + 1))
   candidate=${versions[index]}
@@ -215,7 +215,7 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
   case ${states[index]} in
     public:*)
       if is_ancestor "$tag_commit" "$commit"; then
-        base=$tag_commit previous=$candidate
+        base=$tag_commit previous=$candidate published_at=${states[index]#public:}
         break
       elif is_ancestor "$commit" "$tag_commit"; then
         shipped=true
@@ -303,7 +303,7 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
       content_decision=changed
     fi
   else
-    content_decision=$("$root/release-pack-decision.sh" --published-at "${states[index]#public:}" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
+    content_decision=$("$root/release-pack-decision.sh" --published-at "$published_at" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
       exit 1
     }
