@@ -762,37 +762,15 @@ func TestATaskCountAnInstallOvertakesBeforeItsCommitIsCountedAgainInItsPass(t *t
 	}
 }
 
-func dueNoticeOfAPersonsEdit(t *testing.T) (*Service, string) {
-	t.Helper()
+// An edit notice whose versions an install overtook while the sweep compared them is compared
+// again and sent.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditNoticeAnInstallOvertakesIsComparedAgainAndSent(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, _ := newTestService(t)
 	document := createProjectDocument(t, service.store, "First.")
 	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
-	return service, document
-}
-
-func requireSentByTheNextSweep(t *testing.T, service *Service, document string, sent int, err error) {
-	t.Helper()
-	if err != nil || sent != 0 {
-		t.Fatalf("the sweep an install overtook = %d sent, %v; want none sent and no failure", sent, err)
-	}
-	if edits := humanEdits(t, service.store, document); len(edits) != 0 {
-		t.Fatalf("the sweep an install overtook sent %d notices, want none", len(edits))
-	}
-	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 1 {
-		t.Fatalf("the next sweep = %d sent, %v; want the notice sent", sent, err)
-	}
-	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
-		t.Errorf("after the next sweep the document has %d notices, want 1", len(edits))
-	}
-}
-
-// An edit notice whose versions an install overtook while the sweep compared them sends nothing
-// and fails nothing; the next sweep sends it.
-//
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
-	service, document := dueNoticeOfAPersonsEdit(t)
 	installed := false
 	service.afterEditNoticeRead = func(string) {
 		if !installed {
@@ -800,40 +778,41 @@ func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
 			installRespellingSchema(t)
 		}
 	}
-	sent, err := service.sendDueEditNotices(context.Background())
-	requireSentByTheNextSweep(t, service, document, sent, err)
+	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 1 {
+		t.Fatalf("the sweep an install overtook = %d sent, %v; want the notice sent", sent, err)
+	}
+	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
+		t.Errorf("the document has %d notices, want 1", len(edits))
+	}
 }
 
-// A write of the document's owner can hold its lock for longer than an install takes.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnEditNoticeOvertakenWhileItWaitsForItsOwnerIsSentByTheNextSweep(t *testing.T) {
-	service, document := dueNoticeOfAPersonsEdit(t)
+func TestAnEditNoticeThatAnInstallMeetsWhileItsStepWaitsIsSent(t *testing.T) {
+	useCalloutKindUncreatable(t)
 	ctx := context.Background()
-	holder, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the write that holds the owner: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if err := store.LockOwner(ctx, holder, store.ArtifactOwner(document)); err != nil {
-		t.Fatal(err)
-	}
-	type answer struct {
+	service, artifactID := newServiceWithEditNoticeInAnHour(t)
+	makeEditNoticeDue(t, service.store, artifactID)
+	release := storetest.HoldInTurn(t, service.store, store.IssueOwner("DOC-1"))
+	type sweep struct {
 		sent int
 		err  error
 	}
-	answered := make(chan answer, 1)
+	swept := make(chan sweep, 1)
 	go func() {
 		sent, err := service.sendDueEditNotices(ctx)
-		answered <- answer{sent, err}
+		swept <- sweep{sent, err}
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	installRespellingSchema(t)
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("commit the write that holds the owner: %v", err)
+	if got, early := storetest.AwaitWriterInMemory(t, service.store, "the notice's step", swept); early {
+		t.Fatalf("the sweep ended with %+v while a write held the issue", got)
 	}
-	swept := testwait.Receive(t, "the sweep that waited for the owner", answered)
-	requireSentByTheNextSweep(t, service, document, swept.sent, swept.err)
+	installRespellingSchema(t)
+	release()
+	if got := testwait.Receive(t, "the sweep to end once the issue is free", swept); got.err != nil || got.sent != 1 {
+		t.Errorf("the sweep ended with %d sent, %v; want the notice sent", got.sent, got.err)
+	}
+	if edits := humanEdits(t, service.store, artifactID); len(edits) != 1 {
+		t.Errorf("the document has %d notices, want 1", len(edits))
+	}
 }
 
 // An install that lands while an edit notice's write waits for another writer sends nothing and
@@ -841,8 +820,11 @@ func TestAnEditNoticeOvertakenWhileItWaitsForItsOwnerIsSentByTheNextSweep(t *tes
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnEditNoticeWhoseWriteAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
-	service, document := dueNoticeOfAPersonsEdit(t)
+	useCalloutKindUncreatable(t)
 	ctx := context.Background()
+	service, _ := newTestService(t)
+	document := createProjectDocument(t, service.store, "First.")
+	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
 	holder, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -865,8 +847,18 @@ func TestAnEditNoticeWhoseWriteAnInstallOvertakesIsSentByTheNextSweep(t *testing
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	got := testwait.Receive(t, "the sweep the install overtook", swept)
-	requireSentByTheNextSweep(t, service, document, got.sent, got.err)
+	if got := testwait.Receive(t, "the sweep the install overtook", swept); got.err != nil || got.sent != 0 {
+		t.Fatalf("the sweep an install overtook = %d sent, %v; want none sent and no failure", got.sent, got.err)
+	}
+	if edits := humanEdits(t, service.store, document); len(edits) != 0 {
+		t.Fatalf("the sweep an install overtook sent %d notices, want none", len(edits))
+	}
+	if sent, err := service.sendDueEditNotices(ctx); err != nil || sent != 1 {
+		t.Fatalf("the next sweep = %d sent, %v; want the notice sent", sent, err)
+	}
+	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
+		t.Errorf("after the next sweep the document has %d notices, want 1", len(edits))
+	}
 }
 
 func requireRoomOpen(t *testing.T, service *Service, id, what string) {

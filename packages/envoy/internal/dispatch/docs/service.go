@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -95,6 +96,7 @@ type Deps struct {
 	BlockIndexBatch        int
 	TestHooks              TestHooks
 	Rooms                  roombus.Transport
+	RoomSeal               envoybus.RoomSeal
 	SafeDeleteHooks        *safedeletehooks.Switches
 	EditNoticeQuiet        time.Duration
 	ShutdownDrainDeadline  clock.Deadline
@@ -238,6 +240,8 @@ type Service struct {
 	awarenessRelay      *awarenessRelay
 	roomAnswerWait      func() time.Duration
 	roomBus             *roombus.Bus
+	roomSeal            envoybus.RoomSeal
+	unsealed            sync.Once
 	roomFaults          *roombus.Faults
 	roomReread          *roomReread
 	roomOwners          *roomowner.Owners
@@ -635,6 +639,7 @@ func New(deps Deps) *Service {
 	if transport == nil {
 		transport = roombus.Unreachable()
 	}
+	service.roomSeal = deps.RoomSeal
 	service.roomFaults = deps.roomFaults(deps.TestHooks)
 	service.roomBus = roombus.New(transport, processID, roombus.Options{
 		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,

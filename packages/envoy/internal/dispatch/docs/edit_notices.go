@@ -154,7 +154,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 }
 
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
-	ctx = poolguard.WithTransactionTracking(ctx)
+	ctx = store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx))
 	rows, err := s.store.Pool.Query(ctx, dueEditNotices, editNoticeBatch)
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)
@@ -182,6 +182,9 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 }
 
 var errEditNoticeUnclaimed = errors.New("the due edit notice is no longer the one read")
+
+// An install can land while the step waits for its turn.
+var errEditNoticeReadOutdated = errors.New("the edit notice was read under an earlier block schema")
 
 func ignoreUnclaimed(err error) error {
 	if errors.Is(err, errEditNoticeUnclaimed) {
@@ -235,23 +238,46 @@ func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactI
 }
 
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
-	schema := pmdoc.ServedSchema()
-	notice, due, err := s.readEditNotice(ctx, s.store.Pool, artifactID)
-	if err != nil || !due {
-		return false, err
+	for {
+		schema := pmdoc.ServedSchema()
+		notice, due, err := s.readEditNotice(ctx, s.store.Pool, artifactID)
+		if err != nil || !due {
+			return false, err
+		}
+		s.serviceSeams.runAfterEditNoticeRead(artifactID)
+		sent, err := s.sendEditNoticeAsRead(ctx, artifactID, schema, notice)
+		if !errors.Is(err, errEditNoticeReadOutdated) {
+			return sent, err
+		}
 	}
-	s.serviceSeams.runAfterEditNoticeRead(artifactID)
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin edit notice transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
+}
+
+func (s *Service) sendEditNoticeAsRead(ctx context.Context, artifactID string, schema pmdoc.Schema, notice editNotice) (bool, error) {
+	var owner artifactOwner
+	var open, gone, sent bool
+	err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "edit-notices", Subject: artifactID, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
+			if gone = errors.Is(err, pgx.ErrNoRows); gone {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			defer tx.Rollback(ctx)
+			if !gone {
+				sent, err = s.sendEditNoticeTx(ctx, tx, artifactID, schema, notice, owner, open)
+			}
+			return err
+		},
+	})
+	return sent, err
+}
+
+func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID string, schema pmdoc.Schema, notice editNotice, owner artifactOwner, open bool) (bool, error) {
+	if schemaMovedFrom(schema) != nil {
+		return false, errEditNoticeReadOutdated
 	}
 	claimed := func(row pgx.Row) error {
 		var from, to int

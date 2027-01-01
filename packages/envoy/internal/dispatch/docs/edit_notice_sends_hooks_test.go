@@ -80,14 +80,7 @@ func TestAnEditNoticeComparesBeforeItTakesTheLock(t *testing.T) {
 			t.Errorf("rewrite the version that the sweep compared: %v", err)
 		}
 	}
-	holder, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the holder of the owner's lock: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if err := store.LockOwner(ctx, holder, store.IssueOwner("DOC-2")); err != nil {
-		t.Fatalf("hold the owner's lock: %v", err)
-	}
+	release := storetest.HoldInTurn(t, service.store, store.IssueOwner("DOC-2"))
 	type sweepResult struct {
 		sent int
 		err  error
@@ -102,17 +95,15 @@ func TestAnEditNoticeComparesBeforeItTakesTheLock(t *testing.T) {
 		testwait.Receive(t, "the sweep to return once the owner's lock is free", returned)
 	})
 
-	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, service.store, "the sweep", swept); answered {
-		t.Fatalf("the sweep = %d sent, %v while another connection held the owner's lock; want it to wait for that lock before it sends", early.sent, early.err)
+	if early, answered := storetest.AwaitWriterInMemory(t, service.store, "the sweep", swept); answered {
+		t.Fatalf("the sweep = %d sent, %v while a write held the owner's lock; want it to wait for that lock before it sends", early.sent, early.err)
 	}
 	select {
 	case <-compared:
 	default:
 		t.Fatal("the sweep waits for the owner's lock and has not compared the two versions yet")
 	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the owner's lock: %v", err)
-	}
+	release()
 	if result := testwait.Receive(t, "the sweep to finish once the owner's lock is free", swept); result.err != nil || result.sent != 1 {
 		t.Fatalf("sweep = %d sent, %v; want 1 sent", result.sent, result.err)
 	}
