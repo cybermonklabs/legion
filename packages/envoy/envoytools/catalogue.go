@@ -117,10 +117,9 @@ var catalogue = []spec{
 		name: "envoy_unsubscribe", command: []string{"topic", "unfollow"}, local: true,
 		description: "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
 			"Omit `topics` to remove all subscriptions you can remove. `kept` lists what must stay: this session's own inbox and what belongs to its role." + localOnly,
-		fields:        []field{{name: "topics", kind: texts}},
-		absentRefusal: "arguments must be an object; {} removes every topic you can remove",
-		check:         checkUnsubscribe,
-		call:          callUnsubscribe,
+		fields: []field{{name: "topics", kind: texts}},
+		check:  checkUnsubscribe,
+		call:   callUnsubscribe,
 	},
 	{
 		name: "envoy_list", command: []string{"topic", "list"}, local: true,

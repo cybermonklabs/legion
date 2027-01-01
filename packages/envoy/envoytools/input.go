@@ -82,10 +82,7 @@ const (
 func decode(s spec, raw json.RawMessage) (arguments, []issue) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		if s.absentRefusal != "" {
-			return nil, []issue{{path: []any{}, code: custom, message: s.absentRefusal}}
-		}
-		trimmed = []byte("{}")
+		return nil, []issue{{path: []any{}, code: invalidType, expected: "object"}}
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &members); err != nil || members == nil {
@@ -214,9 +211,6 @@ func pathText(path []any) string {
 	parts := make([]string, 0, len(path))
 	for _, p := range path {
 		parts = append(parts, fmt.Sprint(p))
-	}
-	if len(parts) == 0 {
-		return "arguments"
 	}
 	return strings.Join(parts, ".")
 }

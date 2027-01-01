@@ -23,9 +23,8 @@
 // item is the command's problem in its text form (clikit/problem). A call to a tool that the
 // catalogue does not hold is the MCP SDK's JSON-RPC error for an unknown tool. Arguments the tool
 // does not name are ignored; arguments that do not fit refuse the call before any request, with
-// one line for each problem. A call without arguments reads them as {}, except envoy_unsubscribe,
-// where {} removes every topic, which refuses it; null arguments refuse every call. The package
-// links no command framework.
+// one line for each problem. A call with no arguments member is one such problem. A call with
+// null arguments is a JSON-RPC error with no result. The package links no command framework.
 package envoytools
 
 import (
@@ -122,15 +121,14 @@ func offReason(config envoyops.Config) string {
 }
 
 type spec struct {
-	name          string
-	command       []string
-	local         bool
-	description   string
-	fields        []field
-	absentRefusal string
-	keyed         bool
-	check         func(arguments) []string
-	call          func(context.Context, *caller, arguments) (any, error)
+	name        string
+	command     []string
+	local       bool
+	description string
+	fields      []field
+	keyed       bool
+	check       func(arguments) []string
+	call        func(context.Context, *caller, arguments) (any, error)
 }
 
 func (s spec) tool() Tool {
@@ -151,6 +149,9 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		var raw json.RawMessage
 		if req != nil && req.Params != nil {
 			raw = req.Params.Arguments
+		}
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return nil, errors.New(s.name + " was not called: its arguments are null, not an object")
 		}
 		args, issues := decode(s, raw)
 		if len(issues) == 0 && s.check != nil {
