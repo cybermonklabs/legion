@@ -66,8 +66,9 @@ type Readiness struct {
 // Ready decides whether the bot takes pr at its current head and admission pass, at base, the
 // head of its target branch. The first fact that does not hold is the answer's code: the default
 // branch was read (LeftOutFactDefaultBranch); the head branch is not in a fork (LeftOutFromFork);
-// it is not a draft (LeftOutDraft; a draft flag whose state the last read left unread is that fact
-// not read, LeftOutFactState); its Dispatch claim names a known issue; the window frees it at
+// it is not a draft (LeftOutDraft; a draft flag whose state is not read now, because the last read
+// failed or a read it owes is past GitHubReadBound (mergewindow.StateUnread), is that fact not
+// read, LeftOutFactState); its Dispatch claim names a known issue; the window frees it at
 // this pass (LeftOutHeld, LeftOutWaitsForCap, LeftOutWaitsForLayer, LeftOutNotJudged otherwise);
 // its rank and queue place were read; GitHub's review decision, conflict result and effective
 // required checks, except the bot's own check and `merge-window` from dispatchApp, hold at the head
@@ -93,7 +94,7 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if pr.Draft {
-		if slices.Contains(pr.Unread, mergewindow.UnreadState) {
+		if mergewindow.StateUnread(pr) {
 			return notRead(LeftOutFactState)
 		}
 		return Readiness{Reason: LeftOutDraft}

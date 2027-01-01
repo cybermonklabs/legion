@@ -319,11 +319,11 @@ func newWindow(s Snapshot) *window {
 		if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
 			w.readiness[i] = GitHubAdmission(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 		}
-		if p.Draft && slices.Contains(p.Unread, UnreadState) {
+		if p.Draft && StateUnread(p) {
 			p.Draft = false
 			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 			if queuedAndRead(&p) {
-				layer = p.unreadAs(UnreadState, fmt.Sprintf("the GitHub facts of #%d at its current head and base", p.Number))
+				layer = GitHubAdmission(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 			}
 		}
 		if awaitsAnswer(layer) {
@@ -690,12 +690,12 @@ func (w *window) inFlight(i int) bool {
 }
 
 // memberDraftUnread is whether pull request i is a member of such a group that was last read as a
-// draft and whose state is not read now: whether it holds (inFlight) waits on that read, so a
-// conflict with it leaves the pull request it may hold Not judged, as a queued draft's does
-// (draftUnread).
+// draft and whose state is not read now (StateUnread): whether it holds (inFlight) waits on that
+// read, so a conflict with it leaves the pull request it may hold Not judged, as a queued draft's
+// does (draftUnread).
 func (w *window) memberDraftUnread(i int) bool {
-	p := &w.prs[i]
-	return w.flying[i] && w.mayLandOnDefault(i) && p.Draft && slices.Contains(p.Unread, UnreadState) && w.unreadLayer[i].Unread != ""
+	p := w.prs[i]
+	return w.flying[i] && w.mayLandOnDefault(i) && p.Draft && StateUnread(p) && w.unreadLayer[i].Unread != ""
 }
 
 func (w *window) sharesHead(i int) bool {
@@ -718,7 +718,7 @@ func (w *window) draftUnread(i int) bool {
 
 func (w *window) queueUnread(i int) bool {
 	p := &w.prs[i]
-	return (!p.Draft || slices.Contains(p.Unread, UnreadState)) && w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
+	return (!p.Draft || StateUnread(*p)) && w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
 }
 
 func (w *window) mayHold(i int) bool {
@@ -1191,12 +1191,20 @@ func UnreadRankFact(p PullRequest) string {
 	return fmt.Sprintf("the delivery rank of #%d", p.Number)
 }
 
+// addPeerUnread adds to f the fact that decides whether pull request q.q holds, and whether that
+// fact is another pull request's GitHub read (peer): a ready pull request that waits only for such
+// reads keeps its held label until their bound (boundPeerReads). A draft whose state is not read
+// now waits on its state read (unreadLayer), as the same pull request's unread state does where it
+// is no draft.
 func (w *window) addPeerUnread(f *facts, q question) string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
 	if !w.queueUnread(q.q) {
 		r := w.readiness[q.q]
+		if w.draftUnread(q.q) || w.memberDraftUnread(q.q) {
+			r = w.unreadLayer[q.q]
+		}
 		switch r.Fact {
 		case UnreadState, UnreadChecks, UnreadMergeability:
 			peer = fact == r.Unread
