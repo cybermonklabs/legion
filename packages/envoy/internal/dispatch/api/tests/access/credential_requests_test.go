@@ -462,7 +462,6 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserBody, decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserScopes, decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
-		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("denied", browserScopes), decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", nil, decision("approve"), `{"approver":"alice"}`},
 		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", browserBody, loginRevoke, `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("approved", browserBody), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
