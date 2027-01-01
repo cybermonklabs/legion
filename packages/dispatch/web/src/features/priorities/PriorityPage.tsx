@@ -1,10 +1,9 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { ChipText } from "@legion/design/ui";
+import { ChipText, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -198,11 +197,9 @@ const PriorityShown = memo(function PriorityShown({
 
         {}
         <section aria-label="Description" className={`rounded-lg border px-4 py-1 ${card}`}>
-          <DisclosureToggle
-            expanded={open}
-            label={open ? "Description" : "Description, closed"}
-            onToggle={() => setOpen((was) => !was)}
-          />
+          <DisclosureButton onClick={() => setOpen((was) => !was)} open={open}>
+            {open ? "Description" : "Description, closed"}
+          </DisclosureButton>
           {}
           {open || keptDescription.length > 0 ? (
             <div className="space-y-2 pb-3">

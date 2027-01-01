@@ -14,6 +14,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
+  A change in `packages/envoy-client` or a package below it also selects the `typecheck` of `packages/claude-envoy`, `packages/pi-envoy`, `packages/pi-legion` and `packages/pi-shared`: each compiles files of envoy-client with compiler options of its own, such as a `lib` without the DOM.
+  A change in `scripts/e2e/lib` selects `//packages/envoy-client:typecheck`, which compiles `scripts/e2e/lib/dispatch-log-line.ts` with envoy-client's compiler options and with the files of envoy-client that import it.
+  A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
@@ -47,13 +50,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
   For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/access`, which check that no route of Dispatch shows a caller what it may not see.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
-  A change to `packages/envoy/natsgrant` selects `//packages/envoy/infra/core:core_test` and `//packages/envoy/infra/gcp:gcp_test` with its shards 2 to 4.
+  A change to `packages/envoy/natsgrant` selects `//packages/envoy/infra/core:core_test` and the four shards of `//packages/envoy/infra/gcp:gcp_test`.
   A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
   A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.
   A change to a file that `DESIGN_CONFIGS` names, at the root or in those sources, or to `bun.lock`, `MODULE.bazel`, `scripts/package.json`, `scripts/check-biome-design.sh` or a `.grit` file in `scripts/biome-design`, selects the check's own test, `//scripts:check_biome_design_test`.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
-  A change to the daemon's store, `packages/daemon/internal/store`, or to its migrations, `packages/daemon/internal/store/migrations`, selects `//packages/daemon/cmd/legion-store-check:legion-store-check_test`, which refuses a migration that it would apply to a store with data when its `reviewed.json` does not list it with the sha256 of its SQL, as `store.Migrations` gives it, without the lines that begin with `--`.
-  When the selector selects a test by name, in the list above or because the test reads a changed file in the graph below, it also selects each shard of that test, `<name>_shard_<n>`, that Bazel lists as a small, non-manual test at the tested commit.
+  A change to the daemon's store, `packages/daemon/internal/store`, or to its migrations, `packages/daemon/internal/store/migrations`, selects each shard of `//packages/daemon/cmd/legion-store-check:legion-store-check_test`, which refuses a migration that it would apply to a store with data when its `reviewed.json` does not list it with the sha256 of its SQL, as `store.Migrations` gives it, without the lines that begin with `--`.
+  When the selector selects a test by name, in the list above or because the test reads a changed file in the graph below, it selects each shard of a test that has them, `<name>_shard_<n>`, that Bazel lists as a small, non-manual test at the tested commit.
   The selection fails if a change that selects one of these tests removes its package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list a selected one as a small, non-manual test.
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
@@ -67,7 +70,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
   A repository rule's `.bzl` file can also name a file that only a build action reads, such as `bazel/images/merged-usr-layer.sh` in `bazel/images/debian.bzl`: such a file selects too many tests, never too few.
   `GRAPH_GAPS` gives narrower rows for such files: the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` select only the tests that read `//packages/envoy/scripts:dispatch_previous_release`, the older release that these tests compare with.
-  CI, `.github/scripts/train-medium.sh` and `bazel/full-suite.sh` take the newest published `legion-envoy` release whose commit is at least a day older than the tested one (`.github/actions/setup-bazel/day-old-release.sh`).
+  CI, `.github/scripts/train-medium.sh` and `bazel/full-suite.sh` take the newest published `legion-envoy` release whose commit is at least a day older than the tested one, or the release that the pins name where that one is newer (`.github/actions/setup-bazel/day-old-release.sh`).
   A CI job whose search for it fails, and any other run, take the release that the pins name.
   Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
   Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
@@ -106,6 +109,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
   A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` names the merge it tests, and after a `ci.yaml` change it says to push a new head.
+  The `ci` job reads earlier test results in the same run.
+  Fix a failed test before rerunning on the same inputs.
+  If GitHub cancelled the test step or lost its runner, `ci` warns about an incomplete result and still counts any recorded test failures.
+  When a rerun tests a newer merge, `ci` reports removed targets and compares the inputs of the remaining failed tests.
+  If a completed test step lost its result, or a failed test's inputs cannot be checked, `ci` reports `UNKNOWN`.
 
 - A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
   A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
@@ -118,7 +126,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A draft that is marked ready runs `ci` on the merge that GitHub stored at its last push or reopening, which can stand on an older `main`.
   If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
 
-- The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
+- The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
   It does not block merging.
   It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.

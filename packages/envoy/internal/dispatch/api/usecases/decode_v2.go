@@ -19,6 +19,7 @@ import (
 
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -320,6 +321,22 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 	return d.arms[kind], nil
 }
 
+var errMalformedUpload = core.Errorf(apicode.InvalidBody,
+	"invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it")
+
+type uploadBody struct {
+	io.ReadCloser
+	failed error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.failed = err
+	}
+	return n, err
+}
+
 // NamesDryRun reports whether name is dry_run in any spelling. At an address with cases, a request
 // that writes it where nothing reads it would write in place of the try that it asks for.
 func NamesDryRun(name string) bool {
@@ -360,10 +377,11 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		return d.refuseNamesForTheSwitch(slices.Sorted(maps.Keys(decoded.Members)))
 	}
 	limit := d.BodyLimit
-	r.Body = http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)
+	upload := &uploadBody{ReadCloser: http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)}
+	r.Body = upload
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
 	form, err := reader.ReadForm(1 << 20)
 	if err == nil {
@@ -375,6 +393,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		err = core.ReadPastForm(r.Body)
 	}
 	if err != nil {
+		err = errors.Join(err, upload.failed)
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
 		var unread core.BodyReadFailure
@@ -388,7 +407,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
 		}
-		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
+		return errMalformedUpload
 	}
 	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
 	if err != nil {
@@ -397,7 +416,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	declared := core.MembersDeclaredBy(d.BodyType)
 	var ignored []string
 	for name := range form.Value {
-		if _, ok := declared[name]; !ok {
+		if _, ok := declared[name]; !ok && name != contracts.DispatchUploadSourceField {
 			ignored = append(ignored, name)
 		}
 	}
@@ -431,7 +450,10 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
+	decoded.File = &core.UploadFile{
+		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
+		FilePicker: core.MarksFilePicker(form),
+	}
 	return nil
 }
 

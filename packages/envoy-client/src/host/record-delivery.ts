@@ -71,6 +71,7 @@ export type DeliveryRequest<Outcome> = {
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
   readonly facts?: () => CompletionFacts;
+  readonly waitsForRecords?: (asks: "records" | "rows") => () => void;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
@@ -374,21 +375,27 @@ export function createDeliveryCoordinator(
         check();
       };
       const ask = async <Answer extends { readonly kind: string }>(
-        question: () => Promise<Answer | Unavailable>
+        question: () => Promise<Answer | Unavailable>,
+        asks: "records" | "rows" = "records"
       ): Promise<Answer> => {
         check();
-        const answer = await hold.ask<Answer>(async () => {
-          try {
-            return await question();
-          } catch (error) {
-            return {
-              kind: "unavailable",
-              reason: error instanceof Error ? error.message : String(error),
-            };
-          }
-        }, until);
-        check();
-        return answer;
+        const unheld = request.waitsForRecords?.(asks);
+        try {
+          const answer = await hold.ask<Answer>(async () => {
+            try {
+              return await question();
+            } catch (error) {
+              return {
+                kind: "unavailable",
+                reason: error instanceof Error ? error.message : String(error),
+              };
+            }
+          }, until);
+          check();
+          return answer;
+        } finally {
+          unheld?.();
+        }
       };
       const storeAnswers = async () => {
         while (hold.waiting()) await ask(() => records.read(binding));
@@ -401,7 +408,7 @@ export function createDeliveryCoordinator(
             (!sameRow(row, result.value.row) || !receiptCoversRow(result.value.receipt, row))
             ? { kind: "absent" as const }
             : result;
-        });
+        }, "rows");
       const append = (record: HostRecord, may?: MayWrite) =>
         ask(savesOnce(records, binding, [record], may));
       let hasBegun = false;
@@ -518,7 +525,7 @@ export function createDeliveryCoordinator(
                       ? saved.outcome.evidence.effect.row
                       : undefined);
                 if (original !== undefined) {
-                  const current = await ask(() => records.findRow(binding, saved.identity));
+                  const current = await ask(() => records.findRow(binding, saved.identity), "rows");
                   if (current.kind === "found") {
                     const confirmed = await confirm(records, current.value);
                     if (confirmed.kind === "absent") {
@@ -555,7 +562,7 @@ export function createDeliveryCoordinator(
             const row =
               decision.kind === "handled" && decision.command !== undefined
                 ? { kind: "absent" as const }
-                : await ask(() => records.findRepeat(binding, identity, now()));
+                : await ask(() => records.findRepeat(binding, identity, now()), "rows");
             if (row.kind === "found") {
               open.delete(work);
               if (records.capability === "confirmed") {
