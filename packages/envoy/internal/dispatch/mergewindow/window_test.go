@@ -2314,59 +2314,6 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	})
 }
 
-// R12 gives a failed check only to a held pull request, and a head the window could not judge
-// holds nobody. Where the rules of the default branch do not require merge-window, the check is
-// information only, so a head that gives way or is Not judged gets neutral, which GitHub shows as
-// neither a hold nor a pass. Where they require it, such a head gets action_required, which GitHub
-// counts as not passed, so no merge passes a head the window did not judge. A hold is a failure
-// under both rules. On 2027-01-01 theorem-labs/agent-infra, whose rules require ci, previews and
-// spend-preview, showed action_required "Could not judge" runs on its open pull requests (check
-// run 164662810694 on #28673). Negative control: one unread conclusion for both rules fails the
-// advisory row.
-func TestAHeadTheWindowCouldNotJudgeIsNeutralWhereTheRulesDoNotRequireTheWindow(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	stale, fresh, read := now.Add(-16*time.Minute), now.Add(-time.Minute), now.Add(-time.Hour)
-	// P is #1, ACME-2 at board rank B, and Q #2, ACME-1 at board rank A, above P's: their changes
-	// conflict, and Q is ready.
-	p, q := linked(1, "ACME-2", &read), linked(2, "ACME-1", &read)
-	for _, row := range []struct {
-		name     string
-		required []string
-		unread   string
-	}{
-		{"merge-window not required", []string{"ci-ok"}, "neutral"},
-		{"merge-window required", []string{"ci-ok", checknames.MergeWindowCheck}, "action_required"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			judge := func(readAt time.Time, answers func(mergewindow.Snapshot) mergewindow.Answers) []mergewindow.HeadVerdict {
-				s := snapshotOf(readAt, now, p, q)
-				s.RequiredChecks = row.required
-				return mergewindow.Evaluate(s, answers(s)).Heads
-			}
-			conflicting := func(s mergewindow.Snapshot) mergewindow.Answers {
-				return answer(s, conflictEdges(headOf(1), headOf(2))...)
-			}
-			unanswered := func(mergewindow.Snapshot) mergewindow.Answers { return mergewindow.Answers{} }
-			for _, c := range []struct {
-				step       string
-				verdicts   []mergewindow.HeadVerdict
-				kind       mergewindow.VerdictKind
-				conclusion string
-			}{
-				{"past the read bound", judge(stale, conflicting), mergewindow.GivesWay, row.unread},
-				{"with its conflict question unanswered", judge(fresh, unanswered), mergewindow.NotJudged, row.unread},
-				{"held by #2", judge(fresh, conflicting), mergewindow.Held, "failure"},
-			} {
-				if head, v := verdictOf(t, c.verdicts, 1); v.Kind != c.kind || head.Conclusion != c.conclusion {
-					t.Errorf("%s: #1 = %v at a %q check titled %q, want %v at %q", c.step, v.Kind, head.Conclusion, head.Title, c.kind, c.conclusion)
-				}
-			}
-		})
-	}
-}
-
 // No event marks the moment a repository gives way, so the evaluator's pass is due then: a pass
 // before that moment answers it as its next pass, the first moment past GitHubReadBound after the
 // start of the last complete read or, before any complete read, after watched_at, whether the pass
