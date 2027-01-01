@@ -29,6 +29,8 @@ type Holder struct {
 // Observation is the person-visible result of inspecting a proposed change.
 // Before may include inherited priority for display; it is not a value to write back. Tag is the
 // ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
+// Stays says that the row's call has no Undo and makes a record of its own, such as a new document,
+// which stays where it is after an Undo of the run, as its route declares.
 // Also says, in fixed words with counts, what the change does beside what Says names, such as the
 // questions a close withdraws; Undo names each of these it leaves. Was is what the call's target
 // held as its row was shown, such as the text of each block a block edit changes, read as the
@@ -42,6 +44,7 @@ type Observation struct {
 	After    json.RawMessage       `json:"after"`
 	Claim    *Holder               `json:"claim,omitempty"`
 	Undoable bool                  `json:"undoable"`
+	Stays    bool                  `json:"stays,omitempty"`
 	Editable []string              `json:"editable,omitempty"`
 	Says     string                `json:"says,omitempty"`
 	Also     string                `json:"also,omitempty"`

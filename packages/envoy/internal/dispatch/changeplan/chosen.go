@@ -18,10 +18,11 @@ import (
 // schema as a call of the dispatch tool. Words for which no write is chosen, or only issue
 // changes, are planned as Plan plans them.
 func PlanChosen(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) (Outcome, error) {
-	chosen, err := ChooseOperations(ctx, source, request, catalogue)
+	chosen, folded, err := chooseWrites(ctx, source, request, catalogue)
 	if err != nil {
 		return Outcome{}, err
 	}
+	request.Routed = sameValues(catalogue, folded)
 	var operations []goingapi.Operation
 	filled := false
 	for _, name := range chosen {
@@ -115,7 +116,7 @@ func shifted(change agentwire.PlanChange, by int) (agentwire.PlanChange, error) 
 	if by == 0 {
 		return change, nil
 	}
-	raw, err := rewrittenRefs(change, func(index int) string { return "$" + strconv.Itoa(index+by) })
+	raw, err := goingplan.RewriteRefs(change.Arguments, change.Needs, func(index int) (string, error) { return "$" + strconv.Itoa(index+by), nil })
 	if err != nil {
 		return change, err
 	}

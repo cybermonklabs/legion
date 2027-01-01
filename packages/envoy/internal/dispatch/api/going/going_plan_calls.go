@@ -82,7 +82,11 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return *l.Reversal, true, nil
 	}
 	if effect.Undo == nil {
-		line.Fields = goingCallFieldsSaying(effect, goingSentNotUndoneWords)
+		words := goingSentNotUndoneWords
+		if effect.Stays {
+			words = goingMadeNotUndoneWords
+		}
+		line.Fields = goingCallFieldsSaying(effect, words)
 		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)

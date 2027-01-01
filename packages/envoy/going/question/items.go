@@ -282,6 +282,9 @@ func (m messageRead) whole(issue, by string, now time.Time) string {
 func (k askRead) whole(issue, by string, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, by, when(k.CreatedAt, now), k.State)
+	if k.State == "open" && k.Answer == nil {
+		b.WriteString(", and nobody has answered it yet")
+	}
 	if k.WaitingOnPerson != nil && k.State == "open" {
 		fmt.Fprintf(&b, ", addressed to %s, though Dispatch takes an answer from other people too", *k.WaitingOnPerson)
 	}

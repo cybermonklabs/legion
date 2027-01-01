@@ -70,6 +70,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
         context: expect.objectContaining({ path: PAGE }),
         level: "standard",
         line: "do",
+        mode: "ask",
         words: ASKED,
       },
     ]);
@@ -1083,21 +1084,27 @@ test("the request is the run's heading in its own words, and a moving mark shows
   }
 });
 
-test("a step shows while it runs, with the run's seconds, and joins the done steps when it ends", async () => {
+test("a step shows in the present tense while it runs, with the run's seconds, and in the past tense once it ends", async () => {
   const bar = openBar();
   const running = () => runView().querySelector<HTMLElement>("[data-plan-step-running]");
   const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
   try {
     await startRun(bar);
-    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "running", step: 1 });
-    expect(running()?.textContent).toBe("Read DEMO-15… 0 s");
+    await give(bar, "run-1", "call", {
+      call: 1,
+      label: "Reading DEMO-15",
+      state: "running",
+      step: 1,
+    });
+    expect(running()?.textContent).toBe("Reading DEMO-15… 0 s");
     expect(running()?.querySelector("[data-plan-spinner]")).not.toBeNull();
     expect(working()).toBeNull();
     await tick(5_000, 500);
-    expect(running()?.textContent).toMatch(/^Read DEMO-15… [45] s$/u);
+    expect(running()?.textContent).toMatch(/^Reading DEMO-15… [45] s$/u);
     await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "done", step: 1 });
     expect(running()).toBeNull();
     expect(runView().querySelector("[data-plan-steps] ul")?.textContent).toContain("Read DEMO-15");
+    expect(runView().querySelector("[data-plan-steps] ul")?.textContent).not.toContain("Reading");
     expect(working()).not.toBeNull();
     await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-7", state: "later", step: 2 });
     expect(running()).toBeNull();
@@ -1288,7 +1295,7 @@ test("a comment's and a message's words are edited in the plan and go with the a
     ).toBe("Keep the handle in view.");
     expect(planRowElement(0).textContent).not.toContain("Cannot be undone");
     expect(planRowElement(1).querySelector("[data-plan-chips]")?.textContent).toBe(
-      "Cannot be undoneDelivery: Aside"
+      "Cannot be undone once sentDelivery: Aside"
     );
     const words = within(planRowElement(1)).getByRole("textbox", { name: "The message" });
     await bar.user.clear(words);

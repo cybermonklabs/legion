@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -280,6 +281,11 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
 			return read(t, w, "/api/v2/artifacts/"+ferry.artifact+"?include=text")
 		}},
+		{"a rename", func(t *testing.T, _ testserver.CommandWitness, ferry ferryDocument) agentwire.PlanChange {
+			return apitest.E4Rename(t, ferry.key, secret)
+		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
+			return read(t, w, "/api/v2/issues/"+ferry.key)
+		}},
 	} {
 		for _, loss := range []string{"", "before the call", "inside the write"} {
 			loses := loss != ""
@@ -310,6 +316,9 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 					t.Fatalf("claim the approved run: %+v, %v", claim.Run, refusal)
 				}
 				claimed, row := claim.Run, claim.Run.Rows[0]
+				logged, logger := apitest.ServerLog()
+				api.ServerDepsForTest(w.Server).Logger = logger
+				written := w.RecordWrites()
 				if loss == "inside the write" {
 					writes := testserver.GoingWritesOf(w.Server)
 					canonical, left, leaving := writes.Handler(), new(atomic.Bool), http.NewServeMux()
@@ -336,6 +345,12 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				if got := w.ReadPlan(t, path).Rows[0]; got.State != want {
 					t.Errorf("the row is %s with the reason %q (the call answered %v), want %s", got.State, got.Reason, refusal, want)
+				}
+				if loss == "inside the write" {
+					requireNoHandlerFailure(t, "after alice lost VAULT inside the write", logged)
+					if !slices.Equal(written(), []string{planChanged}) {
+						t.Errorf("after alice lost VAULT inside the write, the write answered %v, want %s", written(), planChanged)
+					}
 				}
 				for name, part := range map[string]string{"the run": "", "the plan": "/plan"} {
 					said := read(t, w, path+part)

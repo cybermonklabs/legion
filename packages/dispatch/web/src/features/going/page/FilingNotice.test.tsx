@@ -68,7 +68,14 @@ function Where(): null {
   return null;
 }
 
-function show(run: ChangeRun, barOpen = false) {
+function undoAnswer(ok: boolean) {
+  return {
+    lines: [{ fields: [{ field: "state", message: "", ok }], plan: filing.plan, row: 0 }],
+    run: filed.id,
+  };
+}
+
+function show(run: ChangeRun, barOpen = false, undone = true) {
   const sent: { method: string; path: string; body: unknown }[] = [];
   const spies = [
     spyOn(api, "get").mockImplementation((() =>
@@ -80,10 +87,7 @@ function show(run: ChangeRun, barOpen = false) {
     }) => {
       sent.push({ body: request.body, method: request.method, path: request.path });
       if (request.path.endsWith("/reversal")) {
-        return Promise.resolve({
-          fields: [{ field: "issue", message: "closed", ok: true }],
-          state: "undone",
-        });
+        return Promise.resolve(undoAnswer(undone));
       }
       return Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) });
     }) as unknown as typeof api.send),
@@ -100,7 +104,7 @@ function show(run: ChangeRun, barOpen = false) {
       words: WORDS,
     })
   );
-  const view = render(
+  const tree = () => (
     <MemoryRouter initialEntries={["/issues/DEMO-6"]}>
       <QueryClientProvider client={queryClient}>
         <Where />
@@ -108,13 +112,14 @@ function show(run: ChangeRun, barOpen = false) {
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(tree());
   stop = () => {
     for (const spy of spies) spy.mockRestore();
     held.readStream.mockRestore();
     view.unmount();
     queryClient.clear();
   };
-  return { reads: held.reads, sent };
+  return { reads: held.reads, rerender: () => view.rerender(tree()), sent };
 }
 
 async function notice(): Promise<HTMLElement> {
@@ -162,6 +167,19 @@ test("the notice of a filed issue goes after 10 s, and stays while the pointer i
   expect(keptFiling()).toBeUndefined();
 });
 
+test("a new render of the notice of a filed issue does not start its 10 s again", async () => {
+  const { rerender } = show(filed);
+  const shown = await notice();
+  const user = userEvent.setup({ delay: null });
+  await user.hover(shown);
+  jest.useFakeTimers();
+  await user.unhover(shown);
+  act(() => jest.advanceTimersByTime(9_000));
+  rerender();
+  act(() => jest.advanceTimersByTime(1_500));
+  expect(screen.queryByTestId("going-filing")).toBeNull();
+});
+
 test("Undo in the notice closes the filed issue and says so", async () => {
   const { sent } = show(filed);
   await notice();
@@ -174,6 +192,17 @@ test("Undo in the notice closes the filed issue and says so", async () => {
   expect(sent.map((one) => `${one.method} ${one.path}`)).toContain(
     "PUT /api/v2/going-runs/run-1/reversal"
   );
+});
+
+test("an Undo that kept the filed issue says that nothing was undone, and keeps Open", async () => {
+  show(filed, false, false);
+  await notice();
+  act(() => screen.getByRole("button", { name: "Undo" }).click());
+  await waitFor(() => {
+    expect(screen.getByTestId("going-filing").textContent).toBe(
+      "Filed DEMO-31 “Write down the sextant rota”. Nothing undone.Open"
+    );
+  });
 });
 
 test("Open in the notice opens the filed issue, and the page did not move before it", async () => {

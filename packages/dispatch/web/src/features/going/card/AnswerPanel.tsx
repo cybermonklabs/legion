@@ -22,6 +22,7 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
+import { issueKeyParts } from "../../refs/issue-key-parts";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
@@ -56,10 +57,9 @@ function note(kind: string, words: string, role?: "status" | "alert"): ReactNode
 }
 
 function writesKey(text: string, key: string): boolean {
-  return text
-    .replace(/\\(.)/gu, "$1")
-    .split(/(?<![\w-])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![\w-])/u)
-    .some((part, index) => index % 2 === 1 && part === key);
+  return issueKeyParts(text.replace(/\\(.)/gu, "$1")).some(
+    (part) => part.issue && part.text === key
+  );
 }
 
 function issueOf(href: string): string | undefined {

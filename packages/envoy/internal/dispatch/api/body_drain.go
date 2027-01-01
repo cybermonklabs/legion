@@ -111,7 +111,7 @@ func (s *server) lateBodyAsk(r *http.Request) func() error {
 	asked := s.Clock().Now()
 	return func() error {
 		now := s.Clock().Now()
-		if now.Sub(asked) < s.Deps.CredentialCheck || core.GoingMutation(r.Context()) != nil {
+		if _, sent := core.GoingWriteCheck(r.Context()); sent || now.Sub(asked) < s.Deps.CredentialCheck {
 			return nil
 		}
 		asked = now

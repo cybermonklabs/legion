@@ -738,3 +738,8 @@ go_test_part(
     deadline = 60,
     gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )
+
+exports_files(
+    ["going_new_issue.go"],
+    visibility = ["//packages/envoy/going/question:__pkg__"],
+)

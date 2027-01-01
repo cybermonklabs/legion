@@ -1,0 +1,5 @@
+kind: Added
+body: 'The Dispatch server now logs each command-bar write that it refuses because no approved row of the run''s plan names it: a warning "the server refused a command-bar write outside its approved plan" with the run, the step, the call, the plan, the row and the reason. Before, the server refused such a write and kept no record of it.'
+time: 2027-01-01T02:33:45Z
+custom:
+  Issue: INFRA-1588

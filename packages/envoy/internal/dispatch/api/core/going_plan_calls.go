@@ -30,12 +30,6 @@ import (
 
 const goingRowUnknownWords = "Dispatch lost the answer while it wrote this change, so the change may have been made. Check before you ask for it again."
 
-type goingCallKey struct{}
-
-func goingActs(ctx context.Context) bool {
-	return GoingMutation(ctx) != nil || ctx.Value(goingCallKey{}) != nil
-}
-
 type goingWriteKey struct{}
 
 type goingWriteCheck struct{ atCommit store.BeforeCommit }
@@ -94,7 +88,6 @@ func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
 }
 
 func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
-	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	header := http.Header{}
 	if call.Keyed {
 		header.Set(contracts.IdempotencyKeyHeader, key)
@@ -113,7 +106,6 @@ const (
 // the Undo goes again under the next key: at once past a refusal the key replays, and after the
 // Retry-After the route answers, a few times, past one it answers now.
 func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, bool, error) {
-	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	retries := 0
 	for attempt := 0; attempt < goingReversalKeys; {
 		header := http.Header{}
@@ -321,18 +313,22 @@ func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWo
 		if err != nil {
 			return err
 		}
-		lost, err := backend.hidesWordsOf(ctx, run)
-		switch {
-		case err != nil:
-			return err
-		case lost:
-			guard.lost.Store(true)
-			return GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
-		}
-		guard.passed.Store(true)
-		return nil
+		return guard.lostIn(ctx, backend, run)
 	}
 	return guard
+}
+
+func (g *goingWordsGuard) lostIn(ctx context.Context, backend *PlanBackend, run string) error {
+	lost, err := backend.hidesWordsOf(ctx, run)
+	switch {
+	case err != nil:
+		return err
+	case lost:
+		g.lost.Store(true)
+		return Errorf(apicode.GoingPlanChanged, "%s", goingRowWordsLost)
+	}
+	g.passed.Store(true)
+	return nil
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

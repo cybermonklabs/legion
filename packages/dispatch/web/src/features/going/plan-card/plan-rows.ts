@@ -15,7 +15,7 @@ import {
   valueProblem,
   valueTitle,
 } from "./call-values";
-import { type RowEdits, shownAfter } from "./plan-edits";
+import { type RowEdits, shownAfter, valuesOf } from "./plan-edits";
 import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
 
 export type { RowEdits } from "./plan-edits";
@@ -149,12 +149,6 @@ const LIST_FIELDS: Readonly<Record<string, "issue" | "label" | "link">> = {
   external_links: "link",
   labels: "label",
 };
-
-function valuesOf(value: unknown): Values {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Values)
-    : {};
-}
 
 function words(value: unknown): readonly string[] {
   const items: unknown = Array.isArray(value) ? value : valuesOf(value).ids;
@@ -714,6 +708,21 @@ function deliveryChip(value: unknown): readonly ValueChange[] {
 
 export function cannotUndo(row: PlanRow): boolean {
   return row.undoable === undefined ? row.class === "send" : !row.undoable;
+}
+
+export type LastingAt = "waiting" | "done" | "kept";
+
+function delivers(row: PlanRow): boolean {
+  return (
+    row.class === "send" ||
+    (row.values ?? []).some((value) => value.in === "body" && value.name === "delivery")
+  );
+}
+
+export function lastingWords(row: PlanRow, at: LastingAt): string {
+  if (row.stays === true) return "Stays after Undo";
+  if (delivers(row)) return at === "waiting" ? "Cannot be undone once sent" : "Sent, not undone";
+  return at === "kept" ? "Not undone" : "Cannot be undone";
 }
 
 function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {
