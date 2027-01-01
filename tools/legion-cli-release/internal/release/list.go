@@ -175,13 +175,49 @@ func readJSON[T any](name string) (T, error) {
 }
 
 // decodeJSON is json.Unmarshal that also refuses an object key that names a field only when
-// case is ignored: encoding/json takes "Image" for "image", and the jq readers of the same
-// JSON do not, so the two would act on different values.
+// case is ignored, and an object that holds one key twice: encoding/json takes "Image" for
+// "image", and merges a repeated object into the one it already decoded, and the jq readers of
+// the same JSON do neither (jq keeps the last value of a repeated key), so the two would act on
+// different values.
 func decodeJSON(data []byte, value any) error {
 	if err := json.Unmarshal(data, value); err != nil {
 		return err
 	}
+	if err := checkUniqueKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
+		return err
+	}
 	return checkKeyCase(data, reflect.TypeOf(value))
+}
+
+// checkUniqueKeys reads one JSON value from dec and refuses an object, at any depth, that holds
+// one key twice.
+func checkUniqueKeys(dec *json.Decoder) error {
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') && token != json.Delim('[') {
+		return nil
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		if token == json.Delim('{') {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := key.(string)
+			if seen[name] {
+				return fmt.Errorf("key %q appears twice in one object", name)
+			}
+			seen[name] = true
+		}
+		if err := checkUniqueKeys(dec); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
 }
 
 func checkKeyCase(data []byte, kind reflect.Type) error {

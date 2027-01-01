@@ -1,6 +1,7 @@
 package release
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,4 +28,16 @@ func TestUsageAndInvalidList(t *testing.T) {
 	runCommand(t, repo, nil, 2, "invalid target", "carry", "sample", t.TempDir())
 	put(t, filepath.Join(repo, ".github/legion-cli.json"), `{"binaries":{"alpha":`+alpha+`},"Targets":`+fourTargets+`}`)
 	runCommand(t, repo, nil, 2, `key "Targets" must be spelled "targets"`, "carry", "sample", t.TempDir())
+	// encoding/json merges a repeated object into the one it decoded, where jq keeps the last one:
+	// the planner would read no binary while carry read alpha.
+	for key, list := range map[string]string{
+		"binaries":    `{"binaries":{"alpha":` + alpha + `},"binaries":{},"targets":` + fourTargets + `}`,
+		"floating":    `{"binaries":{"alpha":` + strings.Replace(alpha, `"floating":false`, `"floating":false,"floating":true`, 1) + `},"targets":` + fourTargets + `}`,
+		"linux/amd64": `{"binaries":{"alpha":` + alpha + `},"targets":{"linux/amd64":"a","linux/amd64":"b"}}`,
+	} {
+		put(t, filepath.Join(repo, ".github/legion-cli.json"), list)
+		dir := t.TempDir()
+		runCommand(t, repo, nil, 2, fmt.Sprintf("key %q appears twice in one object", key), "carry", "sample", dir)
+		absent(t, filepath.Join(dir, "bin"))
+	}
 }
