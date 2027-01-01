@@ -108,7 +108,7 @@ A later start of the controller replaces that secret, and the daemon then answer
 For a claim that an order names, the daemon reads the issue and role from that claim.
 It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or the controller's own claim.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
-The compaction of an agent that the pod's launcher runs has no such check: it changes the conversation alone, and `dispatch start-task` asks the daemon which task the agent may work.
+The compaction of an agent that the pod's launcher runs has no such check: it changes the conversation alone, and `dispatch task start` asks Dispatch which task the agent may work.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
 An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.

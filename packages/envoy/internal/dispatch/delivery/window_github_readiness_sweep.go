@@ -44,7 +44,7 @@ const windowReadinessSubjectSelection = windowReadinessIdentity +
 const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
 
 func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases duty.Leases) {
-	wait := windowReadinessStartRetry
+	backoff := duty.Backoff{First: windowReadinessStartRetry, Max: windowReadinessStartRetryMax}
 	for {
 		err := errReadinessNotRun
 		duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, time.Time{}, 0, func(ctx context.Context) {
@@ -57,15 +57,11 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 			r.logger.Warn("dispatch: merge window readiness read at start; every repository holds coverage, so the sweep's schedule reads again", "error", err)
 			return
 		}
+		wait := backoff.Next()
 		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
-		timer := r.clock.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if r.clock.Sleep(ctx, wait) != nil {
 			return
-		case <-timer.C():
 		}
-		wait = min(2*wait, windowReadinessStartRetryMax)
 	}
 }
 
@@ -662,8 +658,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo.full, p.Number, p.Head); err != nil {
+	if _, err := tx.Exec(ctx, windowFactsInsert, repo.full, p.Number, p.Head); err != nil {
 		return false, err
 	}
 	var held *mergewindow.GitHubReadiness

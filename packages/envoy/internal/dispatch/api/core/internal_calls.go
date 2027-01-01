@@ -8,7 +8,7 @@ import (
 
 // InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
 // document and the index of /api/v2 name none of them.
-const InternalPrefix = "/api/internal"
+const InternalPrefix = routing.InternalRoot
 
 // Program is a program that an internal call is for. It gives the program no right: the row's caller
 // rule decides who may call.
