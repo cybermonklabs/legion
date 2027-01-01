@@ -1,0 +1,69 @@
+audit-drill: ENVOY, publish 2 deny 0, subscribe 1 deny 0, sha256 4a864f4243acfab4b1ca9b62435ccf2c59aec1e65e6788945e264196e116f399
+audit-drill-control: ENVOY, publish 2 deny 0, subscribe 1 deny 0, sha256 821cb49e8646719355630870e436e51dd65d100673dce099401e8b2283fa552c
+audit-read: ENVOY, publish 1 deny 0, subscribe 2 deny 0, sha256 25865069eac0ba23b23a24047930d66177bbe4c15af80f68805d43d932292f0a
+broker-wake: ENVOY, publish 1 deny 0, subscribe 1 deny 0, sha256 e428fea8a33f75b07140115cdc14f305754a5dce72dc1ece35e3a93b2ca39944
+capture-read: ENVOY, publish 3 deny 0, subscribe 1 deny 0, sha256 f7878e2996ed23506ea92afc7800b197e018bde34c8e05324aef6fcbf8d3f133
+catchup-answer: ENVOY, publish 2 deny 0, subscribe 8 deny 0, sha256 b0569b0b57bd4b23563a33c5cd300aea9f9d9e8a162fc8b400a533316f9978bc
+catchup-store: ENVOY, publish 20 deny 5, subscribe 1 deny 0, sha256 560d72766a485da12faa03109250422daac8187a578b533ae3da14d22f6b350c
+clickhouse: ENVOY, publish 6 deny 0, subscribe 1 deny 0, sha256 64e71f214ad3fd29c7f74677459de7fdb1e20574e0a3e11933fe1d4fdef4696e
+connection-cut: $SYS, publish 2 deny 0, subscribe 1 deny 0, sha256 c0b328af635815c5cf69b685f91866283a0e694dfb3be9e26910002963168c1f
+consumer-age: ENVOY, publish 4 deny 0, subscribe 1 deny 0, sha256 2240382c1eb12a1e98119c5d1ae12164819e7580236f45b6ba36409109969e68
+consumer-drill: ENVOY, publish 5 deny 0, subscribe 1 deny 0, sha256 2765037da0eb421352e4a8af68c9e2d29613ddc8027a929f99f9d750ea172057
+daemon: ENVOY, publish 7 deny 468, subscribe 2 deny 0, sha256 2d102f87d61c41cee49c7557f818dd488666658c22bf4fad399e911cd4ac72f1
+dispatch: ENVOY, publish 192 deny 45, subscribe 29 deny 0, sha256 780ea15b56daab2ccf3e062b7e286e1e50de6ae4a232af0f8751bc903590ef1c
+dispatch-listener: ENVOY, publish 105 deny 41, subscribe 21 deny 1, sha256 6a1b45cf2fff225db68de76ff26b0904f6850dd8a7ba307bfc8c26aea3de17c9
+edge-listener: ENVOY, publish 108 deny 943, subscribe 5 deny 0, sha256 9fa5dcbf62bae7fce898d8222f5b872e84e729cb0d6d7843b9ad15d273508e09
+fanout: ENVOY, publish 75 deny 0, subscribe 1 deny 0, sha256 5764ba298d304e557b69056fb48c86ed9ff569291def4092ca4ad3aaab5dc305
+fanout-answer: ENVOY, publish 1 deny 0, subscribe 1 deny 0, sha256 2ba0c871dc96e4318f6f07d618d9fdd390da6fc33c389dc0b020b52232ff13ea
+intake-receiver: ENVOY, publish 9 deny 0, subscribe 1 deny 0, sha256 efc861f3bac54ccd74c7ac8326a38639685b460301ae1c9c0edddac209ac0160
+jsread: ENVOY, publish 7 deny 0, subscribe 1 deny 0, sha256 4a22fd57ec1346f1a8dc587ad34dffc5a2fe487cdc029ae55c2a81e2ec633d16
+listener: ENVOY, publish 159 deny 837, subscribe 19 deny 1, sha256 da940a2aefea9f165d57ae084ad578124b008d77de5faf2d7d83ce1c64a74c15
+measure: ENVOY, publish 11 deny 0, subscribe 2 deny 0, sha256 26d61a8472014cffc56e432acd7509fdc07a638aed3eba251fb052a4bb905c35
+operator as hold-census, held: $SYS, publish 4 deny 0, subscribe 1 deny 0, sha256 ce97ed9c29ec0d7f09bc369d2d7297fe7623cca9e79e915267c22dd6e23d7b51
+operator as hold-census, prepare: refused as operator_user_not_held
+operator as hold-census, released: refused as operator_user_not_held
+operator as operator-cistate, held: refused as operator_user_not_held
+operator as operator-cistate, prepare: refused as operator_user_not_held
+operator as operator-cistate, released: refused as operator_user_not_held
+operator as operator-legacy, held: refused as operator_user_not_held
+operator as operator-legacy, prepare: refused as operator_user_not_held
+operator as operator-legacy, released: refused as operator_user_not_held
+operator as operator-mailboxes, held: refused as operator_user_not_held
+operator as operator-mailboxes, prepare: refused as operator_user_not_held
+operator as operator-mailboxes, released: refused as operator_user_not_held
+operator as operator-notifications, held: refused as operator_user_not_held
+operator as operator-notifications, prepare: refused as operator_user_not_held
+operator as operator-notifications, released: refused as operator_user_not_held
+operator as operator-presence, held: refused as operator_user_not_held
+operator as operator-presence, prepare: refused as operator_user_not_held
+operator as operator-presence, released: refused as operator_user_not_held
+operator as operator-redelivery, held: refused as operator_user_not_held
+operator as operator-redelivery, prepare: refused as operator_user_not_held
+operator as operator-redelivery, released: refused as operator_user_not_held
+operator as operator-roleclaims, held: refused as operator_user_not_held
+operator as operator-roleclaims, prepare: refused as operator_user_not_held
+operator as operator-roleclaims, released: refused as operator_user_not_held
+operator as operator-roleleases, held: refused as operator_user_not_held
+operator as operator-roleleases, prepare: refused as operator_user_not_held
+operator as operator-roleleases, released: refused as operator_user_not_held
+operator as operator-rolesuccession, held: refused as operator_user_not_held
+operator as operator-rolesuccession, prepare: refused as operator_user_not_held
+operator as operator-rolesuccession, released: refused as operator_user_not_held
+operator as operator-store, held: refused as operator_user_not_held
+operator as operator-store, prepare: refused as operator_user_not_held
+operator as operator-store, released: refused as operator_user_not_held
+operator as service, held: ENVOY, publish 199 deny 409, subscribe 1 deny 0, sha256 791cf5d3f2536beb1a89383f0625f7170657bfc2639e8192176ea830512ffa27
+operator as service, prepare: ENVOY, publish 27 deny 306, subscribe 1 deny 0, sha256 02517365931e0acb7db7c748d4b5edcb616c294e6d49ec3bce56592cdf6de745
+operator as service, released: ENVOY, publish 23 deny 0, subscribe 1 deny 0, sha256 eab030921d4d0faf6f84c7ba645128f2c28a1821d743a16747e4e93ce6928f18
+ossv-find: ENVOY, publish 3 deny 0, subscribe 1 deny 0, sha256 67466a8c6540918a42f51ec48a0e033026486bda30380326ad3eb0ab8c3215d1
+ossv-find-consumers: ENVOY, publish 2 deny 0, subscribe 1 deny 0, sha256 afaf36a81c508023b6f27451425ef733fe611e23dd64124908faec9198fee903
+probe: ENVOY, publish 1 deny 0, subscribe 1 deny 0, sha256 9448348eae5d5610a6dcfcc9d983263e991f1e2f24e109b009f9a048d546b06a
+proof-frontier: ENVOY, publish 4 deny 0, subscribe 1 deny 0, sha256 36f8caae1388cff9c31428d000998bac818f387e6374c01d98d3da73a17e87bf
+role-service: ENVOY, publish 8 deny 0, subscribe 19 deny 0, sha256 18437083a423313dd5c41005b05334103b322524bda400dd72a0289dee7a7e7f
+role-storage: ENVOY, publish 41 deny 12, subscribe 1 deny 0, sha256 f0e62fa9328e4f0f791988a3a6d1ea12dfd3ba61278171be07f4ee4a0da2c2c5
+session: ENVOY, publish 10 deny 0, subscribe 6 deny 0, sha256 4b0acd4b97b1af9cf427a0005850233795cbcaced2862065fd53693df90e39ab
+session on native: ENVOY, publish 15 deny 0, subscribe 6 deny 0, sha256 f65b559a25c17e4c755c7416834d9b10c02a360c3958e32774e3e36617938329
+session-move: ENVOY, publish 9 deny 2, subscribe 1 deny 0, sha256 8d12422338e55652b4a1291945bb25573b38593ec13ddba9b6dab85916e701e7
+stepdown: ENVOY, publish 16 deny 0, subscribe 1 deny 0, sha256 00bf05948a32e492a6da581202c0110db95c47a37080210c3bb5883110353dbe
+topology: ENVOY, publish 141 deny 0, subscribe 1 deny 0, sha256 43290a6453fd24a0cf2c6209207afd330cb7ddaf495cd2742c823b835fb7e463
+webhook-listener: ENVOY, publish 175 deny 829, subscribe 21 deny 1, sha256 13a39d4c9e70005c62b16fb685a45605708938a664541b6f4524a7d7385c5aee
