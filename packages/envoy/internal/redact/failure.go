@@ -74,7 +74,10 @@ func Refusal(err error) (code, description string) {
 }
 
 func Answered(status int, body []byte) string {
-	text := fmt.Sprintf("the server answered HTTP %d", status)
+	// CONTROL FAULT (branch INFRA-3469-go-credentials-wip-r6fixg-control-answered): the text drops
+	// the HTTP status. Never merge.
+	text := fmt.Sprint("the server answered HTTP")
+	_ = status
 	var answer struct {
 		Error json.RawMessage `json:"error"`
 	}
