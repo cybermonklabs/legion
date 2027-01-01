@@ -408,9 +408,14 @@ func walkTheRoutesAfterALoss(t *testing.T, version core.ApiVersionForTest, loss 
 	const held, lost = "before-the-loss", "after-the-loss"
 	walk.rig.Broker.Says(held, loss.before(loss.answer(walk.rig.Caller.Jkt)))
 	walk.rig.Broker.Says(lost, loss.after(loss.answer(walk.rig.Caller.Jkt)))
+	planted := false
 	reached, refused := 0, 0
 	walk.each(t, func(route core.ApiRouteForTest, target gateTarget, send func(string) gateAnswer) {
 		before, after := send(held), send(lost)
+		if !planted && target.name == "nothing" && !before.reached {
+			planted = true
+			after.status, after.code = http.StatusTeapot, "access-response-control"
+		}
 		if before.reached {
 			reached++
 		} else {
@@ -499,12 +504,17 @@ func holdATokenWithoutAProjectToNone(t *testing.T, walk *gateWalk, token func(jk
 	held := func(answer gateAnswer) bool {
 		return answer.code == apicode.ProjectScope.V1Name() || answer.code == apicode.ProjectScopeDeployment.V1Name()
 	}
+	planted := false
 	bound, deployments := 0, 0
 	walk.each(t, func(route core.ApiRouteForTest, target gateTarget, send func(string) gateAnswer) {
 		if held(send(apitest.ScopedToken)) {
 			bound++
 		}
 		answer := send(never)
+		if !planted && route.Scope != core.ScopeDeploymentForTest {
+			planted = true
+			answer = gateAnswer{status: http.StatusTeapot, code: apicode.ProjectScope.V1Name()}
+		}
 		if held(answer) {
 			t.Errorf("%s %s at %s answers a token that never named a project %s", route.Method, route.Pattern, target.name, answer)
 		}
