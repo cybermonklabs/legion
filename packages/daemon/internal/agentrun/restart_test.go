@@ -469,7 +469,7 @@ func tookM1(t *testing.T, r *rig, outcome agentruntest.Outcome) (show func(), m1
 			return turn.Reply("OK")
 		}
 		show = turn.Show
-		return outcome
+		return outcome.WithoutRow()
 	}
 	r.launch()
 	m1 = r.turn("m1", "Do it.")
@@ -611,7 +611,7 @@ func TestStoppedMessageThatTheProgramTookIsNotWrittenAgain(t *testing.T) {
 		finish := make(chan struct{})
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			if turn.Text() == "Do it." {
-				return turn.Hold()
+				return turn.Hold().WithoutRow()
 			}
 			turn.Show()
 			turn.Until(finish)
@@ -644,7 +644,7 @@ func TestNewMessageDoesNotWaitForAPromptThatIsNotShown(t *testing.T) {
 				finish, work := make(chan struct{}), make(chan struct{})
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Until(finish)
-					return agentruntest.Outcome{}
+					return agentruntest.Outcome{}.WithoutRow()
 				}
 				r.launch()
 				r.turn("m1", "Do it.").silent()

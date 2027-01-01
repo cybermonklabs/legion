@@ -78,6 +78,15 @@ type Outcome struct {
 	CostUSD  float64
 	Late     []string
 	Then     func(*Turn) Outcome
+
+	unwritten bool
+}
+
+// WithoutRow gives the outcome of a turn whose prompt is not in the conversation, as when the disk is full. Else the
+// agent writes a prompt that Show did not write before its own result, because that result names the prompt.
+func (o Outcome) WithoutRow() Outcome {
+	o.unwritten = true
+	return o
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -499,6 +508,7 @@ type Turn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	steers chan string
+	shown  bool
 }
 
 // ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
@@ -536,6 +546,7 @@ func (t *Turn) Text() string { return textOf(t.Prompt) }
 
 // Show writes the prompt into the conversation, as Claude Code does before it asks the model.
 func (t *Turn) Show() {
+	t.shown = true
 	t.live.store.write(map[string]any{
 		"type": "user", "uuid": t.id, "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written(t.Prompt)},
@@ -669,6 +680,9 @@ func (t *Turn) end(outcome Outcome) {
 		l.raw(map[string]any{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": outcome.Status})
 	}
 	if !outcome.Silent {
+		if t.Prompt != nil && !outcome.unwritten && !t.shown {
+			t.Show()
+		}
 		l.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": map[string]any{"_claude/model": Model}})
 		result := map[string]any{
 			"type": "result", "subtype": "success", "is_error": outcome.Error != nil, "total_cost_usd": l.total,
