@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1492,6 +1493,8 @@ func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
 }
 
 func TestClientBoundsEveryCall(t *testing.T) {
+	t.Parallel()
+	const want = 10 * time.Second
 	started := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
@@ -1499,17 +1502,30 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	client.timeout = 20 * time.Millisecond
-	_, err := client.IssueRow(context.Background(), "LEGION-11")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("read issue error = %v, want context deadline exceeded", err)
+	var requestDeadline, sentAt time.Time
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requestDeadline, _ = request.Context().Deadline()
+		sentAt = time.Now()
+		return http.DefaultTransport.RoundTrip(request)
+	})
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, transport))
+	ctx, cancel := context.WithTimeout(t.Context(), want+2*time.Second)
+	defer cancel()
+	callerDeadline, _ := ctx.Deadline()
+	began := time.Now()
+	_, err := client.IssueRow(ctx, "LEGION-11")
+	elapsed := time.Since(began)
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed < want || !requestDeadline.Before(callerDeadline) ||
+		requestDeadline.Before(began.Add(want)) || requestDeadline.After(sentAt.Add(want)) {
+		t.Fatalf("held Dispatch call returned %v after %s (request deadline offset %s, sent at offset %s, caller deadline offset %s), want the client's own %s deadline",
+			err, elapsed, requestDeadline.Sub(began), sentAt.Sub(began), callerDeadline.Sub(began), want)
 	}
 	select {
 	case <-started:
 	default:
 		t.Fatal("server never received the bounded request")
 	}
+	t.Logf("The client's own %s deadline ended the held HTTP call after %s.", want, elapsed)
 }
 
 func TestSelectedRequestClockBoundsTheRealHTTPCall(t *testing.T) {
@@ -1869,6 +1885,142 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	defer stuck.Close()
 	if _, err := New(stuck.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7); err == nil || !strings.Contains(err.Error(), "non-ascending") {
 		t.Fatalf("a page at the sequence already read = %v, want refused", err)
+	}
+}
+
+type eventRange struct {
+	log          []json.RawMessage
+	ignoreBefore bool
+	asked        []string
+}
+
+func (e *eventRange) serve(t *testing.T) *HTTPClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/api/v2/issues/LEGION-1/events" || query.Get("limit") != "200" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		e.asked = append(e.asked, query.Get("after")+".."+query.Get("before"))
+		after, _ := strconv.Atoi(query.Get("after"))
+		before := len(e.log) + 1
+		if query.Has("before") && !e.ignoreBefore {
+			before, _ = strconv.Atoi(query.Get("before"))
+		}
+		from := min(after, len(e.log))
+		writeJSON(t, w, dispatchtest.Page(query, e.log[from:max(from, min(before-1, len(e.log)))]))
+	}))
+	t.Cleanup(server.Close)
+	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+}
+
+func eventLog(last int64) []json.RawMessage {
+	log := make([]json.RawMessage, 0, last)
+	for seq := int64(1); seq <= last; seq++ {
+		log = append(log, json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"comment.created","issue_key":"LEGION-1"}`, seq)))
+	}
+	return log
+}
+
+func visitUntil(t *testing.T, seen *[]int64, stopAt int64) func(int64, json.RawMessage) (bool, error) {
+	return func(seq int64, event json.RawMessage) (bool, error) {
+		var read Event
+		if err := json.Unmarshal(event, &read); err != nil || read.Seq != seq {
+			t.Errorf("visit of seq %d took %s (%v)", seq, event, err)
+		}
+		*seen = append(*seen, seq)
+		return seq != stopAt, nil
+	}
+}
+
+func seqsFrom(first, last int64) []int64 {
+	var seqs []int64
+	for seq := first; seq <= last; seq++ {
+		seqs = append(seqs, seq)
+	}
+	return seqs
+}
+
+func TestEachEventBetweenAsksForOnePageOfTheRangeAtATime(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		after, upTo, stopAt int64
+		asked               []string
+		last                int64
+	}{
+		{name: "a range up to a sequence", after: 7, upTo: 410, asked: []string{"7..411", "207..411", "407..411"}, last: 410},
+		{name: "a range that ends on a full page", after: 7, upTo: 407, asked: []string{"7..408", "207..408"}, last: 407},
+		{name: "an open range", after: 7, asked: []string{"7..", "207..", "407.."}, last: 450},
+		{name: "a visit that stops", after: 7, stopAt: 9, asked: []string{"7.."}, last: 9},
+		{name: "a range with no event in it", after: 7, upTo: 7, last: 7},
+		{name: "a range up to the sequence below the largest that Dispatch keeps", after: 7, upTo: math.MaxInt32 - 1,
+			asked: []string{"7..2147483647", "207..2147483647", "407..2147483647"}, last: 450},
+		{name: "a range up to the largest sequence that Dispatch keeps, which no before can name", after: 7, upTo: math.MaxInt32,
+			asked: []string{"7..", "207..", "407.."}, last: 450},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := &eventRange{log: eventLog(450)}
+			var seen []int64
+			err := events.serve(t).EachEventBetween(t.Context(), "LEGION-1", tc.after, tc.upTo, visitUntil(t, &seen, tc.stopAt))
+			if want := seqsFrom(tc.after+1, tc.last); err != nil || !slices.Equal(seen, want) || !slices.Equal(events.asked, tc.asked) {
+				t.Fatalf("EachEventBetween(%d, %d) visited %v with pages %q, error %v; want %v with pages %q",
+					tc.after, tc.upTo, seen, events.asked, err, want, tc.asked)
+			}
+		})
+	}
+}
+
+func TestEachEventBetweenDecodesAnEventOnlyAsItReachesIt(t *testing.T) {
+	events := &eventRange{log: eventLog(20)}
+	events.log[8] = json.RawMessage(`{"seq":"9","type":17}`)
+	client := events.serve(t)
+
+	var seen []int64
+	if err := client.EachEventBetween(t.Context(), "LEGION-1", 7, 0, visitUntil(t, &seen, 8)); err != nil || !slices.Equal(seen, []int64{8}) {
+		t.Fatalf("a visit that stops before the event that does not decode visited %v, error %v; want [8] and no error", seen, err)
+	}
+	seen = nil
+	err := client.EachEventBetween(t.Context(), "LEGION-1", 7, 0, visitUntil(t, &seen, 0))
+	var unread *EventLogError
+	if !errors.As(err, &unread) || unread.Event != 2 || unread.Seq != 0 || !slices.Equal(seen, []int64{8}) {
+		t.Fatalf("a visit that reaches the event that does not decode visited %v, error %#v; want [8] and an *EventLogError naming event 2", seen, err)
+	}
+
+	events.ignoreBefore, seen = true, nil
+	err = client.EachEventBetween(t.Context(), "LEGION-1", 10, 12, visitUntil(t, &seen, 0))
+	if !errors.As(err, &unread) || unread.Event != 3 || unread.Seq != 13 || !slices.Equal(seen, []int64{11, 12}) {
+		t.Fatalf("a page past the range visited %v, error %#v; want [11 12] and an *EventLogError naming event 3, seq 13", seen, err)
+	}
+}
+
+type eventsAfterOnly struct {
+	Client
+	events []json.RawMessage
+	after  []int64
+}
+
+func (c *eventsAfterOnly) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
+	c.after = append(c.after, after)
+	return c.events, nil
+}
+
+func TestEachEventBetweenOfAClientWithoutTheMethodVisitsTheEventsItReadsInTheRange(t *testing.T) {
+	reader := &eventsAfterOnly{events: eventLog(20)[5:]}
+	var seen []int64
+	if err := EachEventBetween(t.Context(), reader, "LEGION-1", 7, 12, visitUntil(t, &seen, 0)); err != nil || !slices.Equal(seen, seqsFrom(8, 12)) || !slices.Equal(reader.after, []int64{7}) {
+		t.Fatalf("EachEventBetween(7, 12) visited %v after reading after %v, error %v; want 8 to 12 after reading after [7]", seen, reader.after, err)
+	}
+	seen = nil
+	if err := EachEventBetween(t.Context(), reader, "LEGION-1", 7, 0, visitUntil(t, &seen, 9)); err != nil || !slices.Equal(seen, []int64{8, 9}) {
+		t.Fatalf("a visit that stops at 9 visited %v, error %v; want [8 9]", seen, err)
+	}
+
+	events := &eventRange{log: eventLog(20)}
+	seen = nil
+	if err := EachEventBetween(t.Context(), events.serve(t), "LEGION-1", 7, 12, visitUntil(t, &seen, 0)); err != nil || !slices.Equal(seen, seqsFrom(8, 12)) || !slices.Equal(events.asked, []string{"7..13"}) {
+		t.Fatalf("EachEventBetween of the HTTP client visited %v with pages %q, error %v; want 8 to 12 with the page 7..13", seen, events.asked, err)
 	}
 }
 
