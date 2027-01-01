@@ -352,8 +352,9 @@ func TestEveryKeyedWriteLandsOnceThroughARetry48(t *testing.T) {
 func TestEachKeyedWriteIsDealtToOneNumberedTest(t *testing.T) {
 	t.Parallel()
 	visits := apptest.VisitsOf(t, false, keyedWrite)
-	walkedBy := map[string][]string{}
-	for at, part := range dealtKeyedWrites(t) {
+	parts, inputs := dealtKeyedWrites(t)
+	walkedBy := map[string]map[int][]string{}
+	for at, part := range parts {
 		if want := fmt.Sprintf("TestEveryKeyedWriteLandsOnceThroughARetry%d", at+1); part.test != want {
 			t.Errorf("keyedWriteTests lists %s at place %d, want %s", part.test, at+1, want)
 		}
@@ -364,14 +365,22 @@ func TestEachKeyedWriteIsDealtToOneNumberedTest(t *testing.T) {
 		if len(groups) != 1 {
 			t.Errorf("%s is in the groups %v, want one of keyed_writes_*: outside them it runs in the package's shards, under the race detector", part.test, groups)
 		}
-		for _, route := range part.routes {
-			walkedBy[apptest.RouteName(route)] = append(walkedBy[apptest.RouteName(route)], part.test)
-			visits.Add(route)
+		for _, share := range part.shares {
+			name := apptest.RouteName(share.route)
+			if walkedBy[name] == nil {
+				walkedBy[name] = map[int][]string{}
+			}
+			for _, request := range share.requests {
+				walkedBy[name][request] = append(walkedBy[name][request], part.test)
+			}
+			visits.Add(share.route)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(walkedBy)) {
-		if tests := walkedBy[name]; len(tests) != 1 {
-			t.Errorf("%s is dealt to %s, want one test", name, strings.Join(tests, " and "))
+	for _, name := range slices.Sorted(maps.Keys(inputs)) {
+		for request, input := range inputs[name] {
+			if tests := walkedBy[name][request]; len(tests) != 1 {
+				t.Errorf("%s, request %d of %s, is dealt to %v, want one test", input.name, request+1, name, tests)
+			}
 		}
 	}
 }
@@ -402,12 +411,19 @@ func TestEveryKeyedComputationLeavesTheRowsAsTheyWere(t *testing.T) {
 	}
 }
 
-type keyedPart struct {
-	test   string
-	routes []core.ApiRouteForTest
+const mostKeyedRequestsOfAShare = 4
+
+type keyedShare struct {
+	route    core.ApiRouteForTest
+	requests []int
 }
 
-func dealtKeyedWrites(t *testing.T) []keyedPart {
+type keyedPart struct {
+	test   string
+	shares []keyedShare
+}
+
+func dealtKeyedWrites(t *testing.T) ([]keyedPart, map[string][]keyedInput) {
 	t.Helper()
 	tests := keyedWriteTests()
 	parts := make([]keyedPart, len(tests))
@@ -416,36 +432,53 @@ func dealtKeyedWrites(t *testing.T) []keyedPart {
 	}
 	routes := keyedRoutes(keyedWrite)
 	inputs := keyedInputs(t, routes)
-	requests := func(route core.ApiRouteForTest) int { return len(inputs[apptest.RouteName(route)]) }
-	slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(requests(b), requests(a)) })
-	dealt := make([]int, len(parts))
+	var shares []keyedShare
 	for _, route := range routes {
-		at := slices.Index(dealt, slices.Min(dealt))
-		parts[at].routes = append(parts[at].routes, route)
-		dealt[at] += max(requests(route), 1)
+		sent := max(len(inputs[apptest.RouteName(route)]), 1)
+		step := (sent + mostKeyedRequestsOfAShare - 1) / mostKeyedRequestsOfAShare
+		for first := range step {
+			share := keyedShare{route: route}
+			for request := first; request < sent; request += step {
+				share.requests = append(share.requests, request)
+			}
+			shares = append(shares, share)
+		}
 	}
-	return parts
+	slices.SortStableFunc(shares, func(a, b keyedShare) int { return cmp.Compare(len(b.requests), len(a.requests)) })
+	dealt := make([]int, len(parts))
+	for _, share := range shares {
+		at := slices.Index(dealt, slices.Min(dealt))
+		parts[at].shares = append(parts[at].shares, share)
+		dealt[at] += len(share.requests)
+	}
+	return parts, inputs
 }
 
 func walkDealtKeyedWrites(t *testing.T) {
 	t.Helper()
-	parts := dealtKeyedWrites(t)
+	parts, _ := dealtKeyedWrites(t)
 	at := slices.IndexFunc(parts, func(part keyedPart) bool { return part.test == t.Name() })
 	if at < 0 {
 		t.Fatalf("keyedWriteTests does not list %s, so nothing says which keyed writes it sends", t.Name())
 	}
-	routes := parts[at].routes
-	share := map[string]bool{}
-	for _, route := range routes {
-		share[apptest.RouteName(route)] = true
+	var routes []core.ApiRouteForTest
+	dealt := map[string]bool{}
+	for _, share := range parts[at].shares {
+		if name := apptest.RouteName(share.route); !dealt[name] {
+			routes = append(routes, share.route)
+			dealt[name] = true
+		}
 	}
-	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return share[apptest.RouteName(route)] })
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return dealt[apptest.RouteName(route)] })
 	plain, twin, failing := &keyedServers{}, &keyedServers{}, &keyedServers{}
 	inputs := keyedInputs(t, routes, plain, twin, failing)
-	for _, route := range routes {
+	for _, share := range parts[at].shares {
+		route := share.route
 		t.Run(apptest.RouteName(route), func(t *testing.T) {
+			sent := requireKeyedInputs(t, route, inputs)
 			if keyedRestore(route) {
-				for _, input := range requireKeyedInputs(t, route, inputs) {
+				for _, request := range share.requests {
+					input := sent[request]
 					requireRestoreRefused(t, route, input, plain)
 					requireRestoreRefused(t, route, input, twin)
 					requireRestoreRefused(t, route, input, failing)
@@ -454,7 +487,8 @@ func walkDealtKeyedWrites(t *testing.T) {
 				return
 			}
 			landed := false
-			for _, input := range requireKeyedInputs(t, route, inputs) {
+			for _, request := range share.requests {
+				input := sent[request]
 				one, same, retried := input.make(t, plain), input.make(t, twin), input.make(t, failing)
 				once := one.sentOnce(t, input.name)
 				once.varying = once.variesFrom(same.sentOnce(t, input.name))
@@ -463,7 +497,7 @@ func walkDealtKeyedWrites(t *testing.T) {
 				landed = landed || !once.Empty()
 			}
 			if !landed {
-				t.Fatalf("no request of %s changes a row or asks the secrets broker or GitHub for a change, so its first try has no commit to fail",
+				t.Fatalf("no request that this test sends of %s changes a row or asks the secrets broker or GitHub for a change, so its first try has no commit to fail",
 					apptest.RouteName(route))
 			}
 		})
