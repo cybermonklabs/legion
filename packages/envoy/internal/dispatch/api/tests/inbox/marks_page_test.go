@@ -61,8 +61,10 @@ func rowsOfTableRead(plan apitest.AnalyzedNode, table string) (rows float64) {
 }
 
 // TestAPageOfMarksComesWithoutTheRestOfTheList reads a deep page of each kind, which takes one statement and the rows of the
-// page alone. Each agreement of the person is read once, since no index of them names the ask that decides who sees it. A
-// kind whose marks never hold what has names is not read.
+// page alone. Each agreement of the person is read once, since no index of them names the ask that decides who sees it. The
+// count and the walk of the pinned issues each read the issue marks of the person, since no index holds which are pinned;
+// more people hold issue marks, since PostgreSQL counts a quarter of a table by reading it whole. A kind whose marks never
+// hold what has names is not read.
 func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	t.Parallel()
 	const held, others, limit, offset = 10_000, 3, 50, 4_000
@@ -84,21 +86,26 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 			select md5('document ' || n)::uuid, 'd-' || n, 'd-' || n, 'doc', '{"kind":"user","id":"alice"}', `+project+`, `+project+targets,
 		`insert into asks (id, issue_key, author, question, project_key)
 			select md5('ask ' || n)::uuid, `+issue+`, '{"kind":"user","id":"alice"}', 'Why?', `+project+targets,
-		`insert into user_issue_state (login, issue_key, project_key) select login, `+project+` || '-' || (n + 1000), `+project+marks,
+		`insert into user_issue_state (login, issue_key, pinned, project_key) select login, `+project+` || '-' || (n + 1000), n % 20 > 1, `+project+marks,
+		`insert into user_issue_state (login, issue_key, project_key) select 'reader ' || p, `+project+` || '-' || (n + 1000), `+project+
+			fmt.Sprintf(` from generate_series(1, %d) p, generate_series(1, %d) n`, 2*others, held),
 		`insert into user_document_reads (login, artifact_id, version, project_key) select login, md5('document ' || n)::uuid, 1, `+project+marks,
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), `+project+marks,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until, project_key) select login, md5('ask ' || n)::uuid, now(), `+project+marks,
 		`insert into answer_agreements (login, ask_id, answer_event_id, answer_at, project_key) select login, md5('ask ' || n)::uuid, n, now(), `+project+marks)
-	tableOf := map[string]string{"issue": "user_issue_state", "artifact": "user_document_reads", "thread": "user_threads", "ask": "user_ask_snooze", "answer": "answer_agreements"}
+	tableOf := map[string]string{"issue": "user_issue_state", "issue&has=pinned": "user_issue_state", "artifact": "user_document_reads", "thread": "user_threads", "ask": "user_ask_snooze", "answer": "answer_agreements"}
 	for _, table := range append(slices.Sorted(maps.Values(tableOf)), "artifacts", "asks") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
 	}
 	require := func(when string, seen int, viewer ...any) {
 		t.Helper()
 		for kind, table := range tableOf {
-			rowsRead := float64(limit)
-			if kind == "answer" {
+			rowsRead, seen := float64(limit), seen
+			switch kind {
+			case "answer":
 				rowsRead = held
+			case "issue&has=pinned":
+				rowsRead, seen = 2*held+limit, seen*9/10
 			}
 			before, reads := sent.StatementCount(), 0
 			if page, total := marksListed(t, rig.handler, seenReader, fmt.Sprintf("kind=%s&limit=%d&offset=%d", kind, limit, offset)); len(page) != limit || total != seen {
@@ -127,7 +134,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 				t.Errorf("%s, a page of %s marks sends %d statements that name %s, want 1", when, kind, reads, table)
 			}
 			for _, has := range []string{"pinned", "unread_replies"} {
-				if kind == "issue" && has == "pinned" {
+				if kind == "issue" && has == "pinned" || strings.Contains(kind, "&") {
 					continue
 				}
 				before := sent.StatementCount()
