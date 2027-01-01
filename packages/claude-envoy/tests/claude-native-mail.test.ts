@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { appendFile, readFile, rm } from "node:fs/promises"
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
@@ -8,6 +8,7 @@ import {
   uncapturedTopicWarning,
 } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import { CaseService } from "@legion/envoy-client/test/role-service"
@@ -131,6 +132,18 @@ const isListedBy = async (run: NativeRun, topic: string): Promise<boolean> =>
 const firstList = (...topics: readonly string[]) => ({
   list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write: "a" } },
 })
+
+const PAST_THE_ALLOWANCE_MS = FOLLOW_CLOCK_ALLOWANCE_MS + 1_000
+
+async function atClock<T>(aheadMs: number, act: () => Promise<T>): Promise<T> {
+  const real = Date.now
+  const clock = spyOn(Date, "now").mockImplementation(() => real() + aheadMs)
+  try {
+    return await act()
+  } finally {
+    clock.mockRestore()
+  }
+}
 
 function signingIn(): { readonly envoy: StandInEnvoy; readonly signIn: () => Promise<void> } {
   const envoy = new StandInEnvoy()
@@ -640,10 +653,8 @@ test.each([
     await second.process.kill()
   }
   const run = row.isRestarted ? await startNative({ machine: first.machine }) : second
-  expect(await tool(run, "envoy_unsubscribe", { topics: [wide] })).toEqual({
-    removed: [wide],
-    kept: [],
-  })
+  const answer = await atClock(PAST_THE_ALLOWANCE_MS, () => tool(run, "envoy_unsubscribe", { topics: [wide] }))
+  expect(answer).toEqual({ removed: [wide], kept: [] })
 })
 
 test.each([
@@ -654,11 +665,26 @@ test.each([
   const second = await startNative({ machine: first.machine })
   await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
   await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const { removed } = await second.process.session.unfollow(row.topics)
+  const { removed } = await atClock(PAST_THE_ALLOWANCE_MS, () => second.process.session.unfollow(row.topics))
   expect(removed.toSorted()).toEqual([TEAM_TOPIC, OTHER_TEAM_TOPIC])
   expect(asksOf(second)).toContain(`unfollow ${TEAM_TOPIC}`)
   await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   expect(await isListedBy(first, TEAM_TOPIC)).toBe(false)
+})
+
+test("a topic that another process follows on the native path after an unsubscribe of it was asked for stays for both", async () => {
+  const first = await startNative()
+  const second = await startNative({ machine: first.machine })
+  await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const answer = await atClock(-3_000, () =>
+    tool(second, "envoy_unsubscribe", { topics: [OTHER_TEAM_TOPIC, TEAM_TOPIC] }),
+  )
+  await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  expect({
+    answer,
+    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+  }).toEqual({ answer: { removed: [OTHER_TEAM_TOPIC], kept: [] }, listed: [true, true] })
 })
 
 describe("a topic that one process is asked for while another one signs in", () => {
@@ -686,7 +712,10 @@ describe("a topic that one process is asked for while another one signs in", () 
     })
   })
 
-  test("stays left where the process that signs in had it from its start", async () => {
+  test.each([
+    { how: "had it from its start", isAskedAgain: false },
+    { how: "had it from its start and was asked for it again", isAskedAgain: true },
+  ])("stays left where the process that signs in $how", async ({ isAskedAgain }) => {
     const before = await startNative()
     await tool(before, "envoy_subscribe", { topics: [TEAM_TOPIC] })
     await before.process.kill()
@@ -695,6 +724,9 @@ describe("a topic that one process is asked for while another one signs in", () 
     const { envoy, signIn } = signingIn()
     const second = await startSession({ envoy, machine })
     const atStart = second.process.session.topics().includes(TEAM_TOPIC)
+    if (isAskedAgain) {
+      await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] }).catch(() => undefined)
+    }
     await tool(first, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
     await signIn()
     await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })

@@ -67,6 +67,7 @@ type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid">> & {
 
 export type ReadFault = (
   sessionID: string,
+  process: string,
 ) => Promise<Awaited<ReturnType<DeliveryRecords["read"]>> | undefined>
 
 export type WriteHold = (process: string, batch: readonly HostRecord[]) => Promise<void> | undefined
@@ -114,7 +115,7 @@ const openRecords =
   (
     { saved, cards }: SessionStore,
     shown: readonly string[],
-    readFault: ReadFault | undefined,
+    readFault: (sessionID: string) => ReturnType<ReadFault> | undefined,
     heldWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined,
   ): OpenHostRecords =>
   async ({ binding }) => {
@@ -143,7 +144,7 @@ const openRecords =
     }
     const records: DeliveryRecords = {
       capability: "confirmed",
-      read: async () => (await readFault?.(binding.sessionId)) ?? read(),
+      read: async () => (await readFault(binding.sessionId)) ?? read(),
       findRow,
       findRepeat: findRow,
       confirmRow: async (_binding, row) => ({
@@ -440,8 +441,11 @@ export function useScheduledClaude(): (
                   ...own,
                   hostRecords: {
                     open: (opening) =>
-                      openRecords(storeOf(opening.binding.sessionId), shown, readFault, (batch) =>
-                        writeHold?.(name, batch),
+                      openRecords(
+                        storeOf(opening.binding.sessionId),
+                        shown,
+                        (session) => readFault?.(session, name),
+                        (batch) => writeHold?.(name, batch),
                       )(opening),
                     file: (session) => `the records of ${session}`,
                   },

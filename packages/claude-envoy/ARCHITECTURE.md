@@ -524,17 +524,22 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - One session can have two live processes, as after a resume in a second terminal, and one Codex thread can have two programs.
   What such a session follows is its saved list and not what one process has in memory, so each process reads the list and takes over what the other one changed (`takeSavedFollows` in `src/envoy-channel-server.ts`).
   It does so before each registration, at a follow, at an unsubscribe, and before it answers `done` for a message on a topic that it does not follow.
-  An unsubscribe waits for that read, so it also ends a topic that only the other process was asked for, and a follow that is asked for meanwhile stays.
+  An unsubscribe first ends and saves what it names and the process holds, so a stop, a move or a follow that comes during the read finds that done.
+  Then it ends what the read brings and the request covers, so a topic that only the other process was asked for ends too.
+  A topic that the other process followed after the unsubscribe was asked for stays, and so does one that it followed up to `FOLLOW_CLOCK_ALLOWANCE_MS` before: the answer does not name it.
+  An unsubscribe reads nothing where it names no wide topic, the process holds each topic that it names, and no other read is open, since it can then cover no topic of the other process.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
-  A topic that is taken over has the follow time of the process that was asked for it.
+  A topic that is taken over has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
   That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.
   While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
   An unsubscribe then ends what the process has in memory, and its answer says that a topic of the other process can stay.
+  That answer waits for no later save, since the store can stay silent.
   A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
-  While the native path stands, the process makes none of these reads, since each registration and each unsubscribe there reads the saved list itself (`takeSaved` in `src/native-channel.ts`).
-  A registration decides everything by one read, since a topic that the other process leaves between two reads would be followed again.
+  While the native path stands, the process makes none of these reads, since each registration and each unsubscribe that needs the list reads it there itself (`takeSaved` in `src/native-channel.ts`).
+  A registration decides what it follows by one read, since a topic that the other process leaves between two reads would be followed again.
+  Where a change waits, it reads the list once before that too, to see whether the change still counts.
   The first read on a path ends each topic that left the saved list since this process last read or wrote it, and no topic that was never saved.
-  A follow or an unsubscribe from before the path opened goes to Envoy, unless this process has saved it and the list says otherwise by now: then the other process had the later word.
+  A follow or an unsubscribe from before the path opened goes to Envoy, unless the saved list agreed with it once, after its save or at a read, and says otherwise by now: then the other process had the later word.
   A follow that the agent asks for after that read keeps its mark for the next registration, or an end from before it would count as the later word.
   Both processes follow each topic, so the one that saves a message first shows it, and where both save it at the same moment it can show in both terminals.
   A message whose line the first process had written before it ended, with nothing after that line, shows in the other one only after its own next request.

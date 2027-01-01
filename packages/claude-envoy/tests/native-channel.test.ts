@@ -101,7 +101,7 @@ test("an unsubscribe that waits for its own save is sent although the saved list
   const envoy = new StandInEnvoy()
   const channel = channelFor(envoy, { knownTopics: () => [TOPIC] })
   channel.changed([TOPIC], "unfollow")
-  channel.inList([])
+  channel.waiting()
   channel.open(runtime)
   await until("the native path to open", () => channel.stands())
   await channel.register(() => [])
@@ -121,7 +121,7 @@ test("a follow that waits is sent although the first list of Envoy came without 
     },
   })
   channel.changed([TOPIC], "follow")
-  channel.inList([TOPIC]).saved()
+  channel.waiting().savedIn([TOPIC])
   channel.open(runtime)
   await until("the native path to open", () => channel.stands())
   const at = { logId: "log-a", listSeq: 1n, write: "a" }
@@ -226,5 +226,46 @@ test("a follow that is made again while an earlier follow of its topic is saved 
 
   const view = await runtime.read()
   expect(savedFollows(view).state?.topics ?? unlistedWishes(view).follow).toEqual([TOPIC])
+  await runtime.close()
+})
+
+test("a follow that comes while a registration saves its follows outlives the stop", async () => {
+  const machine = await new Machine().create()
+  const records = createClaudeHostRecords({
+    binding: PEOPLE,
+    configDir: machine.configDir,
+    transcriptPath: machine.transcript(SESSION),
+  })
+  const saving = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let isHeld = false
+  const runtime = createClaudeRecordRuntime({
+    binding: PEOPLE,
+    records: {
+      ...records,
+      async append(binding, batch) {
+        if (isHeld) {
+          saving.resolve()
+          await release.promise
+        }
+        return await records.append(binding, batch)
+      },
+    },
+  })
+  const channel = channelFor(new StandInEnvoy())
+  channel.open(runtime)
+  await until("the native path to open", () => channel.stands())
+  isHeld = true
+  channel.changed([TOPIC], "follow")
+  const registering = channel.register(() => [TOPIC])
+  await saving.promise
+  channel.changed([OTHER_TOPIC], "follow")
+  release.resolve()
+  await registering
+  await channel.close()
+  await channel.saveFollows(runtime)
+  const view = await runtime.read()
+  const saved = savedFollows(view).state?.topics ?? unlistedWishes(view).follow
+  expect(saved.toSorted()).toEqual([TOPIC, OTHER_TOPIC])
   await runtime.close()
 })

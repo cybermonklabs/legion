@@ -831,7 +831,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       persist();
     },
     dateFollow(topic, sinceMs) {
-      if (follows.has(topic)) follows.set(topic, sinceMs);
+      const followedAt = follows.get(topic);
+      if (followedAt !== undefined) follows.set(topic, Math.min(followedAt, sinceMs));
       persist();
     },
     endFollowsAt(topics, atMs) {

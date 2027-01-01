@@ -154,8 +154,8 @@ export interface NativeChannel {
   relayIsUp(connection: ChannelConnection, isUp: boolean): void
   relayReopened(connection: ChannelConnection): void
   changed(topics: readonly string[], kind: "follow" | "unfollow"): void
-  inList(topics: readonly string[]): { saved(): void }
-  takeSaved(): Promise<void>
+  waiting(): { savedIn(topics: readonly string[]): void }
+  takeSaved(): Promise<ReadonlyMap<string, number>>
   register(topics: () => readonly string[]): Promise<void>
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
@@ -368,19 +368,19 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         if (!topic.startsWith(ROLE_TOPIC_PREFIX)) changes.set(topic, { topic, kind })
       }
     },
-    inList(topics) {
-      const changes = [...unsent.values()].filter((change) => agrees(topics, change))
+    waiting() {
+      const changes = [...unsent.values()]
       return {
-        saved() {
-          for (const change of changes) savedHere.add(change)
+        savedIn(topics) {
+          for (const change of changes) if (agrees(topics, change)) savedHere.add(change)
         },
       }
     },
     async takeSaved() {
       const current = standing()
-      if (current === undefined || (await takeSaved(current)) === undefined) {
-        throw new Error("the session's path to Envoy changed")
-      }
+      const view = current && (await takeSaved(current))
+      if (view === undefined) throw new Error("the session's path to Envoy changed")
+      return savedFollows(view).addedAt
     },
     async register(topics) {
       const current = standing()

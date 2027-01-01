@@ -1287,7 +1287,7 @@ describe("the save of a list beside another process of the session", () => {
     let writes: Promise<unknown> = Promise.resolve();
     const writer = createFollowWriter({
       ...followRecords(saved, (batch) => saved.push(...batch)),
-      saved: async (known) => known ?? { topics },
+      saved: async (known) => known ?? { topics: [...topics] },
       inOrder(write) {
         const written = writes.then(write);
         writes = written;
