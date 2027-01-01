@@ -39,15 +39,6 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	return classes
 }
 
-func judgingEventsWithout(classes RowSecurityList, later ...string) RowSecurityList {
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return slices.Contains(later, kind)
-	}), ownerlessEventTypes)
-	classes["events"] = events
-	return classes
-}
-
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
 	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeRoleFailed(RowSecurityClasses)))

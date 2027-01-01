@@ -1,4 +1,4 @@
--- 20270101060554_test_report_recorded_event_keys.up.sql: the event that a stored CI test report changed an issue's evidence takes the keys of its issue.
+-- 20270101141838_test_report_recorded_event_keys.up.sql: the event that a stored CI test report changed an issue's evidence takes the keys of its issue.
 -- test_report.recorded stands on an issue of the report's own project, and names that report and its run alone, so it joins the event
 -- types that events_row_security_stamp judges. An event of a type outside that list is for readers of every project. This replaces the
 -- function's body and locks no table.

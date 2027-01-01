@@ -75,9 +75,11 @@ var judgedEventTypes = []string{
 
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
+// beforeCheckIns is classes as the stages before the check-in migration left them, which judged neither
+// check-in event nor test_report.recorded.
 func beforeCheckIns(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
+	events.EveryProjectWhen = eventsOfEveryProject(withoutTestReportRecorded(withoutCheckInEvents(judgedEventTypes)), withoutCheckInEvents(ownerlessEventTypes))
 	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
 	classes["events"] = events
 	return classes
@@ -121,7 +123,7 @@ func RowSecurityCheckInEventsSQL() (string, error) {
 		"--\n" +
 		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
 		"-- content stages made stay as they are.\n"
-	return eventsStampSQL(head, RowSecurityClasses)
+	return eventsStampSQL(head, beforeTestReportRecorded())
 }
 
 // RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
