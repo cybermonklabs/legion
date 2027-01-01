@@ -643,7 +643,7 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
 	written := p.output.Len()
 	operationErr := during()
 	peak, err := p.tryResident("VmHWM")
-	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
+	return peak - p.idle, errors.Join(operationErr, err, noPassIn(p.outputFrom(written), opened))
 }
 
 func (p *memoryServer) refuseWriter() error {
@@ -653,17 +653,17 @@ func (p *memoryServer) refuseWriter() error {
 	return fmt.Errorf("%s opens a measured window on a server started with startWriter, which runs at Go's default GOGC and takes no reading: start a measured server with start", p.testName)
 }
 
-func noBlockIndexPass(window string, opened time.Time) error {
-	if line, found := blockIndexPassIn(window, opened); found {
-		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
+func noPassIn(window string, opened time.Time) error {
+	if line, found := passIn(window, opened); found {
+		return fmt.Errorf("the server ran a pass of the block index or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
 
-func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && line.Message != "dispatch: object pass" {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
@@ -674,8 +674,8 @@ func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	return "", false
 }
 
-func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
-	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
+func (p *memoryServer) holdPassLeases() (func() error, error) {
+	return tryHoldPassLeases(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
 }
 
 func reportMemoryWindowError(t *testing.T, name string, err error) {

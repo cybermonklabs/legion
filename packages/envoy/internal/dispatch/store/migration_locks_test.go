@@ -80,6 +80,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		"20261231213000_person_nodes": {},
+		"20261231213001_graph_tuples_person_nodes": {
+			"graph_tuples": {"ShareRowExclusiveLock"},
+		},
+		"20261231213002_comments_person_nodes": {
+			"comments": {"ShareRowExclusiveLock"},
+		},
+		"20261231213003_artifacts_person_nodes": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
 		"20270101050000_refs_forms_owed_rule": {
 			"refs_forms_owed": {"AccessExclusiveLock"},
 		},
