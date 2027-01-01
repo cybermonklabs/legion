@@ -1193,10 +1193,11 @@ func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (
 	return grantID, err
 }
 
-// CheckLife is how long a check of a grant stands for a request through the airlock, counted from
-// the check's start: a request that leaves later than that is checked again first. Five seconds
-// leave the ten in which an end has to reach every caller room for the check itself, and for the
-// time a loss of access takes to reach the broker.
+// CheckLife is how long a check of a grant stands for what comes after it, counted from the check's
+// start: a release that commits later than that (auditGrantUsed), and a request through the airlock
+// that leaves later, are checked again first. Five seconds leave the ten in which an end has to
+// reach every caller room for the check itself, and for the time a loss of access takes to reach the
+// broker.
 const CheckLife = 5 * time.Second
 
 // airlockProjectRule is AirlockConnection's project rule over names, the airlock names a
@@ -1311,7 +1312,9 @@ type AirlockSecret struct {
 // since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does. The last of its
 // checks is the transaction that writes its grant.used row (auditGrantUsed): a grant that ended
 // while its values were minted writes no row, answers ErrGrantNotLive, and gives back what the
-// read minted, so nothing minted for an ended grant stays live with nobody holding it.
+// read minted, so nothing minted for an ended grant stays live with nobody holding it. A read that
+// waited longer than CheckLife makes its checks again there, as Values does; the hold of the grant's
+// person is the proxy's to ask.
 //
 // It is fenced as Values is (Values, preflight, auditGrantUsed): every check and end runs under
 // the one set it captured and only while that set is the committed head's, with the head's shared
@@ -1336,10 +1339,15 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 
 // airlockValuesUnder is one run of AirlockValues under set, the set it captured.
 func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
+	began := m.clock().Now()
 	checked, err := m.preflight(ctx, set, grantID, "", "airlock")
 	if err != nil {
 		return nil, "", err
 	}
+	check := releaseCheck{began: began, again: func(ctx context.Context) error {
+		_, err := m.preflight(ctx, set, grantID, "", "airlock")
+		return err
+	}}
 	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true})
 	if err != nil {
 		return nil, "", err
@@ -1361,7 +1369,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 			ChannelsOnly: checked.set.Secrets[released.name].ServesLegionSlackBotToken(),
 		}
 	}
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, check, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}
