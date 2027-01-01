@@ -206,6 +206,28 @@ test("only the selected tab's panel is drawn, named by its tab, whose id a calle
   expect(tab("Overview").hasAttribute("aria-controls")).toBe(false);
 });
 
+test("an inert tab names its panel and is no stop of the keys", () => {
+  render(
+    <Tabs value="notes">
+      <TabList aria-label="Row">
+        <Tab value="overview">Overview</Tab>
+        <Tab value="files">Files</Tab>
+        <Tab inert value="notes">
+          Notes
+        </Tab>
+      </TabList>
+      <TabPanel value="notes">Words</TabPanel>
+    </Tabs>
+  );
+  expect(screen.getByRole("tabpanel", { name: "Notes" }).textContent).toBe("Words");
+  expect(tab("Overview").getAttribute("tabindex")).toBe("0");
+  tab("Overview").focus();
+  fireEvent.keyDown(tab("Overview"), { key: "End" });
+  expect(document.activeElement).toBe(tab("Files"));
+  fireEvent.keyDown(tab("Files"), { key: "ArrowRight" });
+  expect(document.activeElement).toBe(tab("Overview"));
+});
+
 function OneLine({ names, value }: { names: readonly string[]; value: string }) {
   return (
     <Tabs value={value}>

@@ -51,18 +51,36 @@ async function treeWords(page: Page): Promise<string> {
   return (await treeTab(page).innerText()).replace(/\n\s*\n/g, "\n");
 }
 
-async function tabRow(page: Page): Promise<{ beyond: number; lines: number; names: string[] }> {
-  return page
-    .getByTestId("issue-tabs")
-    .getByRole("tablist")
-    .evaluate((list) => {
-      const tabs = [...list.querySelectorAll('[role="tab"]')];
-      return {
-        beyond: list.scrollWidth - list.clientWidth,
-        lines: new Set(tabs.map((tab) => Math.round(tab.getBoundingClientRect().top))).size,
-        names: tabs.map((tab) => (tab.textContent ?? "").replace(/\s*\d+$/, "").trim()),
-      };
-    });
+const words = (drawn: readonly string[]) => drawn.map((name) => name.replace(/\s*\d+$/, "").trim());
+
+/** The tabs of the new head's row, and those its menu holds. */
+async function rowAndMenu(
+  page: Page
+): Promise<{ beyond: number; lines: number; menu: string[]; row: string[] }> {
+  const box = page.getByTestId("issue-tabs");
+  const row = await box.getByRole("tab").allInnerTexts();
+  const { beyond, lines } = await box.evaluate((all) => {
+    const end = all.getBoundingClientRect().right;
+    const drawn = [...all.querySelectorAll('[role="tab"], [data-tabs-menu]')].filter((each) =>
+      each.checkVisibility({ visibilityProperty: true })
+    );
+    const boxes = drawn.map((each) => each.getBoundingClientRect());
+    return {
+      beyond: boxes.filter((each) => each.right > end + 0.5).length,
+      lines: boxes.every((each) => each.top < boxes[0].bottom && each.bottom > boxes[0].top)
+        ? 1
+        : 2,
+    };
+  });
+  await tabsMenu(page).click();
+  const menu = await page.getByRole("menuitemradio").allInnerTexts();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitemradio")).toHaveCount(0);
+  return { beyond, lines, menu, row };
+}
+
+function tabsMenu(page: Page): Locator {
+  return page.getByTestId("issue-tabs").getByRole("button");
 }
 
 async function topOf(target: Locator): Promise<number> {
@@ -93,7 +111,9 @@ for (const width of [1440, 800, 390]) {
 
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     const plainWords = await treeWords(page);
-    expect((await tabRow(page)).names).toEqual(TABS);
+    expect(words(await page.getByTestId("issue-tabs").getByRole("tab").allInnerTexts())).toEqual(
+      TABS
+    );
     await expect(issuePage(page)).toHaveCount(0);
     await expect(page.locator("[data-identity-block]")).toHaveCount(0);
 
@@ -105,10 +125,9 @@ for (const width of [1440, 800, 390]) {
       "The one issue page"
     );
     expect(await treeWords(page)).toBe(plainWords);
-    const tabs = await tabRow(page);
-    expect(tabs.names).toEqual(TABS);
-    if (width < 768) expect(tabs.lines, "a phone's tabs stand on one line").toBe(1);
-    else expect(tabs.beyond, "from 768 px no tab stands beyond the row").toBe(0);
+    const tabs = await rowAndMenu(page);
+    expect(words([...tabs.row, ...tabs.menu])).toEqual(TABS);
+    expect(tabs).toMatchObject({ beyond: 0, lines: 1 });
     await expect(page.getByTestId("issue-presets")).toHaveCount(0);
 
     const middle = row(page, LINES / 2);
@@ -132,6 +151,38 @@ for (const width of [1440, 800, 390]) {
     await page.getByTestId("details-close").click();
     await expect(details).toBeHidden();
     expect(Math.abs((await topOf(middle)) - before)).toBeLessThanOrEqual(1);
+  });
+}
+
+for (const width of [1023, 1024, 1025]) {
+  const one = width <= 1024;
+  test(`at ${width} px ${one ? "one control holds the eight tabs" : "the eight tabs stand in one line"} with their counts, and a tab kept for the menu opens by its key`, async ({
+    page,
+  }) => {
+    const key = await seedTree("The row of tabs");
+    for (const name of ["notes.md", "plan.md"]) {
+      await createIssueArtifact(key, { content: `# ${name}\n`, name });
+    }
+    await page.setViewportSize({ height: 768, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+    await expect(row(page, LINES)).toHaveCount(1);
+    const tabs = await rowAndMenu(page);
+    expect(tabs).toMatchObject({ beyond: 0, lines: 1 });
+    expect(words([...tabs.row, ...tabs.menu])).toEqual(TABS);
+    expect(
+      [...tabs.row, ...tabs.menu].filter((name) => /^Artifacts\s*\d+$/.test(name))
+    ).toHaveLength(1);
+    expect(words(tabs.row)).toEqual(one ? [] : TABS.slice(0, 8));
+    await expect(tabsMenu(page)).toHaveText(one ? "Conversation" : "More");
+
+    await page.keyboard.press("t");
+    await page.keyboard.press("v");
+    await expect(page.getByRole("tabpanel", { name: "Activity" })).toBeVisible();
+    await expect(tabsMenu(page)).toHaveText("Activity");
+    await tabsMenu(page).click();
+    await page.getByRole("menuitemradio", { name: "Collaborators" }).click();
+    await expect(page.getByRole("tabpanel", { name: "Collaborators" })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators\\?`));
   });
 }
 
@@ -250,7 +301,7 @@ test("at the trial address a document draws its plain text, its older version an
 });
 
 for (const font of [20, 32]) {
-  test(`with a root font of ${font} px at 1280 px no tab of the trial address stands beyond its row, the page scrolls no way but down, and the selected tab is in sight`, async ({
+  test(`with a root font of ${font} px at 1280 px no tab of the trial address stands beyond its row, the page scrolls no way but down, and the open tab is named in sight`, async ({
     page,
   }) => {
     await createProject({ key: "ONE", name: "One issue page" });
@@ -263,10 +314,9 @@ for (const font of [20, 32]) {
     }, font);
     await page.goto(`/issues/${key}/collaborators?issue_page=new`);
     await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
-    const selected = page.getByTestId("issue-tabs").getByRole("tab", { selected: true });
-    await expect(selected).toHaveText("Collaborators");
-    await expect(selected).toBeInViewport({ ratio: 1 });
-    expect((await tabRow(page)).beyond).toBe(0);
+    await expect(tabsMenu(page)).toHaveText("Collaborators");
+    await expect(tabsMenu(page)).toBeInViewport({ ratio: 1 });
+    expect(await rowAndMenu(page)).toMatchObject({ beyond: 0, lines: 1 });
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth

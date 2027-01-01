@@ -7,6 +7,7 @@ import { outsideAskCard } from "../inbox/ask-card";
 import { takesPageKeys, useKeymap } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
+import { IssueTabs } from "./IssueTabs";
 import type { IssueFrameProps, IssuePageFrame } from "./issue-frame";
 import { issuePriority } from "./issue-priority";
 import { useIssuePriority } from "./useIssuePriority";
@@ -119,6 +120,7 @@ function TodaysIssueFrame({ head, over, route }: IssueFrameProps): ReactNode {
 
 export const TODAYS_FRAME: IssuePageFrame = {
   Frame: TodaysIssueFrame,
+  TabRow: IssueTabs,
   dashboard: "today",
   inset: "",
 };

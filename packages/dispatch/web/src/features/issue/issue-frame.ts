@@ -3,6 +3,7 @@ import type { ComponentType } from "react";
 import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute } from "../refs/page-routes";
+import type { IssueTabRowProps } from "./issue-tab-list";
 
 export interface IssueHead {
   readonly issue: IssueDetails;
@@ -27,6 +28,7 @@ export interface IssueFrameProps {
  */
 export interface IssuePageFrame {
   readonly Frame: ComponentType<IssueFrameProps>;
+  readonly TabRow: ComponentType<IssueTabRowProps>;
   readonly dashboard: DashboardPage;
   readonly inset: string;
   readonly root?: Readonly<Record<string, string>>;

@@ -7,9 +7,12 @@ import { useIssuePageChoice } from "./choice";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { IssuePageChoice } from "./stored-choice";
 
+const importNewFrame = () => import("./NewIssueFrame");
+
 const FRAMES: Readonly<Record<IssuePageChoice, IssuePageFrame>> = {
   outline: {
-    Frame: lazy(() => import("./NewIssueFrame")),
+    Frame: lazy(importNewFrame),
+    TabRow: lazy(() => importNewFrame().then((frame) => ({ default: frame.NewIssueTabs }))),
     dashboard: "new",
     inset: "px-3 pt-2 min-[761px]:px-6",
     root: { "data-issue-page": "" },

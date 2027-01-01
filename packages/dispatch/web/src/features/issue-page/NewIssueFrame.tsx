@@ -13,6 +13,8 @@ import { HeaderSlot } from "./slots/header";
 import { TabsHoldHistoryProvider } from "./tabs-hold-history";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
+export { NewIssueTabs } from "./NewIssueTabs";
+
 export default function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNode {
   useIssuePageDrawn();
   useSelectionBarKeys("issue");

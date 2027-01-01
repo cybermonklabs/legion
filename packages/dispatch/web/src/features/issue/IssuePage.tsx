@@ -68,7 +68,6 @@ import {
   useThreadsRuledOut,
 } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
-import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import type { IssueHead, IssuePageFrame } from "./issue-frame";
 import { stateForIssue } from "./pins";
@@ -286,6 +285,7 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({
   Frame,
+  TabRow,
   dashboard,
   inset,
   root,
@@ -555,7 +555,7 @@ function IssueDetail({
 
   return framed(
     <>
-      <IssueTabs
+      <TabRow
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}

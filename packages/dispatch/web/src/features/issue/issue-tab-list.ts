@@ -1,5 +1,33 @@
+import { useMemo } from "react";
+
 import type { TabDefinition } from "../../components/Tabs";
+import { useThreadsWaiting } from "../issue-threads/waiting";
 import type { IssueTab } from "../refs/page-routes";
+
+export interface IssueTabRowProps {
+  readonly activeTab: IssueTab;
+  readonly artifactCount: number;
+  readonly issueKey: string;
+  readonly onBeforeTabChange: () => void;
+  readonly onSelect: (tab: IssueTab) => void;
+  readonly threads?: boolean;
+}
+
+/** The one list of the issue's tabs, whatever row the frame draws them in. */
+export function useIssueTabs({
+  artifactCount,
+  issueKey,
+  threads = false,
+}: Pick<
+  IssueTabRowProps,
+  "artifactCount" | "issueKey" | "threads"
+>): readonly TabDefinition<IssueTab>[] {
+  const waiting = useThreadsWaiting(issueKey, threads);
+  return useMemo(
+    () => issueTabs(artifactCount, threads, waiting),
+    [artifactCount, threads, waiting]
+  );
+}
 
 export function issueTabs(
   artifactCount: number,
