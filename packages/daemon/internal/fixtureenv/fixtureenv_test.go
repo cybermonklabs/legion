@@ -78,7 +78,7 @@ func TestGuardKeepsTheVariablesOfTheRunsDeadlineThatDeadlineShExports(t *testing
 	}
 	for name, want := range kept {
 		if got, set := os.LookupEnv(name); !set || got != want {
-			t.Errorf("after Guard, %s is %q (set %t); want %q kept: %s gives it to the test binary, and testwait reads it after TestMain's Guard", name, got, set, want, deadlineScript)
+			t.Errorf("after Guard, %s is %q (set %t); want %q kept: %s exports it to the test binary, and Guard keeps what it exports", name, got, set, want, deadlineScript)
 		}
 	}
 	for _, name := range cleared {
