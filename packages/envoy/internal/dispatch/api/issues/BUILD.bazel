@@ -101,6 +101,7 @@ go_library(
         "parent_status_reopen_authority.go",
         "parent_status_rule.go",
         "plan_dependencies.go",
+        "plan_document.go",
         "plan_task_brief.go",
         "plans.go",
         "pointer_routes.go",
