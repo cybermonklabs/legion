@@ -66,7 +66,7 @@ func containerOfChildren(container *Node, children []int) *Node {
 	return &small
 }
 
-func containerOfChangedChildren(before, after *Node) (*Node, bool) {
+func (kept *PairReads) containerOfChangedChildren(before, after *Node) (*Node, bool) {
 	changed, ok := changedChildrenOf(before, after)
 	if !ok {
 		return nil, false
@@ -76,8 +76,8 @@ func containerOfChangedChildren(before, after *Node) (*Node, bool) {
 		return nil, false
 	}
 	small := containerOfChildren(after, children)
-	fence := typedFence(after, 0)
-	return small, fence == typedFence(before, 0) && fence == typedFence(small, 0)
+	fence := kept.fence(after)
+	return small, fence == kept.fence(before) && fence == kept.fence(small)
 }
 
 type textSpan struct{ from, to int }
