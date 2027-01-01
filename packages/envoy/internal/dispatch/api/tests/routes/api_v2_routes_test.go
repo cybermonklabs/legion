@@ -105,8 +105,9 @@ func brokenAddressRules(served []string, name string) []string {
 
 // TestEveryFinalV2AddressKeepsTheRules judges each route of routes/v2/final/ by its method and
 // address alone, beside the others there, whatever kind its row declares. The routes that break a
-// rule are the files of testdata/v2-address-faults/, exactly. An address that starts with search-
-// names what a search made, such as search-results, and is no action.
+// rule are the files of testdata/v2-address-faults/, where a route that goes may have one too, and
+// needs none. An address that starts with search- names what a search made, such as search-results,
+// and is no action.
 func TestEveryFinalV2AddressKeepsTheRules(t *testing.T) {
 	t.Parallel()
 	listed, final := listedRoutes(t, v2AddressFaults), listedRoutes(t, v2Final)
@@ -121,7 +122,7 @@ func TestEveryFinalV2AddressKeepsTheRules(t *testing.T) {
 			t.Errorf("%s keeps every rule now: delete testdata/v2-address-faults/%s", name, url.PathEscape(name))
 		}
 	}
-	for _, fault := range v2AddressFaults.without(listed, final, "in routes/v2/final") {
+	for _, fault := range v2AddressFaults.without(listed, slices.Concat(final, goingAllowed(t)), "in routes/v2/final") {
 		t.Error(fault)
 	}
 }
