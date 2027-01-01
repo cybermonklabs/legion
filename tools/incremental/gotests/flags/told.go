@@ -507,7 +507,7 @@ func hearsIn(out, dir string, p *analysis.Package, text []byte) (map[string]stri
 			return nil, fmt.Errorf("there is no %s", strings.TrimPrefix(h.receiver+"."+h.name, "."))
 		}
 	}
-	return made, write("zz_legion_told.go", text)
+	return made, write("0-legion_told.go", text)
 }
 
 // mayHold says whether a file can hold one of the functions, so that not every file of a package has to be parsed.

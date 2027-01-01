@@ -94,12 +94,17 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 			cgo[name] = true
 		}
 		for _, name := range p.GoFiles {
-			g := group{p.Path, p.Name, p.Dir, "__legionRan", "zz_legion_ran.go"}
+			// The variables of a file that sorts first are ready first. Anywhere else each first value that calls one of our functions would wait
+			// for them, and so come behind others that the program itself takes later (cmd/compile/internal/types2/initorder.go).
+			g := group{p.Path, p.Name, p.Dir, "__legionRan", "0-legion_ran.go"}
 			switch {
 			case strings.HasSuffix(p.Path, "_test") && strings.HasSuffix(p.Name, "_test"):
-				g.variable, g.file = "__legionRanX", "zz_legion_ran_x_test.go"
+				g.variable, g.file = "__legionRanX", "0-legion_ran_x_test.go"
 			case strings.HasSuffix(name, "_test.go"):
-				g.variable, g.file = "__legionRanT", "zz_legion_ran_t_test.go"
+				g.variable, g.file = "__legionRanT", "0-legion_ran_t_test.go"
+			}
+			if filepath.Base(name) <= g.file {
+				return "", nil, fmt.Errorf("%s sorts before %s, which has to come first", name, g.file)
 			}
 			if !slices.Contains(files[g], name) {
 				files[g] = append(files[g], name)
@@ -284,7 +289,7 @@ func rewrite(out, ran string, g group, sources []*source) (made map[string]strin
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%spackage %s\n\nimport __legionran %q\n\nvar %[4]s [%[5]d]byte\n\nvar %[4]sTable = __legionran.Table{Flags: &%[4]s[0], Len: %[5]d, File: %[6]q}\n",
 		generated, g.pkg, ran, g.variable, len(ids), fileOf(g, ids))
-	to := filepath.Join(out, "zz_legion_ran.txt")
+	to := filepath.Join(out, "0-legion_ran.txt")
 	made[filepath.Join(g.dir, g.file)] = to
 	return made, ids, unmarked, os.WriteFile(to, b.Bytes(), 0o644)
 }

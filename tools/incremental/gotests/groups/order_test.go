@@ -615,8 +615,9 @@ type startWorld struct {
 	dir   string
 	store string
 	held  []string
-	// blind is the program as one of the rules sees it that are wrong on purpose (build).
+	// blind is the program as one of the rules sees it that are wrong on purpose (build), and plain is the one that go test makes, without flags.
 	blind *groups.Program
+	plain string
 }
 
 func (w *startWorld) write(sources map[string]string) error {
@@ -688,11 +689,28 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 		return nil, nil, "", err
 	}
 	w.blind.Unknown = ""
+	w.plain = filepath.Join(out, "plain.test")
+	cmd = exec.Command("go", "test", "-c", "-vet=off", "-o", w.plain, ".")
+	cmd.Dir = w.dir
+	if text, err := cmd.CombinedOutput(); err != nil {
+		return nil, nil, "", fmt.Errorf("%w\n%s", err, text)
+	}
 	return p, tables, program, nil
 }
 
 // sees runs one test in a process of its own and gives what it printed, and where its flags went.
 func (w *startWorld) sees(program, test string) (says, ran string, err error) {
+	if says, ran, err = w.asks(program, test); err != nil || w.plain == "" {
+		return says, ran, err
+	}
+	// The flags may not change what a program does. Its first values come in the same order, for one.
+	if plain, _, err := w.asks(w.plain, test); err != nil || plain != says {
+		return "", "", fmt.Errorf("%s says %q with the flags, and %q without (%v)", test, says, plain, err)
+	}
+	return says, ran, nil
+}
+
+func (w *startWorld) asks(program, test string) (says, ran string, err error) {
 	ran, err = os.MkdirTemp(filepath.Dir(w.dir), "ran")
 	if err = errors.Join(err, flags.Ready(ran)); err != nil {
 		return "", "", err
