@@ -34,12 +34,13 @@ type task struct {
 	messageID string
 	accepted  []string
 	hasEnded  bool
+	hasNews   bool
 }
 
 type unread struct {
-	look    *task
-	wake    *task
-	isWoken bool
+	look  *task
+	wake  *task
+	woken string
 }
 
 type schedule struct {
@@ -66,7 +67,9 @@ func (s *schedule) next() (time.Time, bool) {
 func (s *schedule) due(now time.Time) []*task {
 	var due []*task
 	for len(s.queue) > 0 && !s.queue[0].at.After(now) {
-		due = append(due, heap.Pop(&s.queue).(*task))
+		t := heap.Pop(&s.queue).(*task)
+		t.hasNews = false
+		due = append(due, t)
 	}
 	return due
 }
@@ -87,16 +90,13 @@ func (s *schedule) drop(t *task) {
 }
 
 func (s *schedule) waits(now time.Time, c Copy) {
-	if c.Replaced {
-		return
-	}
 	of := s.unread[c.Session]
 	if of == nil {
 		of = &unread{look: &task{kind: look, session: c.Session, index: notQueued}}
 		s.unread[c.Session] = of
 		s.plan(of.look, now.Add(firstLook))
 	}
-	of.look.cause = c
+	of.look.cause, of.look.hasNews = c, true
 }
 
 func (s *schedule) nothingWaits(now time.Time, session string) {
@@ -106,27 +106,41 @@ func (s *schedule) nothingWaits(now time.Time, session string) {
 	}
 	delete(s.unread, session)
 	s.drop(of.look)
-	if of.wake != nil {
-		of.wake.hasEnded = true
-		if of.wake.index != notQueued {
-			s.plan(of.wake, now)
-		}
+	s.endWake(now, of.wake)
+}
+
+func (s *schedule) endWake(now time.Time, t *task) {
+	if t == nil {
+		return
+	}
+	t.hasEnded = true
+	if t.index != notQueued {
+		s.plan(t, now)
 	}
 }
 
-func (s *schedule) looked(now time.Time, t *task, isAbsent bool) *task {
+func (s *schedule) looked(now time.Time, t *task, found seen) *task {
 	of := s.unread[t.session]
 	if of == nil || of.look != t {
 		return nil
 	}
-	s.plan(t, now.Add(lookAgain))
-	owesWake := isAbsent && !of.isWoken && of.wake == nil
-	of.isWoken = isAbsent
-	if !owesWake {
+	if found.isRead && !t.hasNews {
+		s.nothingWaits(now, t.session)
 		return nil
 	}
-	of.wake = &task{kind: wake, session: t.session, index: notQueued, cause: t.cause,
-		messageID: "legion.wake.fanout." + t.session + "." + id.New()}
+	s.plan(t, now.Add(lookAgain))
+	if !found.isAbsent {
+		of.woken = ""
+		return nil
+	}
+	if of.woken == found.session || of.wake != nil && of.wake.session == found.session {
+		of.woken = found.session
+		return nil
+	}
+	s.endWake(now, of.wake)
+	of.woken = found.session
+	of.wake = &task{kind: wake, session: found.session, index: notQueued, cause: t.cause,
+		messageID: "legion.wake.fanout." + found.session + "." + id.New()}
 	return of.wake
 }
 
@@ -181,7 +195,7 @@ func (s *schedule) sent(now time.Time, t *task, isAccepted bool) {
 	case !isAccepted:
 		s.plan(t, now.Add(retryAfter))
 	case t.kind == wake:
-		s.unread[t.session].wake = nil
+		s.unread[t.cause.Session].wake = nil
 	default:
 		delete(s.owed, t.session)
 	}

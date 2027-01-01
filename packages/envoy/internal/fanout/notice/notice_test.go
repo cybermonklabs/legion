@@ -1,6 +1,7 @@
 package notice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ type rig struct {
 	service   func(now time.Time) ReadService
 	presence  map[string]time.Time
 	projects  map[string]string
+	ends      map[string]string
+	isRead    bool
 	refusing  bool
 	refuses   string
 	sent      []string
@@ -39,7 +42,7 @@ type rig struct {
 
 func newRig(border time.Time) *rig {
 	r := &rig{clock: clocktest.New(start), steps: map[time.Duration]func(){}, service: serviceRuns,
-		presence: map[string]time.Time{}, projects: map[string]string{}}
+		presence: map[string]time.Time{}, projects: map[string]string{}, ends: map[string]string{}}
 	r.Notices = New(r, Config{Presences: r, Slice: r, Border: border, Clock: r.clock})
 	return r
 }
@@ -58,6 +61,15 @@ func (r *rig) ReadService(context.Context) (ReadService, error) {
 
 func (r *rig) Newest(_ context.Context, session string) (time.Time, error) {
 	return r.presence[session], nil
+}
+
+func (r *rig) End(_ context.Context, mailbox string) (string, error) {
+	return cmp.Or(r.ends[mailbox], mailbox), nil
+}
+
+func (r *rig) Unread(ctx context.Context, mailbox string) (string, bool, error) {
+	end, err := r.End(ctx, mailbox)
+	return end, !r.isRead, err
 }
 
 func (r *rig) Project(session string) (string, bool, error) {
@@ -132,14 +144,20 @@ func TestAnUnreadCopyWakesItsSessionOnceForEachAbsence(t *testing.T) {
 				return serviceRuns(now)
 			}
 		}, []string{"wake done ses_a at 5m0s"}},
-		"second-copy":         {func(r *rig) { r.copyAt(90*time.Second, 8) }, []string{"wake done ses_a at 1m0s"}},
-		"second-absence":      {func(r *rig) { r.seenAt(90 * time.Second) }, []string{"wake done ses_a at 1m0s", "wake done ses_a at 7m0s"}},
-		"nothing-waits":       {func(r *rig) { r.steps[30*time.Second] = func() { r.NothingWaits("ses_a") } }, nil},
-		"former-owner-s-copy": {func(r *rig) { r.steps[0] = func() { r.TakeUp(Copy{Session: "ses_a", LogID: "log", LogSeq: 7}) } }, []string{"wake done ses_a at 1m0s"}},
-		"daemon-input-of-a-replaced-session": {func(r *rig) {
-			input := Copy{Session: "ses_a", LogID: "log", LogSeq: 7, Replaced: true}
-			r.steps[0] = func() { r.Copied(input); r.TakeUp(input) }
-		}, nil},
+		"second-copy":                        {func(r *rig) { r.copyAt(90*time.Second, 8) }, []string{"wake done ses_a at 1m0s"}},
+		"second-absence":                     {func(r *rig) { r.seenAt(90 * time.Second) }, []string{"wake done ses_a at 1m0s", "wake done ses_a at 7m0s"}},
+		"nothing-waits":                      {func(r *rig) { r.steps[30*time.Second] = func() { r.NothingWaits("ses_a") } }, nil},
+		"former-owner-s-copy":                {func(r *rig) { r.steps[0] = func() { r.TakeUp(Copy{Session: "ses_a", LogID: "log", LogSeq: 7}) } }, []string{"wake done ses_a at 1m0s"}},
+		"daemon-input-of-a-replaced-session": {func(r *rig) { r.isRead = true }, nil},
+		"read-and-then-another-copy": {func(r *rig) {
+			r.isRead = true
+			r.steps[90*time.Second] = func() { r.isRead = false }
+			r.copyAt(3*time.Minute, 8)
+		}, []string{"wake done ses_a at 4m0s"}},
+		"its-successor-is-present": {func(r *rig) { r.ends["ses_a"], r.presence["ses_b"] = "ses_b", after(5*time.Minute) }, nil},
+		"handed-over-after-the-wake": {func(r *rig) {
+			r.steps[90*time.Second] = func() { r.ends["ses_a"] = "ses_b" }
+		}, []string{"wake done ses_a at 1m0s", "wake done ses_a at 2m0s"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(time.Time{})

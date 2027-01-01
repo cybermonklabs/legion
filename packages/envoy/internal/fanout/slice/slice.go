@@ -137,6 +137,8 @@ type Dependencies struct {
 	Marked func(session string, mark native.FanoutBehind, turn uint64)
 	// Stored tells of a session's newest copy once its row is stored. It must not block either.
 	Stored func(session string, row native.FanoutRow)
+	// Wakes wakes the absent sessions. Without it the slice wakes nobody and owes no delivery_ready.
+	Wakes *Wakes
 	// ListChanged tells that an entry has changed the list of a session of the slice, or has made it the end of
 	// a replacement chain. It is called before the place can pass the entry, and must not block either.
 	ListChanged func(session string)
