@@ -940,11 +940,6 @@ func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer
 			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
 			  and imported.attempt->>'id' = a.id::text and imported.attempt->>'task' = a.task_id
 			  and imported.attempt->>'team_run' = a.team_run::text
-		) or exists (
-			select 1 from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id and c.contents->>'plan_id' = a.plan_id
-			  and c.contents#>>'{attempt,id}' = a.id::text and c.contents#>>'{attempt,task}' = a.task_id
-			  and c.contents#>>'{attempt,team_run}' = a.team_run::text
 		))`, func(row pgx.Rows) error {
 		var id string
 		if err := row.Scan(&id); err != nil {
