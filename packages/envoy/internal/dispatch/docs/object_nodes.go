@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -85,13 +84,11 @@ func (s *Service) ReconcileObjectNodes(ctx context.Context) (ObjectNodesTick, er
 }
 
 func (s *Service) readObjectPassDebt(ctx context.Context) (objectPassDebt, error) {
-	live, err := processes.Live(ctx, s.store.Pool)
+	oneBuild, err := processes.EveryLiveServes(ctx, s.store.Pool, s.buildCommit)
 	if err != nil {
 		return objectPassDebt{}, err
 	}
-	debt := objectPassDebt{owed: slices.ContainsFunc(live, func(process processes.Process) bool {
-		return process.Commit != s.buildCommit
-	})}
+	debt := objectPassDebt{owed: !oneBuild}
 	var finished *time.Time
 	switch err := s.store.Pool.QueryRow(ctx, `
 		select object_nodes_owed_at, object_nodes_finished_at from block_index_event_cursors where build_commit = $1

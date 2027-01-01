@@ -102,7 +102,7 @@ func holdOwnerOfThePass(t *testing.T, database *store.Store) (release func()) {
 			t.Errorf("release CORE-1's owner lock: %v", err)
 		}
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	if _, err := tx.Exec(context.Background(), `set local idle_in_transaction_session_timeout = 0`); err != nil {
 		t.Fatalf("let the holder of CORE-1's owner lock outlast the idle bound: %v", err)
 	}
