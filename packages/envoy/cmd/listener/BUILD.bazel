@@ -1811,6 +1811,7 @@ go_test(
         "term_counter_test.go",
         "test_build_test.go",
         "tester_front_gap_twice_test.go",
+        "tester_private_more_test.go",
         "testmain_test.go",
         "thermo_ops_test.go",
         "too_large_route_test.go",
