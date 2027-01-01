@@ -31,6 +31,10 @@ class OutOfTime(ProofFailure):
     pass
 
 
+class Stopped(ProofFailure):
+    pass
+
+
 def require(condition, message):
     if not condition:
         raise ProofFailure(message)
@@ -254,7 +258,7 @@ class CredentialProof:
         self.stopping = threading.Event()
         self.cleanup_errors = []
         self.cleanup_late = False
-        self.cleanup_calls = 7
+        self.cleanup_calls = 6
         self.containers_left = []
         self.docker_program = None
         self.programs = set()
@@ -311,7 +315,8 @@ class CredentialProof:
         raise ProofFailure("received termination signal")
 
     def remaining(self):
-        require(self.cleaning or not self.stopping.is_set(), "stopped beside a failed chain")
+        if self.stopping.is_set() and not self.cleaning:
+            raise Stopped("stopped beside a failed chain")
         end = self.final_deadline if self.cleaning else self.deadline
         left = end - time.monotonic()
         if left <= 0:
@@ -341,7 +346,9 @@ class CredentialProof:
                 for thread in running:
                     thread.join()
         if failures:
-            name, error = failures[0]
+            name, error = next((failure for failure in failures if not isinstance(failure[1], Stopped)), failures[0])
+            if isinstance(error, Stopped):
+                raise error
             detail = str(error) if isinstance(error, ProofFailure) else type(error).__name__
             raise ProofFailure("the " + name + " chain failed: " + detail)
 
@@ -364,7 +371,7 @@ class CredentialProof:
         bound = self.remaining()
         if self.cleaning:
             self.cleanup_calls -= 1
-            bound = max(min(bound, 2), bound - 2 * self.cleanup_calls)
+            bound = max(min(bound, 2), bound - 2 * max(0, self.cleanup_calls))
         try:
             result = subprocess.run(
                 [str(argument) for argument in arguments],

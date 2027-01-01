@@ -51,7 +51,7 @@ The failure's message tells the proof from its teardown, and each of these is re
 A wait reads the process state of its fixtures when the log stream of one of them ends, so a fixture that stops fails the wait.
 The driver also reads the state of every fixture, with Docker's restart count of each container, before it stops the admitted start and again as its last check, so a fixture that stopped or restarted in between fails the proof.
 Without a NATS connection, Dispatch waits 5 seconds for NATS and 5 seconds for its list of private projects before it serves.
-So the unset-directory start begins as soon as its database and the staged listener-identity token exist, before the hub starts, and those waits run while the hub, the broker and the admitted start come up.
+So the unset-directory start begins before the hub starts, and those waits run while the hub, the broker and the admitted start come up.
 The test chooses the hub's loopback address before either starts, as it does for each Dispatch; until the hub listens, Dispatch's NATS client keeps trying.
 The hub starts only after the unset-directory Dispatch: a first try that reaches the hub before the broker answers waits for the hub's authorization timeout.
 The broker starts after the unset-directory Dispatch, and the admitted container's log must hold no NATS authorization violation from its start until it stops, so a broker `no_credential` refusal is the unset-directory start's.
@@ -67,7 +67,7 @@ Teardown removes only the run's Compose services, helper containers, volumes and
 Cleanup retains confirmed immutable container IDs when a later inspection fails, and reconciles uncertain acquisitions only when it can read their ownership labels.
 Containers are removed by ID; volumes require fresh ownership validation because their names are not immutable IDs.
 Teardown removes the staging path, then every container with one command, then the volumes, and last reads which containers with the run's ownership label are left.
-Each of its Docker calls can use the time that is left, less two seconds for each call that can follow it.
+Each of its Docker calls can use the time that is left, less two seconds for each later call of an ordinary teardown.
 The confirmed staging helper attempts marker-checked path removal before the containers are removed, including when its running state is unknown.
 The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
 Inspection and cleanup errors remain failures even when other owned resources are removed.
