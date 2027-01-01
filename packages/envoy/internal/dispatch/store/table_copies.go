@@ -84,8 +84,7 @@ type OpenTableCopyItem struct {
 
 // MarkTableCopyOpen stores items in table_copy_open for the copy name. Each item stands once in items:
 // PostgreSQL refuses a second one with the same kind and id. An item that stands in the table for the
-// same reason takes the new detail, and one that says TableCopyToBuild becomes TableCopyFailed, so that
-// the code of its error stands somewhere. One that stands there for another reason stays as it is. The
+// same reason takes the new detail, and one that stands there for another reason stays as it is. The
 // triggers of a copy write the table themselves.
 //
 // A transaction that does not hold the lock that a save of the items takes marks one item, and holds
@@ -103,9 +102,20 @@ func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []Open
 		select $1, item.kind, item.id, item.why, item.detail
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as item(kind, id, why, detail)
 		on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
-			where held.why = excluded.why or (held.why, excluded.why) = ('`+TableCopyToBuild+`', '`+TableCopyFailed+`')`,
+			where held.why = excluded.why`,
 		name, kinds, ids, whys, details); err != nil {
 		return fmt.Errorf("mark items of the copy %s as open: %w", name, err)
+	}
+	return nil
+}
+
+// ClearTableCopyOpen takes each item of the copy name out of table_copy_open that stands there for the
+// reason why. Only TableCopyDiffers is safe here, because only the comparison writes it. With another
+// reason this also takes out the mark of a save that committed a moment ago, and no job does that item
+// again.
+func ClearTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string) error {
+	if _, err := tx.Exec(ctx, `delete from public.table_copy_open where copy = $1 and why = $2`, name, why); err != nil {
+		return fmt.Errorf("clear the open items of the copy %s: %w", name, err)
 	}
 	return nil
 }
