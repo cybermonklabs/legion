@@ -7,6 +7,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
 import * as self from "./self-command";
 import { startService } from "./service.fixture";
+import { surfaceChildEntry } from "./surface-child.fixture";
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const temp = temporaryDirectories("activity-self-command", {
@@ -67,7 +68,7 @@ processRow(
   "the service starts its writer, read workers and surface children through selfCommand",
   async () => {
     const command = spyOn(self, "selfCommand");
-    const service = await startService(await temp());
+    const service = await startService(await temp(), surfaceChildEntry);
     try {
       expect((await service.get("/api/probe/ask", "question=where")).status).toBe(200);
       const modes = () => command.mock.calls.map(([, ...args]) => args.join(" "));

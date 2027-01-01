@@ -17,6 +17,7 @@ import {
 } from "./service.fixture";
 import { storeAnswer } from "./sources/store.fixture";
 import { residentBytes } from "./surface-child";
+import { surfaceChildEntry } from "./surface-child.fixture";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
@@ -80,12 +81,12 @@ processRowWithSetup(
       path,
       `import { isMainThread } from "node:worker_threads";
 import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
-import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+import { surfaceChildEntry } from ${JSON.stringify(join(import.meta.dir, "surface-child.fixture.ts"))};
 if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");
-await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
+await runService(() => ({ ...surfaceChildEntry, path: import.meta.path }));
 `
     );
-    return startService(temp(), { ...(await serviceEntry()), path });
+    return startService(temp(), { ...surfaceChildEntry, path });
   },
   async (service) => {
     try {
@@ -228,7 +229,7 @@ processRow(
 processRow(
   "a surface child opens the read model without packed activity points, which no pool would refresh",
   async () => {
-    const service = await startService(temp());
+    const service = await startService(temp(), surfaceChildEntry);
     const view = openReadModel(resolve(service.settings.ACTIVITY_DB_PATH), { preload: false });
     try {
       // The writer's first publish prepares the Timeline's indexes, so a worker would load points.
@@ -254,7 +255,7 @@ processRow(
 
 processRowWithSetup(
   "a main route that kills its child on cancel stops the child when the caller hangs up",
-  () => startService(temp()),
+  () => startService(temp(), surfaceChildEntry),
   async (service) => {
     try {
       const caller = new AbortController();
@@ -310,9 +311,8 @@ processRow(
   "the service process exits on SIGTERM and stops the surface child processes it started",
   async () => {
     const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
-    const entry = await serviceEntry();
     const service = Bun.spawn({
-      cmd: [process.execPath, entry.path],
+      cmd: [process.execPath, surfaceChildEntry.path],
       env: serviceEnvironment(await serviceSettings(temp(), store.url)),
       stdout: "pipe",
       stderr: "ignore",

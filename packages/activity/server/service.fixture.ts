@@ -84,7 +84,7 @@ const questionSchema = z.strictObject({ question: z.string() });
 
 /** Its main routes start a child process that answers from its own read model. The question
  * `hang` gets no answer. */
-const probe: SurfaceModule = {
+export const probe: SurfaceModule = {
   routes: () => [],
   mainRoutes(deps) {
     const usedDependencies = new Set<string>();
