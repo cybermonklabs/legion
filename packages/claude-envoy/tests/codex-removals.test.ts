@@ -103,7 +103,7 @@ test("a removal from before one of two Codex programs on a thread was asked for 
   await beside("envoy_subscribe", { topics: [TOPIC] })
   beside.signal("SIGSTOP")
   run.send(removal(Date.now() - 2 * FOLLOW_CLOCK_ALLOWANCE_MS))
-  await run.until("the unsubscribe at the listener", () => run.releases.includes(RELEASE))
+  await run.until("the report", () => run.unsubscribeReports.length > 0)
   beside.signal("SIGCONT")
   const [first] = run.registrations
   const before = run.registrations.length
@@ -117,6 +117,7 @@ test("a removal from before one of two Codex programs on a thread was asked for 
     FORMS,
     FORMS,
   ])
+  expect(run.releases).not.toContain(RELEASE)
 })
 
 async function cutOff() {
