@@ -29,6 +29,8 @@ var followCases = map[native.Refusal][]string{
 		"notifications.github.example.app.*.ci",
 		"notifications.github.*.*.merge_state.>",
 		"notifications.github.>",
+		"notifications.envoy.github_rate.example._",
+		"notifications.envoy.github_rate.>",
 		"notifications.slack.C1.>",
 		"notifications.team.research",
 	},
@@ -95,10 +97,6 @@ var followCases = map[native.Refusal][]string{
 		"notifications.envoy.kept.role.DEMO.reviewer",
 		"notifications.envoy.exceptions.notifications.agent." + otherSession,
 		"notifications.envoy.brokerwake." + otherSession,
-	},
-	{Kind: native.OnlyOldPath, Reason: native.SessionTopicReasonPrivateLane}: {
-		"notifications.envoy.github_rate.example._",
-		"notifications.envoy.github_rate.>",
 	},
 }
 

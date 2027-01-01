@@ -24,7 +24,7 @@ jobs:
   select:
     runs-on: ubuntu-24.04
     cache-mode: read
-    # actions: read lists this workflow's passed runs on main (Find the comparison base).
+    # actions: read lists this workflow's runs on main and reads their jobs (Find the comparison base).
     permissions:
       contents: read
       actions: read
@@ -49,27 +49,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Reserve the merge checkout directory
+      - name: Check out the pull request merge commit
         if: &pull-request github.event_name == 'pull_request'
         working-directory: .
-        run: mkdir .worktrees
-
-      - name: Check out the pull request merge commit
-        if: *pull-request
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
-        with:
-          path: .worktrees/source
-          # The full worktree needs the head's blobs before it can run CI.
-          fetch-depth: 1
-          persist-credentials: false
+        # The root's commit is the fetch's have, so GitHub sends only what the merge changes.
+        run: |
+          for i in 1 2 3; do git fetch --no-tags --depth=1 --negotiation-tip=HEAD origin "$GITHUB_SHA" && break; ((i < 3)) || exit 1; sleep 15; done
+          helper=$(git show "$GITHUB_SHA:.github/scripts/ci-merge-checkout.sh")
+          bash -c "$helper"
 
       - name: Find the comparison base
         env:
           PUSH_HEAD: ${{ github.event.after }}
           PUSH_BEFORE: ${{ github.event.before }}
           REF_PROTECTED: ${{ github.ref_protected }}
-          # Lists this workflow's runs on main that passed.
+          # Lists this workflow's runs on main and reads their jobs.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -103,8 +98,7 @@ jobs:
           fi
           # A replaced, failed or cancelled run may not have tested its range. A successful
           # run also cannot anchor the inventory check if its tree lacks a checker input.
-          # Use the newest passed first-parent commit with those inputs. Otherwise test every
-          # target and use the push's before commit for the inventory comparison.
+          # Use the newest passed first-parent commit with those inputs. Otherwise test every target.
           declare -A first_parent_chain=()
           while read -r commit; do first_parent_chain[$commit]=1; done < <(git rev-list --first-parent "$base")
           tested=
@@ -140,11 +134,13 @@ jobs:
           if [[ -n "$select_all" ]]; then
             printf '::warning::Test every target: %s.\n' "$select_all"
           fi
+          inventory_base=$(bash .github/scripts/main-cache-inventory-base.sh "$PUSH_BEFORE" "$tested")
           kind=merged-range
           registry_mode=merged-range
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_INVENTORY_BASE_SHA=%s\n' "$inventory_base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
             printf 'REGISTRY_BASE_SHA=%s\n' "$base"

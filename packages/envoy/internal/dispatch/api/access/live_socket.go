@@ -3,15 +3,11 @@ package access
 import (
 	"cmp"
 	"context"
-
 	"encoding/json"
 	"errors"
-
 	"io"
-
 	"math/rand/v2"
 	"net/http"
-
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -22,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -144,7 +141,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.Log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
-	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
+	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer, HandshakeTimeout: docs.UpgradeWriteWait}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -182,12 +179,11 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	readerDone := make(chan struct{})
-	writerDone := make(chan struct{})
-	go func() {
-		defer close(writerDone)
+	var writer duty.Work
+	writer.Go(func() {
 		defer socket.Ended()
 		socket.Write(r.Context(), s.Lifetime.Done(), pings, aged.C(), readerDone)
-	}()
+	})
 
 	var readErr error
 	for {
@@ -203,7 +199,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.liveSocketFrame(socket, data)
 	}
 	close(readerDone)
-	<-writerDone
+	writer.Wait()
 	if errors.Is(readErr, gws.ErrReadLimit) {
 		socket.EndReads(core.LiveSocketCloseWait)
 		_, _ = io.Copy(io.Discard, conn.NetConn())

@@ -15,7 +15,7 @@ const EventDocumentsText = "An event of a comment's, an ask's or a message's tex
 	"caller. A comment's event that quotes the question of the ask it replies to also carries ask_question_document, " +
 	"the ask's document for the caller. Neither member is stored or carried by the live feed."
 
-func readerCredential(who model.Actor) string {
+func ReaderCredential(who model.Actor) string {
 	if credential, proved := graphstore.ActingCredentialBytes(who); proved {
 		return string(credential)
 	}
@@ -23,7 +23,7 @@ func readerCredential(who model.Actor) string {
 }
 
 func WriteReader(hash hash.Hash, who model.Actor) {
-	_, _ = fmt.Fprintf(hash, "reader=%q\n", readerCredential(who))
+	_, _ = fmt.Fprintf(hash, "reader=%q\n", ReaderCredential(who))
 }
 
 type readerSQL struct {

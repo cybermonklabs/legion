@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -45,10 +46,10 @@ func TestAChildJoinMergesOnlyAfterTheChildArchitectAcceptsIt(t *testing.T) {
 
 	parentArchitect := parent.Worker(t, "session-parent-architect")
 	apitest.WantStatus(t, "the parent's daemon names the parent's architect", parent.Call(t, http.MethodPut, "/role-holder-session-set", parent.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: parentArchitect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: parentArchitect.Token}}}), http.StatusOK)
 	childArchitect := child.Worker(t, "session-child-architect")
 	apitest.WantStatus(t, "the child's daemon names the child's own architect", child.Call(t, http.MethodPut, "/role-holder-session-set", child.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: childArchitect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: childArchitect.Token}}}), http.StatusOK)
 
 	const repo, pull = mergewindowtest.Repo, 70
 	child.ServeTaskPullIdentity(repo, pull)

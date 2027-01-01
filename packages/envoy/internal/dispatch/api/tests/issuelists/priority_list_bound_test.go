@@ -421,12 +421,7 @@ func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string
 func (p forcedPlan) readTakingShare(statement apitest.SpeedStatement) func() error {
 	return func() error {
 		ctx := context.Background()
-		connection, err := p.store.Pool.Acquire(ctx)
-		if err != nil {
-			return fmt.Errorf("take the forced plan's connection: %w", err)
-		}
-		defer connection.Release()
-		tx, err := connection.Begin(ctx)
+		tx, err := p.store.Pool.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin the planted read: %w", err)
 		}
