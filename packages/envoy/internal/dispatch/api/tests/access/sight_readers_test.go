@@ -125,7 +125,7 @@ type sightWalk struct {
 	shared, unseeing     sightCaller
 	daemon               sightCaller
 	nobodysDaemon        sightCaller
-	daemonReads          int
+	compared             int
 	hearing              sync.Mutex
 	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder

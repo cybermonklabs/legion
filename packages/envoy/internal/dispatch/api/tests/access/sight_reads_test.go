@@ -71,7 +71,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	name := sightRouteName(route)
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]
-	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
+	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing, w.nobodysDaemon}
 	for _, reader := range readers {
 		noteSight(w.judge.asked, name, reader.who)
 	}

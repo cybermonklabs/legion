@@ -3,34 +3,52 @@
 package access_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
 	sightDaemonReader        = "daemon-of-HIDDEN"
 	sightNobodysDaemonReader = "daemon-of-nobody"
-	sightNotToTheDaemon      = "not shown to the daemon yet"
+
+	sightPersonsScope     = "it needs the person scope, which a daemon's token does not hold"
+	sightSessionsOwn      = "a session's answers are read by that session and by people"
+	sightWholeDeployments = "its caller rule refuses every token that names a project"
 )
 
-var sightDaemonExempt = map[string]string{
-	"GET /api/v1/events/log":           sightNotToTheDaemon,
-	"GET /api/v2/events":               sightNotToTheDaemon,
-	"GET /api/v1/messages/{id}":        sightNotToTheDaemon,
-	"GET /api/v1/messages/{id}/blocks": sightNotToTheDaemon,
-	"GET /api/v2/messages/{id}":        sightNotToTheDaemon,
+var sightDaemonExempt = map[string]string{}
+
+var sightClosedToTheDaemon = map[string]string{
+	"GET /api/v1/agents/{session_id}/answers":        sightSessionsOwn,
+	"GET /api/v2/agents/{session_id}/answers":        sightSessionsOwn,
+	"GET /api/v1/agents/{session_id}/artifacts":      sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/artifacts":      sightPersonsScope,
+	"GET /api/v1/agents/{session_id}/messages":       sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/messages":       sightPersonsScope,
+	"GET /api/v1/agents/{session_id}/stream/history": sightPersonsScope,
+	"GET /api/v2/agents/{session_id}/stream/history": sightPersonsScope,
+	"GET /api/v1/inbox":                              sightPersonsScope,
+	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
+	"GET /api/v2/nodes":                              sightPersonsScope,
+	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,
+	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
+	"GET /api/v2/legion/admission-blocks":            sightWholeDeployments,
 }
 
 var sightReceivedByTheCaller = map[string][2]string{
@@ -39,43 +57,130 @@ var sightReceivedByTheCaller = map[string][2]string{
 
 var sightSessionID = regexp.MustCompile(`session-[\w-]+`)
 
+type sightCounts map[string]int
+
+type sightMissing struct {
+	marker   string
+	held, of int
+}
+
+func (m sightMissing) String() string { return fmt.Sprintf("%s (%d of %d)", m.marker, m.held, m.of) }
+
+func sightMissedText(missing []sightMissing) []string {
+	var said []string
+	for _, one := range missing {
+		said = append(said, one.String())
+	}
+	return said
+}
+
+func (r sightCounts) past(shown sightCounts) []sightMissing {
+	var missing []sightMissing
+	for _, marker := range slices.Sorted(maps.Keys(r)) {
+		if shown[marker] < r[marker] {
+			missing = append(missing, sightMissing{marker, shown[marker], r[marker]})
+		}
+	}
+	return missing
+}
+
 type sightShown struct {
 	call    apitest.SightCall
 	headers map[string]string
-	rows    []string
+	rows    sightCounts
 }
 
-func (w *sightWalk) daemonOf(project string) *testserver.TourCaller {
+func (w *sightWalk) daemonOf(token, project string) *testserver.TourCaller {
 	w.t.Helper()
 	caller := testserver.NewBrokerCaller(w.t)
 	answer := testserver.LiveDaemonTokenOf(caller.Jkt, project)
 	answer.Person = apitest.SightOutsider
-	token := "daemon-of-" + project
 	w.tour.BrokerSays(token, answer)
 	return &testserver.TourCaller{Token: token, Broker: caller}
 }
 
 func (w *sightWalk) admitDaemons() {
 	w.t.Helper()
-	w.daemon = sightCaller{who: sightDaemonReader, agent: w.daemonOf(apitest.SightHidden)}
-	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf("ZNOPE")}
-	for _, daemon := range []sightCaller{w.daemon, w.nobodysDaemon} {
-		w.daemonReads++
-		if known := w.send(daemon, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
-			w.t.Errorf("seed the %s: %d %.300s", daemon.who, known.Code, known.Body.String())
-		}
-	}
+	w.daemon = sightCaller{who: sightDaemonReader, agent: w.daemonOf(sightDaemonReader, apitest.SightHidden)}
+	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf(sightNobodysDaemonReader, "NOBODYS")}
+	w.heard[w.daemon.who], w.heard[w.nobodysDaemon.who] = false, false
 }
 
 func sightNotTheDaemons(route core.ApiRouteForTest) bool {
-	return route.Sight == core.SightOwnForTest || strings.Contains(route.Pattern+"/", "/me/") ||
-		slices.Contains(core.CallerKindFactsOfForTest(route.Caller.Kind).Scopes, model.ScopePerson)
+	return route.Sight == core.SightOwnForTest || strings.Contains(route.Pattern+"/", "/me/")
 }
 
-func sightRefusedByItsRule(route core.ApiRouteForTest, response *httptest.ResponseRecorder) bool {
+func sightNamesAnotherSession(route core.ApiRouteForTest, call apitest.SightCall) bool {
+	target, err := url.Parse(call.Target)
+	if err != nil {
+		return false
+	}
+	named, segments := target.Query()["session"], strings.Split(target.Path, "/")
+	if at := slices.Index(strings.Split(route.Pattern, "/"), "{session_id}"); at >= 0 && at < len(segments) {
+		named = append(named, segments[at])
+	}
+	return slices.ContainsFunc(named, func(session string) bool {
+		return session != core.LegionDaemonSessionPrefixForTest+apitest.SightHidden
+	})
+}
+
+func sightRefusedByItsRule(route core.ApiRouteForTest, call apitest.SightCall, response *httptest.ResponseRecorder) bool {
 	code := apitest.GateRefusalOf(response).Code
 	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)) ||
-		apitest.AnswersCode(code, apicode.OAuthScopeRequired) || apitest.AnswersCode(code, apicode.ActorSessionMismatch))
+		apitest.AnswersCode(code, apicode.OAuthScopeRequired) ||
+		apitest.AnswersCode(code, apicode.ActorSessionMismatch) && sightNamesAnotherSession(route, call))
+}
+
+func sightDirectRows(t *testing.T, f *testserver.SightFixture) map[string]bool {
+	t.Helper()
+	rows, err := f.Rig.Database.Pool.Query(t.Context(), `select id::text from messages where issue_key is null union all select id::text from broadcasts`)
+	if err != nil {
+		t.Fatalf("read the direct texts and the broadcasts: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the direct texts and the broadcasts: %v", err)
+	}
+	direct := map[string]bool{}
+	for _, id := range ids {
+		direct[id] = true
+	}
+	return direct
+}
+
+func (j *sightJudge) pastDirect(body string) string {
+	j.t.Helper()
+	var answer any
+	if !slices.ContainsFunc(sightID.FindAllString(body, -1), func(id string) bool { return j.direct[id] }) || json.Unmarshal([]byte(body), &answer) != nil {
+		return body
+	}
+	names := func(value any) bool {
+		row, _ := value.(map[string]any)
+		id, _ := cmp.Or(row["message_id"], row["id"]).(string)
+		return j.direct[id]
+	}
+	var past func(value any) any
+	past = func(value any) any {
+		switch value := value.(type) {
+		case []any:
+			for at, entry := range value {
+				value[at] = past(entry)
+			}
+		case map[string]any:
+			if names(value) || names(value["message"]) || names(value["payload"]) || names(value["item"]) {
+				return nil
+			}
+			for name, inner := range value {
+				value[name] = past(inner)
+			}
+		}
+		return value
+	}
+	rest, err := json.Marshal(past(answer))
+	if err != nil {
+		j.t.Fatalf("write the rest of %s: %v", body, err)
+	}
+	return string(rest)
 }
 
 func (j *sightJudge) pastReceived(name, body string) string {
@@ -100,36 +205,47 @@ func (j *sightJudge) pastReceived(name, body string) string {
 	return string(rest)
 }
 
-func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.SightCall, response *httptest.ResponseRecorder) []string {
+func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.SightCall, response *httptest.ResponseRecorder) sightCounts {
 	j.t.Helper()
 	if !taken(response) {
 		return nil
 	}
 	name := sightRouteName(route)
-	body := sightSessionID.ReplaceAllString(j.pastReceived(name, pastSentProject(j.t, name, call, response)), "")
-	sessions := j.f.HiddenAgents()
-	return slices.DeleteFunc(apitest.HeldMarkers(j.witnesses, call, body), func(marker string) bool {
-		return slices.Contains(sessions, marker) || slices.Contains(call.Sent, marker) ||
-			strings.HasPrefix(marker, apitest.SightHidden+"-") && apitest.WithoutEcho(body, marker) == body
+	body := j.pastDirect(j.pastReceived(name, pastSentProject(j.t, name, call, response)))
+	rows, sessions := apitest.CountMarkers(j.witnesses, call, sightSessionID.ReplaceAllString(body, "")), j.f.HiddenAgents()
+	maps.DeleteFunc(rows, func(marker string, _ int) bool {
+		return slices.Contains(sessions, marker) || slices.Contains(call.Sent, marker)
 	})
+	return rows
 }
 
-func (j *sightJudge) notShown(route core.ApiRouteForTest, call apitest.SightCall, rows []string, daemon *httptest.ResponseRecorder) []string {
-	j.t.Helper()
-	if sightRefusedByItsRule(route, daemon) {
-		return nil
+func sightStillMissing(first []sightMissing, member, daemon sightCounts) (still, back []sightMissing) {
+	for _, one := range first {
+		if min(member[one.marker], daemon[one.marker]) >= one.of {
+			back = append(back, one)
+		} else {
+			still = append(still, one)
+		}
 	}
-	shown := j.rowsOfHidden(route, call, daemon)
-	return slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return slices.Contains(shown, row) })
+	for _, one := range member.past(daemon) {
+		if !slices.ContainsFunc(still, func(kept sightMissing) bool { return kept.marker == one.marker }) {
+			still = append(still, one)
+		}
+	}
+	return still, back
 }
 
-func sightDaemonVerdict(name string, listed bool, calls int, gaps []string) string {
+func sightDaemonVerdict(name string, listed, closed bool, calls, compared int, gaps []string) string {
 	switch {
 	case len(gaps) > 0 && !listed:
 		return fmt.Sprintf("%s does not show HIDDEN's own daemon all that it shows the member, in %d of %d calls, and sightDaemonExempt does not name it:\n%s",
 			name, len(gaps), calls, strings.Join(gaps[:min(len(gaps), 5)], "\n"))
 	case len(gaps) == 0 && listed:
 		return fmt.Sprintf("%s stands in sightDaemonExempt, yet none of the %d calls that show the member a row of HIDDEN shows its own daemon less, so take it out", name, calls)
+	case calls > 0 && compared == 0 && !closed:
+		return fmt.Sprintf("%s: a rule refuses HIDDEN's own daemon each of the %d calls that show the member a row of HIDDEN, and sightClosedToTheDaemon does not name it", name, calls)
+	case closed && (calls == 0 || compared > 0):
+		return fmt.Sprintf("%s stands in sightClosedToTheDaemon, yet %d calls show the member a row of HIDDEN and no rule refuses the daemon %d of them, so take it out", name, calls, compared)
 	}
 	return ""
 }
@@ -138,84 +254,162 @@ func (w *sightWalk) daemons(route core.ApiRouteForTest, shown []sightShown) {
 	w.t.Helper()
 	name := sightRouteName(route)
 	_, listed := sightDaemonExempt[name]
-	answers := make([]struct{ daemon, nobodys *httptest.ResponseRecorder }, len(shown))
-	var requests []func()
+	_, closed := sightClosedToTheDaemon[name]
+	answers, requests := make([]*httptest.ResponseRecorder, len(shown)), make([]func(), len(shown))
 	for at, one := range shown {
-		requests = append(requests,
-			func() { answers[at].daemon = w.read(w.daemon, route, one.call, one.headers) },
-			func() { answers[at].nobodys = w.read(w.nobodysDaemon, route, one.call, one.headers) })
+		requests[at] = func() { answers[at] = w.read(w.daemon, route, one.call, one.headers) }
 	}
 	sideBySide(requests)
-	w.daemonReads += len(requests)
 	w.sound(name)
-	if len(shown) > 0 {
-		noteSight(w.judge.asked, name, sightNobodysDaemonReader)
-	}
+	compared := 0
 	var gaps []string
 	for at, one := range shown {
-		w.judge.answer(route, sightNobodysDaemonReader, one.call, answers[at].nobodys)
-		daemon := answers[at].daemon
-		missing := w.judge.notShown(route, one.call, one.rows, daemon)
-		if len(missing) > 0 && !listed {
-			rows := w.judge.rowsOfHidden(route, one.call, w.f.ServeReadControl(w.t, route, one.call, one.headers))
-			daemon = w.read(w.daemon, route, one.call, one.headers)
-			missing = w.judge.notShown(route, one.call, rows, daemon)
-			w.daemonReads += 2
+		daemon := answers[at]
+		if sightRefusedByItsRule(route, one.call, daemon) {
+			continue
+		}
+		compared++
+		missing := one.rows.past(w.judge.rowsOfHidden(route, one.call, daemon))
+		if len(missing) == 0 {
+			continue
+		}
+		gap := fmt.Sprintf("%s answers the daemon %d %s without %s", one.call.Target, daemon.Code, apitest.GateRefusalOf(daemon).Code, strings.Join(sightMissedText(missing), ", "))
+		if !listed {
+			member := w.judge.rowsOfHidden(route, one.call, w.f.ServeReadControl(w.t, route, one.call, one.headers))
+			again := w.read(w.daemon, route, one.call, one.headers)
+			rows := w.judge.rowsOfHidden(route, one.call, again)
+			still, back := sightStillMissing(missing, member, rows)
+			if len(back) > 0 {
+				w.t.Logf("%s; asked again, the member and the daemon both hold what was missing of %s, so the first answer was of another moment", gap, strings.Join(sightMissedText(back), ", "))
+			}
+			missing = still
+			gap += fmt.Sprintf("; asked again, %d %s without %v", again.Code, apitest.GateRefusalOf(again).Code, sightMissedText(member.past(rows)))
 		}
 		if len(missing) > 0 {
-			gaps = append(gaps, fmt.Sprintf("%s answers the daemon %d %s without %s", one.call.Target, daemon.Code, apitest.GateRefusalOf(daemon).Code, strings.Join(missing, ", ")))
+			gaps = append(gaps, gap)
 		}
 	}
+	w.compared += compared
 	w.sound(name)
-	if verdict := sightDaemonVerdict(name, listed, len(shown), gaps); verdict != "" {
+	if verdict := sightDaemonVerdict(name, listed, closed, len(shown), compared, gaps); verdict != "" {
 		w.t.Error(verdict)
 	}
 }
 
 // TestTheWalkMissesNoRowThatAHiddenProjectsDaemonIsNotShown holds how the sight walk compares what
-// a member of HIDDEN and HIDDEN's own daemon are shown in one call: a row that the daemon is not
-// shown fails a route that sightDaemonExempt does not name, and a route that it names fails where
-// the daemon is shown them all.
+// a member of HIDDEN and HIDDEN's own daemon are shown in one call: each planted word, id and key
+// stands in the daemon's answer as often as in the member's, past the rows of direct texts and
+// broadcasts, and a call that a rule refuses the daemon is not compared.
 func TestTheWalkMissesNoRowThatAHiddenProjectsDaemonIsNotShown(t *testing.T) {
+	const (
+		direct    = "0b0f2d4e-52c3-4d0e-9c0e-6f5f0e1d2a01"
+		broadcast = "0b0f2d4e-52c3-4d0e-9c0e-6f5f0e1d2a02"
+		onIssue   = "0b0f2d4e-52c3-4d0e-9c0e-6f5f0e1d2a03"
+		own       = core.LegionDaemonSessionPrefixForTest + apitest.SightHidden
+	)
 	j := sightJudgeWithoutServer(t)
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
-	open := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues"}}
-	ruled := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/agents/{session_id}/unsubscribe-requests",
-		Caller: core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest}}}
-	workflow := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/workflow"}}
+	j.direct = map[string]bool{direct: true, broadcast: true}
+	get := func(pattern string) core.ApiRouteForTest {
+		return core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern}}
+	}
+	open, answers, workflow := get("/api/v2/issues"), get("/api/v2/agents/{session_id}/answers"), get("/api/v2/issues/{key}/workflow")
+	ruled := get("/api/v2/agents/{session_id}/unsubscribe-requests")
+	ruled.Caller = core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest}
 	refusal := func(code apicode.Code) *httptest.ResponseRecorder {
 		return sightAnswerOf(http.StatusForbidden, `{"code":"`+code.Name()+`","error":"Refused."}`)
 	}
 	shown := func(body string) *httptest.ResponseRecorder { return sightAnswerOf(http.StatusOK, body) }
-	for _, row := range []struct {
+	const row = `{"title":"planted06original"}`
+	missed := []string{"planted06original (0 of 1)"}
+	for _, test := range []struct {
 		what    string
 		route   core.ApiRouteForTest
+		target  string
 		sent    []string
 		member  string
 		daemon  *httptest.ResponseRecorder
+		refused bool
 		missing []string
 	}{
-		{"the same row", open, nil, `{"title":"planted06original"}`, shown(`{"title":"planted06original"}`), nil},
-		{"a row left out", open, nil, `{"title":"planted06original","by":"planted89claimed"}`, shown(`{"title":"planted06original"}`), []string{"planted89claimed"}},
-		{"a key beside a longer one", open, nil, `{"keys":["HIDDEN-1","HIDDEN-12"]}`, shown(`{"keys":["HIDDEN-12"]}`), []string{"HIDDEN-1"}},
-		{"a key that the call sent", open, []string{"HIDDEN-1"}, `{"keys":["HIDDEN-1","HIDDEN-12"]}`, shown(`{"keys":["HIDDEN-12"]}`), nil},
-		{"the id of a session", open, nil, `{"by":["` + apitest.SightHiddenSession + `","` + sightUUIDSession + `","session-planted06original"]}`, shown(`{"by":[]}`), nil},
-		{"a refusal by the route's caller rule", ruled, nil, `{"title":"planted06original"}`, refusal(apicode.SessionScope), nil},
-		{"a refusal by a scope", open, nil, `{"title":"planted06original"}`, refusal(apicode.OAuthScopeRequired), nil},
-		{"a refusal of a call that another session makes", open, nil, `{"title":"planted06original"}`, refusal(apicode.ActorSessionMismatch), nil},
-		{"any other refusal", open, nil, `{"title":"planted06original"}`, refusal(apicode.IssueNotFound), []string{"planted06original"}},
-		{"the notices that the member receives", workflow, nil, `{"people":{"notices":["planted06original"],"waits":["planted89claimed"]}}`,
-			shown(`{"people":{"notices":[],"waits":[]}}`), []string{"planted89claimed"}},
+		{what: "the same row", route: open, member: row, daemon: shown(row)},
+		{what: "a row left out", route: open, member: `{"title":"planted06original","by":"planted89claimed"}`, daemon: shown(row), missing: []string{"planted89claimed (0 of 1)"}},
+		{what: "one of two rows with the same words", route: open, member: `[` + row + `,` + row + `]`, daemon: shown(`[` + row + `]`), missing: []string{"planted06original (1 of 2)"}},
+		{what: "a key beside a longer one", route: open, member: `{"keys":["HIDDEN-1","HIDDEN-12"]}`, daemon: shown(`{"keys":["HIDDEN-12"]}`), missing: []string{"HIDDEN-1 (0 of 1)"}},
+		{what: "one of two places of a key", route: open, member: `{"keys":["HIDDEN-1","HIDDEN-12","HIDDEN-1"]}`, daemon: shown(`{"keys":["HIDDEN-12","HIDDEN-1"]}`), missing: []string{"HIDDEN-1 (1 of 2)"}},
+		{what: "a key that the call sent", route: open, sent: []string{"HIDDEN-1"}, member: `{"keys":["HIDDEN-1","HIDDEN-12"]}`, daemon: shown(`{"keys":["HIDDEN-12"]}`)},
+		{what: "the one key that the call sent", route: open, sent: []string{"HIDDEN-2"}, member: `{"keys":["HIDDEN-2"]}`, daemon: shown(`{"keys":[]}`)},
+		{what: "the id of a session", route: open, member: `{"by":["` + apitest.SightHiddenSession + `","` + sightUUIDSession + `","session-planted06original"]}`, daemon: shown(`{"by":[]}`)},
+		{what: "a direct text", route: open, member: `[{"id":"` + direct + `","body":"planted06original"}]`, daemon: shown(`[]`)},
+		{what: "the event of a direct text", route: open, member: `{"items":[{"id":7,"payload":{"message_id":"` + direct + `","error":"planted06original"}}]}`, daemon: shown(`{"items":[]}`)},
+		{what: "a broadcast", route: open, member: `{"items":[{"kind":"broadcast","item":{"id":"` + broadcast + `","body":"planted06original"}}]}`, daemon: shown(`{"items":[]}`)},
+		{what: "an issue's message beside a direct text", route: open, member: `[{"id":"` + direct + `","body":"planted89claimed"},{"id":"` + onIssue + `","body":"planted06original"}]`, daemon: shown(`[]`), missing: missed},
+		{what: "an event of an issue's message beside a direct text", route: open, member: `[{"id":7,"payload":{"id":"` + direct + `"}},{"id":8,"payload":{"id":"` + onIssue + `","body":"planted06original"}}]`, daemon: shown(`[]`), missing: missed},
+		{what: "the notices that the member receives", route: workflow, member: `{"people":{"notices":["planted06original"],"waits":["planted89claimed"]}}`,
+			daemon: shown(`{"people":{"notices":[],"waits":[]}}`), missing: []string{"planted89claimed (0 of 1)"}},
+		{what: "a refusal by the route's caller rule", route: ruled, member: row, daemon: refusal(apicode.SessionScope), refused: true},
+		{what: "a refusal by a scope", route: open, member: row, daemon: refusal(apicode.OAuthScopeRequired), refused: true},
+		{what: "a refusal of a call that names another session in its path", route: answers, target: "/api/v2/agents/" + apitest.SightHiddenSession + "/answers", member: row, daemon: refusal(apicode.ActorSessionMismatch), refused: true},
+		{what: "a refusal of a call that names another session in its query", route: open, target: "/api/v2/issues?session=" + apitest.SightHiddenSession, member: row, daemon: refusal(apicode.ActorSessionMismatch), refused: true},
+		{what: "that refusal of a call that names no session", route: open, member: row, daemon: refusal(apicode.ActorSessionMismatch), missing: missed},
+		{what: "that refusal of a call that names the daemon's own session", route: answers, target: "/api/v2/agents/" + own + "/answers", member: row, daemon: refusal(apicode.ActorSessionMismatch), missing: missed},
+		{what: "any other refusal", route: open, member: row, daemon: refusal(apicode.IssueNotFound), missing: missed},
 	} {
-		call := apitest.SightCall{Target: row.route.Pattern, Sent: row.sent}
-		missing := j.notShown(row.route, call, j.rowsOfHidden(row.route, call, shown(row.member)), row.daemon)
-		if !slices.Equal(missing, row.missing) {
-			t.Errorf("%s: the daemon is not shown %q, want %q", row.what, missing, row.missing)
+		call := apitest.SightCall{Target: cmp.Or(test.target, test.route.Pattern), Sent: test.sent}
+		if refused := sightRefusedByItsRule(test.route, call, test.daemon); refused != test.refused {
+			t.Errorf("%s: a rule refuses the daemon: %t, want %t", test.what, refused, test.refused)
 		}
-		for _, listed := range []bool{false, true} {
-			if fails := sightDaemonVerdict(sightRouteName(row.route), listed, 1, missing) != ""; fails != (listed == (len(row.missing) == 0)) {
-				t.Errorf("%s, its route in the exceptions: %t; it fails: %t", row.what, listed, fails)
-			}
+		if test.refused {
+			continue
+		}
+		if missing := sightMissedText(j.rowsOfHidden(test.route, call, shown(test.member)).past(j.rowsOfHidden(test.route, call, test.daemon))); !slices.Equal(missing, test.missing) {
+			t.Errorf("%s: the daemon is not shown %q, want %q", test.what, missing, test.missing)
+		}
+	}
+}
+
+func TestTheWalkMissesNoRowOfARouteThatItsTablesNameWrongly(t *testing.T) {
+	gap := []string{"/api/v2/issues answers the daemon 200 without planted06original (0 of 1)"}
+	for _, row := range []struct {
+		what            string
+		listed, closed  bool
+		calls, compared int
+		gaps            []string
+		fails           bool
+	}{
+		{"every row shown", false, false, 2, 2, nil, false},
+		{"no call with a row", false, false, 0, 0, nil, false},
+		{"some calls refused by a rule", false, false, 2, 1, nil, false},
+		{"a gap", false, false, 2, 2, gap, true},
+		{"a gap of an exception", true, false, 2, 2, gap, false},
+		{"an exception without a gap", true, false, 2, 2, nil, true},
+		{"every call refused by a rule", false, false, 2, 0, nil, true},
+		{"every call refused, in the table of closed routes", false, true, 2, 0, nil, false},
+		{"a closed route with a call that no rule refuses", false, true, 2, 1, nil, true},
+		{"a closed route without a row", false, true, 0, 0, nil, true},
+	} {
+		if verdict := sightDaemonVerdict("GET /api/v2/issues", row.listed, row.closed, row.calls, row.compared, row.gaps); (verdict != "") != row.fails {
+			t.Errorf("%s: it says %q, want that it fails: %t", row.what, verdict, row.fails)
+		}
+	}
+}
+
+func TestTheWalkMissesNoRowThatOnlyItsFirstLookLacks(t *testing.T) {
+	first := []sightMissing{{"planted06original", 1, 2}}
+	for _, row := range []struct {
+		what           string
+		member, daemon sightCounts
+		still, back    []string
+	}{
+		{"both are shown it", sightCounts{"planted06original": 2}, sightCounts{"planted06original": 2}, nil, []string{"planted06original (1 of 2)"}},
+		{"the daemon is not shown it", sightCounts{"planted06original": 2}, sightCounts{"planted06original": 1}, []string{"planted06original (1 of 2)"}, nil},
+		{"the member is no longer shown it", sightCounts{"planted06original": 1}, sightCounts{"planted06original": 1}, []string{"planted06original (1 of 2)"}, nil},
+		{"the daemon is not shown another row", sightCounts{"planted06original": 2, "planted89claimed": 1}, sightCounts{"planted06original": 2},
+			[]string{"planted89claimed (0 of 1)"}, []string{"planted06original (1 of 2)"}},
+	} {
+		still, back := sightStillMissing(first, row.member, row.daemon)
+		if !slices.Equal(sightMissedText(still), row.still) || !slices.Equal(sightMissedText(back), row.back) {
+			t.Errorf("%s: still missing %q and back %q, want %q and %q", row.what, sightMissedText(still), sightMissedText(back), row.still, row.back)
 		}
 	}
 }
