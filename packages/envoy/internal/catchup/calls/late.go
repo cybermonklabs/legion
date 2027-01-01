@@ -55,7 +55,7 @@ func (m *mailCall) asksOld(ctx context.Context, mailboxes stores.Identity, boxes
 			late = append(late, chains.Wanted{Session: session, Seq: number})
 		}
 	}
-	if len(late) != 0 && (m.asksLate || m.lateIsDue(m.caller.Session)) {
+	if len(late) != 0 && !m.reports && (m.asksLate || m.lateIsDue(m.caller.Session)) {
 		m.asksLate = true
 		rand.Shuffle(len(late), func(i, j int) { late[i], late[j] = late[j], late[i] })
 		wanted = append(wanted, late...)

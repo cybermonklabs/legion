@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { gapIdOf, hexId } from "../../test/native/hex-id";
 import { Bench, list, start } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const orders = [
   {
