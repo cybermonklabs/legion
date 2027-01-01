@@ -387,6 +387,11 @@ func TestAFastBatchGateKeepsAnUnansweredStreamReadForItsWindow(t *testing.T) {
 
 func pinnedThroughProxy(t *testing.T, options ...ConnectOption) (*window, *testnats.Proxy) {
 	t.Helper()
+	return fencedThroughProxy(t, nil, options...)
+}
+
+func fencedThroughProxy(t *testing.T, fence func() bool, options ...ConnectOption) (*window, *testnats.Proxy) {
+	t.Helper()
 	_, url := testnats.Start(t)
 	owner, err := ConnectOwningStream([]string{url})
 	if err != nil {
@@ -401,7 +406,7 @@ func pinnedThroughProxy(t *testing.T, options ...ConnectOption) (*window, *testn
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	w := client.WindowUntil(nil).(*window)
+	w := client.fencedWindowUntil(nil, fence)
 	if err := w.pinToSend(); err != nil {
 		t.Fatal(err)
 	}
