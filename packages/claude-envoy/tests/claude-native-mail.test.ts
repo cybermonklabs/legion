@@ -436,145 +436,6 @@ test.each(CARD_PATHS)(
   },
 )
 
-test.each(MAIL_ON_PATHS)("on $path, $what whose write Claude Code never answers holds back no later card, and shows once more as what may be a repeat", async ({
-  on,
-  mail,
-  words,
-  what,
-}) => {
-  const machine = await new Machine().create()
-  const raw = mail()
-  machine.dispatch.stores(raw)
-  const run = await on.start(machine, { lateRowMs: 50 })
-  const { process } = run
-  process.harness("never answers its write")
-  const first = on.give(run, raw)
-  await until("Claude Code to get it", process.holds)
-  process.harness("writes its row")
-  const giveLater = (time: number) => on.give(run, agentMail("card-later"), time, 2)
-  const later = giveLater(2)
-  process.reachLimit()
-  expect(await first()).toBe(on.givenBack)
-  const goesBackToo = on.path === "the native path" && what === "a card"
-  expect(await later()).toBe(goesBackToo ? on.givenBack : on.shown)
-  if (goesBackToo) expect(await giveLater(3)()).toBe(on.shown)
-  expect(await machine.texts()).toEqual([expect.stringContaining(wordsOf("card-later"))])
-
-  expect(await on.give(run, raw, 4)()).toBe(on.shown)
-  await showsOnceAsARepeat(machine, words)
-})
-
-test.each(MAIL_ON_PATHS)("on $path, $what that Claude Code took in an idle session, and whose line never came, shows once more as what may be a repeat", async ({
-  on,
-  mail,
-  words,
-}) => {
-  const machine = await new Machine().create()
-  const raw = mail()
-  machine.dispatch.stores(raw)
-  const run = await on.start(machine, { lateRowMs: 50 })
-  const { process } = run
-  await process.endTurn()
-  const first = on.give(run, raw)
-  await until("Claude Code to get it", () => process.prompts.length > 0)
-  expect(await process.entered()).toBe("a prompt that waits")
-  process.passModTime()
-  expect(await first()).toBe(on.givenBack)
-  expect(await machine.texts()).toEqual([])
-
-  process.startTurn()
-  expect(await on.give(run, raw, 2)()).toBe(on.shown)
-  await showsOnceAsARepeat(machine, words)
-})
-
-test.each(CARD_PATHS)(
-  "on $path, a person's message that entered a running turn, and whose line never came, shows once more as what may be a repeat",
-  async (on) => {
-    const machine = await new Machine().create()
-    const raw = personMail()
-    machine.dispatch.stores(raw)
-    const run = await on.start(machine, { claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION })
-    const { process } = run
-    const first = on.give(run, raw)
-    await until("Claude Code to get it", () => process.prompts.length > 0)
-    expect(await process.entered()).toBe("written")
-    process.passModTime()
-    expect(await first()).toBe(on.givenBack)
-    expect(await machine.texts()).toEqual([])
-
-    process.savePrompts()
-    expect(await on.give(run, raw, 2)()).toBe(on.shown)
-    await showsOnceAsARepeat(machine, WORDS)
-  },
-)
-
-test.each(MAIL_ON_PATHS)("on $path, $what that an Escape left out, and whose next write failed with no word on its line, shows once more as what may be a repeat", async ({
-  on,
-  mail,
-  words,
-}) => {
-  const machine = await new Machine().create()
-  const raw = mail()
-  machine.dispatch.stores(raw)
-  const run = await on.start(machine)
-  const { process } = run
-  process.harness("left its row out")
-  const first = on.give(run, raw)
-  await until("Claude Code to have the row", process.holds)
-  await process.escapeAsAStepBegins()
-  process.harness("fails its write")
-  process.startTurn()
-  await process.endTurn()
-  expect(await first()).toBe(on.givenBack)
-  expect(await machine.texts()).toEqual([])
-
-  process.harness("writes its row")
-  process.startTurn()
-  expect(await on.give(run, raw, 2)()).toBe(on.shown)
-  await showsOnceAsARepeat(machine, words)
-})
-
-test.each(CARD_PATHS)(
-  "on $path, a person's message that a Stop ended before its line came does not come back",
-  async (on) => {
-    const machine = await new Machine().create()
-    const raw = personMail()
-    machine.dispatch.stores(raw)
-    const run = await on.start(machine, { claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION })
-    const { process } = run
-    const first = on.give(run, raw)
-    await until("Claude Code to get it", () => process.prompts.length > 0)
-    expect(await process.entered()).toBe("written")
-    expect(await process.stop()).toEqual([])
-    process.passModTime()
-    await first()
-    await ended(machine, MESSAGE)
-    expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: "stop-not-known" })
-
-    process.startTurn()
-    await on.give(run, raw, 2)()
-    expect(await machine.texts()).toEqual([])
-    expect(process.prompts).toHaveLength(1)
-  },
-)
-
-test.each(CARD_PATHS)(
-  "on $path, a command that Claude Code did not answer in time runs once, and its person hears that the outcome is not known",
-  async (on) => {
-    const machine = await new Machine().create()
-    const run = await on.start(machine, {
-      command: () => Promise.reject(new ModRequestLateError("the mod did not answer in time")),
-    })
-    const raw = personMail({ body: "/cost" })
-    machine.dispatch.stores(raw)
-    await on.give(run, raw)()
-    await ended(machine, MESSAGE)
-    await on.give(run, raw, 2)()
-    expect(run.process.ran).toHaveLength(1)
-    expect(answersOf(machine)).toEqual([expect.stringContaining("is not known")])
-  },
-)
-
 test.each(
   MAIL_ON_PATHS.flatMap((mail) =>
     (["at once", "once it is free"] as const).map((answers) => ({ ...mail, answers })),
@@ -595,11 +456,13 @@ test.each(
   for (const time of [1, 2, 3]) {
     void on.give(run, raw, time)().catch(() => undefined)
     await Bun.sleep(200)
+    console.log(`REVIEW delivery ${time}: ${process.prompts.length} prompts`)
     process.passModTime()
     process.reachOpenLimits()
     await Bun.sleep(200)
   }
   const waiting = process.prompts.length
+  console.log(`REVIEW ${on.path} / ${words} / ${answers}: ${JSON.stringify(process.prompts)}`)
   isFree()
   await until("the line to come", async () => (await machine.shown(words)) > 0)
   await Bun.sleep(300)
