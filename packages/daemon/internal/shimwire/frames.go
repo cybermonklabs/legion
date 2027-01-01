@@ -149,7 +149,8 @@ type LauncherHello struct {
 	// SendsReports says that this launcher sends the reports and the waits that its agent saves to Dispatch
 	// itself, and tells UnansweredReports in its state. A launcher from v41.31.0 to v49.2.0 names the programs of
 	// AgentPrograms too, but it gives each report to the daemon in a LauncherSavedReport, which the daemon no
-	// longer takes. launcherconn.Session.TakesAgentRun reads this before a start through ACP (LauncherStart.Agent).
+	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
+	// through ACP (LauncherStart.Agent).
 	SendsReports bool `json:"sendsReports,omitempty"`
 }
 

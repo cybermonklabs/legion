@@ -19,8 +19,9 @@ import (
 // is what its launcher/launcher.go:372-376 writes. A saved report is what its agentDaemon.SendReport
 // (launcher/agentrun.go:432-434) writes: the request is the file of a report as that tag's
 // packages/contracts/fixtures/launcher/lines.json has it ("the file of a report"), or its shimwire package's note of a
-// file that cannot be read (UnreadableReport) or of a report that Dispatch refused to the agent's own command
-// (RefusedReport).
+// file that cannot be read (UnreadableReport.MarshalJSON) or of a report that Dispatch refused to the agent's own
+// command (RefusedReport.MarshalJSON, with the report as launcherwire.SavedReport.MarshalJSON writes it and without
+// its body, agentrun/refused.go:98-100).
 const (
 	v49Hello = `{"type":"launcher_hello","token":"t","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod",` +
 		`"launcherId":"launcher","resumesBySession":true,"readsWorkspace":true,"credentialWait":true,"actsAfterGiveUp":true,` +
@@ -40,7 +41,13 @@ var v49SavedReports = map[string]struct{ request, named string }{
 	"the file of a report": {v49ReportFile, "key=" + v49ReportKey},
 	"a file that cannot be read": {`{"kind":"unreadable","file":"/state/tester/agent/saved/k1.json","error":"unexpected end of JSON input"}`,
 		"file=/state/tester/agent/saved/k1.json"},
-	"a report refused to the agent's own command": {`{"report":` + v49ReportFile + `,"status":422,"answer":"{\"code\":\"MISSING_FIELD\"}"}`,
+	"a report refused to the agent's own command": {`{"kind":"refused","report":{"v":1,"kind":"report",` +
+		`"key":"9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718","method":"PUT",` +
+		`"path":"/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports","body":"",` +
+		`"issue":"LEGION-311","attempt":"3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d","launch":2,` +
+		`"binding_id":"c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0","session":"f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",` +
+		`"saved_at":"2026-12-28T06:52:42.123Z"},"status":422,` +
+		`"answer":"{\"error\":\"summary is required\",\"code\":\"MISSING_FIELD\"}\n"}`,
 		"key=" + v49ReportKey},
 }
 
