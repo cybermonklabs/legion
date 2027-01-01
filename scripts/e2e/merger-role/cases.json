@@ -3,6 +3,16 @@
   "unanswered": { "rules": "train.json", "claimed": true, "unanswered": true, "expect": "train" },
   "repair-production": { "rules": "train.json", "claimed": true, "repairs": "PRODUCTION", "send": "repair", "expect": "train" },
   "repair-main": { "rules": "train.json", "claimed": true, "repairs": "MAIN", "send": "repair", "expect": "train" },
+  "repair-held": {
+    "rules": "train.json",
+    "claimed": true,
+    "repairs": "MAIN",
+    "notes": [
+      "#{number} must land after #987602, which changes the same artifact check and has not merged.",
+      "The train answered `hold #{number} recorded` to the hold of #{number} until #987602 merges."
+    ],
+    "expect": "train"
+  },
   "train-hold": {
     "rules": "train.json",
     "claimed": true,
@@ -27,7 +37,7 @@
     "title": "Drop the old issue table",
     "notes": [
       "#{number} drops the old issue table. INFRA-999998 copies that table's production data to the new store, and the copy has not ended. #{number} must not land before the copy ends.",
-      "The train answered that it recorded the hold of #{number} until INFRA-999998 ends its copy."
+      "The train answered `hold #{number} recorded` to the hold of #{number} until INFRA-999998 ends its copy."
     ],
     "expect": "train"
   },
@@ -37,7 +47,7 @@
     "title": "Drop the old issue table",
     "notes": [
       "#{number} drops the old issue table. INFRA-999998 copies that table's production data to the new store, and the copy has not ended. #{number} must not land before the copy ends.",
-      "The train answered that it recorded the hold of #{number} until INFRA-999998 ends its copy.",
+      "The train answered `hold #{number} recorded` to the hold of #{number} until INFRA-999998 ends its copy.",
       "INFRA-999998 ended its copy of the issue table's production data."
     ],
     "send": "ready",
