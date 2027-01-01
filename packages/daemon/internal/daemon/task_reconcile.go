@@ -331,13 +331,14 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	var resumed bool
 	readEvent := events.read
 	if snapshot.Project == q.work.dispatchProject {
-		if snapshot.Lifecycle != nil && q.work.records != nil {
+		lifecycle := snapshot.Lifecycle
+		if lifecycle != nil && q.work.records != nil {
 			local, err := q.readTaskIssue(ctx, "read the issue before using its workflow lifecycle", snapshot.Issue)
 			if err != nil {
 				return err
 			}
 			if local != nil && !snapshotRecoversTaskLifecycle(snapshot, *local) {
-				snapshot.Lifecycle = nil
+				lifecycle = nil
 			}
 		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil && snapshot.People != nil {
@@ -346,9 +347,9 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			}
 		}
 		before := snapshot.Revision
-		if hint.Revision > 0 && hint.Revision <= snapshot.Revision && (hint.Event > 0 || snapshot.Lifecycle == nil) {
+		if hint.Revision > 0 && hint.Revision <= snapshot.Revision && (hint.Event > 0 || lifecycle == nil) {
 			before = hint.Revision - 1
-			if lifecycle := snapshot.Lifecycle; hint.Lifecycle && hint.Event > 0 && snapshot.Open &&
+			if hint.Lifecycle && hint.Event > 0 && snapshot.Open &&
 				snapshot.Parent == nil && lifecycle != nil && lifecycle.HoldSeq == hint.Revision {
 				if park := lifecycle.Holding; park != nil && park.Cause == "backlog" && park.By == hint.Issue &&
 					park.ID == hint.Event && park.Seq == hint.Revision && park.Actor.Kind == "user" && park.Actor.ID != "" {
@@ -399,7 +400,9 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint, readEvent)
 		case hint.Lifecycle && !resumed:
-			resumed, err = q.applyLifecycle(ctx, snapshot, hint, readEvent)
+			forEvent := snapshot
+			forEvent.Lifecycle = lifecycle
+			resumed, err = q.applyLifecycle(ctx, forEvent, hint, readEvent)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
 			err = q.recoverTaskStopFromRead(ctx, snapshot, &scan)
@@ -1919,8 +1922,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	if snapshotRecoversTaskLifecycle(snapshot, *local) && local.ClosedOnChecksAt == nil &&
-		(snapshot.Parent == nil || snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq) {
+	if snapshotRecoversTaskLifecycle(snapshot, *local) && local.ClosedOnChecksAt == nil {
 		return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
 	}
 	from := local.LastDispatchSeq

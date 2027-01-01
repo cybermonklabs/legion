@@ -29,7 +29,7 @@ func snapshotLifecycleNamesEvent(lifecycle *report.TaskLifecycle, id int64) bool
 }
 
 func snapshotRecoversTaskLifecycle(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
-	if snapshot.Lifecycle == nil {
+	if snapshot.Lifecycle == nil || snapshot.Lifecycle.CloseSeq > local.LastDispatchSeq {
 		return false
 	}
 	if !claim.IsTreeRoot(local.Key, local.Tree) {
