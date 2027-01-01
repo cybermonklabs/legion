@@ -319,15 +319,16 @@ func TestACaseStandsInTheFileOfItsEntry(t *testing.T) {
 }
 
 // Each caller is sent the request of each case to the one address, and is answered, observed and
-// judged there by the rule of that case.
+// judged there by the rule of that case. The callers that it is sent tell that rule from each other one.
 func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 	if *captureCallerAnswers {
 		t.Skip("a capture is the walk of the test that captures")
 	}
-	_, requests, recorded := sharedCallerParts(t)
+	deployed, requests, recorded := sharedCallerParts(t)
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	run := &callerRun{want: map[callerRow]callerAnswer{}, held: map[callerRow]bool{},
-		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
+		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}, told: map[callerKinds]string{}}
+	sent := 0
 	for _, asked := range []struct{ name, public, renamed string }{
 		{"claim", "/made-up-holds", ""}, {"subscription", "/made-up-holds", ""}, {"claim", "/made-up-moves", "/issues/{key}/made-up-claim"},
 	} {
@@ -347,10 +348,18 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 			mux.Handle("/", world.handler)
 			world.handler = mux
 			for _, kind := range capturedCallers {
+				if !kind.sentTo(world.server, mount) {
+					continue
+				}
+				sent++
 				if want, held := recorded[own.answer(world.server, kind.id).row()]; held {
 					want.Method, want.Pattern, want.Case = mount.address()
 					run.want[want.row()] = want
 				}
+			}
+			run.rules = nil
+			if asked.name == "subscription" {
+				run.rules = callerRulesOf(deployed)
 			}
 			request := callerRequest(func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 				build := requests[own.Name()](t, w, mount)
@@ -369,8 +378,13 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 	if !run.held[restricted] || run.want[restricted].Status < http.StatusBadRequest {
 		t.Errorf("a restricted member at an entry with a new name was held to %+v, want the refusal of the address that it takes the place of", run.want[restricted])
 	}
-	if len(run.want) < 60 || len(run.held) != len(run.want) {
-		t.Errorf("%d answers of callers were held to the %d of the table, want each and at least 60", len(run.held), len(run.want))
+	if len(run.want) != sent || len(run.held) != sent {
+		t.Errorf("%d callers were sent, and %d answers were held to the %d of the table, want one of each for a caller", sent, len(run.held), len(run.want))
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(run.counts[passTold])), func(label string) bool {
+		return strings.HasPrefix(label, "told by ") && !strings.HasPrefix(label, "told by no caller")
+	}) {
+		t.Errorf("no caller told the rule of a case from another one: %v", run.counts[passTold])
 	}
 	for _, pass := range slices.Sorted(maps.Keys(run.failures)) {
 		for _, failure := range slices.Sorted(slices.Values(run.failures[pass])) {

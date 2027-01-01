@@ -337,7 +337,11 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
-	if err := served.refuseUnknownParameter(query); err != nil {
+	var times []string
+	if served.takers((*switchCase).answersAtACut) != "" {
+		times = []string{core.AsOfParameter}
+	}
+	if err := requestkit.RefuseUnknownParameter(served.query, served.route.NoSession, query, times...); err != nil {
 		return nil, nil, err
 	}
 	dry, err := dryRunOf(query)
@@ -353,17 +357,17 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 	held := cmp.Or(chosen, served.cases[name], served.dry[name])
 	if err == nil {
 		accesslog.NoteCase(w, held.name)
+		if !core.ReachesEntry(r.Context(), held.entry) {
+			return notListed, r, nil
+		}
 	}
 	if looked {
-		if refusal := served.refusalOfTheLookUp(w, admitted, cmp.Or(chosen, served.cases[name]), err); refusal != nil {
+		if refusal := served.refusalOfTheLookUp(w, admitted, held, err); refusal != nil {
 			return nil, nil, refusal
 		}
 	}
 	if err != nil {
 		return nil, nil, err
-	}
-	if !core.ReachesEntry(r.Context(), held.entry) {
-		return notListed, r, nil
 	}
 	if chosen == nil {
 		return nil, nil, core.InputErrorf(dryRunKey, apicode.InvalidQuery, "dry_run is not taken for %s, and nothing was written", served.caseText(name))
@@ -386,21 +390,6 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 		return nil, nil, err
 	}
 	return chosen, served.entryRequest(r, chosen, values, body, members), nil
-}
-
-func (served *routeSwitch) refuseUnknownParameter(query url.Values) error {
-	for _, key := range slices.Sorted(maps.Keys(query)) {
-		if _, declared := served.query.Field(key); declared || key == "session" && !served.route.NoSession ||
-			key == core.AsOfParameter && served.takers((*switchCase).answersAtACut) != "" {
-			continue
-		}
-		declared := served.query.Declared()
-		if served.route.NoSession {
-			declared = slices.DeleteFunc(declared, func(key string) bool { return key == "session" })
-		}
-		return &requestkit.QueryKeyUnknownError{Key: key, Declared: declared}
-	}
-	return nil
 }
 
 func dryRunOf(query url.Values) (bool, error) {

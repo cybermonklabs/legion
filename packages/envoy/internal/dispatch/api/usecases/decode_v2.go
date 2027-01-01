@@ -169,14 +169,8 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	if err != nil {
 		return r, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
-	for _, key := range slices.Sorted(maps.Keys(given)) {
-		if _, declared := d.query.Field(key); !declared && (key != "session" || d.NoSession) {
-			keys := d.query.Declared()
-			if d.NoSession {
-				keys = slices.DeleteFunc(keys, func(key string) bool { return key == "session" })
-			}
-			return r, &requestkit.QueryKeyUnknownError{Key: key, Declared: keys}
-		}
+	if err := requestkit.RefuseUnknownParameter(d.query, d.NoSession, given); err != nil {
+		return r, err
 	}
 	decoded := &core.V2Request{Values: map[string][]string{}}
 	if sessions := given["session"]; len(sessions) > 0 {

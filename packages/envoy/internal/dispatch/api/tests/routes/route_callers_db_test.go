@@ -467,6 +467,9 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 			route.Entries = slices.Clone(route.Entries)
 			for at := range route.Entries {
 				route.Entries[at].Route.Handler = counter
+				if entry := route.Entries[at]; entry.Name == mount.at.entry.Name && entry.DryRun == mount.at.entry.DryRun {
+					route.Entries[at].Route.Caller = mount.route.Caller
+				}
 			}
 		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(w.served, route))

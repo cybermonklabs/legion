@@ -11,6 +11,7 @@ import (
 	"maps"
 
 	"net/http"
+	"net/url"
 
 	"reflect"
 	"slices"
@@ -65,6 +66,22 @@ type QueryKeyUnknownError struct {
 
 func (e *QueryKeyUnknownError) Error() string {
 	return fmt.Sprintf("this route does not declare the query key %q; it declares %s", e.Key, strings.Join(e.Declared, ", "))
+}
+
+// RefuseUnknownParameter refuses the first parameter of given, by name, that neither query nor also
+// declares. Each route takes session, but for one that says noSession.
+func RefuseUnknownParameter(query core.QuerySchema, noSession bool, given url.Values, also ...string) error {
+	for _, key := range slices.Sorted(maps.Keys(given)) {
+		if _, declared := query.Field(key); declared || key == "session" && !noSession || slices.Contains(also, key) {
+			continue
+		}
+		declared := query.Declared()
+		if noSession {
+			declared = slices.DeleteFunc(declared, func(key string) bool { return key == "session" })
+		}
+		return &QueryKeyUnknownError{Key: key, Declared: declared}
+	}
+	return nil
 }
 
 func (s *Server) WriteV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {

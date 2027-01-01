@@ -11,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -157,6 +160,38 @@ func TestARunOfTheCommandBarReachesTheListedCaseAlone(t *testing.T) {
 		if got := askedByARun(t, mux, tc.method, tc.listed); got.status != http.StatusNotFound {
 			t.Errorf("a list with %s %s and no case answered its case %+v, want it unreached", tc.method, tc.public, got)
 		}
+	}
+}
+
+// A case that the route looked up is outside the list too where the caller may not have it: a run gets
+// the answer of an address outside the list, and not the refusal that its token gets at the route.
+func TestARunIsToldOfNoLookedUpCaseOutsideItsList(t *testing.T) {
+	t.Parallel()
+	rig := newLookUpRig(t)
+	const address = "/api/v2/made-up-posts"
+	listed := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodPost, Pattern: "/made-up-posts", Versions: core.OnlyV2ForAPI,
+		Cases: core.Cases{"note": {Entry: rig.entries[0]}, "vote": {Entry: rig.entries[1]}}})[0]
+	calls := http.NewServeMux()
+	going.CallList{goingtools.Address{Method: http.MethodPost, Pattern: address, Case: "note"}: true}.Mount(calls, listed, rig.Handler.ServeHTTP)
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	rig.Broker.Says(token, apitest.ResultsOnlyToken(caller.Jkt, repeatsOpen))
+	send := func(handler http.Handler, id string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := caller.Presenting(t, http.MethodPost, address, token, map[string]any{"id": id, "text": "Hello."})
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		return answer
+	}
+	requireRefused(t, "a token for results at a vote of the route", send(rig.Handler, openVote), http.StatusForbidden, "RESULTS_ONLY_TOKEN")
+	if answer := send(calls, openNote); answer.Code != http.StatusOK {
+		t.Errorf("a run at the listed case: answered %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	outside := httptest.NewRecorder()
+	http.NotFound(outside, httptest.NewRequest(http.MethodPost, address, nil))
+	if answer := send(calls, openVote); answer.Code != outside.Code || answer.Body.String() != outside.Body.String() {
+		t.Errorf("a run at a case outside its list: answered %d %s, want what an address outside the list answers, %d %s",
+			answer.Code, answer.Body.String(), outside.Code, outside.Body.String())
 	}
 }
 

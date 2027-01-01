@@ -1240,13 +1240,8 @@ func readOnlyRefusalFor(routes []core.ApiRoute) string {
 }
 
 func withoutAsOf(r *http.Request) *http.Request {
-	pairs := slices.DeleteFunc(strings.Split(r.URL.RawQuery, "&"), func(pair string) bool {
-		name, _, _ := strings.Cut(pair, "=")
-		key, err := url.QueryUnescape(name)
-		return err == nil && key == core.AsOfParameter
-	})
 	target := *r.URL
-	target.RawQuery = strings.Join(pairs, "&")
+	target.RawQuery = core.WithoutParameters(r.URL.RawQuery, []string{core.AsOfParameter})
 	r = r.WithContext(r.Context())
 	r.URL = &target
 	return r
