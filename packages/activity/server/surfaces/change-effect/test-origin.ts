@@ -51,7 +51,12 @@ function writeObject(directory: string, type: string, body: string) {
  * them before; the mirror reads the origin with git, through upload-pack, as it reads GitHub.
  */
 export async function origin(root: string) {
-  const env = { ...process.env, ...versionControlEnvironment(join(root, "home")) };
+  const home = join(root, "home");
+  // A fetch by the tests' git starts no maintenance process after it: on a busy machine each
+  // process start costs a row hundreds of milliseconds, and the rows' small mirrors never need one.
+  const gitconfig = join(home, "gitconfig");
+  const env = { ...process.env, ...versionControlEnvironment(home), GIT_CONFIG_GLOBAL: gitconfig };
+  writeFileSync(gitconfig, "[maintenance]\n\tauto = false\n");
   const work = join(root, "origin");
   mkdirSync(join(work, "objects"), { recursive: true });
   mkdirSync(join(work, "refs", "heads"), { recursive: true });
