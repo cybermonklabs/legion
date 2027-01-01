@@ -371,7 +371,7 @@ function KeptRetry(): ReactNode {
     <main>
       <button type="button">Back</button>
       {save.kept !== undefined || save.keptPending ? (
-        <button {...heldPress(save.keptPending, () => save.kept?.retry())} type="button">
+        <button {...heldPress(save.keptPending, () => save.kept?.retry?.())} type="button">
           Retry
         </button>
       ) : null}
