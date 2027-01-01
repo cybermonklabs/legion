@@ -271,26 +271,31 @@ func holdAnswerOfKept(holds bool) delivery.HoldAnswer {
 }
 
 // TestCommitHoldsAnswersAResultRecordedBeforeOrAfterItsMerge: a pair forms at the later of its
-// two records. A result recorded before its merge is in the store before the merge is; one
-// recorded after its merge comes after. Once the merge window's own fetches hold both, either is
-// answered from the store with no request.
+// two records, and the merge window's own fetches bring its commits in either order. A result
+// recorded after its merge holds it; one recorded before its merge, beside it, does not. Once the
+// store holds both, either is answered from the store with no request.
 func TestCommitHoldsAnswersAResultRecordedBeforeOrAfterItsMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		order func(s *holdsStore) [][]string
+		name string
+		pair func(s *holdsStore) (first, second string)
+		want delivery.HoldAnswer
 	}{
-		{"result before its merge", func(s *holdsStore) [][]string { return [][]string{{s.later}, {s.merge}} }},
-		{"result after its merge", func(s *holdsStore) [][]string { return [][]string{{s.merge}, {s.later}} }},
+		{"result after its merge", func(s *holdsStore) (string, string) { return s.merge, s.later }, delivery.Holds},
+		{"result before its merge", func(s *holdsStore) (string, string) { return s.beside, s.merge }, delivery.DoesNotHold},
 	} {
 		g, s := newHoldsGitHub(t), newHoldsStore(t)
 		pool := storetest.Open(t).Pool
-		for _, fetch := range tc.order(s) {
-			s.fetchByTheWindow(t, fetch...)
+		first, second := tc.pair(s)
+		s.fetchByTheWindow(t, first)
+		s.fetchByTheWindow(t, second)
+		result := second
+		if tc.want == delivery.DoesNotHold {
+			result = first
 		}
-		head := ask(t, g, s, pool, g.client(t), s.worker, "o/r", s.later, s.merge, false)
-		if head.answer != delivery.Holds || head.requests != (holdsRequests{}) || head.transport != 0 {
-			t.Errorf("%s: head answered %v with %v and %d git transport requests, want holds with none", tc.name, head.answer, head.requests, head.transport)
+		head := ask(t, g, s, pool, g.client(t), s.worker, "o/r", result, s.merge, false)
+		if head.answer != tc.want || head.requests != (holdsRequests{}) || head.transport != 0 {
+			t.Errorf("%s: head answered %v with %v and %d git transport requests, want %v with none", tc.name, head.answer, head.requests, head.transport, tc.want)
 		}
 	}
 }

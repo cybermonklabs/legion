@@ -2,13 +2,11 @@ package conflicts_test
 
 import (
 	"bytes"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -117,44 +115,56 @@ func TestAncestryAnswersFromTheStoreAloneAndNeverFetches(t *testing.T) {
 }
 
 // A store that holds both commits but not every commit between them fails git's walk of the
-// history. The worker answers that it is missing and fetches nothing, though the store is a
-// partial clone whose unguarded read would fetch the missing commit from its promisor remote.
+// history: merge-base exits 128, not 1, so the worker answers that it is missing, not that the
+// commit's history lacks the ancestor, and it fetches nothing. The controls run on a copy of the
+// store: the walk exits 128 there, and a fetch of the missing commit shows in the check that the
+// worker's store still lacks it.
 func TestAncestryWithAMissingObjectInTheWalkAnswersMissingAndFetchesNothing(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	g := newAncestryGraph(t, o)
-	var contacted atomic.Int32
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		contacted.Add(1)
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(remote.Close)
-	gitDir := t.TempDir()
-	store := filepath.Join(gitDir, "o", "r")
-	if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
-		t.Fatal(err)
+	brokenStore := func(gitDir string) string {
+		t.Helper()
+		store := filepath.Join(gitDir, "o", "r")
+		if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		o.Git(t, gitDir, "init", "--quiet", "--bare", store)
+		for _, sha := range []string{g.later, g.beside} {
+			copyCommitObject(t, o, store, sha)
+		}
+		return store
 	}
-	o.Git(t, gitDir, "init", "--quiet", "--bare", store)
-	o.Git(t, store, "config", "remote.origin.url", remote.URL+"/o/r.git")
-	o.Git(t, store, "config", "remote.origin.promisor", "true")
-	o.Git(t, store, "config", "remote.origin.partialclonefilter", "blob:none")
-	for _, sha := range []string{g.later, g.beside} {
-		copyCommitObject(t, o, store, sha)
-	}
-	unguarded := exec.CommandContext(t.Context(), "git", "-C", store, "merge-base", "--is-ancestor", "--", g.beside, g.later)
-	unguarded.Env = o.Environment()
-	if out, err := unguarded.CombinedOutput(); contacted.Swap(0) == 0 || err == nil || conflicts.ExitedOne(err) {
-		t.Fatalf("an unguarded walk past the missing merge must ask the promisor and fail: %v\n%s", err, out)
+	holdsMerge := func(store string) bool {
+		has := exec.CommandContext(t.Context(), "git", "-C", store, "--no-lazy-fetch", "cat-file", "-e", "--", g.merge+"^{commit}")
+		has.Env = o.Environment()
+		return has.Run() == nil
 	}
 
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, remote.URL, 1))
+	control := brokenStore(t.TempDir())
+	walk := exec.CommandContext(t.Context(), "git", "-C", control, "merge-base", "--is-ancestor", "--", g.beside, g.later)
+	walk.Env = o.Environment()
+	if out, err := walk.CombinedOutput(); err == nil || conflicts.ExitedOne(err) {
+		t.Fatalf("a walk past the missing merge exited %v, want a failure other than exit 1:\n%s", err, out)
+	}
+	if holdsMerge(control) {
+		t.Fatal("the control store holds the merge before any fetch, so the check cannot show one")
+	}
+	o.Git(t, control, "fetch", "--quiet", o.URL()+"/o/r.git", g.merge)
+	if !holdsMerge(control) {
+		t.Fatal("a fetch of the merge did not show in the check, so the check cannot show the worker's fetch")
+	}
+
+	gitDir := t.TempDir()
+	store := brokenStore(gitDir)
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
 	if got := askAncestry(t, client, "o/r", g.beside, g.later); got != conflicts.AncestryMissing {
 		t.Fatalf("a walk past a missing commit answered %q, want %q", got, conflicts.AncestryMissing)
 	}
-	if n := contacted.Load(); n != 0 {
-		t.Fatalf("the worker contacted the remote %d times, want none", n)
+	if holdsMerge(store) {
+		t.Fatal("the worker fetched the missing merge into its store, want no fetch")
 	}
 }
 
