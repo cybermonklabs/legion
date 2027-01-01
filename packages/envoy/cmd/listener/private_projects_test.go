@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -258,6 +259,15 @@ func (p *privateRig) callDispatch(t *testing.T, method, path, body string) *http
 	recorder := httptest.NewRecorder()
 	p.identity.ServeHTTP(recorder, request)
 	return recorder
+}
+
+func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
+	t.Helper()
+	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
+	if err != nil || !found {
+		t.Fatalf("read %s's entry: found %t, %v", sessionID, found, err)
+	}
+	return entry
 }
 
 func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptest.ResponseRecorder {

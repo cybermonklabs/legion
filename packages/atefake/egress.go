@@ -55,7 +55,7 @@ func (s *Server) updatePolicy(ctx context.Context, ref *ateapi.ObjectRef, p *ate
 	updated := proto.CloneOf(p)
 	updated.Metadata = a.policy.Metadata
 	defaults.Apply(updated)
-	if errs := apivalidation.ValidateEgressPolicyUpdate(ctx, s.gates, field.NewPath("egress_policy"), updated, a.policy); len(errs) > 0 {
+	if errs := apivalidation.ValidateEgressPolicyUpdate(previewContext(ctx, s.gates), s.gates, field.NewPath("egress_policy"), updated, a.policy); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	updated.Metadata = proto.CloneOf(a.policy.Metadata)

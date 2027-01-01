@@ -107,6 +107,8 @@ type ExchangeClaim struct {
 	Key, KeyHolder     string
 	SamePerson         string
 	Pane               bool
+	// MoveFrom is the one legacy account a verified person's pod may take Session from.
+	MoveFrom string
 }
 
 // SessionHolding is a session name's binding: Holder the principal it names, Pane whether that
@@ -150,6 +152,7 @@ type SessionHandover struct {
 type SessionTake struct {
 	From       string
 	HandedOver bool
+	Moved      bool
 	SamePerson bool
 	Holder     string
 	Enrollment string
@@ -174,11 +177,17 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
+	reservedFor, reserved := s.Reserved[session]
+	if claim.MoveFrom != "" && reserved && reservedFor != principal {
+		return SessionTake{}, &SessionHeldError{Session: session, Holder: reservedFor, Fixed: true}
+	}
 	handover, listed := s.sessionHandovers[session]
 	declared := listed && !fixed && handover.To == principal && (handover.Registrar == "" || handover.Registrar == claim.Registrar)
 	from := ""
 	if declared {
 		from = handover.From
+	} else if !fixed {
+		from = claim.MoveFrom
 	}
 	var holder string
 	var live, held, pane bool
@@ -201,7 +210,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			return SessionTake{}, nil
 		}
 	}
-	_, reserved := s.Reserved[session]
 	handOver := declared && holder == handover.From
 	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved && !handOver {
 		if _, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2) where session = $1`, session, until); err != nil {
@@ -247,7 +255,8 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		return SessionTake{}, refused
 	}
 	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: handOver, SamePerson: claim.SamePerson != "" && holder == claim.SamePerson && pane}, nil
+		return SessionTake{From: holder, HandedOver: handOver, Moved: !declared && from != "" && from == holder,
+			SamePerson: claim.SamePerson != "" && holder == claim.SamePerson && pane}, nil
 	}
 	return SessionTake{}, nil
 }

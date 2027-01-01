@@ -213,7 +213,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 }
 
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	return duty.WriteFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	return duty.WriteFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	})
@@ -225,28 +225,29 @@ type CommitPullReadKey struct {
 	SHA  string
 }
 
-const commitPullReadLockKey = `hashtextextended('dispatch.commit-pull-read:' || lower(repo) || ':' || lower(sha), 0)`
+// commitPullReadLockKey is the key of the commit pull read $1, its repository and commit lowercased and
+// joined by ':' (commitPullReadLockArg), as store.LockAdvisories takes it.
+const commitPullReadLockKey = `hashtextextended('dispatch.commit-pull-read:' || lower($1), 0)`
+
+// commitPullReadLockArg is one text for each spelling of repo and sha, since the queue compares it
+// before PostgreSQL hashes it.
+func commitPullReadLockArg(repo, sha string) string {
+	return strings.ToLower(repo) + ":" + strings.ToLower(sha)
+}
 
 const commitPullReadHeld = `exists (select from commit_pull_reads where sha = $2 and lower(repo) = lower($1))`
 
 // LockCommitPullReads reserves the rows head writes can invalidate. Reserve all
 // keys before taking an issue owner lock. Ordering the advisory keys also
-// keeps overlapping sets in order when two commits hash to the same key.
+// keeps overlapping sets in order when two commits hash to the same key. It only
+// tries while BeginInTurn opens the transaction (store.LockAdvisories), as the
+// head write does (upsertPullRequestHead).
 func LockCommitPullReads(ctx context.Context, tx pgx.Tx, reads []CommitPullReadKey) error {
-	if len(reads) == 0 {
-		return nil
+	args := make([]string, len(reads))
+	for index, read := range reads {
+		args[index] = commitPullReadLockArg(read.Repo, read.SHA)
 	}
-	repos := make([]string, 0, len(reads))
-	shas := make([]string, 0, len(reads))
-	for _, read := range reads {
-		repos = append(repos, read.Repo)
-		shas = append(shas, read.SHA)
-	}
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+commitPullReadLockKey+` as key
-		      from unnest($1::text[], $2::text[]) as reads(repo, sha)
-		      order by key offset 0) locked`, repos, shas); err != nil {
+	if err := store.LockAdvisories(ctx, tx, commitPullReadLockKey, args); err != nil {
 		return fmt.Errorf("reserve the commit pull reads: %w", err)
 	}
 	return nil

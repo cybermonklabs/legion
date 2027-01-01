@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,9 @@ type unreadHead struct {
 	// scopedKey, on a head taken up for one scoped read (takeUpHead), is that read's key, the
 	// repository its wait is keyed by (waitKey).
 	scopedKey string
+	capped    bool
+	overdue   time.Duration
+	closed    bool
 }
 
 // scopedRead is one unanswered scoped whole read of a row: its key (the lowercased repository),
@@ -77,10 +81,14 @@ func (h unreadHead) splitScoped() (own, others []scopedRead) {
 	return own, others
 }
 
+const ciReadLeftForLater = "0"
+
+const leftForLater = `(h.ci_read_sha is not distinct from h.head_sha and h.ci_read_version is not distinct from ` + ciReadLeftForLater + `)`
+
 const (
 	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
 		and h.ci_read_version is not distinct from h.ci_head_version
-		and coalesce(h.ci_read_version, 0) > 0)`
+		and coalesce(h.ci_read_version, ` + ciReadLeftForLater + `) > ` + ciReadLeftForLater + `)`
 	// wholeReadVia is a whole read through read_via standing at the head: the row's own
 	// (ci_read_whole_sha), as main asked it, or a scoped read of read_via, as the settle asks it of
 	// a row keyed under another repository than its commit's. Main read that whole read first, as
@@ -123,10 +131,18 @@ const (
 	ownReadOwed = `(` + ownReadOpen + ` and (not ` + currentCIStamp + `
 		or h.ci_read_whole_sha is not distinct from h.head_sha or ` + ownScopedReadPending + `))`
 	headsOpen = `
-	where h.state = 'open' and h.head_sha <> ''
+	where h.state = 'open' and h.head_sha <> ''` + headsGrace
+	// headsOpenOrLeft is headsOpen with the rows of closed pull requests whose expired head a pass
+	// left for a later pass (leftForLater), which the expired list reads (expiredHeads).
+	headsOpenOrLeft = `
+	where (h.state = 'open' or ` + leftForLater + `) and h.head_sha <> ''` + headsGrace
+	headsGrace = `
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))`
 	headsQueryOrder = `
 	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
+	limit $5`
+	expiredOrder = `
+	order by h.ci_record_expires_at, h.repo, h.number
 	limit $5`
 
 	owedHeads = `
@@ -138,14 +154,23 @@ const (
 )
 
 var (
-	unreadHeadsQuery = headsQuery(ownReadOwed)
-	openHeadsQuery   = headsQuery(ownReadOpen)
+	unreadHeadsQuery = headsQuery(headsOpen, `(`+ownReadOwed+` and not `+expiryRead+`)`, true, headsQueryOrder)
+	openHeadsQuery   = headsQuery(headsOpen, `(`+ownReadOpen+` and not `+expiryRead+`)`, true, headsQueryOrder)
+	// The expired list lists the own reads whose record expired, which the hourly cap takes up
+	// (takeUpExpired); the lists above hold each due scoped read of another repository.
+	expiredUnreadQuery = headsQuery(headsOpenOrLeft, `(`+ownReadOwed+` and `+expiryRead+`)`, false, expiredOrder)
+	expiredOpenQuery   = headsQuery(headsOpenOrLeft, `(`+ownReadOpen+` and `+expiryRead+`)`, false, expiredOrder)
 )
 
-// headsQuery lists the heads a pass takes up: each whose own read is listed (ownRead), or that holds
-// a due scoped read of another repository. It selects ownRead as its last column, false where it is
-// null: a given-up row with a read_via and no whole read.
-func headsQuery(ownRead string) string {
+// headsQuery lists, in where and in order, the heads a pass takes up: each whose own read is listed
+// (ownRead), and, where others, each that holds a due scoped read of another repository. It selects
+// ownRead, false where it is null (a given-up row with a read_via and no whole read), then
+// expiryColumns and whether the pull request is closed.
+func headsQuery(where, ownRead string, others bool, order string) string {
+	listed := ownRead
+	if others {
+		listed = `(` + ownRead + ` or ` + otherScopedReadDue + `)`
+	}
 	return `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
 	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
@@ -153,12 +178,19 @@ func headsQuery(ownRead string) string {
 	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadRepo("e.key"), "text", listedScopedCIEntry) + `,
 	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadAsks, "bigint", listedScopedCIEntry) + `,
 	  case when ` + wholeReadVia + ` then h.read_via else '' end,
-	  ` + delivery.CIOrdinaryRecordRepo + `, coalesce(h.read_via, ''), coalesce(` + ownRead + `, false)
+	  ` + delivery.CIOrdinaryRecordRepo + `, coalesce(h.read_via, ''), coalesce(` + ownRead + `, false), ` + expiryColumns + `, h.state <> 'open'
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
-	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen + `
-	  and (` + ownRead + ` or ` + otherScopedReadDue + `)` + headsQueryOrder
+	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + where + `
+	  and ` + listed + order
 }
+
+const expiryRead = `(h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
+	  and h.ci_record_expires_at > ` + passedForGood + `
+	  and h.ci_read_whole_sha is distinct from h.head_sha)`
+
+const expiryColumns = expiryRead + `,
+	  case when ` + expiryRead + ` then extract(epoch from now() - h.ci_record_expires_at)::float8 else 0 end`
 
 const passedForGood = `'-infinity'::timestamptz`
 
@@ -169,6 +201,18 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	if stamped {
 		query = openHeadsQuery
 	}
+	return r.queryHeads(ctx, query, grace, limit, pending)
+}
+
+func (r *Reconciler) expiredHeads(ctx context.Context, grace time.Duration, limit int, pending pendingHeads, stamped bool) ([]unreadHead, error) {
+	query := expiredUnreadQuery
+	if stamped {
+		query = expiredOpenQuery
+	}
+	return r.queryHeads(ctx, query, grace, limit, pending)
+}
+
+func (r *Reconciler) queryHeads(ctx context.Context, query string, grace time.Duration, limit int, pending pendingHeads) ([]unreadHead, error) {
 	rows, err := r.Pool.Query(ctx, query, grace.Seconds(),
 		pending.waitRepos, pending.waitNumbers, pending.waitSHAs, limit,
 		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes)
@@ -181,8 +225,10 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 		var head unreadHead
 		var keys, repos []string
 		var asks []int64
+		var overdue float64
 		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt,
-			&head.wholeAsked, &head.wholeAsks, &head.expired, &keys, &repos, &asks, &head.via, &head.recordRepo, &head.readVia, &head.ownRead); err != nil {
+			&head.wholeAsked, &head.wholeAsks, &head.expired, &keys, &repos, &asks, &head.via, &head.recordRepo, &head.readVia, &head.ownRead,
+			&head.capped, &overdue, &head.closed); err != nil {
 			return nil, err
 		}
 		if len(keys) != len(repos) || len(keys) != len(asks) {
@@ -191,6 +237,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 		for i := range keys {
 			head.scoped = append(head.scoped, scopedRead{key: keys[i], repo: repos[i], asks: asks[i]})
 		}
+		head.overdue = time.Duration(overdue * float64(time.Second))
 		heads = append(heads, head)
 	}
 	return heads, rows.Err()
@@ -230,9 +277,9 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 		    ci_read_version = coalesce(nullif(ci_head_version, 0), 1),
 		    ci_record_expires_at = `+keptExpiry+`
 		where repo = $1 and number = $2 and head_sha = $3
-		  and state = 'open' and ci_head_version is not distinct from $6::bigint
+		  and (state = 'open' or $7::boolean) and ci_head_version is not distinct from $6::bigint
 		  and (not `+currentCIStamp+` or ci_record_expires_at is distinct from `+keptExpiry+`)
-	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created), landed, head.headVersion); err != nil {
+	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created), landed, head.headVersion, head.closed); err != nil {
 		r.Logger.Warn("ci reconcile did not stamp a head it took up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -370,6 +417,30 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 	}
 }
 
+func (r *Reconciler) leaveForLater(ctx context.Context, writer Writer, head unreadHead) {
+	if ctx.Err() != nil {
+		return
+	}
+	exists, _, err := r.probeRecord(ctx, writer, head, false)
+	if err != nil {
+		r.Logger.Warn("ci reconcile did not read whether the CI bucket holds a record of an expired head it left for a later pass",
+			"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		return
+	}
+	if !exists && !r.markHead(ctx, r.Pool, head) {
+		return
+	}
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)
+	defer cancel()
+	if _, err := r.Pool.Exec(write, `
+		update pull_request_heads set ci_read_sha = head_sha, ci_read_version = `+ciReadLeftForLater+`
+		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz
+		  and ci_head_version is not distinct from $5::bigint
+	`, head.repo, head.number, head.sha, head.expiresAt, head.headVersion); err != nil {
+		r.Logger.Warn("ci reconcile did not leave an expired head for a later pass", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
 func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp bool) {
 	r.hooks.runBeforeClear(head)
 	if _, err := r.Pool.Exec(ctx, `
@@ -452,7 +523,7 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 	if err != nil || !found {
 		return false, err
 	}
-	return row.repo == head.repo && row.state == "open" && row.sha == head.sha, nil
+	return row.repo == head.repo && (row.state == "open" || head.closed) && row.sha == head.sha, nil
 }
 
 // headWriteTimeout is the longest that one head's records are written under its lock. The next pass writes what is left.
@@ -539,6 +610,19 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 	}
 }
 
+func (r *Reconciler) endClosedWait(ctx context.Context, head unreadHead) {
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)
+	defer cancel()
+	if _, err := r.Pool.Exec(write, `
+		update pull_request_heads set ci_read_sha = null, ci_read_version = null
+		where repo = $1 and number = $2 and head_sha = $3 and state <> 'open'
+		  and ci_read_sha = $3 and ci_read_version = `+ciReadLeftForLater+`
+		  and ci_head_version is not distinct from $4::bigint
+	`, head.repo, head.number, head.sha, head.headVersion); err != nil {
+		r.Logger.Warn("ci reconcile did not end the wait of a head whose pull request closed", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
 func (r *Reconciler) answerWholeRead(ctx context.Context, head unreadHead) error {
 	return duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := finishWholeRead(ctx, tx, head); err != nil {
@@ -602,16 +686,22 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		r.Logger.Info("ci reconcile pass bound no CI record writer", "error", err)
 		return
 	}
-	r.checkApp(ctx)
+	r.appCoverage.Check(ctx, r.clock(), r.Pool, r.GitHub, r.Logger, "ci reconcile")
 	marks := r.readMarks(ctx, writer, &c)
 	now := r.clock()
 	c.marks = r.besideMarks(now)
 	expired := r.checkExpired(ctx, writer, &c, true)
 	r.hooks.runAfterExpiryCheck()
-	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
+	heads, expiry := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
 	var where string
-	at, where = r.takeUp(ctx, writer, heads, &c, expired)
+	if at, where = r.takeUp(ctx, writer, heads, &c, expired); at == nil {
+		at, where = r.takeUpExpired(ctx, writer, expiry, heads, &c, expired, record)
+	}
 	for _, head := range expired {
+		if head.capped {
+			r.leaveForLater(ctx, writer, head)
+			continue
+		}
 		r.leftUnstamped(ctx, writer, head, false)
 	}
 	if at != nil {
@@ -620,7 +710,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.report(&c, at, time.Since(started))
 }
 
-func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
+func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) (heads, expiry []unreadHead) {
 	pending := r.waitingHeads(r.clock(), c.marks)
 	c.held = len(pending.waitRepos)
 	r.readOwed(ctx, UnreadGrace, pending, c)
@@ -629,13 +719,16 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile read no unread heads", "error", err)
 		}
-		return nil
+		return nil, nil
 	}
 	if !r.startRead {
 		heads = r.readStart(ctx, writer, heads, c, marks)
 	}
 	r.hooks.runAfterHeadsListed(heads)
-	return heads
+	if expiry, err = r.expiredHeads(ctx, UnreadGrace, expiryListed, pending, stamped); err != nil && !r.cutShort(ctx, c) {
+		r.Logger.Warn("ci reconcile read no expired heads", "error", err)
+	}
+	return heads, expiry
 }
 
 func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, expired map[headKey]unreadHead) (at *stop, where string) {
@@ -655,6 +748,154 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 		}
 	}
 	return nil, ""
+}
+
+const (
+	expiryCallsPerHour  = 1000
+	expiryPassesPerHour = 13
+	expiryShare         = expiryCallsPerHour / expiryPassesPerHour
+	expiryHeadReserve   = 8
+	expiryHeadCalls     = 4
+	expiryBound         = 4 * time.Hour
+	expiryListed        = 5000
+)
+
+const expiryPassesQuery = `
+	select count(*) from ci_reconcile_passes
+	where id <> $1 and coalesce(ended_at, started_at + make_interval(secs => $2)) >= now() - interval '1 hour'`
+
+func (r *Reconciler) expiryBase(ctx context.Context, record int64) int {
+	if r.Instance == nil {
+		return expiryShare
+	}
+	if record == 0 {
+		return 0
+	}
+	var others int
+	if err := r.Pool.QueryRow(ctx, expiryPassesQuery, record, r.period().Seconds()).Scan(&others); err != nil {
+		if ctx.Err() == nil {
+			r.Logger.Warn("ci reconcile read no passes of the last hour, so it takes up no expired head but those overdue", "error", err)
+		}
+		return 0
+	}
+	if others >= expiryPassesPerHour {
+		return 0
+	}
+	return expiryShare
+}
+
+type expiryBudget struct {
+	base                       int
+	share, spent, listed, read map[string]int
+	raised                     map[string]bool
+}
+
+func (r *Reconciler) expiryBudget(ctx context.Context, heads []unreadHead, record int64) expiryBudget {
+	budget := expiryBudget{base: r.expiryBase(ctx, record), share: map[string]int{}, spent: map[string]int{},
+		listed: map[string]int{}, read: map[string]int{}, raised: map[string]bool{}}
+	perPass := (expiryShare-expiryHeadReserve)/expiryHeadCalls + 1
+	period := r.period()
+	due := map[string]int{}
+	for _, head := range heads {
+		installation := r.installation(head)
+		budget.listed[installation]++
+		passes := expiryPassesLeft(head, period)
+		due[installation] = max(due[installation], budget.listed[installation]-perPass*(passes-1))
+	}
+	for installation := range budget.listed {
+		share := budget.base
+		if raise := due[installation]*expiryHeadCalls + expiryHeadReserve - expiryHeadCalls; due[installation] > 0 && raise > share {
+			share = raise
+			budget.raised[installation] = true
+		}
+		budget.share[installation] = share
+	}
+	return budget
+}
+
+func expiryPassesLeft(head unreadHead, period time.Duration) int {
+	return max(1, int((expiryBound-head.overdue)/period))
+}
+
+func (r *Reconciler) installation(head unreadHead) string {
+	owner, _, ok := r.recordName(head)
+	if !ok {
+		return strings.ToLower(head.repo)
+	}
+	return strings.ToLower(owner)
+}
+
+func (r *Reconciler) takeUpExpired(ctx context.Context, writer Writer, listed, taken []unreadHead, c *counts, expired map[headKey]unreadHead, record int64) (at *stop, where string) {
+	heads := expiryLine(listed, expired, taken)
+	if len(heads) == 0 {
+		return nil, ""
+	}
+	budget := r.expiryBudget(ctx, heads, record)
+	defer r.reportExpired(budget)
+	for _, head := range heads {
+		if r.cutShort(ctx, c) {
+			return nil, ""
+		}
+		if c.unread >= r.perPass() {
+			break
+		}
+		installation := r.installation(head)
+		if budget.spent[installation]+expiryHeadReserve > budget.share[installation] {
+			if expiryPassesLeft(head, r.period()) > 1 {
+				continue
+			}
+			budget.raised[installation] = true
+		}
+		c.unread++
+		delete(expired, head.key())
+		before, failed := c.restRequests, c.failed+c.gaveUp
+		at := r.takeUpHead(ctx, writer, head, c)
+		spent := c.restRequests - before
+		if spent == 0 && c.failed+c.gaveUp > failed {
+			spent = expiryHeadCalls
+		}
+		budget.spent[installation] += spent
+		budget.read[installation]++
+		if at != nil {
+			return at, head.repo + "#" + strconv.Itoa(head.number)
+		}
+	}
+	return nil, ""
+}
+
+func expiryLine(listed []unreadHead, expired map[headKey]unreadHead, taken []unreadHead) []unreadHead {
+	seen := make(map[headKey]bool, len(taken)+len(listed))
+	for _, head := range taken {
+		seen[head.key()] = true
+	}
+	var line []unreadHead
+	add := func(head unreadHead) {
+		if !seen[head.key()] {
+			seen[head.key()] = true
+			line = append(line, head)
+		}
+	}
+	for _, head := range listed {
+		add(head)
+	}
+	for _, head := range expired {
+		if head.capped && head.stamped {
+			add(head)
+		}
+	}
+	slices.SortStableFunc(line, func(a, b unreadHead) int {
+		return cmp.Or(a.expiresAt.Time.Compare(b.expiresAt.Time), cmp.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number))
+	})
+	return line
+}
+
+func (r *Reconciler) reportExpired(budget expiryBudget) {
+	for installation, listed := range budget.listed {
+		r.Logger.Info("ci reconcile took up expired heads under the hourly cap",
+			"installation", installation, "heads_due", listed, "heads_read", budget.read[installation],
+			"heads_left", listed-budget.read[installation], "requests", budget.spent[installation],
+			"share", budget.share[installation], "base_share", budget.base, "raised", budget.raised[installation])
+	}
 }
 
 // takeUpHead reads head: its own read where the pass listed it for one (ownRead), then each due
@@ -701,6 +942,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 // it, else its ordinary CI record repository. It answers the scoped reads head carries, which name
 // that repository (splitScoped).
 func (r *Reconciler) takeUpOwnHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
+	if head.capped {
+		defer r.endClosedWait(ctx, head)
+	}
 	if head.via != "" {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
 	}
@@ -835,7 +1079,7 @@ func (r *Reconciler) takeUpOwnHead(ctx context.Context, writer Writer, head unre
 	}
 	if head.whole() && answer.workflowsUnread {
 		c.failed++
-		if head.stamped {
+		if head.stamped || head.capped {
 			r.leaveUnread(ctx, head)
 		}
 		if clearRefused {
@@ -848,7 +1092,7 @@ func (r *Reconciler) takeUpOwnHead(ctx context.Context, writer Writer, head unre
 	}
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
-		if head.stamped {
+		if head.stamped || head.capped {
 			r.leaveUnread(ctx, head)
 		}
 		return nil
@@ -894,7 +1138,7 @@ func (r *Reconciler) takeUpOwnHead(ctx context.Context, writer Writer, head unre
 	}
 	if !carried {
 		c.waiting++
-		if head.stamped {
+		if head.stamped || head.capped {
 			r.leaveUnread(ctx, head)
 		}
 		if clearRefused {
@@ -1022,14 +1266,17 @@ func deadlineText(at pgtype.Timestamptz) string {
 	return at.Time.UTC().Format(time.RFC3339)
 }
 
+const notWaitingExpired = `not (` + leftForLater + ` and ` + expiryRead + `)`
+
 const dueHeadsQuery = `
-	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
+	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at, ` + expiryColumns + `,
 		` + delivery.CIOrdinaryRecordRepo + `
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
 	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
 	  and ` + notLeftUnread + `
+	  and ` + notWaitingExpired + `
 	order by h.ci_record_expires_at nulls first, h.repo, h.number
 	limit $1`
 
@@ -1042,9 +1289,14 @@ func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, err
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.recordRepo); err != nil {
+		// dueHeads lists each row for its own CI record, so the expiry line takes up its own
+		// read (expiryLine, takeUpHead).
+		head.ownRead = true
+		var overdue float64
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.capped, &overdue, &head.recordRepo); err != nil {
 			return nil, err
 		}
+		head.overdue = time.Duration(overdue * float64(time.Second))
 		heads = append(heads, head)
 	}
 	return heads, rows.Err()
@@ -1074,6 +1326,18 @@ func (r *Reconciler) checkExpired(ctx context.Context, writer Writer, c *counts,
 		case exists && !head.expiresAt.Valid:
 			r.advanceExpiry(ctx, head, r.recordExpiry(writer, created))
 		case exists && !reading:
+		case reading && head.capped:
+			left := head
+			if exists {
+				var ok bool
+				if left, ok = r.leaveExpired(ctx, head); !ok {
+					break
+				}
+			} else if wait := r.headWaits[head.waitKey()]; wait.failures == 0 && wait.workflowFailures == 0 {
+				delete(r.headWaits, head.waitKey())
+			}
+			left.expired = true
+			remember(&expired, left.key(), left)
 		case exists:
 			r.leaveExpired(ctx, head)
 		case reading:
@@ -1158,6 +1422,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		  where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 		    and h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
 		    and `+notLeftUnread+`
+		    and `+notWaitingExpired+`
 		  order by h.ci_record_expires_at, h.repo, h.number
 		  limit $1
 		), advanced as (
