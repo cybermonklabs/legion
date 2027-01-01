@@ -49,13 +49,13 @@ func TestARunUnderALeaseThatIsNotLiveEndsNothing(t *testing.T) {
 
 // A lease that moves after the call was admitted, while its tool is held at the gate, ends the
 // same way. The fenced tool_started is refused and the tool never runs, but the call is the live
-// holder's now: a not_started result, which goes through no fence, would close it under that
-// holder. Nothing is written.
+// holder's now, so the refused Run writes nothing. It keeps the proof that its gate stayed shut.
 //
 // The call's fork right was consumed and its helper was cloned, so the log holds the right as
-// taken. The live holder's Run of the same call is then refused as started rather than admitted
-// a second time, and it is not answered as not_started either: whether a process of the call
-// existed is for the driver to reconcile, and the tool still never runs.
+// taken, and no second attempt of the call may pass it. The live holder's Run names the same
+// attempt, finds the kept proof, and ends the call once, under its own live lease, as not
+// started. A repeat writes no second result. The control is the log's count: a retry that
+// started a second attempt or wrote again would leave two results or a run tool.
 func TestALeaseThatMovesAtTheFencedStartEndsNothing(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -92,11 +92,49 @@ func TestALeaseThatMovesAtTheFencedStartEndsNothing(t *testing.T) {
 
 	live := run
 	live.Epoch = r.epoch + 1
-	err = r.e.Run(ctx, live)
-	if !errors.Is(err, sessionlog.ErrStarted) || errors.Is(err, command.ErrNotStarted) {
-		t.Fatalf("the live holder's Run of a call whose right was taken answered %v; want ErrStarted and not ErrNotStarted", err)
+	for i := range 2 {
+		err = r.e.Run(ctx, live)
+		if i == 0 && (!errors.Is(err, command.ErrNotStarted) || errors.Is(err, sessionlog.ErrFenced)) {
+			t.Fatalf("the live holder's Run of the held call answered %v; want ErrNotStarted under its own lease", err)
+		}
+	}
+	if fileExists(r.file("ran")) {
+		t.Fatal("the tool of the held call ran")
+	}
+	res, n, _ := r.log.result(t, r.sid, call)
+	if n != 1 || res.Status != event.StatusNotStarted {
+		t.Fatalf("the log holds %d results for the call (%+v); want the live holder's one not_started", n, res)
+	}
+	if started, ok := r.log.started(t, r.sid, call); ok {
+		t.Fatalf("the log holds a start %+v for a call whose tool never ran", started)
+	}
+}
+
+// A Run under a lease that moved, whose workspace directory is gone, is refused before anything
+// is reserved or cloned. This executor has not seen the new lease, so its own epoch check admits
+// the Run; the not_started goes through the log's fenced door, which refuses it under the lease
+// that moved. The Run writes nothing, and the live holder runs the call once its directory is
+// back. Without the fence, the refusal would close the live holder's planned call.
+func TestAMissingWorkspaceUnderAMovedLeaseEndsNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "no-directory"
+	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
+	r.log.lease(t, r.sid, r.epoch+1)
+	away := r.work + ".away"
+	if err := os.Rename(r.work, away); err != nil {
+		t.Fatal(err)
+	}
+	runErr := r.e.Run(ctx, run)
+	if err := os.Rename(away, r.work); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(runErr, command.ErrNotStarted) || !errors.Is(runErr, sessionlog.ErrFenced) {
+		t.Fatalf("the refusal answered %v; want ErrNotStarted, since nothing forked, and ErrFenced", runErr)
 	}
 	refusedEndedNothing(t, r, call)
+	liveHolderRuns(t, r, run)
 }
 
 // refusedEndedNothing checks that a call refused under a lease that is not live left no trace of

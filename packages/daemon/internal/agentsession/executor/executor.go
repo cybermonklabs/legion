@@ -64,6 +64,9 @@ import (
 type Log interface {
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
+	// EndNotStarted writes this executor's not_started result for one call, fenced by the live
+	// lease, the call's placement and every attempt of the call that may still start.
+	EndNotStarted(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, dir string, attempt *sessionlog.NotStartedAttempt, result event.Event) (int64, bool, error)
 	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 	CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error)
@@ -605,7 +608,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	// a directory this executor may not read, for one — is left to the helper, whose failure
 	// after the clone is answered as one that may have run.
 	if err := missingWorkspace(r.Dir); err != nil {
-		return e.refuseStart(ctx, r, spec.Output, fmt.Errorf("%w: %w", ErrNoFork, err))
+		return e.refuseStart(ctx, r, spec.Output, nil, fmt.Errorf("%w: %w", ErrNoFork, err))
 	}
 	// Nothing of this session forks until the log has opened its generation, named the cgroup
 	// instance that generation's processes belong to, and granted this call's fork right. Every
@@ -614,18 +617,39 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	// half a driver cannot author for itself.
 	gen, err := e.openGeneration(ctx, e.sessionState(r.Session), r.Session, r.Epoch)
 	if err != nil {
-		return e.refuseStart(ctx, r, spec.Output, err)
+		return e.refuseStart(ctx, r, spec.Output, nil, err)
 	}
 	// A call's fork right is inside the reaper's generation, so the reaper must be the process
 	// that takes it. Until this executor hands the tool to its reaper, it refuses rather than
 	// forking the tool itself: a record that says a process came from the reaper when the
 	// executor forked it is worse than a call that did not run.
 	if gen.launcher == nil {
-		return e.refuseStart(ctx, r, spec.Output, ErrNoReaperLaunch)
+		return e.refuseStart(ctx, r, spec.Output, nil, ErrNoReaperLaunch)
 	}
-	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
+	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
 	if err != nil {
-		return e.refuseStart(ctx, r, spec.Output, err)
+		if attempt == uuid.Nil {
+			return e.refuseStart(ctx, r, spec.Output, nil, err)
+		}
+		if errors.Is(err, sessionlog.ErrStarted) {
+			// This exact attempt's right is already consumed. An earlier Run of it whose start was
+			// refused under a lease that then moved kept the proof that its gate stayed shut; this
+			// Run, under the live lease, settles that attempt with the proof rather than passing it.
+			// With no proof, a process of the attempt may exist, and the driver must reconcile.
+			kept := e.keptGateAbort(r.Session, r.Call, attempt, launcher)
+			if kept == nil {
+				return e.refuseStart(ctx, r, spec.Output, nil, err)
+			}
+			err = e.refuseStart(ctx, r, spec.Output, kept, fmt.Errorf("%w: attempt %s: %w", errGateShut, attempt, err))
+			if errors.Is(err, command.ErrNotStarted) && !errors.Is(err, sessionlog.ErrFenced) {
+				if rmErr := toolwrap.RemoveFile(gateAbortPath(e.cfg.Dir, r.Session, r.Call)); rmErr != nil {
+					e.cfg.Logf("executor: %v", rmErr)
+				}
+			}
+			return err
+		}
+		return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
+			Proof: "the log refused the fork right before the reaper was asked to fork: " + err.Error()}, err)
 	}
 	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
 	if err != nil {
@@ -634,7 +658,8 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		// a durable not_started. Anything else may have run — a helper started whose ready line
 		// never came, a release that could not be confirmed — and the driver must reconcile.
 		if errors.Is(err, ErrNoFork) {
-			return e.refuseStart(ctx, r, spec.Output, err)
+			return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
+				Proof: "the reaper refused before it forked: " + err.Error()}, err)
 		}
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return fmt.Errorf("executor: %s may have run in workspace directory %q: %w", r.Call, r.Dir, err)
@@ -650,23 +675,35 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
 	}
 	if err != nil {
-		// The tool is still held at its gate, so it never ran. That is definitive, not
-		// ambiguous: the call ends with a durable not_started result written through the
-		// executor's own door, which is the only door the log admits it through, and the error
-		// satisfies errors.Is(err, ErrNotStarted) so a driver asks for no reconciliation and
-		// never records that the tool may have run.
+		// The tool was held at its gate. Whether it stayed there is read from toolwrap's own
+		// record once toolwrap has ended, never assumed: toolwrap makes the record running before
+		// it opens the gate. Only with that proof does the call end as not_started, through the
+		// log's fenced door, with an error a driver reads as settled.
 		sup.abort(e.cfg.Grace)
+		proof, shut := gateShut(path)
 		e.removeCall(r.Session, r.Call, spec.Output)
-		if errors.Is(err, sessionlog.ErrFenced) {
-			// The lease moved while the tool was held, so the call is the live holder's now. A
-			// not_started written here goes through no fence and would close the call under that
-			// holder, as refuseStart explains; the tool did not run, and nothing is written.
-			return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
+		if !shut {
+			return fmt.Errorf("executor: tool_started for %s failed, and its gate could not be proven shut, so whether the tool ran is unknown: %w", r.Call, err)
 		}
-		if resErr := e.writeNotStarted(ctx, r.Session, r.Call, err); resErr != nil {
-			e.cfg.Logf("executor: record that %s did not start: %v", r.Call, resErr)
+		held := &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher, Proof: proof}
+		if !errors.Is(err, sessionlog.ErrFenced) {
+			resErr := e.writeNotStarted(ctx, r, held, err)
+			if resErr == nil {
+				return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
+			}
+			if !errors.Is(resErr, sessionlog.ErrFenced) {
+				e.cfg.Logf("executor: record that %s did not start: %v", r.Call, resErr)
+				return fmt.Errorf("executor: tool_started for %s was refused, and its not_started could not be recorded: %w", r.Call, errors.Join(err, resErr))
+			}
+			err = errors.Join(err, resErr)
 		}
-		return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
+		// The lease moved while the tool was held, so the call is the live holder's now, and this
+		// Run writes nothing. It keeps the gate proof, so the live holder's Run of this same
+		// attempt can settle it under its own lease.
+		if keepErr := e.keepGateAbort(r.Session, r.Call, gateAbort{Attempt: attempt, Launcher: launcher, Proof: proof}); keepErr != nil {
+			e.cfg.Logf("executor: %v", keepErr)
+		}
+		return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
 	}
 	if err := sup.release(); err != nil {
 		sup.abort(e.cfg.Grace)

@@ -284,13 +284,14 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 	// the process the record would then be describing.
 	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, attempt, launcher, gen.forker)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, err
+		// The attempt stands reserved, so the caller names it in whatever it writes for the call.
+		return attempt, launcher, err
 	}
 	if !granted {
 		// The reservation stands and the right is gone, so a fork for this attempt already
 		// happened: this call was started. A stop or a seal refuses the reservation above
 		// instead, and a replaced reporter cannot reach here with a current credential.
-		return uuid.Nil, uuid.Nil, fmt.Errorf("%w: the fork right for %s was already taken", sessionlog.ErrStarted, call)
+		return attempt, launcher, fmt.Errorf("%w: the fork right for %s was already taken", sessionlog.ErrStarted, call)
 	}
 	return attempt, launcher, nil
 }

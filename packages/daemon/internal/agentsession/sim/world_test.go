@@ -411,6 +411,27 @@ func (l *execLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.
 	return seqs, nil
 }
 
+// EndNotStarted is the fenced door for a not_started result, held like AppendResult: under
+// "result/<call>" before it commits and under "forget/<call>" after.
+func (l *execLog) EndNotStarted(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, dir string, attempt *sessionlog.NotStartedAttempt, result event.Event) (int64, bool, error) {
+	call := callOf(result)
+	if key := "result/" + call; l.held(key) {
+		if err := l.gate.wait(ctx, key); err != nil {
+			return 0, false, err
+		}
+	}
+	seq, inserted, err := l.log.EndNotStarted(ctx, sid, reporter, epoch, dir, attempt, result)
+	if err != nil {
+		return 0, false, err
+	}
+	if key := "forget/" + call; l.held(key) {
+		if err := l.gate.wait(ctx, key); err != nil {
+			return 0, false, err
+		}
+	}
+	return seq, inserted, nil
+}
+
 // FullChunks counts the call's chunks of size bytes that the log holds, as the log itself does: a
 // follower that starts again after the executor restarts reads on after them.
 func (l *execLog) FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error) {

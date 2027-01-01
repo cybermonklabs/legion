@@ -222,6 +222,8 @@ func launchError(err error) error {
 			return fmt.Errorf("%s: %w", db.Message, ErrNoDrain)
 		case "P1017":
 			return fmt.Errorf("%s: %w", db.Message, ErrNotDrained)
+		case "P1026":
+			return fmt.Errorf("%s: %w", db.Message, ErrAttemptOpen)
 		}
 	}
 	return appendCallError(err)

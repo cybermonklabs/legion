@@ -10,7 +10,7 @@
  		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
 @@ -647,7 +648,7 @@
  		}
- 		return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
+ 		return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
  	}
 -	if err := sup.release(); err != nil {
 +	if err := releaseErr; err != nil {
