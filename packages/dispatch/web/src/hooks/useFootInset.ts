@@ -59,8 +59,6 @@ export const FOOT_TOP_EVENT = "foot-top-change";
 
 export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 
-export const PAGE_FOOT_ATTRIBUTE = "data-page-foot";
-
 export const FOOT_COMPOSER_FRAME_BOUND = "max-h-[calc(100dvh-6rem)] overflow-y-auto";
 
 const SPACER_BOXES: Readonly<Record<string, "block" | "flexbox">> = {

@@ -9,6 +9,7 @@ import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { useReadAgainFocus } from "../../components/read-again-focus";
 import { ListMoreControl } from "../../components/ShowMore";
+import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
@@ -34,13 +35,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { doubtedNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
-import {
-  DetailsErrorLine,
-  retryRead,
-  useRetryHandOff,
-  useSaidFailure,
-  useTitlesRetry,
-} from "./details-error";
+import { DetailsErrorLine, retryRead, useSaidFailure, useTitlesRetry } from "./details-error";
 import {
   CALENDAR_PAGE,
   CIRCLED_DOT,

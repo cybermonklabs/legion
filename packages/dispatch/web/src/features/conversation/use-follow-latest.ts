@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { PAGE_FOOT_ATTRIBUTE } from "../../hooks/useFootInset";
 import {
   putTheBoxAt,
   scrollportHeight,
@@ -8,6 +7,7 @@ import {
   whatScrolls,
   whereTheReaderIs,
 } from "../doc/readers-place";
+import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 
 const FOLLOW_POSITION_TOLERANCE_PX = 1;

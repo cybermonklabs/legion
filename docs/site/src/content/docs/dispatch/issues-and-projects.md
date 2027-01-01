@@ -659,9 +659,9 @@ Verification tab shows the tree instead: the checks are written there, under the
 
 ### What references the issue
 
-**Referenced by**, at the foot of the page in every view but **Threads** and **Artifacts**, lists
-every issue, document, ask, comment, and message that links here. Its button reads and opens the
-list, and then shows how many there are. **Artifacts** has a list of its own.
+**Referenced by**, at the foot of the page, lists every issue, document, ask, comment, and message
+that links here. Its button reads and opens the list, and then shows how many there are. Every view
+has it but **Threads** and the **Artifacts** tab, which has a list of its own.
 
 ### Writing in the Conversation
 

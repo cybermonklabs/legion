@@ -1,8 +1,9 @@
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { FILTER_ROW_ATTRIBUTE } from "../issue-page/identity-block";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { ReferencesSlot } from "../issue-page/slots/references";
 import { issue } from "../margin/margin-fixture";
@@ -24,13 +25,28 @@ const CLOSED_DRAWER: MarginDrawer = {
 };
 
 function Foot({ form, threads }: { form: Form; threads: boolean }): ReactNode {
-  return form.page ? (
-    <ReferencesSlot
-      issue={{ ...issue, key: KEY }}
-      route={{ key: KEY, kind: threads ? "threads" : "issue" }}
-    />
-  ) : (
-    <IssueFootReferences issueKey={KEY} shown={!threads} />
+  const views = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <div {...{ [FILTER_ROW_ATTRIBUTE]: "" }}>
+        <div role="toolbar">
+          <button aria-pressed={!threads} type="button">
+            Conversation
+          </button>
+          <button aria-pressed={threads} ref={views} type="button">
+            Threads
+          </button>
+        </div>
+      </div>
+      {form.page ? (
+        <ReferencesSlot
+          issue={{ ...issue, key: KEY }}
+          route={{ key: KEY, kind: threads ? "threads" : "issue" }}
+        />
+      ) : (
+        <IssueFootReferences handTo={() => views.current} issueKey={KEY} shown={!threads} />
+      )}
+    </>
   );
 }
 
@@ -56,7 +72,9 @@ export function renderFoot(form: Form, client: QueryClient = newClient(), beside
   };
 }
 
-export const foot = () => within(screen.getByTestId("issue-foot-references"));
+export const footPart = () => screen.getByTestId("issue-foot-references");
+
+export const foot = () => within(footPart());
 
 export const footControl = () => foot().getByRole("button", { name: /^Referenced by/u });
 

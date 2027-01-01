@@ -15,6 +15,7 @@ import { useDrawerPage } from "./drawer-page";
 import { IssueLoadError } from "./IssueLoadError";
 import { presetPath } from "./issue-address";
 import { useIssuePageDrawn } from "./issue-page-drawn";
+import { STAGE_COLUMN } from "./page-structure";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
@@ -122,7 +123,9 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
             <FootSlot {...props} />
           </div>
           <div className={PAGE_INSET} {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
-            <ReferencesSlot {...props} />
+            <div className={STAGE_COLUMN}>
+              <ReferencesSlot {...props} />
+            </div>
           </div>
         </div>
       </div>

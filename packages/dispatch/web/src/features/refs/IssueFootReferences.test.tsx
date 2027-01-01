@@ -1,29 +1,33 @@
 import { beforeAll, expect, jest, test } from "bun:test";
 import { useQuery } from "@tanstack/react-query";
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { accessChangeReads } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import { linkText } from "../../theme/shell-classes";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import {
   appClient,
   focusPastStaleness,
+  refocus,
   restoreWindowFocus,
 } from "../issue-page/window-focus-fixture";
-import { footControl, footList, PAGES, renderFoot } from "./foot-references-fixture";
+import { footControl, footList, footPart, PAGES, renderFoot } from "./foot-references-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   COUNT_KEY,
   comments,
   controlOf,
+  countKey,
   DETAILS,
   ISSUE,
+  LIST,
   newClient,
+  notesBlock,
   pagesKey,
   rows,
+  rowWords,
   stubReads,
 } from "./referenced-by-list-fixture";
 
@@ -72,12 +76,12 @@ test.each(PAGES.flatMap(([name, form]) => [21, 0].map((count) => [name, count, f
   }
 );
 
-test("the new page's foot draws its control in the page's ink, not in the application's link blue", () => {
+test("the new page's foot draws its control in the page's palette", () => {
   const reads = stubReads();
   const { unmount } = renderFoot(DETAILS);
   try {
     expect(footControl()).toHaveAttribute("data-palette", "page");
-    for (const token of linkText.split(" ")) expect(footControl()).not.toHaveClass(token);
+    expect(footControl()).toHaveAttribute("data-page-chrome");
   } finally {
     unmount();
     reads.restore();
@@ -136,19 +140,17 @@ test.each(PAGES)(
       const control = footControl();
 
       onThreads(true);
-      expect(control).not.toBeVisible();
+      expect(control).not.toBeInTheDocument();
       expect(readers(), "Threads still reads what references the issue").toBe(0);
 
       onThreads(false);
-      expect(footControl()).toBe(control);
-      expect(control).toBeVisible();
-      expect(control.textContent).toBe("Referenced by (45)");
+      expect(footControl().textContent).toBe("Referenced by (45)");
       expect(rows()).toHaveLength(20);
 
-      await user.click(control);
+      await user.click(footControl());
       expect(footList()).toBeNull();
-      expect(control.textContent).toBe("Referenced by (45)");
-      await user.click(control);
+      expect(footControl().textContent).toBe("Referenced by (45)");
+      await user.click(footControl());
       expect(rows()).toHaveLength(20);
       expect(reads.offsets(), "the list opened again read a page again").toEqual([0]);
       expect(reads.count).toHaveBeenCalledTimes(1);
@@ -196,6 +198,108 @@ test.each(PAGES)(
     }
   }
 );
+
+test.each(PAGES)(
+  "the open foot of %s drops its rows when the reader's access changes and draws those it then reads, with the focus on the same row",
+  async (_name, form) => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const { client, unmount } = renderFoot(form);
+    const linkAt = (index: number) =>
+      rows()[index]?.closest("[data-reference-card]")?.querySelector<HTMLElement>("a[href]");
+
+    try {
+      await user.click(footControl());
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const href = linkAt(12)?.getAttribute("href") ?? "";
+      act(() => linkAt(12)?.focus());
+      expect(document.activeElement).toHaveAttribute("href", href);
+
+      const first = reads.hold(0);
+      reads.rows = comments(6, 45);
+      act(() => refreshQueries(client, accessChangeReads));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(footPart().contains(document.activeElement), "the focus left the foot").toBe(true);
+
+      await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      expect(rowWords()[0]).toContain("Comment 6");
+      expect(linkAt(7)).toHaveFocus();
+      expect(document.activeElement).toHaveAttribute("href", href);
+    } finally {
+      unmount();
+      reads.restore();
+    }
+  }
+);
+
+test.each(
+  PAGES.flatMap(([name, form]) =>
+    (["control", "first link"] as const).map((at) => [name, at, form] as const)
+  )
+)(
+  "the foot of %s hands the focus on its %s to the Threads control when Threads takes it off the page",
+  async (_name, at, form) => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const { client, onThreads, unmount } = renderFoot(form);
+
+    try {
+      await user.click(footControl());
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const link = footList()?.querySelector<HTMLElement>("a[href]");
+      act(() => (at === "control" ? footControl() : link)?.focus());
+      expect(footPart().contains(document.activeElement)).toBe(true);
+
+      onThreads(true);
+      expect(screen.getByRole("button", { name: "Threads" })).toHaveFocus();
+      onThreads(false);
+      expect(
+        screen.getByRole("button", { name: "Threads" }),
+        "the foot took the focus"
+      ).toHaveFocus();
+    } finally {
+      unmount();
+      reads.restore();
+    }
+  }
+);
+
+test("the new page's foot and its Show more name no number beside a refreshed first page whose count read fails, until a window focus reads the count again", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  const client = appClient();
+  const { unmount } = renderFoot(DETAILS, client);
+
+  try {
+    await user.click(footControl());
+    await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+
+    reads.rows = [notesBlock("b0"), ...LIST];
+    const failing = reads.holdCount();
+    await act(async () => void client.refetchQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
+    await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
+    expect(controlOf(DETAILS).textContent).toBe("Show more");
+    expect(footControl().textContent).toBe("Referenced by");
+    await act(async () => failing.reject(new Error("the count read failed")));
+    await waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("error"));
+    expect(controlOf(DETAILS).textContent).toBe("Show more");
+    expect(footControl().textContent).toBe("Referenced by");
+    expect(reads.count).toHaveBeenCalledTimes(2);
+
+    await act(() => refocus(client));
+    await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+    expect(footControl().textContent).toBe("Referenced by (46)");
+    expect(reads.count).toHaveBeenCalledTimes(3);
+  } finally {
+    unmount();
+    reads.restore();
+    restoreWindowFocus();
+  }
+});
 
 function FocusWitness({ read }: { read: () => Promise<number> }): null {
   useQuery({ queryFn: read, queryKey: ["window-focus-witness"] });

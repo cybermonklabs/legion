@@ -2,9 +2,9 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 
 import type { ListMoreValue } from "../../components/ShowMore";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { PAGE_FOOT_ATTRIBUTE } from "../../hooks/useFootInset";
+import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
+import { PAGE_FOOT_ATTRIBUTE } from "./page-foot";
 import { ListDrawing, type ListPlace, ReferencedByToggle, type RowAt } from "./ReferencedBy";
 import { useNewIssuePageFreshness } from "./reference-target";
 import { referencedByDrawing } from "./referenced-by-drawing";
@@ -29,13 +29,16 @@ interface IssueReferencedByProps
   reference: string;
 }
 
+const surfaceOf = (pages: IssueReferencedByProps["pages"]) =>
+  pages === undefined ? "header" : "details";
+
 export function IssueReferencedBy({
   pages,
   reference,
   ...drawing
 }: IssueReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const surface = pages === undefined ? "header" : "details";
+  const surface = surfaceOf(pages);
   const query = useInfiniteQuery({ ...referencedByPagesQuery(reference, surface), ...freshness });
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
@@ -100,49 +103,42 @@ export function IssueReferencedBy({
 }
 
 export function IssueFootReferences({
+  handTo,
   issueKey,
   pages,
   shown,
 }: Pick<IssueReferencedByProps, "pages"> & {
+  readonly handTo: () => HTMLElement | null;
   readonly issueKey: string;
   readonly shown: boolean;
 }): ReactNode {
   const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
-  const page = pages !== undefined;
-  const listed = useReferencedByMargin(reference, page ? "details" : "header");
+  const listed = useReferencedByMargin(reference, surfaceOf(pages));
   const [open, setOpen] = useState(false);
   const panel = useId();
-  const foot = useRef<HTMLDivElement>(null);
   const control = useRef<HTMLButtonElement>(null);
-  const retried = useRef(false);
-  const retryRef = useFocusHandOff(
-    () => foot.current?.querySelector<HTMLElement>("a[href]") ?? control.current,
-    retried
+  const retry = useRetryHandOff(
+    () => document.getElementById(panel)?.querySelector<HTMLElement>("a[href]") ?? control.current
   );
+  const leaving = useFocusHandOff(handTo);
+  if (!shown) return null;
   return (
     <div
       className="space-y-2 pt-6"
       {...{ [PAGE_FOOT_ATTRIBUTE]: "" }}
       data-testid="issue-foot-references"
-      hidden={!shown}
-      ref={foot}
+      ref={leaving}
     >
       <ReferencedByToggle
         controls={panel}
         count={listed}
         expanded={open}
         onToggle={() => setOpen((was) => !was)}
-        page={page}
+        page={pages !== undefined}
         ref={control}
       />
-      {open && shown ? (
-        <IssueReferencedBy
-          pages={pages}
-          reference={reference}
-          retried={retried}
-          retryRef={retryRef}
-          toggle={{ id: panel }}
-        />
+      {open ? (
+        <IssueReferencedBy {...retry} pages={pages} reference={reference} toggle={{ id: panel }} />
       ) : null}
     </div>
   );

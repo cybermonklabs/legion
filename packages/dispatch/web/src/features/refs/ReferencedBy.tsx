@@ -1,5 +1,5 @@
 import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
-import { Button, PaletteScope, TextButton } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
@@ -248,26 +248,21 @@ export function ReferencedByToggle({
   page?: boolean;
   ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
-  const name = count === undefined ? "Referenced by" : `Referenced by (${count})`;
-  const press = {
-    "aria-controls": controls,
-    "aria-expanded": expanded,
-    onClick: onToggle,
-    ref,
-  };
+  const control = (
+    <Button
+      aria-controls={controls}
+      aria-expanded={expanded}
+      data-page-chrome={page ? "" : undefined}
+      onClick={onToggle}
+      ref={ref}
+      variant="link"
+    >
+      {count === undefined ? "Referenced by" : `Referenced by (${count})`}
+    </Button>
+  );
   return (
-    <div className="flex w-fit max-w-full items-center xl:any-pointer-coarse:min-h-11">
-      {page ? (
-        <PaletteScope name="page">
-          <TextButton {...press} data-page-chrome="">
-            {name}
-          </TextButton>
-        </PaletteScope>
-      ) : (
-        <Button {...press} variant="link">
-          {name}
-        </Button>
-      )}
+    <div className="flex items-center xl:any-pointer-coarse:min-h-11">
+      {page ? <PaletteScope name="page">{control}</PaletteScope> : control}
     </div>
   );
 }

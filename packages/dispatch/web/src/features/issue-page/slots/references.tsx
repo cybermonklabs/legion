@@ -5,6 +5,7 @@ import { primarySpec } from "../../../api/issue-cache";
 import { IssueFootReferences } from "../../refs/IssueReferencedBy";
 import { referencedByWindow } from "../../refs/referenced-by-pages";
 import { LIST_MORE_WORDS } from "../details-leaves";
+import { drawnPreset } from "../IssuePresets";
 import { issueAddress } from "../issue-address";
 import type { SlotProps } from "../slot-props";
 
@@ -12,5 +13,12 @@ export function ReferencesSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const { preset } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
-  return <IssueFootReferences issueKey={issue.key} pages={pages} shown={preset !== "threads"} />;
+  return (
+    <IssueFootReferences
+      handTo={drawnPreset}
+      issueKey={issue.key}
+      pages={pages}
+      shown={preset !== "threads"}
+    />
+  );
 }

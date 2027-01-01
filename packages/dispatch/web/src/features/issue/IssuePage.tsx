@@ -37,6 +37,7 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
+import { DOCKED_ROOM } from "../conversation/docked-room";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
@@ -900,9 +901,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       {views}
       <div
         // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the page
-        className={composerDocked ? "pb-56 sm:pb-16 xl:pb-0" : undefined}
+        className={composerDocked ? `${DOCKED_ROOM} pb-(--docked-room)` : undefined}
       >
-        <IssueFootReferences issueKey={issueKey} shown={footShown} />
+        <IssueFootReferences
+          handTo={() => document.getElementById(tabButtonId("issue", activeTab))}
+          issueKey={issueKey}
+          shown={footShown}
+        />
       </div>
     </>
   );

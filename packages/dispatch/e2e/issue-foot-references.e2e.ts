@@ -2,14 +2,17 @@
  *  its dashboard, its spec and its children, and none in Threads or on Artifacts, which has a list
  *  of its own, on today's page and on the new page: it stands under the view's first window in every frame of the load, asks the server for
  *  nothing until it is pressed, keeps its place when it opens, leaves the page where it landed
- *  without it, and no docked message box covers it at the page's end; the server writes the rows
- *  each press reads */
+ *  without it, no docked message box covers it at the page's end, it stands in the new page's
+ *  column on a wide window, its last Show more leaves the focused row's facts in Details, and
+ *  t t takes the focus from it to Threads; the server writes the rows each press reads */
 
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
 import { nextFrames } from "./frames";
 import { issueFootReferences } from "./issue-details";
 import { viewportAt } from "./issue-page";
+import { expectOpeningLanded, focusRow } from "./issue-page-g";
+import { focusedRowFacts } from "./issue-page-m";
 import {
   COUNT_ROUTE,
   LIST_PANEL,
@@ -103,12 +106,14 @@ async function expectTheFootOfEachView(
   await watchTheFoot(page);
   const traffic = watchApiRequests(page);
   for (const view of VIEWS[surface]) {
+    const footless = /^(?:artifacts|threads)/u.test(view);
     await page.goto(`/issues/${issue}/${view}`);
-    await expectQueriesSettled(page, traffic, () =>
-      expect(issueFootReferences(page), `${view} draws no foot`).toHaveCount(1)
-    );
+    await expectQueriesSettled(page, traffic, async () => {
+      await expect(page.getByTestId(/^issue-(?:tabs|presets)$/u)).toBeVisible();
+      await expect(issueFootReferences(page), view).toHaveCount(footless ? 0 : 1);
+    });
     const controls = page.getByRole("button", { name: /^Referenced by/u });
-    if (/^(?:artifacts|threads)/u.test(view)) {
+    if (footless) {
       await expect(controls, `${view} draws the foot`).toHaveCount(0);
       await expect(
         page.getByText(/^Referenced by/u).filter({ visible: true }),
@@ -209,4 +214,75 @@ test("a closed foot leaves today's short conversation where it landed without on
   expect(landed, "the page landed in the room that the foot adds").toBeLessThanOrEqual(
     Math.max(Math.ceil(end - added), 0)
   );
+});
+
+const LAST_ROW = "A row of the page to stand on.";
+
+// SLOW(>=2s): an issue with more than 45 links to it written, one load, and every page of its list.
+test("the last Show more at the foot of the new page leaves the focused row's facts in Details", async ({
+  page,
+}) => {
+  await page.setViewportSize(viewportAt(1440));
+  const { issue } = await seedReferencedBy();
+  const row = await createComment(issue, { body: LAST_ROW });
+  await page.goto(`/issues/${issue}/conversation?issue_page=new`);
+  await expectOpeningLanded(page);
+  const facts = await focusedRowFacts(page, row.id);
+  await focusRow(page, row.id);
+
+  await controlOf(page).press("Enter");
+  const panel = page.locator(LIST_PANEL);
+  const rows = panel.locator(":scope > ul > li > ul > li");
+  const showMore = panel.locator(LIST_SHOW_MORE);
+  await expect(rows).toHaveCount(PAGE_ROWS);
+  await expect(showMore).toHaveText(/\d/u);
+  await showMore.press("Enter");
+  await expect(rows).toHaveCount(2 * PAGE_ROWS);
+  await showMore.press("Enter");
+  await expect(showMore).toHaveCount(0);
+  await expect(panel.locator("a:focus")).toHaveCount(1);
+  await expect(facts, "Details let the row go").toHaveAttribute("data-focused-node", row.id);
+});
+
+for (const [name, view, threads] of [
+  ["today's page", "conversation", '[role="tab"][aria-selected="true"]'],
+  ["the new page", "conversation?issue_page=new", '[role="toolbar"] [aria-pressed="true"]'],
+] as const) {
+  // SLOW(>=2s): one issue written and one load of it.
+  test(`t t from the foot of ${name} leaves the focus on Threads`, async ({ page }) => {
+    await page.setViewportSize(viewportAt(1440));
+    const project = await createProject({ key: "TURN", name: "Turning" });
+    const issue = await createIssue({ project: project.key, title: "From the foot to Threads" });
+    const traffic = watchApiRequests(page);
+    await page.goto(`/issues/${issue.key}/${view}`);
+    await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
+    await controlOf(page).focus();
+    await page.keyboard.press("t");
+    await page.keyboard.press("t");
+    await expect(issueFootReferences(page)).toHaveCount(0);
+    await expect(page.locator(threads).filter({ hasText: "Threads" })).toBeFocused();
+  });
+}
+
+// SLOW(>=2s): one issue written and two loads of it.
+test("on a wide window the foot of the new page starts where the page's own column starts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 1000, width: 1920 });
+  const project = await createProject({ key: "WIDE", name: "Wide" });
+  const issue = await createIssue({ project: project.key, title: "A wide window" });
+  const traffic = watchApiRequests(page);
+  for (const [view, column] of [
+    ["conversation", "[data-issue-body]"],
+    ["dashboard", "[data-dashboard]"],
+  ] as const) {
+    await page.goto(`/issues/${issue.key}/${view}?issue_page=new`);
+    await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
+    const sides = (at: Locator) =>
+      at.evaluate((box) => {
+        const { left, right } = box.getBoundingClientRect();
+        return [Math.round(left), Math.round(right)];
+      });
+    expect(await sides(issueFootReferences(page)), view).toEqual(await sides(page.locator(column)));
+  }
 });

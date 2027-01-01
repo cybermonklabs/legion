@@ -67,6 +67,7 @@ import {
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
+import { DOCKED_ROOM } from "./docked-room";
 import { useFailedReadLine } from "./failed-read-line";
 import {
   redirectedReplyTarget,
@@ -527,7 +528,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          className="flex min-h-[calc(60dvh-14rem)] flex-col gap-3 sm:min-h-[calc(60dvh-4rem)] xl:min-h-[60dvh]"
+          className={`flex min-h-[calc(60dvh-var(--docked-room))] flex-col gap-3 ${DOCKED_ROOM}`}
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
