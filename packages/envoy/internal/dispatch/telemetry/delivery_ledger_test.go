@@ -886,7 +886,7 @@ func usedTableFunctions(t *testing.T, store *telemetrytest.Store, comment string
 		}
 	}
 	store.FlushLogs(t)
-	answer := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupUniqArrayArray(used_table_functions)), count() FROM system.query_log "+
+	answer := store.Query(t, telemetrytest.Admin, "SELECT arraySort(arrayDistinct(arrayMap(f -> lower(f), groupArrayArray(used_table_functions)))), count() FROM system.query_log "+
 		"WHERE log_comment = '"+comment+"' AND type = 'QueryFinish'")
 	functions, reads, _ := strings.Cut(answer, "\t")
 	n, err := strconv.Atoi(reads)
