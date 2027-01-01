@@ -165,18 +165,21 @@ var (
 // headsQuery lists, in where and in order, the heads a pass takes up: each whose own read is listed
 // (ownRead), and, where others, each that holds a due scoped read of another repository. It selects
 // ownRead, false where it is null (a given-up row with a read_via and no whole read), then
-// expiryColumns and whether the pull request is closed.
+// expiryColumns and whether the pull request is closed. A list without others (the expired lists)
+// selects only the scoped reads of the row's own repository, which its own read answers: the lists
+// with others take up each due scoped read of another repository, once in a pass and only while
+// its pull request is open, as main read the fork's row apart from the row whose record expired.
 func headsQuery(where, ownRead string, others bool, order string) string {
-	listed := ownRead
+	listed, scoped := ownRead, `(`+delivery.PendingScopedCIEntry+` and `+ownScopedCIEntry+`)`
 	if others {
-		listed = `(` + ownRead + ` or ` + otherScopedReadDue + `)`
+		listed, scoped = `(`+ownRead+` or `+otherScopedReadDue+`)`, listedScopedCIEntry
 	}
 	return `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
 	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
-	  ` + delivery.ScopedCIReadsWhere("e.key", "text", listedScopedCIEntry) + `,
-	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadRepo("e.key"), "text", listedScopedCIEntry) + `,
-	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadAsks, "bigint", listedScopedCIEntry) + `,
+	  ` + delivery.ScopedCIReadsWhere("e.key", "text", scoped) + `,
+	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadRepo("e.key"), "text", scoped) + `,
+	  ` + delivery.ScopedCIReadsWhere(delivery.ScopedCIReadAsks, "bigint", scoped) + `,
 	  case when ` + wholeReadVia + ` then h.read_via else '' end,
 	  ` + delivery.CIOrdinaryRecordRepo + `, coalesce(h.read_via, ''), coalesce(` + ownRead + `, false), ` + expiryColumns + `, h.state <> 'open'
 	from pull_request_heads h
@@ -185,9 +188,13 @@ func headsQuery(where, ownRead string, others bool, order string) string {
 	  and ` + listed + order
 }
 
+// expiryRead is a row whose CI record expired and whose own read no whole read asks: main asked a
+// whole read as the row's own (ci_read_whole_sha), which the settle asks of a row keyed under
+// another repository than its commit's as a scoped read of the repository the own read lists
+// (ownScopedReadPending), and an asked whole read is read without the hourly cap.
 const expiryRead = `(h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
 	  and h.ci_record_expires_at > ` + passedForGood + `
-	  and h.ci_read_whole_sha is distinct from h.head_sha)`
+	  and h.ci_read_whole_sha is distinct from h.head_sha and not ` + ownScopedReadPending + `)`
 
 const expiryColumns = expiryRead + `,
 	  case when ` + expiryRead + ` then extract(epoch from now() - h.ci_record_expires_at)::float8 else 0 end`
@@ -865,8 +872,13 @@ func (r *Reconciler) takeUpExpired(ctx context.Context, writer Writer, listed, t
 
 func expiryLine(listed []unreadHead, expired map[headKey]unreadHead, taken []unreadHead) []unreadHead {
 	seen := make(map[headKey]bool, len(taken)+len(listed))
+	// A row taken up for scoped reads of another repository alone (not ownRead) still owes its
+	// expired own read: main kept those reads on the fork's row, apart from the row whose record
+	// expired. The expired lists carry no such read (headsQuery), so the line reads none twice.
 	for _, head := range taken {
-		seen[head.key()] = true
+		if head.ownRead {
+			seen[head.key()] = true
+		}
 	}
 	var line []unreadHead
 	add := func(head unreadHead) {

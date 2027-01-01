@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const pullRequestMovesOwedMigration, pullRequestMovesOwedAgainMigration = 20261222142001, 20261229152700
@@ -834,5 +835,102 @@ func TestReviewAMoveTheOlderBuildSettledAfterTheSeedStillMoves(t *testing.T) {
 					r.row(forkRepo, p.number).found, r.row(parentRepo, p.number).found)
 			}
 		})
+	}
+}
+
+// The pass owes the moves again under a lock of pull_request_moves_owed (oweMovesAgainIn), so a
+// delete of an owed move by the build before, made while the pass's transaction is open, waits for
+// that transaction to commit. Its trigger then sees the receipt and takes it away, and the next pass
+// owes the deleted move again. Without the lock the delete commits at once, its trigger misses the
+// receipt the pass has not committed yet, and the receipt then stands over a move no debt holds.
+// Two connections: the pass's transaction, and the build before's delete. The controls are the
+// first move owed again in the transaction, and the delete that ends without an error.
+// Mutant: oweMovesAgainIn without the lock (c7044591 ran the query alone), whose receipt stands.
+func TestADeleteByTheBuildBeforeWhileThePassOwesMovesAgainTakesItsReceiptAway(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const settled, deletedDuring = 63, 64
+	readAt := time.Now().Add(-10 * time.Minute)
+	storeForkKeyedRow(t, ctx, pool, settled, parentURL(settled), "open", "", readAt)
+	storeForkKeyedRow(t, ctx, pool, deletedDuring, parentURL(deletedDuring), "open", "", readAt)
+	key := func(number int) string { return fmt.Sprintf("%s#%d", forkRepo, number) }
+	deleter, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the build before's connection: %v", err)
+	}
+	defer deleter.Release()
+	var deleterPID uint32
+	if err := deleter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&deleterPID); err != nil {
+		t.Fatalf("read the build before's backend: %v", err)
+	}
+	olderBuildDeletes := func(number int) error {
+		tag, err := deleter.Exec(ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, number)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = fmt.Errorf("deleted %d debts of %s, want 1", tag.RowsAffected(), key(number))
+		}
+		return err
+	}
+	if err := olderBuildDeletes(settled); err != nil {
+		t.Fatalf("control: the build before settles %s: %v", key(settled), err)
+	}
+	const thisBuild = "2222222222222222222222222222222222222222"
+
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatalf("open the pass's transaction: %v", err)
+	}
+	deleted := make(chan error, 1)
+	started, ended := false, false
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		if started && !ended {
+			<-deleted
+		}
+	}()
+	owed, err := oweMovesAgainIn(ctx, tx, thisBuild)
+	if err != nil || owed != 1 {
+		t.Fatalf("control: the pass owed %d moves again in its transaction (%v), want 1, %s", owed, err, key(settled))
+	}
+
+	started = true
+	go func() { deleted <- olderBuildDeletes(deletedDuring) }()
+	var deleteErr error
+	testwait.Eventually(t, "the build before's delete to wait for the pass's lock, or to end", func() bool {
+		select {
+		case deleteErr = <-deleted:
+			ended = true
+			return true
+		default:
+		}
+		var waits bool
+		err := pool.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and not granted)`, deleterPID).Scan(&waits)
+		return err != nil || waits
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the pass's transaction: %v", err)
+	}
+	if !ended {
+		deleteErr, ended = <-deleted, true
+	}
+	if deleteErr != nil {
+		t.Fatalf("control: the build before's delete of %s: %v", key(deletedDuring), deleteErr)
+	}
+	if got := movesOwedAgainReceipts(t, ctx, pool); len(got) != 0 {
+		t.Errorf("the receipts of %s name %v after the build before deleted %s during the pass, want none: no pass owes that move again",
+			movesOwedAgainPass, got, key(deletedDuring))
+	}
+	if got := owedMoves(t, ctx, pool); len(got) != 0 {
+		t.Errorf("control: the live owed moves are %v, want none", got)
+	}
+
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
+	if err := reconcile.oweMovesAgain(ctx); err != nil {
+		t.Fatalf("owe the moves again at the next pass: %v", err)
+	}
+	if got, want := owedAgainMoves(t, ctx, pool), []string{key(settled), key(deletedDuring)}; !slices.Equal(got, want) {
+		t.Errorf("the next pass left the moves %v owed again, want %v", got, want)
+	}
+	if got := movesOwedAgainReceipts(t, ctx, pool); !slices.Equal(got, []string{thisBuild}) {
+		t.Errorf("the next pass left the receipts %v of %s, want %v", got, movesOwedAgainPass, []string{thisBuild})
 	}
 }

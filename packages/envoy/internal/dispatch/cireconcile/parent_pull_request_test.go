@@ -1019,3 +1019,191 @@ func TestACIReconcileHoldsAReadViaRowsForkReadInTheParentsWait(t *testing.T) {
 		})
 	}
 }
+
+// scopedReadStands fails the test unless the row repository#number holds a scoped read of key that
+// is unanswered at its head: the control that a test's scoped read was asked.
+func (h *harness) scopedReadStands(repository string, number int64, key string) {
+	h.t.Helper()
+	var standing bool
+	if err := h.pool.QueryRow(h.ctx, `select coalesce(ci_read_whole_scoped->$3::text->>'sha' = head_sha
+			and ci_read_whole_scoped->$3::text->>'done' is distinct from 'true', false)
+		from pull_request_heads where repo = $1 and number = $2`, repository, number, key).Scan(&standing); err != nil || !standing {
+		h.t.Fatalf("control: the scoped read of %s on %s#%d stands: %t (%v), want true", key, repository, number, standing, err)
+	}
+}
+
+// An expired list holds a row for its own read alone (headsQuery without others): the lists of
+// unread and open heads take up each due scoped read of another repository, once in a pass and
+// only while its pull request is open. An expired list that carried that read too would read the
+// other repository again in the pass, or read it for a closed pull request, which main never did:
+// main kept the fork's row apart, and read it only while it was open. The controls are the scoped
+// read standing on the row, and, for the open row, the unread list that holds it.
+// Mutant: the expired lists select listedScopedCIEntry (c7044591), which carries the fork's read.
+func TestAnExpiredListCarriesNoScopedReadOfAnotherRepository(t *testing.T) {
+	t.Parallel()
+	const parent, number = "acme-upstream/widgets", 22471
+	sha := fmt.Sprintf("%040x", number)
+	fork := strings.ToLower(gitHubRepository)
+	for _, row := range []struct {
+		name   string
+		closed bool
+	}{
+		{name: "open"},
+		{name: "closed, its expired head left for a later pass", closed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.seedHead(parent, number, sha, "open", h.databaseTime(time.Hour))
+			h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4, pull_request_id = $2,
+				ci_fork_repair = jsonb_build_object('repo', lower($3), 'spelling', $3::text, 'sha', head_sha, 'pull_id', $2::bigint, 'only_fork', false)
+				where repo = $1 and number = $2`, parent, number, gitHubRepository, repositoryID)
+			if err := delivery.RequestScopedCIWholeReads(h.ctx, h.pool, []delivery.ScopedCIWholeRead{{
+				CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: number, SHA: sha},
+				RecordRepo:  gitHubRepository, WebhookAt: 1,
+			}}); err != nil {
+				t.Fatalf("ask the scoped read of the fork on %s#%d: %v", parent, number, err)
+			}
+			h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_record_expires_at = now() - interval '1 minute'
+				where repo = $1 and number = $2`, parent, number)
+			if row.closed {
+				h.exec(`update pull_request_heads set state = 'closed', ci_read_version = `+ciReadLeftForLater+`
+					where repo = $1 and number = $2`, parent, number)
+			}
+			h.scopedReadStands(parent, number, fork)
+			pending := h.reconciler.waitingHeads(h.ciClock.Now(), false)
+			expired, err := h.reconciler.expiredHeads(h.ctx, UnreadGrace, 10, pending, false)
+			if err != nil || len(expired) != 1 || expired[0].key() != (headKey{repo: parent, number: number, sha: sha}) || !expired[0].ownRead {
+				t.Fatalf("control: the expired list is %+v (%v), want %s#%d for its own read", expired, err, parent, number)
+			}
+			if len(expired[0].scoped) != 0 {
+				t.Errorf("the expired list carries the scoped reads %+v of %s#%d, which the unread list takes up, so the pass reads them twice or for a closed pull request",
+					expired[0].scoped, parent, number)
+			}
+			unread, err := h.reconciler.unreadHeads(h.ctx, UnreadGrace, 10, pending, false)
+			if err != nil {
+				t.Fatalf("list the unread heads: %v", err)
+			}
+			if row.closed {
+				if len(unread) != 0 {
+					t.Errorf("control: the unread list is %+v, want none for a closed pull request", unread)
+				}
+				return
+			}
+			if len(unread) != 1 || unread[0].ownRead || len(unread[0].scoped) != 1 || unread[0].scoped[0].key != fork {
+				t.Errorf("control: the unread list is %+v, want %s#%d for the scoped read of %s alone", unread, parent, number, fork)
+			}
+		})
+	}
+}
+
+// The expiry line holds the expired own read of a row that the pass took up for scoped reads of
+// another repository alone (ownRead false): main kept those reads on the fork's row, apart from
+// the row whose record expired, so taking them up did not read or skip the parent's expired record.
+// The control takes the row up for its own read, which the line then skips.
+// Mutant: every taken row marked seen (c7044591).
+func TestTheExpiryLineHoldsTheOwnReadOfARowTakenUpForAnotherRepositorysReadAlone(t *testing.T) {
+	t.Parallel()
+	const number = 22472
+	own := unreadHead{repo: "acme-upstream/widgets", number: number, sha: fmt.Sprintf("%040x", number), ownRead: true, expired: true, capped: true}
+	forkRead := own
+	forkRead.ownRead = false
+	forkRead.scoped = []scopedRead{{key: strings.ToLower(gitHubRepository), repo: gitHubRepository, asks: 1}}
+	for _, row := range []struct {
+		name  string
+		taken unreadHead
+		want  int
+	}{
+		{name: "taken up for the scoped read of the fork alone", taken: forkRead, want: 1},
+		{name: "control: taken up for its own read", taken: own, want: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			line := expiryLine([]unreadHead{own}, map[headKey]unreadHead{}, []unreadHead{row.taken})
+			if len(line) != row.want {
+				t.Fatalf("the expiry line is %+v, want %d reads of %s#%d", line, row.want, own.repo, own.number)
+			}
+			if row.want == 1 && (!line[0].ownRead || len(line[0].scoped) != 0) {
+				t.Errorf("the expiry line reads %+v, want the own read of %s#%d alone", line[0], own.repo, own.number)
+			}
+		})
+	}
+}
+
+// A scoped read of the repository that a row's own read lists, as the settle asks it of a row keyed
+// under another repository than its commit's, is a whole read the row asked. Main asked it as the
+// row's own whole read (ci_read_whole_sha), which no expired record put under the hourly cap, so the
+// pass lists it with the unread heads, uncapped, and not on the expired list. The controls are the
+// same row with the whole read asked as main asked it, listed the same way, and the row with nothing
+// asked, which the expired list holds under the cap.
+// Mutant: expiryRead without ownScopedReadPending (c7044591).
+func TestAnAskedScopedReadOfTheOwnRepositoryIsNotHeldUnderTheExpiryCap(t *testing.T) {
+	t.Parallel()
+	const parent, number = "acme-upstream/widgets", 22473
+	sha := fmt.Sprintf("%040x", number)
+	for _, row := range []struct {
+		name  string
+		ask   func(t *testing.T, h *harness)
+		asked bool
+	}{
+		{
+			name: "a scoped read of the fork that the CI repair names alone",
+			ask: func(t *testing.T, h *harness) {
+				if err := delivery.RequestScopedCIWholeReads(h.ctx, h.pool, []delivery.ScopedCIWholeRead{{
+					CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: number, SHA: sha},
+					RecordRepo:  gitHubRepository, WebhookAt: 1,
+				}}); err != nil {
+					t.Fatalf("ask the scoped read of the fork on %s#%d: %v", parent, number, err)
+				}
+				h.scopedReadStands(parent, number, strings.ToLower(gitHubRepository))
+			},
+			asked: true,
+		},
+		{
+			name: "control: the whole read asked as main asked it",
+			ask: func(t *testing.T, h *harness) {
+				if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: parent, Number: number, SHA: sha}}); err != nil {
+					t.Fatalf("ask the whole read of %s#%d: %v", parent, number, err)
+				}
+			},
+			asked: true,
+		},
+		{name: "control: nothing asked"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.seedHead(parent, number, sha, "open", h.databaseTime(time.Hour))
+			h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4, pull_request_id = $2,
+				ci_fork_repair = jsonb_build_object('repo', lower($3), 'spelling', $3::text, 'sha', head_sha, 'pull_id', $2::bigint, 'only_fork', true)
+				where repo = $1 and number = $2`, parent, number, gitHubRepository, repositoryID)
+			h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_record_expires_at = now() - interval '1 minute'
+				where repo = $1 and number = $2`, parent, number)
+			if row.ask != nil {
+				row.ask(t, h)
+			}
+			pending := h.reconciler.waitingHeads(h.ciClock.Now(), false)
+			unread, err := h.reconciler.unreadHeads(h.ctx, UnreadGrace, 10, pending, false)
+			if err != nil {
+				t.Fatalf("list the unread heads: %v", err)
+			}
+			expired, err := h.reconciler.expiredHeads(h.ctx, UnreadGrace, 10, pending, false)
+			if err != nil {
+				t.Fatalf("list the expired heads: %v", err)
+			}
+			if !row.asked {
+				if len(unread) != 0 || len(expired) != 1 || !expired[0].ownRead || !expired[0].capped {
+					t.Fatalf("control: the unread list is %+v and the expired list %+v, want %s#%d on the expired list alone, under the cap",
+						unread, expired, parent, number)
+				}
+				return
+			}
+			if len(unread) != 1 || !unread[0].ownRead || unread[0].capped {
+				t.Errorf("the unread list is %+v, want %s#%d for its own read, without the cap", unread, parent, number)
+			}
+			if len(expired) != 0 {
+				t.Errorf("the expired list is %+v, want none: the asked read of %s#%d went under the hourly cap", expired, parent, number)
+			}
+		})
+	}
+}

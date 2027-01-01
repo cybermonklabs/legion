@@ -325,7 +325,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 	return moved, true, nil
 }
 
-// oweMovesAgain owes again, once, the move of each eligible row (oweMovesAgainQuery). The build before
+// oweMovesAgain owes again, once, the move of each eligible row (oweMovesAgainIn). The build before
 // deletes owed moves that this build still makes, and once every live process serves this build no
 // process of it is left to delete them again. After a rollback it deletes them again, which takes
 // the receipt away (pull_request_moves_owed_gone), and the next uniform pass owes them again.
@@ -337,12 +337,38 @@ func (r *Reconcile) oweMovesAgain(ctx context.Context) error {
 	if done {
 		return nil
 	}
-	owed, err := r.pool.Exec(ctx, oweMovesAgainQuery, movesOwedAgainPass, r.buildCommit)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("owe the moves of the parent pull requests again: %w", err)
+		return fmt.Errorf("open the owing again of the moves of the parent pull requests: %w", err)
 	}
-	r.logger().Info("dispatch delivery: the parent pull requests move owes its rows again", "rows", owed.RowsAffected(), "build", r.buildCommit)
+	defer rollbackOnItsOwnContext(ctx, tx)
+	owed, err := oweMovesAgainIn(ctx, tx, r.buildCommit)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the moves of the parent pull requests owed again: %w", err)
+	}
+	r.logger().Info("dispatch delivery: the parent pull requests move owes its rows again", "rows", owed, "build", r.buildCommit)
 	return nil
+}
+
+// oweMovesAgainIn runs oweMovesAgainQuery in tx, after it locks pull_request_moves_owed in share row
+// exclusive mode: the lock waits for each open transaction that wrote the table, and each write
+// after it waits for tx to end. So a delete of an owed move by the build before either commits
+// before the query reads the debts, which owes that move again, or runs after tx commits, when its
+// trigger (pull_request_moves_owed_gone) sees the receipt and takes it away, and the next uniform
+// pass owes the move again. Without the lock, a delete that commits while the query runs removes
+// a debt the query kept, and its trigger misses the receipt that tx has not committed yet.
+func oweMovesAgainIn(ctx context.Context, tx pgx.Tx, build string) (int64, error) {
+	if err := store.ExecLockWait(ctx, tx, `lock table pull_request_moves_owed in share row exclusive mode`); err != nil {
+		return 0, fmt.Errorf("lock the owed moves of the parent pull requests: %w", err)
+	}
+	owed, err := tx.Exec(ctx, oweMovesAgainQuery, movesOwedAgainPass, build)
+	if err != nil {
+		return 0, fmt.Errorf("owe the moves of the parent pull requests again: %w", err)
+	}
+	return owed.RowsAffected(), nil
 }
 
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
@@ -566,7 +592,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 		`, survivor, row.number, readVia, out.writeName, out.writeID, preservedIssue, droppedHead.source); err != nil {
 			return false, failed(err)
 		}
-		// Main moved no row of an installed parent (fromStored: installed now, or retained, a row whose
+		// Main moved no row of an installed parent (fromStored: installed now, or owed again, a row whose
 		// move main settled without moving it): it kept the fork's row beside the parent's, with the fork's own
 		// whole read, so the survivor keeps the fork in its CI repair and asks the whole read the
 		// fork's row had standing. Main's CI reconcile read that kept row only while it was open and not
