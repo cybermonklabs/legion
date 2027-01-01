@@ -219,7 +219,7 @@ export function PriorityEditor({
           )}
         </MultiSelect>
         <PrioritySource
-          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"} ${variant === "design" ? "md:mr-2 md:ask-tight:mr-1" : ""}`}
+          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
           from={from}
         />
         {levelWords === null ? null : (
