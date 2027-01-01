@@ -44,6 +44,7 @@ const ARGUMENTS: Readonly<Record<string, (word: string) => Partial<Step>>> = {
   own_name: (seconds) => ({ for: Number(seconds) }),
   claims_wait: (seconds) => ({ for: Number(seconds) }),
   stop: (seconds) => ({ within: Number(seconds) }),
+  host_claim: (mode) => ({ by_force: mode === "by force" }),
 };
 
 const OF_ALL = [
