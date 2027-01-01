@@ -52,7 +52,7 @@ func TestEveryStepLabelTheCodeCanSendHasARunningForm(t *testing.T) {
 			t.Errorf("%s sends the label %q, which reads the same while it runs", head.at, head.words)
 		}
 	}
-	for _, want := range []string{"Read ", "Searched Dispatch for", "Counted ", "Checked ", "Wrote ", "Routed "} {
+	for _, want := range []string{"Read ", "Searched Dispatch for", "Counted ", "Checked ", "Wrote "} {
 		if !slices.ContainsFunc(heads, func(head labelHead) bool { return strings.HasPrefix(head.words, want) }) {
 			t.Errorf("control: the walk found no label that opens with %q, so it misses a place that sends one", want)
 		}

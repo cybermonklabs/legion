@@ -39,6 +39,17 @@ func (w CommandWitness) Notes(t *testing.T, path string) string {
 	return notes
 }
 
+func (w CommandWitness) StoredNotes(t *testing.T, path string) string {
+	t.Helper()
+	var notes string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(note, ' | ' order by step), '')
+		from going_run_steps where run_id = $1::uuid`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&notes); err != nil {
+		t.Fatal(err)
+	}
+	return notes
+}
+
 func (w CommandWitness) SpecOf(t *testing.T, key string) string {
 	t.Helper()
 	read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/issues/"+key+"/artifacts/spec/text", nil, "")

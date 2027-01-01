@@ -86,6 +86,12 @@ go_test(
 )
 
 filegroup(
+    name = "reads_dispatch",
+    srcs = ["question.go"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
     name = "step_label_sources",
     srcs = glob(
         ["*.go"],

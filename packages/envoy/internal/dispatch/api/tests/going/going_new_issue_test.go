@@ -204,8 +204,11 @@ func TestAFiledIssueTakesTheDeploymentsRouteAndNoMessage(t *testing.T) {
 	if got, want := w.RouteOf(t, made.Key), "session:"+session; got != want {
 		t.Fatalf("the filed issue's route is %q, want %q", got, want)
 	}
-	if notes := w.Notes(t, path); strings.Count(notes, "Routed "+made.Key) != 1 {
-		t.Fatalf("the run's notes are %q, want the route noted once", notes)
+	if notes := w.Notes(t, path); strings.Contains(notes, "Routed ") {
+		t.Fatalf("the run's step lines are %q, want no line for the route, which is a write", notes)
+	}
+	if notes := w.StoredNotes(t, path); strings.Count(notes, "Routed "+made.Key) != 1 {
+		t.Fatalf("the run's stored notes are %q, want the route noted once", notes)
 	}
 	if labels := w.LabelsOf(t, made.Key); len(labels) != 1 || labels[0] != "from-the-bar" {
 		t.Fatalf("the filed issue carries %v, want the deployment's label", labels)
@@ -532,9 +535,12 @@ func TestAFilingTriesItsCreateAndItsRouteAgainWhileDispatchFailsForATime(t *test
 	if filed := filedCount(t, w, newIssueTitle); filed != 1 {
 		t.Fatalf("the run filed %d issues, want 1", filed)
 	}
-	notes := w.Notes(t, path)
+	notes := w.StoredNotes(t, path)
 	if got, want := w.RouteOf(t, made.Key), "session:"+session; got != want || strings.Count(notes, "Routed "+made.Key) != 1 {
 		t.Fatalf("the route of %s is %q and the notes are %q, want %q on a later try", made.Key, got, notes, want)
+	}
+	if lines := w.Notes(t, path); strings.Contains(lines, "Routed ") {
+		t.Fatalf("the run's step lines are %q, want no line for the route, which is a write", lines)
 	}
 	if creates.Load() < 2 || routes.Load() < 2 {
 		t.Fatalf("the create was tried %d times and the route %d times, want each tried again", creates.Load(), routes.Load())

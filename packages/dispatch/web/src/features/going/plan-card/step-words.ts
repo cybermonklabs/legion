@@ -1,4 +1,13 @@
-export type StepKind = "chart" | "left" | "look" | "other" | "read" | "review" | "search" | "write";
+export type StepKind =
+  | "chart"
+  | "left"
+  | "look"
+  | "other"
+  | "plan"
+  | "read"
+  | "review"
+  | "search"
+  | "write";
 
 export interface RunStep {
   readonly count: number | undefined;
@@ -18,11 +27,12 @@ const SENT_KINDS: Readonly<Record<string, StepKind>> = {
 };
 
 const LABEL_KINDS: readonly (readonly [RegExp, StepKind])[] = [
-  [/^(?:Read|Reading)\b/u, "read"],
-  [/^(?:Searched|Searching)\b/u, "search"],
+  [/^(?:Read|Reading|Listed|Listing|Paged|Paging|Relayed|Relaying)\b/u, "read"],
+  [/^(?:Searched|Searching|Checked|Checking|Found|Finding)\b/u, "search"],
   [/^(?:Looked|Looking)\b/u, "look"],
   [/^(?:Counted|Counting)\b/u, "chart"],
   [/^(?:Reviewed|Reviewing)\b/u, "review"],
+  [/^(?:Wrote|Writing|Took|Taking)\b/u, "plan"],
 ];
 
 export function stepKind(label: string, sent: string | undefined): StepKind {
@@ -49,6 +59,7 @@ const KIND_WORDS: readonly (readonly [StepKind, (count: number) => string])[] = 
   ["look", (count) => (count === 1 ? "looked for a way" : `looked for ${count} ways`)],
   ["chart", (count) => `counted ${times(count)}`],
   ["review", () => "reviewed the plan"],
+  ["plan", (count) => `wrote ${count} ${count === 1 ? "draft" : "drafts"}`],
   ["other", (count) => `did ${count} other ${count === 1 ? "step" : "steps"}`],
 ];
 
