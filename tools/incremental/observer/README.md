@@ -276,8 +276,11 @@ How a signal ends no such call (`src/guard.rs`):
 - The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
   `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
   Nobody knows how long such a call had waited by the first of these signals, so from then on it has its whole time once more, however
-  many of them come: it ends after up to twice its time. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its
-  whole time again after each.
+  many of them come: it ends after up to twice its time. Where that time stands in the program's memory (`epoll_pwait2`,
+  `io_getevents`, `semtimedop`, `rt_sigtimedwait`), the recorder does not change it, and the kernel begins with the whole of it after
+  each signal: such a call ends after up to three times its time. Measured: one of 0.4 seconds, with signals after 0.3 and 0.65
+  seconds, took 1.05 seconds. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its whole time again after
+  each.
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
@@ -377,6 +380,7 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
   types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
   Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
+  A terminal that it opens for reading by its name (`/dev/pts/3`) is such a gap too, whoever has it.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
@@ -425,7 +429,14 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     then, or another unit read the file before and its digest is known, such a change goes unnoticed.
   - A writer on another machine that shares the mount is seen only by the time of the file.
 - **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
-  there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
+  there. If a program outside the work changes that file before the unit reads it back, the record does not say so. So it is also where
+  the kernel refused the unit's own write, or its `open` with `O_CREAT` and `O_TRUNC`, and somebody else writes there then: the
+  recorder does not ask what those calls gave.
+- **Who comes to the unit.** If a program outside the work sends something to a server or a socket that the unit opened, or writes into its
+  named pipe, the unit reads that and the record does not say so. It is the same where such a program puts its own server in the
+  place of the unit's in the instant after the unit made it.
+  Nobody comes there where the recorder is started in a network of its own (`unshare --map-root-user --net`, with `lo` up) and the
+  unit has its sockets and pipes in a directory that no other user may enter.
 - **A stranger who writes to a file in the instant before the unit moves it or writes to it.** The recorder looks before the kernel makes
   a call. Where the unit takes away or moves what it did not make, the recorder asks afterwards what the kernel gave. So it notices that
   somebody took the file away in between, or put one where none was. The kernel does not say what was in the file by then. If a stranger

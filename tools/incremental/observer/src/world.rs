@@ -24,7 +24,7 @@ use crate::mem::{Through, Whose};
 use crate::name::{Place, There, Turn};
 use crate::opens::{self, Opens};
 use crate::order::{self, Done, Heard, Order, Places};
-use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
+use crate::own::{Before, Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
 use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
@@ -164,6 +164,9 @@ enum What {
         path: Vec<u8>,
         /// Whether the kernel refuses it then. Else the call opens what somebody else made.
         refuses: bool,
+        /// The name of the place, and what was known of it before.
+        name: Vec<u8>,
+        before: Box<Before>,
     },
 }
 
@@ -1346,11 +1349,20 @@ impl World {
         there
     }
 
-    /// The work opens the terminal of its session, by whatever name. Whether there is one is not in what is at the path: without one
-    /// the open fails. What somebody types there is known to nobody, as where the work starts with a terminal as its input.
-    fn session_terminal(&self, tid: i32, path: &[u8], reads: bool) {
-        self.host(tid, "tty");
-        if reads && answer::session_terminal() != Some(None) {
+    /// The work opens a device, which can be a terminal. What somebody types there is known to nobody, as where the work starts with a
+    /// terminal as its input.
+    fn terminal(&self, tid: i32, path: &[u8], device: dev_t, reads: bool) {
+        /// Those of `/dev/pts`.
+        const BY_NAME: std::ops::RangeInclusive<c_uint> = 136..=143;
+        let is_strange = match (major(device), minor(device)) {
+            // That of its session, by whatever name. Whether there is one is not in what is at the path: without one the open fails.
+            (5, 0) => {
+                self.host(tid, "tty");
+                reads && answer::session_terminal() != Some(None)
+            }
+            (number, _) => reads && BY_NAME.contains(&number),
+        };
+        if is_strange {
             self.gap_at(tid, "device", path, "what somebody types there is not in the record");
         }
     }
@@ -1621,8 +1633,8 @@ impl World {
         // Any other error ends the call too, and then it makes nothing.
         if answer::stat(path, false).is_err_and(|error| error == ENOENT) {
             self.right_beside(tid, path);
-            self.make_new(tid, path, is_link);
-            self.is_to_make(tid, path, true);
+            let before = self.make_new(tid, path, is_link);
+            self.is_to_make(tid, path, true, before);
         }
     }
 
@@ -1640,17 +1652,18 @@ impl World {
         self.make(tid, path, true);
     }
 
-    /// The same, where that is known and what is there was asked.
-    fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
+    /// The same, where that is known and what is there was asked. Gives the name of the place and what was known of it.
+    fn make_new(&self, tid: i32, path: &[u8], is_link: bool) -> Option<(Vec<u8>, Before)> {
         let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
-        let Some(who) = state.does(tid, &name) else { return };
+        let who = state.does(tid, &name)?;
         self.close(&mut state, tid, &name);
         self.close_listing(&mut state, &name);
         if is_link {
             self.close_below(&mut state, &name);
         }
-        state.owned.make(&name, who, true, is_link);
-        order::does(Done::Comes(name));
+        let before = state.owned.make(&name, who, true, is_link);
+        order::does(Done::Comes(name.clone()));
+        Some((name, before))
     }
 
     /// The call changes the file that a path leads to: its content, its mode or its times.
@@ -1824,11 +1837,11 @@ impl World {
                 // Through the link, the file is made where it leads.
                 let at = if is_link { mem::link_end(path) } else { path.to_vec() };
                 self.right_beside(tid, &at);
-                self.make_new(tid, &at, false);
+                let before = self.make_new(tid, &at, false);
                 // Of what somebody else put there nothing stays with O_TRUNC.
                 let refuses = flags & O_EXCL != 0;
                 if refuses || flags & O_TRUNC == 0 {
-                    self.is_to_make(tid, &at, refuses);
+                    self.is_to_make(tid, &at, refuses, before);
                 }
                 return;
             }
@@ -1840,8 +1853,8 @@ impl World {
         }
         // What stays in a file that is written in part goes into the result, so it is read too.
         let there = if reads || flags & O_TRUNC == 0 { self.content(tid, path) } else { answer::stat(path, true).ok() };
-        if there.is_some_and(|there| there.st_mode & S_IFMT == S_IFCHR && there.st_rdev == makedev(5, 0)) {
-            self.session_terminal(tid, path, reads);
+        if let Some(there) = there.filter(|there| there.st_mode & S_IFMT == S_IFCHR) {
+            self.terminal(tid, path, there.st_rdev, reads);
         }
         if reads {
             self.right_at(tid, path, READ);
@@ -2645,22 +2658,30 @@ impl World {
                 return;
             }
             Some(_) if refuses => return,
-            // An empty file is what the call would have made, whoever made it. Its thread has not gone on, so it wrote nothing yet.
-            Some(gave) => match answer::stat(path, true) {
-                Ok(there) if gave >= 0 && there.st_mode & S_IFMT == S_IFREG && there.st_size == 0 => return,
-                Err(_) if gave < 0 => return,
+            // The kernel refused it for another reason.
+            Some(gave) if gave < 0 && answer::stat(path, true).is_err() => return,
+            // An empty file is what the call would have made, whoever made it. Its thread has not gone on, so it wrote nothing yet. What is
+            // at the path can be another file by now than the one that the thread got.
+            Some(gave) => match (mem::held_file(asks.call.tid, gave), answer::stat(path, true)) {
+                (Ok(its), Ok(there))
+                    if its.st_mode & S_IFMT == S_IFREG
+                        && its.st_size == 0
+                        && (its.st_dev, its.st_ino) == (there.st_dev, there.st_ino) =>
+                {
+                    return;
+                }
                 _ => "somebody else made it or changed it right at a call that was to make it",
             },
         };
         self.state().spans.gap(asks.by, "moved", path, what.to_owned());
     }
 
-    /// The call is to make what is not at this path.
-    fn is_to_make(&self, tid: i32, path: &[u8], refuses: bool) {
+    /// The call is to make what is not at this path. `before` is what [`World::make_new`] gave.
+    fn is_to_make(&self, tid: i32, path: &[u8], refuses: bool, before: Option<(Vec<u8>, Before)>) {
         let mut state = self.state();
-        let Some(who) = state.doer(tid) else { return };
+        let (Some(who), Some((name, before))) = (state.doer(tid), before) else { return };
         if let Some(call) = Doings::call() {
-            let what = What::Makes { path: path.to_vec(), refuses };
+            let what = What::Makes { path: path.to_vec(), refuses, name, before: before.into() };
             state.asks.insert(tid, Asks { call, by: who.span, what });
         }
     }
@@ -2674,11 +2695,18 @@ impl World {
     /// What the kernel gave for a call that [`World::awaits`] named, or nothing where it can have made the call and nobody could
     /// see that. The thread is stopped behind its call, or it is gone.
     pub fn ended(&self, asks: &Asks, gave: Option<i64>) {
+        #[cfg(test)]
+        tests::comes_behind_it(asks);
         self.surely(&asks.call, || match &asks.what {
             What::Address { peer, is_ours, is_low } => self.asked(asks, (peer, *is_ours, *is_low), gave),
             What::Goes { path, name, to } => self.went(asks.by, path, name, to.as_deref(), gave),
             What::Stays { path, errors } => self.stayed(asks.by, path, errors, gave),
-            What::Makes { path, refuses } => self.made(asks, path, *refuses, gave),
+            What::Makes { path, refuses, name, before } => {
+                if gave.is_some_and(|gave| gave < 0) {
+                    self.state().owned.makes_nothing(name, **before);
+                }
+                self.made(asks, path, *refuses, gave);
+            }
         });
     }
 
@@ -3028,7 +3056,9 @@ impl World {
                 self.interfaces(tid);
             }
             SYS_socket => self.gap(tid, "network", format!("a socket of the family {}", args[0])),
-            number if FROM_A_DESCRIPTOR.contains(&number) => self.reads_output(call),
+            number if let Some((_, at)) = FROM_A_DESCRIPTOR.iter().find(|(reads, _)| *reads == number) => {
+                self.reads_output(call, args[*at as usize] as i32);
+            }
             SYS_uname => {
                 self.host(tid, "uname");
                 self.host(tid, "hostname");
@@ -3479,8 +3509,7 @@ impl World {
 
     /// The call reads from standard output or standard error. That brings something in where it is still what the work was born with, and
     /// where that can be read.
-    fn reads_output(&self, call: &Call) {
-        let fd = call.args[0] as i32;
+    fn reads_output(&self, call: &Call, fd: i32) {
         match answer::read_link(format!("/proc/{}/fd/{fd}", call.tid).as_bytes()) {
             Ok(path) if self.outputs.lock().unwrap().contains(&path) => {
                 let what =
@@ -5024,6 +5053,8 @@ mod tests {
     static BEFORE: Mutex<Vec<Happens>> = Mutex::new(Vec::new());
     /// Once it counts as read, and before the kernel makes it.
     static BEFORE_IT_GOES: Mutex<Vec<Happens>> = Mutex::new(Vec::new());
+    /// Once the kernel has made it, and before the recorder looks what came of it. Only for a call that makes something, by its name.
+    static BEHIND_IT: Mutex<Vec<Happens>> = Mutex::new(Vec::new());
 
     fn happens(all: &Mutex<Vec<Happens>>, call: &Call, texts: &[(u64, Vec<u8>)]) {
         let mut all = all.lock().unwrap();
@@ -5045,6 +5076,12 @@ mod tests {
 
     pub fn comes_before_it_goes(call: &Call, texts: &[(u64, Vec<u8>)]) {
         happens(&BEFORE_IT_GOES, call, texts);
+    }
+
+    pub fn comes_behind_it(asks: &Asks) {
+        if let What::Makes { path, .. } = &asks.what {
+            happens(&BEHIND_IT, &asks.call, &[(0, split(path).1.to_vec())]);
+        }
     }
 
     /// Two processes of one unit with a call each, and both calls come to one name.
@@ -5169,24 +5206,31 @@ mod tests {
         let empty = |to: &std::path::Path| std::fs::write(to, "").unwrap();
         let dir = |to: &std::path::Path| std::fs::create_dir(to).unwrap();
         let link = |to: &std::path::Path| std::os::unix::fs::symlink("two", to).unwrap();
+        // Once the kernel has opened it, an empty one is at the path and the thread has the other one.
+        let swaps = |to: &std::path::Path| {
+            std::fs::rename(to, to.with_extension("held")).unwrap();
+            std::fs::write(to, "").unwrap();
+        };
         type Makes = fn(&std::path::Path);
-        /// The line, its calls, the path in them, who comes before, what the line says, and whether that is a gap.
-        type Line = (&'static str, &'static [c_long], &'static str, Option<Makes>, &'static str, bool);
-        let all: [Line; 9] = [
-            ("echo w >> n; cat n", OPENS, "n", None, "w", false),
-            ("echo w >> n; cat n", OPENS, "n", Some(text), "Bw", true),
-            ("echo w >> n; cat n", OPENS, "n", Some(empty), "w", false),
-            ("echo w > n; cat n", OPENS, "n", Some(text), "w", false),
-            ("mkdir n && echo w", MAKES, "n", None, "w", false),
-            ("mkdir n || echo B", MAKES, "n", Some(dir), "B", true),
-            ("ln -s two n && echo w", LINKS, "two", None, "w", false),
-            ("ln -s two n || echo B", LINKS, "two", Some(link), "B", true),
-            ("set -C; true > n || echo B", OPENS, "n", Some(text), "B", true),
+        /// The line, its calls, the path in them, who comes before, who comes behind the call, what the line says, and whether that is a gap.
+        type Line = (&'static str, &'static [c_long], &'static str, Option<Makes>, Option<Makes>, &'static str, bool);
+        let all: [Line; 11] = [
+            ("echo w >> n; cat n", OPENS, "n", None, None, "w", false),
+            ("echo w >> n; cat n", OPENS, "n", Some(text), None, "Bw", true),
+            ("echo w >> n; cat n", OPENS, "n", Some(empty), None, "w", false),
+            ("{ cat <&3; } 3<> n", OPENS, "n", Some(text), Some(swaps), "B", true),
+            ("echo w > n; cat n", OPENS, "n", Some(text), None, "w", false),
+            ("mkdir n && echo w", MAKES, "n", None, None, "w", false),
+            ("mkdir n || echo B", MAKES, "n", Some(dir), None, "B", true),
+            ("ln -s two n && echo w", LINKS, "two", None, None, "w", false),
+            ("ln -s two n || echo B", LINKS, "two", Some(link), None, "B", true),
+            ("set -C; true > n || echo B", OPENS, "n", Some(text), None, "B", true),
+            ("echo w >> n; cat n", OPENS, "n", None, Some(swaps), "", true),
         ];
         let ways = if crate::notify::works() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] };
         let mut wrong = Vec::new();
         for (at, way) in ways.iter().enumerate() {
-            for (n, (line, nrs, path, comes, says, is_named)) in all.iter().enumerate() {
+            for (n, (line, nrs, path, comes, behind, says, is_named)) in all.iter().enumerate() {
                 let root = std::env::temp_dir().join(format!("observer-before-{}-{at}-{n}", std::process::id()));
                 std::fs::create_dir_all(&root).unwrap();
                 let root = root.canonicalize().unwrap();
@@ -5205,12 +5249,22 @@ mod tests {
                     };
                     BEFORE_IT_GOES.lock().unwrap().push((watched.pid(), *nrs, *path, Box::new(does)));
                 }
+                let went = Arc::new(AtomicBool::new(behind.is_none()));
+                if let Some(makes) = *behind {
+                    let (to, went) = (root.join("n"), went.clone());
+                    let does = move || {
+                        makes(&to);
+                        went.store(true, SeqCst);
+                    };
+                    BEHIND_IT.lock().unwrap().push((watched.pid(), *nrs, "n", Box::new(does)));
+                }
                 goes_on.write_all(b"\n").unwrap();
                 watched.wait().unwrap();
                 let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
                 let gaps = watched.whole(&[]).gaps;
                 std::fs::remove_dir_all(&root).unwrap();
                 assert!(came.load(SeqCst), "{line}: nobody came before the call, so this shows nothing");
+                assert!(went.load(SeqCst), "{line}: nobody came behind the call, so this shows nothing");
                 let has = gaps.iter().any(|gap| gap.starts_with("moved: "));
                 if (said.as_str(), has) != (*says, *is_named) {
                     wrong.push(format!("way {at}, {line}: it got {said:?}, and the gaps are {gaps:?}"));

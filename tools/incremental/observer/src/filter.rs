@@ -13,9 +13,14 @@ pub const RET_USER_NOTIF: u32 = 0x7fc0_0000;
 pub const ARCH_X86_64: u32 = 0xc000_003e;
 const X32_BIT: u32 = 0x4000_0000;
 
-/// Those that read from a descriptor, their first argument. They stop where that is standard output or standard error.
-pub const FROM_A_DESCRIPTOR: &[c_long] =
-    &[SYS_read, SYS_readv, SYS_preadv2, SYS_recvfrom, SYS_recvmsg, SYS_recvmmsg, SYS_splice];
+/// Those that read from a descriptor, by the place of that among their arguments. They stop where that is standard output or standard
+/// error, which can be a pipe, a socket or a terminal. Those that read only from a file are not here, since what is in that is a
+/// question from the start ([`crate::world::World::inherited`]).
+#[rustfmt::skip]
+pub const FROM_A_DESCRIPTOR: &[(c_long, u32)] = &[
+    (SYS_read, 0), (SYS_readv, 0), (SYS_preadv2, 0), (SYS_recvfrom, 0), (SYS_recvmsg, 0), (SYS_recvmmsg, 0), (SYS_splice, 0),
+    (SYS_tee, 0), (SYS_sendfile, 1),
+];
 
 #[rustfmt::skip]
 const HARMLESS: &[c_long] = &[
@@ -144,8 +149,8 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     // sendto with no address is `send` on a connected socket: its peer was seen at connect.
     block(&mut p, SYS_sendto, &[i(LD, 0, 0, 48), i(JEQ, 0, 3, 0), i(LD, 0, 0, 52), i(JEQ, 0, 1, 0), go, no]);
     // What the work was born with as its output can be a socket or a terminal, and then something can come in there as well.
-    for call in FROM_A_DESCRIPTOR {
-        block(&mut p, *call, &[i(LD, 0, 0, 16), i(JEQ, 1, 0, 1), i(JEQ, 0, 1, 2), no, go]);
+    for (call, at) in FROM_A_DESCRIPTOR {
+        block(&mut p, *call, &[i(LD, 0, 0, 16 + 8 * at), i(JEQ, 1, 0, 1), i(JEQ, 0, 1, 2), no, go]);
     }
     // A socket of the Unix, IPv4 or IPv6 family: its peers are seen at connect or sendto.
     block(

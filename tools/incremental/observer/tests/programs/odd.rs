@@ -13,6 +13,14 @@ fn c(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
+/// Says that it is ready, and waits until somebody has made a file.
+fn waits_for_somebody() {
+    std::fs::write("ready", "").unwrap();
+    while std::fs::symlink_metadata("go-on").is_err() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 fn must(r: c_long, what: &str) -> i32 {
     if r < 0 {
         println!("{what}: {}", std::io::Error::last_os_error());
@@ -1750,10 +1758,7 @@ pub fn main() {
         "unix-calls-itself" => {
             let at = s(1).to_owned();
             let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
-            std::fs::write("ready", "").unwrap();
-            while std::fs::symlink_metadata("go-on").is_err() {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            waits_for_somebody();
             std::thread::spawn(move || server.accept().map(|(mut to, _)| to.write_all(b"A")));
             let mut said = [0];
             std::os::unix::net::UnixStream::connect(&at).unwrap().read_exact(&mut said).unwrap();
@@ -1811,11 +1816,64 @@ pub fn main() {
             waitpid(child as i32, &raw mut how, 0);
             println!("{}", WEXITSTATUS(how));
         },
-        // Takes one byte from a descriptor that it was born with.
+        // Takes one byte from a descriptor that it was born with, by this call.
         "from-output" => unsafe {
             let (fd, mut said) = (s(1).parse().unwrap(), [0u8]);
-            must(read(fd, said.as_mut_ptr().cast(), 1) as _, "read");
+            let (mut pipes, none) = ([0; 2], std::ptr::null_mut::<i64>());
+            must(pipe(pipes.as_mut_ptr()) as _, "pipe");
+            let is_direct = s(2) == "read";
+            let done = match s(2) {
+                "read" => read(fd, said.as_mut_ptr().cast(), 1),
+                "tee" => tee(fd, pipes[1], 1, 0),
+                "splice" => splice(fd, none, pipes[1], none, 1, 0),
+                "sendfile" => sendfile(pipes[1], fd, none, 1),
+                other => panic!("no such call: {other}"),
+            };
+            must(done as _, s(2));
+            if !is_direct {
+                must(read(pipes[0], said.as_mut_ptr().cast(), 1) as _, "read");
+            }
             std::fs::write("said", said).unwrap();
+        },
+        // The kernel refuses to make what it asks for. Then somebody else makes that, or not, and it reads what is there.
+        "is-refused" => unsafe {
+            let name = c(s(2));
+            let page = mmap(std::ptr::null_mut(), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            std::ptr::copy_nonoverlapping(name.as_ptr(), page.cast(), name.as_bytes_with_nul().len());
+            must(mprotect(page, 4096, PROT_NONE) as _, "mprotect");
+            let hidden = page.cast_const().cast();
+            let (done, error) = match s(1) {
+                "open" => (open(hidden, O_RDWR | O_CREAT, 0o600), EFAULT),
+                "open-new" => (open(hidden, O_RDWR | O_CREAT | O_EXCL, 0o600), EFAULT),
+                "mkdir" => (mkdir(hidden, 0o700), EFAULT),
+                "takes-away" => {
+                    must(unlink(name.as_ptr()) as _, "unlink");
+                    (open(hidden, O_RDWR | O_CREAT, 0o600), EFAULT)
+                }
+                "no-descriptor" => {
+                    let next = must(dup(0) as _, "dup");
+                    close(next);
+                    let mut had: rlimit = std::mem::zeroed();
+                    getrlimit(RLIMIT_NOFILE, &raw mut had);
+                    setrlimit(RLIMIT_NOFILE, &rlimit { rlim_cur: next as _, ..had });
+                    let done = open(name.as_ptr(), O_RDWR | O_CREAT, 0o600);
+                    let error = *__errno_location();
+                    setrlimit(RLIMIT_NOFILE, &raw const had);
+                    *__errno_location() = error;
+                    (done, EMFILE)
+                }
+                other => panic!("no such way: {other}"),
+            };
+            assert_eq!((done, *__errno_location()), (-1, error), "{}", s(1));
+            waits_for_somebody();
+            println!("{}", std::fs::read_to_string(s(3)).unwrap_or_else(|_| "nothing".to_owned()));
+        },
+        // Opens what it is told to open, as somebody's terminal, and reads a line there.
+        "reads-a-line" => unsafe {
+            let fd = must(open(c(s(1)).as_ptr(), O_RDONLY | O_NOCTTY) as _, "open");
+            let mut line = [0u8; 80];
+            let got = must(read(fd, line.as_mut_ptr().cast(), line.len()) as _, "read");
+            println!("{}", String::from_utf8_lossy(&line[..got as usize]).trim());
         },
         "unix-by-fd" => unsafe {
             let dir = must(open(c(s(1)).as_ptr(), O_PATH) as _, "open");
