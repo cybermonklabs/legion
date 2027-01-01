@@ -75,7 +75,6 @@ type Session struct {
 
 type launcherReply struct {
 	frame             shimwire.Frame
-	reportedState     bool
 	startedGeneration uint64
 }
 
@@ -215,11 +214,6 @@ func (s *Session) deliver(id string, frame shimwire.Frame) {
 	waiter := s.waiters[id]
 	delete(s.waiters, id)
 	reply := launcherReply{frame: frame, startedGeneration: s.startedGeneration}
-	select {
-	case <-s.ready:
-		reply.reportedState = true
-	default:
-	}
 	s.mu.Unlock()
 	if waiter != nil {
 		waiter <- reply
@@ -266,31 +260,50 @@ func (s *Session) ConnectionIdentity() runtime.LauncherConnection {
 	return runtime.LauncherConnection{LauncherID: s.id, ConnectionID: s.connectionID}
 }
 
-func (d *Launchers) PreparedTaskStart(token claim.Token, podUID string, generation uint64, preparedOn *runtime.LauncherConnection) (found, absent bool) {
+func (d *Launchers) PreparedTaskStart(token claim.Token, podUID string, generation uint64, preparedOn *runtime.LauncherConnection) (running, exited bool, empty *Session) {
 	session := d.forPod(token, podUID)
 	if session == nil {
-		return false, false
+		return false, false, nil
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	select {
 	case <-session.ready:
 	default:
-		return false, false
+		return false, false, nil
 	}
 	if session.closed {
-		return false, false
+		return false, false, nil
 	}
-	state := session.state
-	if state.Child != nil && state.Child.Generation == generation ||
-		state.LastExit != nil && state.LastExit.Generation == generation {
-		return true, false
+	for _, child := range []*shimwire.LauncherChild{session.state.Child, session.reported.Child} {
+		if child != nil && child.Generation == generation {
+			return true, false, nil
+		}
+	}
+	if exit := session.state.LastExit; exit != nil && exit.Generation == generation {
+		return false, true, nil
 	}
 	if preparedOn == nil || preparedOn.LauncherID == "" || preparedOn.ConnectionID == "" ||
-		session.id != preparedOn.LauncherID || session.connectionID == preparedOn.ConnectionID {
-		return false, false
+		session.id != preparedOn.LauncherID || session.connectionID == preparedOn.ConnectionID || !session.hasEmptyStart(generation) {
+		return false, false, nil
 	}
-	return false, session.startedGeneration < generation && state.Child == nil && (state.LastExit == nil || state.LastExit.Generation < generation)
+	return false, false, session
+}
+
+func (s *Session) hasEmptyStart(generation uint64) bool {
+	return s.startedGeneration < generation && s.state.Child == nil && s.reported.Child == nil &&
+		(s.state.LastExit == nil || s.state.LastExit.Generation < generation)
+}
+
+// ProvePreparedTaskScopeEnd checks the empty connection returned by PreparedTaskStart.
+func (d *Launchers) ProvePreparedTaskScopeEnd(ctx context.Context, session *Session, stop shimwire.LauncherStop) bool {
+	stop.ID += "-" + rand.Text()
+	stop.ProveScope = true
+	answer, _, err := d.requestSession(ctx, session, stop, stop.ID, func() bool {
+		return session.hasEmptyStart(stop.Generation)
+	})
+	result, ok := answer.frame.(shimwire.LauncherStopResult)
+	return err == nil && ok && result.OK && result.ScopeEnded
 }
 
 func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generation uint64, restarted bool) bool {
@@ -402,11 +415,11 @@ func (e RequestNotWritten) Unwrap() error { return e.error }
 var errClosedBeforeWrite = RequestNotWritten{errors.New("launcher connection closed")}
 
 func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
-	answer, replied, err := d.requestSession(ctx, session, frame, id)
+	answer, replied, err := d.requestSession(ctx, session, frame, id, nil)
 	return answer.frame, replied, err
 }
 
-func (d *Launchers) requestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string) (launcherReply, *Session, error) {
+func (d *Launchers) requestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string, canWrite func() bool) (launcherReply, *Session, error) {
 	waiter := make(chan launcherReply, 1)
 	session.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -416,6 +429,10 @@ func (d *Launchers) requestSession(ctx context.Context, session *Session, frame 
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
 		return launcherReply{}, nil, errClosedBeforeWrite
+	}
+	if canWrite != nil && !canWrite() {
+		session.mu.Unlock()
+		return launcherReply{}, nil, RequestNotWritten{errors.New("the launcher has accounted for the start")}
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(writeBound)
@@ -521,7 +538,7 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
 		return RequestNotWritten{err}
 	}
-	answer, _, err := d.requestSession(ctx, session, command, command.ID)
+	answer, _, err := d.requestSession(ctx, session, command, command.ID, nil)
 	if err != nil {
 		return err
 	}
@@ -530,9 +547,8 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 		return fmt.Errorf("launcher %s start: got %T", token, answer.frame)
 	}
 	if !result.OK {
-		legacyRefusal := result.Disposition == "" && !result.CheckoutUnavailable && answer.reportedState && result.Error != ""
 		absent := result.RunningGeneration == 0 && answer.startedGeneration < command.Generation &&
-			(result.Disposition == shimwire.StartNotStarted || legacyRefusal)
+			result.Disposition == shimwire.StartNotStarted
 		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session,
 			waitsFor: result.WaitsFor, noProcessStarted: absent, CheckoutUnavailable: result.CheckoutUnavailable}
 	}

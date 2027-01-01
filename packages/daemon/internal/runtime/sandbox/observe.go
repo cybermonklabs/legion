@@ -93,18 +93,22 @@ func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator
 	if err != nil {
 		return false, false, err
 	}
-	found, absent = r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation, loc.PreparedOn)
-	if found && !terminal(pod) {
+	running, exited, empty := r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation, loc.PreparedOn)
+	if running || exited && !terminal(pod) {
 		return true, false, nil
 	}
 	var preparedAt time.Time
 	if loc.PreparedOn != nil {
 		preparedAt = loc.PreparedOn.PreparedAt
 	}
-	if absent || taskScopeEndedInPod(pod, loc.Sandbox.Container, preparedAt) {
+	if ended, _ := taskScopeEndedInPod(pod, loc.Sandbox.Container, preparedAt); ended {
 		return false, true, nil
 	}
-	return found, false, nil
+	if empty != nil {
+		stop := r.stopFrame(loc.Sandbox.Generation)
+		return false, r.launchers.ProvePreparedTaskScopeEnd(ctx, empty, stop), nil
+	}
+	return exited, false, nil
 }
 
 // ReadLegacyTaskStart checks the issue's regular and adopted Pods for a launch saved without a Pod UID.
@@ -116,7 +120,7 @@ func (r *Runtime) ReadLegacyTaskStart(ctx context.Context, token claim.Token) (b
 	ctx, cancel := call(ctx)
 	defer cancel()
 	pod, err := r.apiPod(ctx, SandboxName(token))
-	if err != nil || !taskScopeEndedInPod(pod, "", time.Time{}) {
+	if ended, _ := taskScopeEndedInPod(pod, "", time.Time{}); err != nil || !ended {
 		return false, err
 	}
 	pods, err := r.kube.CoreV1().Pods(r.namespace).List(ctx, metav1.ListOptions{
@@ -126,7 +130,7 @@ func (r *Runtime) ReadLegacyTaskStart(ctx context.Context, token claim.Token) (b
 		return false, err
 	}
 	for i := range pods.Items {
-		if !taskScopeEndedInPod(&pods.Items[i], "", time.Time{}) {
+		if ended, _ := taskScopeEndedInPod(&pods.Items[i], "", time.Time{}); !ended {
 			return false, nil
 		}
 	}

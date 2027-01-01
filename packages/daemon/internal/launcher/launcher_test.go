@@ -1702,7 +1702,7 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	}
 }
 
-func TestAReconnectCannotReportAbsenceWhileStartCleanupIsUnproved(t *testing.T) {
+func TestStopCannotProveAnAmbiguousStartEndedUntilCleanupSucceeds(t *testing.T) {
 	t.Parallel()
 	m := &manager{role: "tester", namespaced: true, private: shortTempDir(t), guard: &pidGuard{},
 		requests: map[string]request{}, cfg: Config{SessionDatabase: testDatabase, StopGrace: time.Second, StateHome: t.TempDir()}}
@@ -1717,22 +1717,15 @@ func TestAReconnectCannotReportAbsenceWhileStartCleanupIsUnproved(t *testing.T) 
 		t.Fatalf("Start = %+v, want refused with a command left in its scope", refused)
 	}
 
-	out := &lockedBuffer{}
-	m.writer = shimwire.NewWriter(out)
-	if err := m.state(); err != nil {
-		t.Fatal(err)
-	}
-	if body := out.String(); body != "" {
-		t.Fatalf("reconnect reported %s before generation 5's scope was known to be empty", body)
+	stop := shimwire.LauncherStop{ID: "first-proof", Generation: start.Generation, ProveScope: true, GraceMs: 1}
+	if result := m.stop(stop); result.OK || result.ScopeEnded || !strings.Contains(result.Error, errCommandLeft.Error()) {
+		t.Fatalf("Stop with a command left = %+v, want no scope proof", result)
 	}
 
 	m.commandsLeft.Store(0)
-	if err := m.state(); err != nil {
-		t.Fatal(err)
-	}
-	states := decodeStates(t, out.String())
-	if len(states) != 1 || states[0].Child != nil || states[0].LastExit != nil {
-		t.Fatalf("reconnect reported %+v after the command left, want an empty process state", states)
+	stop.ID = "second-proof"
+	if result := m.stop(stop); !result.OK || !result.ScopeEnded {
+		t.Fatalf("Stop after the command left = %+v, want scope proof", result)
 	}
 }
 

@@ -775,13 +775,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		var refused launcherconn.StartRefusal
 		refusedStart := errors.As(err, &refused)
-		if issued && prepared.PreparedOn != nil && !refusedStart {
+		noProcess := errors.Is(err, runtime.ErrNoProcessStarted)
+		if issued && prepared.PreparedOn != nil && !noProcess {
 			session.Close()
 		}
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
 		}
-		if spec.TaskWorktree != nil && refusedStart && refused.CheckoutUnavailable && errors.Is(err, runtime.ErrNoProcessStarted) {
+		if spec.TaskWorktree != nil && refusedStart && refused.CheckoutUnavailable && noProcess {
 			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))

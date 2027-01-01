@@ -942,35 +942,45 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	if err != nil {
 		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
 	}
-	return taskScopeEndedInPod(pod, loc.Sandbox.Container, time.Time{}), nil
+	ended, _ := taskScopeEndedInPod(pod, loc.Sandbox.Container, time.Time{})
+	return ended, nil
 }
 
-func taskScopeEndedInPod(pod *corev1.Pod, container string, launchKnownAt time.Time) bool {
+func taskScopeEndedInPod(pod *corev1.Pod, container string, launchKnownAt time.Time) (ended, restarted bool) {
 	if pod == nil {
-		return true
+		return true, false
 	}
 	if pod.UID == "" {
-		return false
+		return false, false
 	}
 	if terminal(pod) {
 		if len(pod.Status.ContainerStatuses) == 0 {
-			return pod.Spec.NodeName == ""
+			return pod.Spec.NodeName == "", false
 		}
 		if container != "" {
-			return taskContainerTermination(pod, container) != nil
+			ended := taskContainerTermination(pod, container)
+			return ended != nil && (launchKnownAt.IsZero() || ended.FinishedAt.Time.After(launchKnownAt)), false
 		}
 		for _, role := range pod.Spec.Containers {
 			if taskContainerTermination(pod, role.Name) == nil {
-				return false
+				return false, false
 			}
 		}
-		return len(pod.Spec.Containers) != 0
+		return len(pod.Spec.Containers) != 0, false
 	}
 	if launchKnownAt.IsZero() || !privatePodPID(pod) {
-		return false
+		return false, false
 	}
-	ended := taskContainerTermination(pod, container)
-	return ended != nil && ended.FinishedAt.Time.After(launchKnownAt)
+	status := containerStatus(pod, container)
+	if status == nil {
+		return false, false
+	}
+	if running := status.State.Running; running != nil {
+		restarted := status.RestartCount > 0 && running.StartedAt.Time.After(launchKnownAt)
+		return restarted, restarted
+	}
+	termination := status.State.Terminated
+	return termination != nil && termination.FinishedAt.Time.After(launchKnownAt), false
 }
 
 func taskContainerTermination(pod *corev1.Pod, container string) *corev1.ContainerStateTerminated {
@@ -1032,12 +1042,14 @@ func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, g
 	if launchRecordedAt != nil {
 		launchedAt = *launchRecordedAt
 	}
-	if taskScopeEndedInPod(pod, loc.Sandbox.Container, launchedAt) {
+	running, _, _ := r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, generation, nil)
+	if running {
+		return false, nil
+	}
+	ended, restarted := taskScopeEndedInPod(pod, loc.Sandbox.Container, launchedAt)
+	if ended && !restarted {
 		return true, nil
 	}
-	status := containerStatus(pod, loc.Sandbox.Container)
-	restarted := privatePodPID(pod) && launchRecordedAt != nil && status != nil && status.RestartCount > 0 &&
-		status.State.Running != nil && status.State.Running.StartedAt.Time.After(*launchRecordedAt)
 	return r.launchers.NativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
 }
 

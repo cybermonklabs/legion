@@ -134,6 +134,7 @@ func TestNativeTaskCanStartFreshAfterTheLauncherRefusesItsSavedSession(t *testin
 		case start.ResumeSession != "":
 			refused = start.ID
 			result.Session = shimwire.SessionGone
+			result.Disposition = shimwire.StartNotStarted
 			result.Error = "the session table holds no such session"
 		case start.ID == refused:
 			result.Error = "launcher_start reused an id with a different payload"

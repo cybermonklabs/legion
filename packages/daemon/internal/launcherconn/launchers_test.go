@@ -51,6 +51,7 @@ func TestPreparedStartReadsTheExactLaunchersLaterConnection(t *testing.T) {
 		{name: "its child", connect: "original", state: &shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: generation, PID: 42}}, wantFound: true},
 		{name: "its exit", connect: "original", state: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation}}, wantFound: true},
 		{name: "newer exit", connect: "original", state: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation + 1}}},
+		{name: "newer child", connect: "original", state: &shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: generation + 1, PID: 42}}},
 		{name: "different launcher", connect: "replacement", state: &shimwire.LauncherState{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,8 +73,9 @@ func TestPreparedStartReadsTheExactLaunchersLaterConnection(t *testing.T) {
 				}
 				testwait.Eventually(t, "the launcher state to arrive", session.Ready)
 			}
-			if found, absent := launchers.PreparedTaskStart(workerToken, "pod", generation, &preparedOn); found != tc.wantFound || absent != tc.wantMiss {
-				t.Fatalf("prepared generation %d: found %t, absent %t, want %t and %t", generation, found, absent, tc.wantFound, tc.wantMiss)
+			if running, exited, empty := launchers.PreparedTaskStart(workerToken, "pod", generation, &preparedOn); (running || exited) != tc.wantFound || (empty != nil) != tc.wantMiss {
+				t.Fatalf("prepared generation %d: running %t, exited %t, empty connection %t, want found %t and empty %t",
+					generation, running, exited, empty != nil, tc.wantFound, tc.wantMiss)
 			}
 		})
 	}
@@ -132,8 +134,8 @@ func TestStartRefusalsUseTheAnsweringSessionsOrderedProcessEvidence(t *testing.T
 		{name: "typed uncertain refusal", states: []shimwire.LauncherState{empty}, reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"could not end setup","disposition":"may-have-run"}`},
 		{name: "a wait for a report", reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"generation 7 waits: the report r1","waitsFor":"the report r1","disposition":"not-started"}`, absent: true},
 		{name: "legacy refusal with no reported state", reply: oldRefusal},
-		{name: "legacy refusal after the initial state", states: []shimwire.LauncherState{empty}, reply: oldRefusal, absent: true},
-		{name: "legacy refusal after an earlier exit", states: []shimwire.LauncherState{olderExit}, reply: oldRefusal, absent: true},
+		{name: "legacy refusal after the initial state", states: []shimwire.LauncherState{empty}, reply: oldRefusal},
+		{name: "legacy refusal after an earlier exit", states: []shimwire.LauncherState{olderExit}, reply: oldRefusal},
 		{name: "legacy refusal after its child", states: []shimwire.LauncherState{empty, child}, reply: oldRefusal},
 		{name: "legacy refusal after its exit", states: []shimwire.LauncherState{empty, exit}, reply: oldRefusal},
 		{name: "legacy refusal after its child and a stale state", states: []shimwire.LauncherState{empty, child, empty}, reply: oldRefusal},

@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
@@ -137,11 +138,67 @@ func TestTerminalPodNeedsProofOfTheRolesEnd(t *testing.T) {
 					pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "other-role"})
 				}
 			}
-			if ended := taskScopeEndedInPod(pod, roles, time.Time{}); ended != tc.namedEnded {
+			if ended, _ := taskScopeEndedInPod(pod, roles, time.Time{}); ended != tc.namedEnded {
 				t.Errorf("named role ended %t, want %t", ended, tc.namedEnded)
 			}
-			if ended := taskScopeEndedInPod(pod, "", time.Time{}); ended != tc.allEnded {
+			if ended, _ := taskScopeEndedInPod(pod, "", time.Time{}); ended != tc.allEnded {
 				t.Errorf("all roles ended %t, want %t", ended, tc.allEnded)
+			}
+		})
+	}
+}
+
+func TestPreparedTaskStartUsesOnlyContainerEvidenceForItsGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		startAfter time.Duration
+		sharedPID  bool
+		hostPID    bool
+		noTime     bool
+		absent     bool
+		terminal   bool
+		child      bool
+	}{
+		{name: "restart after preparation", startAfter: time.Second, absent: true},
+		{name: "restart before preparation", startAfter: -time.Second},
+		{name: "shared PID namespace", startAfter: time.Second, sharedPID: true},
+		{name: "host PID namespace", startAfter: time.Second, hostPID: true},
+		{name: "no preparation time", startAfter: time.Second, noTime: true},
+		{name: "terminal pod with earlier termination", startAfter: -time.Second, terminal: true},
+		{name: "terminal pod with fresh termination", startAfter: time.Second, terminal: true, absent: true},
+		{name: "terminal pod with fresh termination and a reported child", startAfter: time.Second, terminal: true, child: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			container := restartedContainer(runtime.IssuePodContainer, outOfMemoryEnd)
+			phase := corev1.PodRunning
+			eventAt := metav1.NewTime(rigNow.Add(tc.startAfter))
+			if tc.terminal {
+				phase = corev1.PodFailed
+				container.State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: eventAt}}
+			} else {
+				container.State.Running.StartedAt = eventAt
+			}
+			name := SandboxName(workerToken)
+			labels := claimLabels(claim.RoleTester)
+			pod := podObject(name, recorded, sandboxUID, labels, oneContainerStatus(phase, container))
+			pod.Spec.HostPID = tc.hostPID
+			pod.Spec.ShareProcessNamespace = new(tc.sharedPID)
+			g := newRig(t, []k8sruntime.Object{pod}, withoutController())
+			loc := rolesLocator(workerToken, recorded)
+			loc.PreparedOn = &runtime.LauncherConnection{LauncherID: "old-launcher", ConnectionID: "old-connection"}
+			if !tc.noTime {
+				loc.PreparedOn.PreparedAt = rigNow
+			}
+			if tc.child {
+				g.reportLauncher(workerToken, shimwire.LauncherState{
+					Child: &shimwire.LauncherChild{Generation: loc.Sandbox.Generation, PID: 42},
+				})
+			}
+			found, absent, err := g.r.ReadPreparedTaskStart(g.ctx, loc)
+			if found != tc.child || absent != tc.absent || err != nil {
+				t.Fatalf("prepared start found %t, absent %t, error %v, want found %t and absent %t", found, absent, err, tc.child, tc.absent)
 			}
 		})
 	}

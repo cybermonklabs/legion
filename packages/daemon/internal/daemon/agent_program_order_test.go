@@ -114,14 +114,15 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 		return
 	}
 	t.Parallel()
-	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining", "uncertain", "replaced", "legacy_absent", "legacy_unread", "legacy_live_pod", "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod", "rollback", "adopt"} {
+	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining", "uncertain", "replaced", "legacy_absent", "legacy_unread", "legacy_live_pod", "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod", "stale_terminal_container", "restarted_container", "rollback", "adopt"} {
 		t.Run(answer, func(t *testing.T) {
 			legacyLive := answer == "legacy_live_pod"
 			legacy := answer == "legacy_absent" || answer == "legacy_unread" || legacyLive
 			draining := answer == "queued_exit_scope_draining"
 			queuedExit := answer == "queued_exit" || answer == "queued_exit_pod_gone" || draining
 			exited := answer == "issued_exit" || queuedExit
-			issued := answer == "issued_child" || exited || legacyLive
+			containerRestarted := answer == "restarted_container"
+			issued := answer == "issued_child" || exited || legacyLive || containerRestarted
 			ctx := t.Context()
 			st := taskCustodyTestStore(t)
 			r := newIssueRig(t)
@@ -178,8 +179,8 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			}
 			starts := make(chan shimwire.LauncherStart, 4)
 			var processes, childPID atomic.Int32
-			startChild := func() error {
-				pid, err := startSandboxFixtureProcess(t, exited)
+			startChild := func(end bool) error {
+				pid, err := startSandboxFixtureProcess(t, end)
 				if err == nil {
 					processes.Add(1)
 					childPID.Store(int32(pid))
@@ -188,7 +189,8 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			}
 			oldPeer := implementerOrderPeer{taskWorktrees: answer == "alive"}
 			if issued {
-				oldPeer.loseReply, oldPeer.onStart = saved.Generation, startChild
+				oldPeer.loseReply = saved.Generation
+				oldPeer.onStart = func() error { return startChild(exited || containerRestarted) }
 			}
 			peerDone := make(chan error, 1)
 			cluster.onPodReady = func(name, uid string, roles map[string]string) {
@@ -254,6 +256,11 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					t.Fatalf("want one child after a lost Start answer, frames %d, children %d, error %v, launcher error %v",
 						len(starts), processes.Load(), err, peerErr)
 				}
+				if containerRestarted {
+					if first := <-starts; first.Generation != saved.Generation {
+						t.Fatalf("the original Start named generation %d, want %d", first.Generation, saved.Generation)
+					}
+				}
 			} else if !errors.Is(err, context.Canceled) || len(starts) != 0 || processes.Load() != 0 {
 				t.Fatalf("want a crash before Start, frames %d, children %d, error %v", len(starts), processes.Load(), err)
 			}
@@ -284,7 +291,17 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			cluster.onPodReady = nil
 			var replacementUID string
 			switch answer {
-			case "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod":
+			case "restarted_container":
+				pod := cluster.objects["pods"][podName]
+				status := pod["status"].(map[string]any)
+				startedAt := time.Now().UTC().Format(time.RFC3339Nano)
+				status["containerStatuses"] = []any{map[string]any{
+					"name": original.Sandbox.Container, "restartCount": 1,
+					"state":     map[string]any{"running": map[string]any{"startedAt": startedAt}},
+					"lastState": map[string]any{"terminated": map[string]any{"exitCode": 137, "finishedAt": startedAt}},
+				}}
+				cluster.putLocked("pods", podName, pod)
+			case "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod", "stale_terminal_container":
 				pod := cluster.objects["pods"][podName]
 				status := pod["status"].(map[string]any)
 				container := original.Sandbox.Container
@@ -295,10 +312,10 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					pod["spec"].(map[string]any)["shareProcessNamespace"] = true
 				}
 				finishedAt := time.Now().UTC()
-				if answer == "stale_container_termination" {
+				if answer == "stale_container_termination" || answer == "stale_terminal_container" {
 					finishedAt = finishedAt.Add(-time.Hour)
 				}
-				if answer == "terminal_pod" {
+				if answer == "terminal_pod" || answer == "stale_terminal_container" {
 					status["phase"] = "Failed"
 				}
 				status["containerStatuses"] = []any{map[string]any{
@@ -334,10 +351,10 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					t.Fatalf("finder with no Sandbox: found %t, error %v, want a clean miss before the forbidden pod GET", found, err)
 				}
 			}
-			newPeer := implementerOrderPeer{onStart: startChild, taskWorktrees: oldPeer.taskWorktrees}
+			newPeer := implementerOrderPeer{onStart: func() error { return startChild(exited) }, taskWorktrees: oldPeer.taskWorktrees}
 			writers := make(chan *shimwire.Writer, 1)
 			switch answer {
-			case "replaced_launcher":
+			case "replaced_launcher", "restarted_container":
 				newPeer.launcherID = "another-launcher"
 			case "issued_child", "legacy_live_pod":
 				newPeer.state.Child = &shimwire.LauncherChild{Generation: saved.Generation, PID: int(childPID.Load())}
@@ -360,7 +377,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				connect(podName, original.Sandbox.PodUID, roles)
 				testwait.Eventually(t, "the live pod's reconnected launcher to report its run", func() bool {
 					_, found, err := restarted.FindTaskProcess(ctx, token, saved.Generation)
-					return err == nil && found == issued
+					return err == nil && found == (issued && !containerRestarted)
 				})
 				if legacyLive {
 					stopController()
@@ -456,7 +473,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					t.Fatalf("missing Sandbox over the live pod released generation %d, state %s, Start frames %d, recovery error %v",
 						after.ProcessGeneration, m.View().Claim.State, len(starts), recoveryErr)
 				}
-			case "replaced_launcher", "uncertain", "legacy_unread", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated":
+			case "replaced_launcher", "uncertain", "legacy_unread", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "stale_terminal_container":
 				if recoveryErr == nil || after.ProcessGeneration != before.ProcessGeneration ||
 					m.View().Claim.State != supervise.StateLaunching || len(starts) != 0 {
 					t.Fatalf("%s original pod: generation %d, state %s, Start frames %d, recovery error %v; want the original generation held",
@@ -523,7 +540,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				cluster.onPodReady = connect
 				cluster.mu.Unlock()
 			}
-			if answer == "absent" || answer == "alive" || answer == "issued_child" {
+			if answer == "absent" || answer == "alive" || answer == "issued_child" || containerRestarted {
 				slot := dispatch.WorkflowTaskSlot{Key: task, Role: "implementer", TeamRun: take.TeamRun,
 					Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 1}
 				attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TeamRun: take.TeamRun, TaskKey: task, Current: true,
@@ -548,6 +565,10 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				}
 				retried, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
 				wantPod, wantGeneration := original.Sandbox.PodUID, saved.Generation+1
+				wantProcesses := int32(1)
+				if containerRestarted {
+					wantProcesses = 2
+				}
 				if answer == "issued_child" {
 					wantGeneration = saved.Generation
 				}
@@ -559,9 +580,9 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				}
 				if err != nil || retried.BindingID != launch.BindingID || retried.ProcessGeneration != wantGeneration ||
 					retried.ProcessLocator == nil || retried.ProcessLocator.Sandbox == nil ||
-					retried.ProcessLocator.Sandbox.PodUID != wantPod || len(starts) != 1 || processes.Load() != 1 {
-					t.Fatalf("after two reads launch = %+v, Start frames %d, worker processes %d, error %v; want one process at generation %d on pod %s",
-						retried, len(starts), processes.Load(), err, wantGeneration, wantPod)
+					retried.ProcessLocator.Sandbox.PodUID != wantPod || len(starts) != 1 || processes.Load() != wantProcesses {
+					t.Fatalf("after two reads launch = %+v, pending Start frames %d, worker processes %d, error %v; want one pending Start at generation %d on pod %s and %d workers overall",
+						retried, len(starts), processes.Load(), err, wantGeneration, wantPod, wantProcesses)
 				}
 				start := <-starts
 				if start.Generation != wantGeneration {
@@ -608,6 +629,16 @@ func TestSandboxRetriesAnOldLaunchersRefusalOnTheSamePod(t *testing.T) {
 func TestSandboxRetriesAStartThatTimedOutBeforeTheLauncherRefusedIt(t *testing.T) {
 	t.Parallel()
 	runSandboxPacedStart(t, "timed_out")
+}
+
+func TestSandboxRetriesAnAmbiguousRefusalAfterTheLauncherProvesItsScopeEnded(t *testing.T) {
+	t.Parallel()
+	runSandboxPacedStart(t, "scope_ended")
+}
+
+func TestSandboxHoldsAnAmbiguousRefusalWhileTheLauncherCannotProveItsScopeEnded(t *testing.T) {
+	t.Parallel()
+	runSandboxPacedStart(t, "scope_unproved")
 }
 
 func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
@@ -707,6 +738,8 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 func runSandboxPacedStart(t *testing.T, outcome string) {
 	t.Helper()
 	refused, timedOut := outcome == "refused", outcome == "timed_out"
+	scopeEnded, scopeUnproved := outcome == "scope_ended", outcome == "scope_unproved"
+	ambiguous := scopeEnded || scopeUnproved
 	ctx := t.Context()
 	repo := ghrepo.MustParse("acme/widgets")
 	definition := dispatch.WorkflowTask{ID: "build", Agent: "implementer", Role: "implementer", Type: "production",
@@ -734,12 +767,20 @@ func runSandboxPacedStart(t *testing.T, outcome string) {
 	if timedOut {
 		peer = implementerOrderPeer{refuseOnStop: 1, stopped: stopped}
 	}
+	if ambiguous {
+		peer = implementerOrderPeer{refuse: 1, refusal: shimwire.StartMayHaveRun}
+	}
+	reconnected := make(chan struct{}, 1)
+	proofs := make(chan uint64, 3)
 	cluster.onPodReady = func(name, uid string, roles map[string]string) {
 		if key := roles[string(claim.RoleImplementer)]; key != "" {
 			go func() {
 				_ = serveImplementerOrders(ctx, pods, name, uid, key, starts, peer)
-				if timedOut && ctx.Err() == nil {
-					_ = serveImplementerOrders(ctx, pods, name, uid, key, starts, implementerOrderPeer{})
+				if (timedOut || ambiguous || refused) && ctx.Err() == nil {
+					_ = serveImplementerOrders(ctx, pods, name, uid, key, starts, implementerOrderPeer{
+						unprovedScope: scopeUnproved, proofs: proofs,
+						onConnect: func(*shimwire.Writer) { reconnected <- struct{}{} },
+					})
 				}
 			}()
 		}
@@ -757,8 +798,8 @@ func runSandboxPacedStart(t *testing.T, outcome string) {
 	}
 	testwait.Receive(t, "the first task read to run", p.applied)
 	firstErr := testwait.Receive(t, "the first Sandbox Start to return", settled)
-	if firstErr == nil || errors.Is(firstErr, runtime.ErrNoProcessStarted) != refused || errors.Is(firstErr, runtime.ErrTaskPreparation) {
-		t.Fatalf("first Start returned %v, want failure with no-process proof %t", firstErr, refused)
+	if firstErr == nil || errors.Is(firstErr, runtime.ErrNoProcessStarted) || errors.Is(firstErr, runtime.ErrTaskPreparation) {
+		t.Fatalf("first Start returned %v, want a failure without a no-process refusal proof", firstErr)
 	}
 	if timedOut {
 		if !errors.Is(firstErr, context.DeadlineExceeded) {
@@ -779,14 +820,38 @@ func runSandboxPacedStart(t *testing.T, outcome string) {
 		t.Fatalf("unanswered Start of generation %d left launch %+v, want the original pod bound without a process locator",
 			firstStart.Generation, before)
 	}
+	if ambiguous || refused {
+		select {
+		case <-reconnected:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the daemon left the ambiguous refusal on the connection that received Start")
+		}
+		testwait.Eventually(t, "the reconnected launcher to report its empty account", func() bool {
+			_, found, err := pods.FindTaskProcess(ctx, worker, 1)
+			return !found && err == nil
+		})
+	}
 	p.nextPacedRead(p.dispatch.asked())
 	podUID := before.PreparedPod.Sandbox.PodUID
-	if !refused && !timedOut {
+	if !refused && !timedOut && !scopeEnded {
 		held := p.launch()
 		if held.BindingID != before.BindingID || held.ProcessGeneration != before.ProcessGeneration || len(starts) != 0 {
 			t.Fatalf("a retry while the original pod was alive left launch %+v and sent %d more Start frames", held, len(starts))
 		}
 		testwait.Eventually(t, "the held launch to owe another paced read", p.w.taskIssues.owesRetry)
+		if scopeUnproved {
+			p.nextPacedRead(p.dispatch.asked())
+			if held := p.launch(); held.BindingID != before.BindingID || held.ProcessGeneration != firstStart.Generation || len(starts) != 0 {
+				t.Fatalf("a second failed scope proof changed the launch to %+v or sent another Start", held)
+			}
+			for range 2 {
+				if got := testwait.Receive(t, "a fresh scope proof of the refused launch", proofs); got != firstStart.Generation {
+					t.Fatalf("scope proof named generation %d, want %d", got, firstStart.Generation)
+				}
+			}
+			cluster.requireServed(t)
+			return
+		}
 
 		cluster.mu.Lock()
 		cluster.deleteLocked("pods", podName)
@@ -800,9 +865,14 @@ func runSandboxPacedStart(t *testing.T, outcome string) {
 	after := p.launch()
 	if after.BindingID != before.BindingID || after.ProcessGeneration != firstStart.Generation+1 ||
 		after.ProcessLocator == nil || after.ProcessLocator.Sandbox == nil ||
-		(after.ProcessLocator.Sandbox.PodUID == podUID) != (refused || timedOut) || len(starts) != 1 {
+		(after.ProcessLocator.Sandbox.PodUID == podUID) != (refused || timedOut || scopeEnded) || len(starts) != 1 {
 		t.Fatalf("after the paced retry, launch = %+v and new Start frames = %d, want the same binding and one new process, reuse pod %t",
-			after, len(starts), refused || timedOut)
+			after, len(starts), refused || timedOut || scopeEnded)
+	}
+	if scopeEnded || refused {
+		if got := testwait.Receive(t, "scope-end proof of the refused launch", proofs); got != firstStart.Generation {
+			t.Fatalf("scope proof named generation %d, want %d", got, firstStart.Generation)
+		}
 	}
 	next := <-starts
 	c, found, err := p.st.ReadClaim(ctx, worker)
@@ -845,8 +915,11 @@ type implementerOrderPeer struct {
 	state         shimwire.LauncherState
 	loseReply     uint64
 	refuse        uint64
+	refusal       shimwire.StartDisposition
 	refuseOnStop  uint64
 	stopped       chan<- uint64
+	unprovedScope bool
+	proofs        chan<- uint64
 	onStart       func() error
 	onConnect     func(*shimwire.Writer)
 	taskWorktrees bool
@@ -916,7 +989,7 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 				continue
 			}
 			if command.Generation == options.refuse {
-				if err := write.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, Error: "could not write launch files"}); err != nil {
+				if err := write.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, Error: "could not finish Start", Disposition: options.refusal}); err != nil {
 					return err
 				}
 				continue
@@ -942,7 +1015,11 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 				waiting = nil
 				options.stopped <- command.Generation
 			}
-			if err := write.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true}); err != nil {
+			if command.ProveScope && options.proofs != nil {
+				options.proofs <- command.Generation
+			}
+			if err := write.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: !options.unprovedScope,
+				ScopeEnded: command.ProveScope && !options.unprovedScope}); err != nil {
 				return err
 			}
 		}

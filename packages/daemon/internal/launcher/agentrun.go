@@ -889,9 +889,9 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
 func (m *manager) watchReports(ctx context.Context) {
 	for backoff.Sleep(ctx, reportsAgain) == nil {
 		m.stateSend.Lock()
-		told, deferred := m.told, m.stateDeferred
+		told := m.told
 		m.stateSend.Unlock()
-		if count, _ := m.countReports(); deferred || count != told {
+		if count, _ := m.countReports(); count != told {
 			_ = m.state()
 		}
 	}

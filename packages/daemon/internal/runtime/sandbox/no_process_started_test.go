@@ -96,7 +96,7 @@ func TestARefusedStartProvesNoProcessOnlyWithLauncherEvidence(t *testing.T) {
 		absent      bool
 	}{
 		{name: "typed pre-exec refusal", disposition: shimwire.StartNotStarted, absent: true},
-		{name: "legacy pre-exec refusal", absent: true},
+		{name: "legacy untyped refusal"},
 		{name: "potentially executed Start", disposition: shimwire.StartMayHaveRun},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
