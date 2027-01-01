@@ -39,8 +39,8 @@ go_test(
         "token_read_test.go",
     ],
     args = ["-test.parallel=8"],  # keep
-    shard_count = 2,  # keep
     embed = [":auditreader"],
+    shard_count = 2,  # keep
     deps = [
         "//packages/envoy/internal/auditreader/audithub",
         "//packages/envoy/internal/cipher/config",
