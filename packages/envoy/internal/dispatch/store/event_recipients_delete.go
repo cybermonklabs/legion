@@ -21,10 +21,17 @@ const roleCopyKept = contracts.DeliveryDuplicateWindow
 // requires created_at before $1, the bound deletes nothing early.
 const newestEventBeforeSQL = `select id from events where created_at < $1 order by created_at desc, id desc limit 1`
 
+var (
+	deleteUnlistedRowsSQL = unlistedRowsDeletion(`r.addressee_kind <> 'role' and not r.person_words and e.published_at is not null`)
+	deleteRoleRowsSQL     = unlistedRowsDeletion(`r.addressee_kind = 'role' and e.published_at < $1`)
+)
+
 // DeleteUnlistedRecipients deletes, unlistedRecipientsBatch rows a statement, the marks
-// (event_recipients_written) and then the event_recipients rows that the answers view can never
-// list, a role's and every row of an event that is no person's words (event_recipients_unlisted),
-// each of an event that is published and was created before before, and answers how many it deleted.
+// (event_recipients_written) and then the event_recipients rows of an event about no comment that
+// the answers view can never list, a role's and every row of an event that is no person's words
+// (event_recipients_deletable), each of an event that is published and was created before before,
+// and answers how many it deleted. Each row with a comment_id, one of an event about a comment,
+// stays for good, whoever wrote the comment.
 // The marks go first, and the rows of an event that still has its mark stay, so that no mark is ever
 // left without its rows, whether the pass stops or an event is published while it runs: such an
 // event would read as one that goes to nobody.
@@ -57,8 +64,8 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 				 limit $2
 			)
 			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`},
-		{"the rows no answers read lists", before, unlistedRowsDeletion(`r.addressee_kind <> 'role' and not r.person_words and e.published_at is not null`)},
-		{"the roles' rows", before.Add(-roleCopyKept), unlistedRowsDeletion(`r.addressee_kind = 'role' and e.published_at < $1`)},
+		{"the rows no answers read lists", before, deleteUnlistedRowsSQL},
+		{"the roles' rows", before.Add(-roleCopyKept), deleteRoleRowsSQL},
 	} {
 		for !stop() {
 			tag, err := pool.Exec(ctx, step.statement, step.before, unlistedRecipientsBatch)
@@ -80,7 +87,7 @@ func unlistedRowsDeletion(which string) string {
 			select r.event_id, r.addressee_kind, r.addressee
 			  from event_recipients r
 			  join event_delivery e on e.id = r.event_id
-			 where ` + which + `
+			 where r.comment_id is null and ` + which + `
 			   and r.event_id <= (` + newestEventBeforeSQL + `)
 			   and e.created_at < $1
 			   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
