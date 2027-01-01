@@ -145,6 +145,10 @@ func pendingPersonAsk(until time.Time, err error) error {
 	return &PendingPersonAsk{Until: until, cause: err}
 }
 
+func personAskExpired(person string, limit time.Duration) error {
+	return fmt.Errorf("%w: dispatch has been asked about %s for over %s with no answer", errStillAsking, person, limit)
+}
+
 func (c *Client) PersonWaitingForAsk(ctx context.Context, person string, cclock clock.Clock, maxAge time.Duration) (PersonAnswer, error) {
 	return c.person(ctx, person, &personFlightBudget{clock: cclock, age: maxAge})
 }
@@ -230,6 +234,10 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse,
 				return answer, nil
 			}
 			until = budget.deadline(c.now().Sub(flight.startedAt))
+			if until.IsZero() {
+				c.mu.Unlock()
+				return cachedPerson{}, personAskExpired(person, budget.age)
+			}
 		}
 		c.mu.Unlock()
 		return cachedPerson{}, pendingPersonAsk(until, fmt.Errorf("%w: %s", ErrNotCached, person))
@@ -253,7 +261,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse,
 				return answer, nil
 			}
 			c.mu.Unlock()
-			return cachedPerson{}, fmt.Errorf("%w: dispatch has been asked about %s for over %s with no answer", errStillAsking, person, limit)
+			return cachedPerson{}, personAskExpired(person, limit)
 		}
 		until = budget.deadline(age)
 	}

@@ -174,6 +174,24 @@ func TestAHoldNoteCutsConnectionsAndPreservesTokensAndGrants(t *testing.T) {
 	}
 }
 
+func TestAnInvalidHoldRejectsTheWholeStoreBatch(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := testwait.Context(t)
+	now := time.Now()
+	notes := []wire.AccessLoss{
+		{ID: uuid.NewString(), Person: "ada@example.com", Held: true, RecordedAt: now},
+		{ID: uuid.NewString(), Person: "bob@example.com", Held: true, Limited: true, RecordedAt: now},
+	}
+	if err := s.EndLost(ctx, notes); err == nil {
+		t.Error("EndLost accepted concurrent hold and limited flags, want a batch refusal")
+	}
+	var losses, holds int
+	err := pool.QueryRow(ctx, `select (select count(*) from access_losses), (select count(*) from person_standing)`).Scan(&losses, &holds)
+	if err != nil || losses != 0 || holds != 0 {
+		t.Fatalf("after EndLost, found %d loss rows and %d standing rows (%v), want both empty", losses, holds, err)
+	}
+}
+
 func TestALossIsKeptAsTheNoteTellsIt(t *testing.T) {
 	s, pool := newStore(t)
 	ctx := testwait.Context(t)

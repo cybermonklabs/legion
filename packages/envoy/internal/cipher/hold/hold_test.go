@@ -531,7 +531,15 @@ func TestAHangingDispatchServesALaterCheckAtTheOriginalDeadline(t *testing.T) {
 		t.Fatalf("the first check asked the hanging Dispatch %d times, want 1", got)
 	}
 	r.call.AwaitArmed(t, "the hanging call's requestTimeout on the call clock", 1)
+	short, cancel := context.WithDeadline(t.Context(), r.ask.Now().Add(hold.ReadReserve/2))
+	defer cancel()
+	if v := r.gate.Decide(short, ada); v.Kind != hold.AskBudgetElapsed {
+		t.Fatalf("admission with no time to wait while the shared question is pending = %v (%v), want AskBudgetElapsed", v.Kind, v.Err)
+	}
 	r.clock.Advance(3 * time.Second)
+	if v := r.gate.Decide(short, ada); v.Kind != hold.Served {
+		t.Errorf("admission with no time to wait after the shared ask cutoff = %v (%v), want Served from saved standing", v.Kind, v.Err)
+	}
 	if err := testwait.Receive(t, "the later check at the original ask deadline", callout()); err != nil {
 		t.Fatalf("Check(%s) at the original ask deadline = %v, want saved not-held", ada, err)
 	}
