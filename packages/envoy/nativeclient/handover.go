@@ -14,7 +14,8 @@ const (
 
 // HandOver ends the session for good where its program goes on in a new one, as at a /clear. handled are the ids of
 // the messages that the host has handled and that no answered receipt covers, those of a session before this one
-// among them. The host gives them to the new session in SessionMail.HandledBefore, so that none of them comes again.
+// among them. A message that was given again stands among them as its id and its SessionMessage.GivenAt in one text.
+// The host gives them all to the new session in SessionMail.HandledBefore as they are, so that none of them comes again.
 //
 // It does what End does, with three differences. It waits for no item that the host still has: the host answers each
 // of them before, with NotNow for what the old conversation was not shown, and that comes to the new session. It

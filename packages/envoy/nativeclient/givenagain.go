@@ -17,8 +17,9 @@ type stretchID struct {
 }
 
 type stretchCopy struct {
-	seq uint64
-	key string
+	spot
+	key       string
+	isSettled bool
 }
 
 type givenItem struct {
@@ -84,20 +85,24 @@ func (g *givenMail) takes(call uint64, page []native.SessionGivenCopy) {
 		_, isDone := g.done[key]
 		switch i := g.item(key); {
 		case i != nil && !i.isGone:
-			i.isOld = false
+			if i.isOld {
+				i.isOld, i.copy, i.event = false, c, eventOf(c.SessionMailCopy)
+			}
 		case i != nil:
 			*i = givenItem{key: key, copy: c, event: eventOf(c.SessionMailCopy)}
-		case !isDone:
+		case isDone:
+			g.done[key] = false
+		default:
 			g.items = append(g.items, &givenItem{key: key, copy: c, event: eventOf(c.SessionMailCopy)})
 		}
-		brought[name] = append(brought[name], stretchCopy{c.Seq, key})
+		brought[name] = append(brought[name], stretchCopy{spot: spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, key: key})
 	}
 	for name, copies := range brought {
-		highest := slices.MaxFunc(copies, bySeqOfStretch).seq
+		highest := slices.MaxFunc(copies, bySeqOfStretch).Seq
 		for _, had := range g.stretches[name] {
 			i := g.item(had.key)
-			hasEnded := had.seq < highest && i != nil && i.isGone && i.goneBy < call
-			isBrought := slices.ContainsFunc(copies, func(c stretchCopy) bool { return c.seq == had.seq })
+			hasEnded := had.Seq < highest && i != nil && i.isGone && i.goneBy < call
+			isBrought := slices.ContainsFunc(copies, func(c stretchCopy) bool { return c.Seq == had.Seq })
 			if !hasEnded && !isBrought {
 				copies = append(copies, had)
 			}
@@ -112,7 +117,7 @@ func (g *givenMail) takes(call uint64, page []native.SessionGivenCopy) {
 	g.forgetsWhatNoStretchNames()
 }
 
-func bySeqOfStretch(a, b stretchCopy) int { return cmp.Compare(a.seq, b.seq) }
+func bySeqOfStretch(a, b stretchCopy) int { return cmp.Compare(a.Seq, b.Seq) }
 
 func (g *givenMail) forgetsWhatNoStretchNames() {
 	g.items = slices.DeleteFunc(g.items, func(i *givenItem) bool {
@@ -169,6 +174,14 @@ func (g *givenMail) finishes(key string) {
 	g.done[key] = false
 }
 
+func (g *givenMail) settles(name stretchID, key string, seq uint64) {
+	for at, c := range g.stretches[name] {
+		if c.key == key && c.Seq == seq {
+			g.stretches[name][at].isSettled = true
+		}
+	}
+}
+
 func (g *givenMail) openItem(key string, given uint64) *givenItem {
 	if i := g.item(key); i != nil && !i.isGone && i.state == open && i.given == given {
 		return i
@@ -192,13 +205,13 @@ func (g *givenMail) finished() (all []native.SessionGivenID) {
 	for name, copies := range g.stretches {
 		first := slices.IndexFunc(copies, func(c stretchCopy) bool {
 			_, isDone := g.done[c.key]
-			return !isDone
+			return !isDone && !c.isSettled
 		})
 		if first < 0 {
 			first = len(copies)
 		}
 		if first > 0 {
-			all = append(all, native.SessionGivenID{GivenAt: name.givenAt, Session: name.session, Seq: copies[first-1].seq})
+			all = append(all, native.SessionGivenID{GivenAt: name.givenAt, Session: name.session, Seq: copies[first-1].Seq})
 		}
 	}
 	slices.SortFunc(all, func(a, b native.SessionGivenID) int {
@@ -217,11 +230,11 @@ func (g *givenMail) confirms(named []native.SessionGivenID, calls uint64) {
 		g.confirmed[name] = max(g.confirmed[name], id.Seq)
 		left := slices.DeleteFunc(slices.Clone(g.stretches[name]), func(c stretchCopy) bool {
 			_, isDone := g.done[c.key]
-			if isDone && c.seq <= id.Seq {
+			isCovered := (isDone || c.isSettled) && c.Seq <= id.Seq
+			if isCovered && isDone {
 				covered = append(covered, c.key)
-				return true
 			}
-			return false
+			return isCovered
 		})
 		if g.stretches[name] = left; len(left) == 0 {
 			delete(g.stretches, name)

@@ -72,7 +72,7 @@ func (w *lostCase) changesRights(isAsked bool, projects ...string) {
 	w.projects = projects
 	w.c.disconnect()
 	w.list, w.read = nil, nil
-	w.c.connect(fmt.Sprint(projects), projects, isAsked, w.now)
+	w.c.connect(fmt.Sprint(projects), holding(projects), isAsked, w.now)
 	w.pump()
 }
 
@@ -210,6 +210,68 @@ func TestLostProjects_RI3_ASignInWithoutTheProjectTakesItToo(t *testing.T) {
 	w.standsAt(8)
 	w.hasTold(lost("11:00:00"))
 	w.isGoneOf(0, "Q")
+}
+
+func TestLostProjects_RI3_TheOnlyProjectGoesLikeAnyOther(t *testing.T) {
+	t.Parallel()
+	none := []string{}
+	for name, run := range map[string]struct {
+		loses  func(*lostCase)
+		tokens int
+		since  string
+	}{
+		"the sign-in alone says so": {func(w *lostCase) { w.changesRights(false, none...) }, 0, "11:00:00"},
+		"the word comes first": {func(w *lostCase) {
+			w.comes(3, removalOf(4, "09:00:00"))
+			w.saves()
+			w.changesRights(true, none...)
+		}, 1, "09:00:00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := lostRights(t, 90, "10:00:00", "Q")
+			w.c.box.limits.open = 2
+			w.brings(of("Q", 1, 2, 3)...)
+			w.now = at("11:00:00")
+			run.loses(w)
+			w.isGoneOf(run.tokens, "Q")
+			w.putsOff(2)
+			w.handles("copy 1")
+			w.stores()
+			w.brings()
+			w.passes(time.Hour)
+			w.changesRights(false, none...)
+			w.brings(of("Q", 2, 3)...)
+			w.hasGiven("copy 1", "copy 2")
+			w.hasTold(lost(run.since))
+			w.begins("13:00:00", none...)
+			w.brings()
+			w.isGoneOf(0)
+			w.hasTold(lost(run.since))
+			w.begins("14:00:00", "Q")
+			w.brings(of("Q", 5)...)
+			w.hasGiven("copy 5")
+			w.hasTold(lost(run.since), back(run.since, "14:00:00"))
+		})
+	}
+}
+
+func TestLostProjects_RightsThatNameNoProjectTakeNoneAlong(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.c.box.limits.open = 1
+	w.brings(inOrder(of("P", 1), of("Q", 2))...)
+	w.changesRights(false)
+	w.stores()
+	w.brings(inOrder(of("P", 1), of("Q", 2))...)
+	w.handles("copy 1")
+	w.hasGiven("copy 1", "copy 2")
+	w.isGoneOf(0)
+	w.comes(2, removalOf(3, "10:30:00"))
+	w.saves()
+	w.isGoneOf(1, "Q")
+	w.signsIn()
+	w.hasTold(lost("10:30:00"), back("10:30:00", "10:00:00"))
 }
 
 func TestLostProjects_RI4_AClosedWordDoesNothingMore(t *testing.T) {
@@ -403,6 +465,65 @@ func TestLostProjects_RI16_AListThatWasOutSettlesNothing(t *testing.T) {
 	w.hasTold(back("10:00:00", "12:00:00"))
 }
 
+func TestLostProjects_RI16_AListWhoseAnswerWasLostGoesAgain(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 900, "12:00:00", "P", "Q")
+	w.brings(removalOf(1, "10:00:00"))
+	w.saves()
+	w.signsInAlone()
+	w.seq++
+	w.answer(coreList(native.SessionListStatusChanged, w.seq))
+	w.saves()
+	w.hasTold()
+	w.passes(time.Minute)
+	w.stores()
+	w.hasTold(back("10:00:00", "12:01:00"))
+}
+
+func (w *lostCase) answersBesideASave(seq uint64) {
+	w.t.Helper()
+	w.seq = seq
+	w.answer(coreList(native.SessionListStatusStored, seq))
+	if w.save == nil {
+		w.t.Fatal("no save is out")
+	}
+}
+
+func TestLostProjects_RI16_ALossThatIsOverHoldsNoLaterReturn(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.brings(of("P", 1)...)
+	w.follows(topicB)
+	w.comes(1, removalOf(2, "09:00:00"))
+	w.saves()
+	w.answersBesideASave(95)
+	w.changesRights(true, "P")
+	w.answersBesideASave(96)
+	w.changesRights(false, "P")
+	w.now = at("11:00:00")
+	w.changesRights(false, "P", "Q")
+	w.answersBesideASave(97)
+	w.saves()
+	w.hasTold(lost("09:00:00"), back("09:00:00", "11:00:00"))
+	w.brings(inOrder(of("P", 1), of("Q", 3))...)
+	w.hasGiven("copy 1", "copy 3")
+}
+
+func TestLostProjects_RI16_ALaterListDoesNotMoveTheNumberFromWhichAWordActs(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 150, "12:00:00", "P", "Q")
+	w.follows(topicB)
+	w.brings(removalOf(1, "10:00:00"))
+	w.saves()
+	w.answersBesideASave(160)
+	w.signsInAlone()
+	w.answersBesideASave(200)
+	w.follows(topicC)
+	w.answersBesideASave(400)
+	w.comes(1, removalOf(3, "11:00:00"))
+	w.isGoneOf(1, "Q")
+}
+
 func TestLostProjects_RI16_AWordWaitsForANewerOneOfItsProject(t *testing.T) {
 	t.Parallel()
 	w := lostRights(t, 900, "12:00:00", "P", "Q")
@@ -548,6 +669,47 @@ func TestLostProjects_RI18_NewRightsEndAWordThatNoPageHasBrought(t *testing.T) {
 	w.hasGiven("copy 6")
 	w.isGoneOf(0, "Q")
 	w.hasTold()
+}
+
+func TestLostProjects_RI18_AWordThatAnotherProgramConfirmedHoldsNoPlace(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		first  uint64
+		rights []string
+	}{"new rights came meanwhile": {90, []string{"P", "Q", "R"}}, "it is below the first list": {900, []string{"P", "Q"}}} {
+		t.Run(name, func(t *testing.T) {
+			w := lostRights(t, run.first, "10:00:00", "P", "Q")
+			w.follows(topicB)
+			w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
+			w.brings(removalOf(5, "09:00:00"))
+			w.saves()
+			w.changesRights(false, run.rights...)
+			w.stores()
+			w.brings(of("P", 6)...)
+			w.saves()
+			w.handles("copy 6")
+			w.standsAt(6)
+		})
+	}
+}
+
+func TestLostProjects_RI15_ALossThatTheHostCouldNotStoreComesAgain(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.follows(topicB)
+	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
+	w.saves()
+	w.stores()
+	w.brings(inOrder(of("P", 6), []native.SessionMailCopy{removalOf(5, "09:00:00")})...)
+	if w.save == nil || !w.save.listAskIsOver || len(w.save.missing) != 1 {
+		t.Fatalf("the host is to save %+v, want the end of the recovery with the loss", w.save)
+	}
+	w.cannotSave()
+	w.reconnectsAs()
+	w.stores()
+	w.passes(time.Minute)
+	w.saves()
+	w.hasTold(lost("09:00:00"))
 }
 
 func TestLostProjects_RI18_APageOfAnEarlierConnectionTakesNothing(t *testing.T) {

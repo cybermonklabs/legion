@@ -14,7 +14,9 @@ func (b *inbox) isOwnRemoval(c native.SessionMailCopy) bool {
 func (b *inbox) hearsRemovals(copies ...native.SessionMailCopy) {
 	for _, c := range copies {
 		if b.isOwnRemoval(c) {
-			b.removing[c.MessageID] = true
+			if b.reads {
+				b.removing[c.MessageID] = true
+			}
 			b.removals = append(b.removals, boxRemoval{c, b.reads})
 		}
 	}

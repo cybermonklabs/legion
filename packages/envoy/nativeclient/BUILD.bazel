@@ -137,6 +137,7 @@ go_test(
         "cases_receipts_test.go",
         "cases_restored_test.go",
         "cases_rights_test.go",
+        "cievents_test.go",
         "clock_test.go",
         "close_test.go",
         "coverage_test.go",
@@ -261,6 +262,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

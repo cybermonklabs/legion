@@ -297,6 +297,18 @@ func (m *messages) isRefused(id string, seq uint64) {
 
 func (m *messages) isFinished(id string) { m.known[id].end = endRefused }
 
+func (m *messages) settles(id string, seq uint64) {
+	for i, c := range m.known[id].copies {
+		if c.store != m.store || c.Seq != seq {
+			continue
+		}
+		m.known[id].copies[i].isPassed = true
+		if c.isShown && !c.isDoubted {
+			m.takesPlace(c.spot)
+		}
+	}
+}
+
 func (m *messages) isHandled(id string) {
 	k := m.known[id]
 	k.end = endHandled
@@ -321,7 +333,9 @@ func (m *messages) forgets(settled map[*messages]uint64, isOwnRead bool, isHeld 
 	}
 	isOpen := func(c messageCopy) bool { return !isSettled(c) }
 	maps.DeleteFunc(m.known, func(id string, k *message) bool {
-		k.isHandedOver = k.isHandedOver && (len(k.copies) == 0 || slices.ContainsFunc(k.copies, isOpen))
+		awaitsOwn := !isOwnRead && m.mayLieInTheOwn(k)
+		hasComeNowhere := len(k.copies) == 0 && !k.awaitsOwn
+		k.isHandedOver = k.isHandedOver && (awaitsOwn || hasComeNowhere || slices.ContainsFunc(k.copies, isOpen))
 		if id == withoutID {
 			k.copies = slices.DeleteFunc(k.copies, isSettled)
 			return len(k.copies) == 0
@@ -329,8 +343,8 @@ func (m *messages) forgets(settled map[*messages]uint64, isOwnRead bool, isHeld 
 		if slices.ContainsFunc(k.copies, isOpen) {
 			return false
 		}
-		k.awaitsOwn = !isOwnRead && m.mayLieInTheOwn(k)
-		if k.end != endHandled && !m.isNew(id, isHeld) {
+		k.awaitsOwn = awaitsOwn
+		if k.end != endHandled && !m.isNew(id, isHeld) && !(k.isHandedOver && awaitsOwn) {
 			return false
 		}
 		for box := range settled {

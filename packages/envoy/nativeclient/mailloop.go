@@ -459,6 +459,9 @@ func (m *ownMail) looksUp(r native.SessionReadOneRequest) {
 		if a == nil {
 			return
 		}
+		if a.Result != nil {
+			m.pace.brings("the event " + b.lookup.tries[number].key)
+		}
 		b.lookedUp(number, a, m.now())
 		m.hears(native.SessionCallVerbRead, a.Refusal, b.lookup.beat)
 	}))
@@ -504,8 +507,9 @@ func (m *ownMail) connected(l *link) {
 	if m.ending {
 		m.core.list.endPause = m.s.pauseOfTheEnds(m.core.list.endPause)
 	}
-	m.core.list.pathChange = l.rights.PathChange
-	m.core.connect(l.rights.Context, l.rights.Projects, l.change != m.signed, m.now())
+	present, _ := m.s.present()
+	m.core.list.pathChange = present.PathChange
+	m.core.connect(l.rights.Context, l.rights.heldProjects(), l.change != m.signed, m.now())
 	m.signed = l.change
 }
 

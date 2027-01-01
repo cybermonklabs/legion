@@ -105,6 +105,25 @@ func TestSessionMail_CI1_ASilentStoreHoldsTheMailForThirtySecondsOnce(t *testing
 	})
 }
 
+func TestSessionMail_CI1_ManyEventsHoldTheMailBehindThemNoLonger(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "150 wait at the start, and their store is well", func(t *testing.T, r *mailRig) {
+		for range 150 {
+			r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		}
+		r.svc.stores("plain")
+		r.hasList(topicOne)
+		r.start()
+		after(30 * time.Second)
+		if got := r.host.texts(); len(got) != 151 || got[150] != "plain" {
+			t.Errorf("after half a minute the host has %d messages, want the 150 events and the plain one behind them", len(got))
+		}
+		if reasons := r.host.events(); len(reasons) != 0 {
+			t.Errorf("the host hears %q, want each event with its text", reasons)
+		}
+	})
+}
+
 func TestSessionMail_CI2_WhatBecameOfAnEventReachesTheHost(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "each status once, and the program starts anew", func(t *testing.T, r *mailRig) {
@@ -279,6 +298,24 @@ func TestSessionMail_CI_AnEventThatIsGivenAgainComesWithItsText(t *testing.T) {
 	})
 }
 
+func TestSessionMail_CI_AnEventThatTheHostHasOverABreakKeepsItsText(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "it was given again", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		after(time.Second)
+		r.host.answersWith(func(*mailItem) *nativeclient.Answer { return nil })
+		r.operatorGives(1_000, 1, 1)
+		after(3 * time.Minute)
+		r.breaks()
+		after(10 * time.Second)
+		r.host.answersWith(handlesMail)
+		r.host.nth(2).answer(nativeclient.NotNow)
+		after(time.Minute)
+		r.host.got("event 1", "event 1 at 1000", "event 1 at 1000")
+	})
+}
+
 func TestSessionMail_CI_ALookupThatLeavesTheMemoryHoldsNoOther(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the service gives the first event again no more", func(t *testing.T, r *mailRig) {
@@ -302,5 +339,35 @@ func TestSessionMail_CI_ALookupThatLeavesTheMemoryHoldsNoOther(t *testing.T) {
 		r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
 		after(time.Second)
 		r.host.got("event 1", "event 2")
+	})
+}
+
+func TestSessionMail_CI_NoEventWaitsForALookupThatNobodySends(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the host puts the first event off while the lookup of the second is cut off", func(t *testing.T, r *mailRig) {
+		isFirst := true
+		r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+			if !isFirst {
+				return &nativeclient.Handled
+			}
+			isFirst = false
+			time.AfterFunc(1100*time.Millisecond, func() { g.answer(nativeclient.NotNow) })
+			return nil
+		})
+		r.signedIn(topicOne)
+		lost := false
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			isLost := !lost && q.Verb == native.SessionCallVerbRead && q.one.LogSeq == 20
+			lost = lost || isLost
+			return &mailTreatment{loseAnswer: isLost}
+		})
+		for range 3 {
+			r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		}
+		r.svc.stores("plain")
+		after(time.Second)
+		r.breaks()
+		after(20 * time.Second)
+		r.host.got("event 1", "event 1", "event 2", "event 3", "plain")
 	})
 }
