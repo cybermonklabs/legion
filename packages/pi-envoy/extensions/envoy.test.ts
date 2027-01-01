@@ -10762,6 +10762,8 @@ describe("envoy OMP extension", () => {
       let host = "ses_delivery";
       let finalRead = 0;
       const checkedHolders: string[] = [];
+      const feedReads: number[] = [];
+      const publishedBefore = natsState.published.length;
       const { agent, context, fixture, sends } = await bootDirectSession("feed-claim-takeover", {
         hostSessionID: () => host,
         dispatch: (url) => {
@@ -10780,6 +10782,8 @@ describe("envoy OMP extension", () => {
               holder = "ses_new_controller";
             return response({ role, holder: leaderAnswer, last_seen: 1 });
           }
+          const feedRead = /^\/api\/v2\/controller-feeds\/(\d+)\/parts\//.exec(url.pathname);
+          if (feedRead !== null) feedReads.push(Number(feedRead[1]));
           if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
           expect(url.searchParams.get("project")).toBe("ACME");
           if (host === "ses_delivery") {
@@ -10820,6 +10824,16 @@ describe("envoy OMP extension", () => {
         natsState.published.some(
           ({ subject, data }) => subject === topic && new TextDecoder().decode(data) === signal
         );
+      const relayed: { readonly session: string; readonly frame: string }[] = [];
+      const relay = (
+        controls: { readonly push: (data: string, reply?: string) => void },
+        session: string,
+        frame: string,
+        replyTo: string
+      ) => {
+        relayed.push({ session, frame });
+        controls.push(frame, replyTo);
+      };
       const isFeedCard = (content: unknown) => {
         const card = decode(String(content)) as { envoy?: { id?: string } } | undefined;
         return card?.envoy?.id === `dispatch-${id}`;
@@ -10838,11 +10852,58 @@ describe("envoy OMP extension", () => {
           turnSessions.push(host);
         }
       });
+      const requireAtMostOneTurnEach = (when: string) => {
+        for (const session of ["ses_delivery", "ses_new_controller"]) {
+          const turns = turnSessions.filter((each) => each === session).length;
+          if (turns > 1) {
+            throw new Error(
+              `${when}: ${session} started ${turns} controller turns for dispatch-${id}, want at most 1`
+            );
+          }
+        }
+      };
+      const requireOneStoredCopy = () => {
+        const copies = new Set(
+          relayed.map(({ frame }) => {
+            const copy = JSON.parse(frame) as {
+              readonly event_id: string;
+              readonly dedupe_key: string;
+              readonly source_event_id: string;
+              readonly payload: string;
+            };
+            const feed = JSON.parse(copy.payload) as { readonly id: number };
+            return `event_id=${copy.event_id} dedupe_key=${copy.dedupe_key} source_event_id=${copy.source_event_id} feed=${feed.id}`;
+          })
+        );
+        if (copies.size !== 1) {
+          throw new Error(
+            `the sessions received ${copies.size} stored copies of the feed, want 1: ${[...copies].join("; ")}`
+          );
+        }
+        expect([...copies]).toEqual([
+          `event_id=dispatch-${id} dedupe_key=dispatch-${id} source_event_id=${id} feed=${id}`,
+        ]);
+        expect([...new Set(feedReads)]).toEqual([id]);
+      };
+      const requireNoRepublication = () => {
+        const republished = natsState.published
+          .slice(publishedBefore)
+          .filter(
+            ({ subject, data }) =>
+              subject.startsWith("notifications.") &&
+              new TextDecoder().decode(data).includes(`dispatch-${id}`)
+          );
+        if (republished.length > 0) {
+          throw new Error(
+            `a host published dispatch-${id} again to ${republished.map(({ subject }) => subject).join(", ")}`
+          );
+        }
+      };
       const predecessorShowsFeed = () =>
         fixture.deliveries.some(({ content }) => isFeedCard(content));
       const roleReadsBeforeFeed = checkedHolders.length;
 
-      agent.push(manifest, inbox);
+      relay(agent, "ses_delivery", manifest, inbox);
       await until(
         "the predecessor shows the feed or acknowledges its disposition",
         () => predecessorShowsFeed() || reply(inbox, "nak") || reply(inbox, "done")
@@ -10872,7 +10933,7 @@ describe("envoy OMP extension", () => {
       if (replacement === undefined) throw new Error("no successor relay");
       const nextInbox = `${inbox}.next`;
       const beforeSuccessor = fixture.deliveries.length;
-      replacement.push(manifest, nextInbox);
+      relay(replacement, host, manifest, nextInbox);
       const successorCard = () =>
         fixture.deliveries.slice(beforeSuccessor).find(({ content }) => isFeedCard(content));
       await until(
@@ -10888,10 +10949,20 @@ describe("envoy OMP extension", () => {
       await until("the successor acknowledged the feed", () => reply(nextInbox, "done"));
       await settle();
       const settledTurns = [...turnSessions];
-      replacement.push(manifest, `${nextInbox}.repeat`);
+      requireAtMostOneTurnEach("after the successor's turn");
+      relay(replacement, host, manifest, `${nextInbox}.repeat`);
       await until("the successor acknowledged the duplicate without a turn", () =>
         reply(`${nextInbox}.repeat`, "done")
       );
+      await settle();
+      requireOneStoredCopy();
+      expect(relayed.map(({ session }) => session)).toEqual([
+        "ses_delivery",
+        "ses_new_controller",
+        "ses_new_controller",
+      ]);
+      requireNoRepublication();
+      requireAtMostOneTurnEach("after the redelivery");
       const shown = sends.find(({ content }) => isFeedCard(content));
       if (shown !== undefined) {
         expect(decode(String(shown.content))).toMatchObject({
