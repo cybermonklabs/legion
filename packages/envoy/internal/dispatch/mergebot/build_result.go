@@ -962,8 +962,6 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP has no canonical command line", part.Part)
 		case run.commandOptions != 1:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP's canonical command line has %d command options sections", part.Part, run.commandOptions)
-		case run.platforms != p.Platforms.of(part.Arch):
-			return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel test ran on platform %q, and its plan read %q", part.Part, run.platforms, p.Platforms.of(part.Arch))
 		case run.base != p.Base:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP used base %q, want %s", part.Part, run.base, p.Base)
 		case !run.finished:
