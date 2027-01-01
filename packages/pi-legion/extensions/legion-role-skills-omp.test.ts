@@ -292,5 +292,5 @@ test.skipIf(guard.skip)(
     }
     expect(fallback?.is_error, fallback?.text).toBe(false);
   },
-  600_000
+  60_000
 );
