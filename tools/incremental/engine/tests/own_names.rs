@@ -490,3 +490,74 @@ fn the_plug_in_hears_each_name_that_the_store_made_itself() {
         assert_eq!(last.map(|named| named.after), Some(now), "{one}: {heard:?}");
     }
 }
+
+/// `w` makes `a` and `v` makes `b`, both with the same bytes, so the store keeps one object of them, and the plug-in has each
+/// output put back as a name of that object. `u` reads `a`, which it declares, and writes other bytes to `out`; where `says`,
+/// its run says by digest what it read.
+fn beside_one_object(scratch: &Scratch, says: bool) -> Closures<'_> {
+    let bytes = "x".repeat(1024);
+    let answer = |asker: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) if asker == Some("u") => value(serde_json::json!({"asks": [file("a")]})),
+        _ => yes(asked),
+    };
+    let run = move |name: &str| match name {
+        "u" => {
+            let read = fs::read(scratch.path("a")).unwrap();
+            fs::write(scratch.path("out"), [read.as_slice(), b"!".as_slice()].concat()).unwrap();
+            let asked = if says { vec![got(file("a"), &digest(&read))] } else { Vec::new() };
+            with_path(done(name, asked), "out", "out")
+        }
+        _ => {
+            let to = if name == "w" { "a" } else { "b" };
+            fs::write(scratch.path(to), &bytes).unwrap();
+            with_path(done(name, Vec::new()), to, to)
+        }
+    };
+    let mut plugin = Closures::new(vec![unit("w"), needs("u", &["w"]), unit("v")], answer, run);
+    plugin.before_put = Some(Box::new(|_, puts| vec![PutAnswer::Link; puts.len()]));
+    plugin
+}
+
+/// The input `a` of `u` is a name of the store's object, put back so. While `u` does not run, the output `b` of another unit,
+/// with the same bytes, is put back as one more name of that object: the count of names of `a` goes up and its time of a
+/// change moves, and nothing else of it. `u` is kept in that command and in the two after it, whether its run said what it
+/// read or not, and the last command reads `a` no more.
+#[test]
+fn an_input_that_gets_a_name_by_the_put_back_of_another_unit_s_output_keeps_its_unit() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    for says in [false, true] {
+        let scratch = Scratch::new();
+        let mut plugin = beside_one_object(&scratch, says);
+        let first = scratch.drive(&mut plugin);
+        assert!(first.values().all(|end| matches!(end, End::Ran(..))), "says {says}: {first:?}");
+        objects_read_only(&scratch);
+        sleep(Duration::from_millis(60));
+        fs::remove_file(scratch.path("a")).unwrap();
+        let second = scratch.drive(&mut plugin);
+        assert!(matches!(second["w"], End::Restored(_)), "says {says}: {second:?}");
+        let names = |path: &str| fs::metadata(scratch.path(path)).unwrap().nlink();
+        let before = names("a");
+        sleep(Duration::from_millis(60));
+        fs::remove_file(scratch.path("b")).unwrap();
+        let mut ends = Vec::new();
+        let mut read = Vec::new();
+        for _ in 0..3 {
+            let mut one = None;
+            read.push(of_in_a(&read_in(&scratch, || one = Some(scratch.drive(&mut plugin)))));
+            ends.push(one.unwrap());
+            sleep(Duration::from_millis(60));
+        }
+        let what = format!("says {says}: {second:?}, then {ends:?}, reads of a {read:?}");
+        assert!(matches!(ends[0]["v"], End::Restored(_)), "{what}");
+        let inode = |path: &str| fs::metadata(scratch.path(path)).unwrap().ino();
+        assert_eq!((names("a"), inode("b")), (before + 1, inode("a")), "b is one more name of a: {what}");
+        assert!(ends.iter().all(|one| one["u"] == KEPT), "{what}");
+        assert_eq!(read[2], 0, "{what}");
+        assert_eq!(scratch.read("out"), format!("{}!", "x".repeat(1024)), "{what}");
+    }
+}
+
+/// How often a run read `a`.
+fn of_in_a(read: &[PathBuf]) -> usize {
+    read.iter().filter(|path| *path == Path::new("a")).count()
+}
