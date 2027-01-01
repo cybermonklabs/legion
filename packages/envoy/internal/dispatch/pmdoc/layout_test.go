@@ -1,12 +1,14 @@
 package pmdoc
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -119,17 +121,87 @@ func blocksOf(doc *Node) func(index int) (*Node, error) {
 	return func(index int) (*Node, error) { return doc.Children[index], nil }
 }
 
+var largeTrialPhases = [...]string{"snapshot", "splice_without_previous", "first_input_check", "splice_with_previous", "splice_and_second_input_checks", "whole_render", "whole_render_checks"}
+
+type largeTrialClocks struct {
+	started time.Time
+	seconds [len(largeTrialPhases)]time.Duration
+	count   [len(largeTrialPhases)]int
+	labels  [len(largeTrialPhases)]context.Context
+}
+
+func (c *largeTrialClocks) begin() {
+	if c != nil {
+		pprof.SetGoroutineLabels(c.labels[0])
+		c.started = time.Now()
+	}
+}
+
+func (c *largeTrialClocks) end(phase int) {
+	if c == nil {
+		return
+	}
+	c.seconds[phase] += time.Since(c.started)
+	c.count[phase]++
+	next := context.Background()
+	if phase+1 < len(c.labels) {
+		next = c.labels[phase+1]
+	}
+	pprof.SetGoroutineLabels(next)
+	c.started = time.Now()
+}
+
+func profileLargeTrials(t *testing.T) *largeTrialClocks {
+	t.Helper()
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("UNKNOWN: no output directory for Large profile")
+	}
+	cpu, err := os.Create(filepath.Join(output, "pmdoc-large-cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(cpu); err != nil {
+		_ = cpu.Close()
+		t.Fatal(err)
+	}
+	c := &largeTrialClocks{}
+	for index, name := range largeTrialPhases {
+		c.labels[index] = pprof.WithLabels(context.Background(), pprof.Labels("pmdoc-large-phase", name))
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := cpu.Close(); err != nil {
+			t.Error(err)
+		}
+		for index, name := range largeTrialPhases {
+			t.Logf("Large trial phase %s: count=%d elapsed_ns=%d", name, c.count[index], c.seconds[index].Nanoseconds())
+		}
+	})
+	return c
+}
+
 func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, doc, next *Node, runs []BlockRun) bool {
 	t.Helper()
+	return assertSpliceIsWholeWithClocks(t, name, markdown, offsets, layout, doc, next, runs, nil)
+}
+
+func assertSpliceIsWholeWithClocks(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, doc, next *Node, runs []BlockRun, clocks *largeTrialClocks) bool {
+	t.Helper()
+	clocks.begin()
 	before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
+	clocks.end(0)
 	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, blocksOf(next), nil)
+	clocks.end(1)
 	if !layoutsEqual(layout, before) {
 		t.Fatalf("%s: Splice without the old blocks modified the layout it was called on", name)
 	}
 	if !offsetsEqual(offsets, offsetsBefore) {
 		t.Fatalf("%s: Splice without the old blocks modified the offsets it was called with", name)
 	}
+	clocks.end(2)
 	byRows, byRowsOffsets, byRowsLayout, byRowsOK := layout.Splice(markdown, offsets, runs, blocksOf(next), blocksOf(doc))
+	clocks.end(3)
 	if byRowsOK != ok || byRows != got || !reflect.DeepEqual(byRowsOffsets, gotOffsets) || !reflect.DeepEqual(byRowsLayout, gotLayout) {
 		t.Errorf("%s: Splice of %v given the blocks as they were answers %q, %+v, %+v, %v; without them %q, %+v, %+v, %v",
 			name, runs, byRows, byRowsOffsets, byRowsLayout, byRowsOK, got, gotOffsets, gotLayout, ok)
@@ -140,10 +212,16 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 	if !offsetsEqual(offsets, offsetsBefore) {
 		t.Fatalf("%s: Splice modified the offsets it was called with", name)
 	}
+	clocks.end(4)
 	if !ok {
+		if clocks != nil {
+			pprof.SetGoroutineLabels(context.Background())
+		}
 		return false
 	}
 	want, wantOffsets, wantLayout, err := RenderWithLayout(next)
+	clocks.end(5)
+	defer clocks.end(6)
 	if err != nil {
 		t.Errorf("%s: Splice of %v answered, but the whole render fails: %v", name, runs, err)
 		return true
@@ -594,6 +672,7 @@ func generatedDocument(t *testing.T, minBytes int) *Node {
 
 func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	t.Parallel()
+	clocks := profileLargeTrials(t)
 	doc := generatedDocument(t, 400<<10)
 	markdown, offsets, layout, err := RenderWithLayout(doc)
 	if err != nil {
@@ -630,7 +709,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			name := fmt.Sprintf("large block %d %s", index, kind)
 			t.Run(name, func(t *testing.T) {
 				next := replaceBlocks(doc, map[int]*Node{index: changed})
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
+				ok := assertSpliceIsWholeWithClocks(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}), clocks)
 				tally.count(kind, isTextEdit(kind, block), ok)
 			})
 		}
@@ -645,7 +724,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			name := fmt.Sprintf("large round %d", round)
 			t.Run(name, func(t *testing.T) {
 				touched := slices.Sorted(maps.Keys(changes))
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+				ok := assertSpliceIsWholeWithClocks(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched), clocks)
 				tally.count("several", false, ok)
 			})
 		}
