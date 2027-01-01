@@ -138,7 +138,7 @@ type Manager struct {
 	pending              map[scope]*pendingLease
 	installations        map[AppRole]map[string]string
 	listings             map[string]ownerListing
-	answered             map[string]time.Time
+	appAnswered          map[string]time.Time
 	identities           map[string]GitIdentity
 	pendingIdentities    map[string]*pendingIdentity
 	pendingInstallations map[AppRole]*pendingInstallations
@@ -238,7 +238,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
 		listings:             map[string]ownerListing{},
-		answered:             map[string]time.Time{},
+		appAnswered:          map[string]time.Time{},
 		identities:           map[string]GitIdentity{},
 		pendingIdentities:    map[string]*pendingIdentity{},
 		pendingInstallations: map[AppRole]*pendingInstallations{},
@@ -631,11 +631,11 @@ func (m *Manager) answeredLocked(role AppRole, at time.Time) {
 	if err != nil {
 		return
 	}
-	if m.answered == nil {
-		m.answered = map[string]time.Time{}
+	if m.appAnswered == nil {
+		m.appAnswered = map[string]time.Time{}
 	}
-	if at.After(m.answered[app.AppID]) {
-		m.answered[app.AppID] = at
+	if at.After(m.appAnswered[app.AppID]) {
+		m.appAnswered[app.AppID] = at
 	}
 }
 
@@ -647,7 +647,7 @@ func (m *Manager) answeredSince(role AppRole, since time.Time) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.answered[app.AppID].After(since)
+	return m.appAnswered[app.AppID].After(since)
 }
 
 var errInstallationGone = errors.New("the installation is gone")
