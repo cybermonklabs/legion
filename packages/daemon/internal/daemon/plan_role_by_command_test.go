@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const planRolePrompt = "Check only the error messages."
@@ -266,8 +267,14 @@ func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 			p.w.dispatch, p.w.agentRuns, p.w.agentProgramRole = board, runs, reviewers
 
 			pods.replacePod("pod-old")
-			worker := mustClaimToken(t, custodyTestIssue, "checker")
+			worker, err := claim.AgentToken(p.project, custodyTestIssue, claim.Agent(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0])))
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.living {
+				if _, err := p.st.OpenTreeLifecycle(t.Context(), p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+					t.Fatal(err)
+				}
 				m, _, err := createPinnedForTest(t, p.sup, t.Context(), supervise.Claim{Token: worker, Project: p.project, Issue: custodyTestIssue,
 					Tree: custodyTestIssue, Role: "checker", State: supervise.StateQueued})
 				if err != nil {
