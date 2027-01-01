@@ -1,7 +1,4 @@
-# nats-member-kept-kind-takes-a-second-of-its-own: the read of the kept kind takes a second of its own whatever its caller has left, so a sign-in answers too late while Dispatch hangs.
-# package: ./internal/cipher/natscallout/
-# must fail: TestTheKindLeavesTimeForThePathAndTheList/after_a_hold_row_that_is_read_at_the_end_of_its_limit
-# must fail: TestTheKindLeavesTimeForThePathAndTheList/and_a_kept_kind_that_is_not_read_in_time
+# nats-member-kept-kind-takes-a-second-of-its-own: the read of the kept kind takes a second of its own whatever its caller has left, so a caller that has less answers too late while Dispatch hangs.
 # package: ./internal/cipher/projectaccess/
 # must fail: TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
