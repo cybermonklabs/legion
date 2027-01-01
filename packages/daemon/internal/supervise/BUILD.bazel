@@ -209,6 +209,7 @@ go_test(
         "review_head_test.go",
         "role_entries_test.go",
         "role_epoch_test.go",
+        "root_restart_budget_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",
