@@ -632,6 +632,7 @@ async function linkApartFromItsMod() {
       if (isShort) await until("the link to wait for its next short look", looksSoon)
       else await call(socketPath, "GET", "/elsewhere")
     }
+    await until("the hold's own look at the file", () => reads > before)
     await roundTrips(socketPath)
     return reads - before
   }
