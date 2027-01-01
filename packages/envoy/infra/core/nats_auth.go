@@ -73,7 +73,7 @@ func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions
 		}
 		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDispatch:
-		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantListener), true
+		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantDispatch), true
 	case KindDaemon:
 		return DaemonPermissions(), true
 	case KindClickHouse:
@@ -207,6 +207,26 @@ func (a Authorization) validateFallback() error {
 		return fmt.Errorf("noAuthUser %q names a pending user (no nkey); a client presenting no credential becomes a user the server knows", a.NoAuthUser)
 	case u.HasSeed:
 		return fmt.Errorf("noAuthUser %q names a user with a seed (hasSeed); it is the identity of a client presenting no credential, which no seed authenticates", a.NoAuthUser)
+	}
+	return nil
+}
+
+func (a Authorization) validateFallbackScope() error {
+	if a.NoAuthUser == "" {
+		return nil
+	}
+	u, _ := a.user(a.NoAuthUser)
+	for _, d := range []struct {
+		field string
+		rules *Rules
+	}{{"publish", u.Publish}, {"subscribe", u.Subscribe}} {
+		for i, entry := range d.rules.Allow {
+			subject, _, _ := strings.Cut(entry, " ")
+			first, _, _ := strings.Cut(subject, ".")
+			if first == "*" || first == ">" {
+				return InputErrorf("authorization", "authorization.noAuthUser %q: %s.allow[%d] %q must start with a literal subject token", u.Name, d.field, i, entry)
+			}
+		}
 	}
 	return nil
 }
@@ -511,7 +531,19 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 	return a.startScriptUsing(configHeader, serverArgs, configPath, Authorization.render)
 }
 
+// AWSStartScript renders the AWS NATS TCP startup script with authorization and a scoped fallback.
+func (a *Authorization) AWSStartScript(configHeader, serverArgs []string, configPath string) (string, error) {
+	return a.startScript(configHeader, serverArgs, configPath, Authorization.render, true)
+}
+
 func (a Authorization) startScriptUsing(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string) (string, error) {
+	return a.startScript(configHeader, serverArgs, configPath, render, false)
+}
+
+func (a *Authorization) startScript(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string, requireScopedFallback bool) (string, error) {
+	if a == nil {
+		return "", InputErrorf("authorization", "authorization is required for the NATS client port")
+	}
 	granted, err := a.validated()
 	if err != nil {
 		return "", InputErrorf("authorization", "authorization: %w", err)
@@ -540,6 +572,11 @@ func (a Authorization) startScriptUsing(configHeader, serverArgs []string, confi
 	}
 	if err := RenderedHubConfigRefusal(config, nil); err != nil {
 		return "", err
+	}
+	if requireScopedFallback {
+		if err := granted.validateFallbackScope(); err != nil {
+			return "", err
+		}
 	}
 	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
 	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil

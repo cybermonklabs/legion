@@ -100,5 +100,3 @@ while :; do
   wait $!
 done
 `
-
-const dispatchConfigBootstrap = `set -eu; mkdir -p /home/envoy/.config/legion; printf '%s\n' "$DISPATCH_LEGION_ENVOY_CONFIG" > /home/envoy/.config/legion/envoy.json; exec /usr/local/bin/envoy-dispatch`

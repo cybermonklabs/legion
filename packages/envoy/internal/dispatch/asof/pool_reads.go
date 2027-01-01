@@ -66,8 +66,9 @@ var ErrImportNeedsACut = errors.New("asof: BeginImport opens a transaction at a 
 // connection that reads for one search at a cut reads the same rows. Every statement the
 // transaction sends after the import is bound to the cut, as in any transaction BeginTx opens at a
 // cut (cutTx). Bind refuses a SET TRANSACTION, the import among them, and the decorator refuses a
-// begin query at a cut, since such a query could set its own access mode: this function alone sends
-// the import, beside the begin and its read-only mode that it writes itself.
+// begin query at a cut, since such a query could set its own access mode: only this function and
+// store.Pool's BeginReadBeside send the import, each beside a begin and a read-only mode that it
+// writes itself.
 //
 // It waits at most wait for a connection of pool; the begin runs under ctx alone, since pgx closes a
 // connection whose context ends in the middle of a statement. It sends the begin, the import and

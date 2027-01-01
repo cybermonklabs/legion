@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -105,6 +106,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 }
 
 func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
+	if childChangeRequested(child, fact) {
+		return e.startChildChange(ctx, tx, child, fact)
+	}
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
 		return err
@@ -141,6 +145,43 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		if err := e.store.CarryDefects(ctx, tx, child.Key, next, "", retained); err != nil {
 			return err
 		}
+	}
+	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+}
+
+func childChangeRequested(child record.Issue, fact intake.DispatchIssue) bool {
+	return taskSynchronize && child.Parent != nil && !claim.IsTreeRoot(child.Key, child.Tree) && child.ClosedOnChecksAt != nil &&
+		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && (fact.ActorSession == "" || controllerStatusWrite(fact))
+}
+
+func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
+	move, proven := ReadmissionOf(child, fact)
+	if !proven {
+		e.logOnCommit(ctx, unprovenReentryLine, "issue", child.Key, "seq", fact.Seq)
+		e.RereadOnCommit(ctx, child.Key)
+		return nil
+	}
+	child.Title, child.Rank = fact.Title, fact.Rank
+	if !fact.Recorded {
+		child.ShowPriority(fact.Priority, fact.Resolved, fact.Seq)
+	}
+	child.Status, child.DispatchStatus = "todo", "todo"
+	child.TodoMoveSeq = max(child.TodoMoveSeq, move)
+	child.LastDispatchSeq = max(child.LastDispatchSeq, fact.Seq)
+	if err := e.WriteIssue(ctx, tx, child); err != nil {
+		return err
+	}
+	started, err := e.StartRequestedChange(ctx, tx, child.Key, RequestOf(fact), ChangePlace{})
+	if err != nil || started == nil {
+		return err
+	}
+	root, err := e.store.Issue(ctx, tx, started.Tree)
+	if err != nil || root == nil {
+		return err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil || !live {
+		return err
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }

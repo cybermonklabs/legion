@@ -79,7 +79,8 @@ func openHeadCoverage(t *testing.T) *store.Store {
 func headWindowVector(t *testing.T, q querier, id, identity, text, pendingSince string) {
 	t.Helper()
 	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
-		values ('document_block', $1, $2, $2, $2, $3, $4::vector, $5::timestamptz)
+		select 'document_block', $1, $2::text, hash, hash, $3, $4::vector, $5::timestamptz
+		from (select `+contentHash("$2::text")+` as hash) h
 		on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
 			embedded_hash = excluded.embedded_hash, model = excluded.model, embedding = excluded.embedding, pending_since = excluded.pending_since`,
 		id, text, identity, embed.Literal(oneVector()), pendingSince)
@@ -308,7 +309,7 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	waitForHeadCoverage(t, db)
 	stop()
 	mustExec(t, db.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
-		values ('document_block','settled#1','text','text','2025-01-01')`)
+		values ('document_block','settled#1','text',`+contentHash("'text'")+`,'2025-01-01')`)
 	withTableTriggersOff(t, db, "embeddings", func(q querier) {
 		headWindowVector(t, q, "settled#1", foreignIdentity, "text", "2025-01-01")
 	})

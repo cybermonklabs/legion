@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -29,8 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -471,8 +474,8 @@ func requireProjectionCountersMarkAtCommit(t *testing.T, ctx context.Context, ru
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if tag, err := tx.Exec(ctx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, parent, run.projectID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("change the parent's document scope: %d rows, %v", tag.RowsAffected(), err)
+	if tag := facts.ExecItems(t, tx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, parent, run.projectID); tag.RowsAffected() != 1 {
+		t.Fatalf("change the parent's document scope: %d rows", tag.RowsAffected())
 	}
 	if during := marks(tx); !slices.Equal(during, before) {
 		t.Fatalf("the cache marks changed before commit: got %v, want %v", during, before)
@@ -753,7 +756,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		write: func(ctx context.Context, tx pgx.Tx) error {
 			markdown := "# Watched\n\nA watched passage.\n"
 			blocks := []pmdoc.BlockOffset{{ID: "watched", Type: "paragraph", From: 11, To: len(markdown) - 1}}
-			_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+			_, won, written, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 			if err != nil {
 				return err
 			}
@@ -940,7 +943,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 			graphstore.AttributeVisibility: graphstore.VisibilityProject,
 			graphstore.AttributeState:      graphstore.StateLive,
 		} {
-			value, held, err := graphstore.CurrentValue(ctx, run.database.Pool, graphstore.KindComment, comment, attribute)
+			value, held, err := graphstoretest.CurrentValue(ctx, run.database.Pool, graphstore.KindComment, comment, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of comment %s: %v", attribute, comment, err)
 			}

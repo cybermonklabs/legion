@@ -27,11 +27,11 @@ const SearchStepDisplayForTest = core.SearchStepDisplayForTest
 var ServerAwaitCrossProjectForTest = (*server).AwaitCrossProject
 
 func ServerBeforeCrossProjectReadForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeCrossProjectRead
+	return &v.Hooks.BeforeCrossProjectRead
 }
 
 func ServerBeforeSearchAskStatesForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeSearchAskStates
+	return &v.Hooks.BeforeSearchAskStates
 }
 
 var ServerBeginKeywordReadForTest = (*server).BeginKeywordRead
@@ -54,7 +54,7 @@ var ServerDecisionBlockChecksForTest = (*server).DecisionBlockChecks
 
 var ServerDrainSearchItemsBeforeSearchForTest = (*server).DrainSearchItemsBeforeSearch
 
-func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.KeepLosingKeywordRead }
+func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.Hooks.KeepLosingKeywordRead }
 
 var ServerMeaningSearchSlotsForTest = (*server).MeaningSearchSlots
 
@@ -87,7 +87,7 @@ func ServerSearchBesideWaitForTest(v *server) *time.Duration { return &v.SearchB
 func ServerSearchCutKeywordBudgetForTest(v *server) *time.Duration { return &v.SearchCutKeywordBudget }
 
 func ServerSearchScannedForTest(v *server) *func(displaymodel.SearchResponse) {
-	return &v.SearchScanned
+	return &v.Hooks.SearchScanned
 }
 
 var ServerStatementBoundForTest = (*server).StatementBound

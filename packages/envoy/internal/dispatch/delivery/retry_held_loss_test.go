@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -23,8 +23,9 @@ const takeOverLossOutage = 4 * takeOverFirstRetry
 func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
+	holdClock := fakeIntakeClock()
 	hold, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), "delivery-test-retry-held-loss", uuid.New(),
-		duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin})
+		duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Clock: holdClock})
 	if err != nil {
 		t.Fatalf("take the hold the row's step runs under: %v", err)
 	}
@@ -43,7 +44,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the durable the step deletes: %v", err)
 	}
-	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: clock.Real()}
+	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: holdClock}
 
 	var (
 		mu    sync.Mutex
@@ -72,7 +73,17 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 		connected := conn.IsConnected()
 		return connected, !connected
 	})
-	time.Sleep(takeOverLossOutage)
+	now := holdClock.Now()
+	besidesTheRenewal := func(armed []time.Time) []time.Time {
+		return slices.DeleteFunc(slices.Clone(armed), now.Add(intakeHoldRenew).Equal)
+	}
+	waiting := besidesTheRenewal(holdClock.AwaitArmedWhere(t, "the step to wait beside its hold's deadline after the try the cut lost", func(armed []time.Time) bool {
+		return len(besidesTheRenewal(armed)) > 1 && !slices.ContainsFunc(armed, now.Add(takeOverCallTimeout).Equal)
+	}))
+	if !slices.EqualFunc(waiting, []time.Time{hold.Deadline(), hold.Deadline()}, time.Time.Equal) {
+		t.Fatalf("after the lost try the hold's deadline and the step's wait are armed for %v, want both for %s: a wait that ends before it tries the step again while the connection is down", waiting, hold.Deadline())
+	}
+	holdClock.Advance(takeOverLossOutage)
 	replies.Restore()
 
 	if err := testwait.Receive(t, "the step's answer once the connection was back", answered); err != nil {

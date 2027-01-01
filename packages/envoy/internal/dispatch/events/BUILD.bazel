@@ -7,7 +7,10 @@ go_library(
     srcs = [
         "broker.go",
         "event_marks.go",
+        "event_read_ahead.go",
         "event_stream_relay.go",
+        "event_stream_relay_nohooks.go",
+        "event_stream_relay_testhooks.go",
         "horizon.go",
         "horizon_sharing.go",
         "horizon_writers.go",
@@ -53,6 +56,7 @@ go_test(
         "comment_delivery_test.go",
         "committed_test.go",
         "derived_test.go",
+        "event_read_ahead_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_lag_test.go",
         "event_stream_relay_test.go",

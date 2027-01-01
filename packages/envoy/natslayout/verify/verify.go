@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/stores"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -109,7 +108,7 @@ type Grants map[natslayout.Occupant]natsgrant.Permissions
 // Input is what Check judges: the step's layout, the grants of its occupants, the writer sets each
 // planned cut leaves (judged at the containment step in place of Grants for each occupant they
 // name, but a static user that Grants holds, whose grant is the one the hub renders), the subjects
-// each stream captures by its name, the context source's consumer names, each account's consumers
+// each stream captures or can take by its name, the context source's consumer names, each account's consumers
 // by their names, and the kind, as natsgrant names it, of each static user whose grant a kind's
 // builder makes, by the user's name, where a rule reads that kind.
 type Input struct {
@@ -158,7 +157,7 @@ func CutWriters(step natslayout.Step) Grants {
 }
 
 // InputFor is l's input with grants: the captures of the notification stream (its carried subjects
-// and the notice lane, which it can take), each bucket (its keys), each topology stream (its
+// and the two envoy lanes, which it can take), each bucket (its keys), each topology stream (its
 // subjects), the intake receiver's delivery stream (its subjects) and object store (its chunks and
 // metadata) and the control store (controlCaptures) that l places, and of no other stream l places,
 // the hold barrier, the mailboxes and catch-up's requests among them; each account's consumers that
@@ -197,7 +196,7 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 		for _, stream := range a.JetStream.Streams {
 			switch store, ok := declared[stream]; {
 			case stream == bus.Stream:
-				in.Captures[stream] = append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")
+				in.Captures[stream] = bus.StreamCapturableSubjects()
 			case strings.HasPrefix(stream, kvStream):
 				in.Captures[stream] = []string{kvKeys + strings.TrimPrefix(stream, kvStream) + ".>"}
 			case ok && store.Stream != nil:

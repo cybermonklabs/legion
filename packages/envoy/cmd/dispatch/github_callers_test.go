@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -30,7 +32,6 @@ import (
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -56,6 +57,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// Include CommitOnBranch when tracing GitHub reads: deploy attribution uses it to compare
+// a deploy commit with a pull request's merge commit.
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -292,7 +295,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			loop(ctx, func(context.Context, githubreads.Read, bool, string) error {
+			loop(ctx, func(context.Context, githubreads.Read, bool, githubreads.Failure) error {
 				once.Do(func() { close(ended) })
 				return nil
 			})
@@ -341,7 +344,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
 			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
-			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40), EventCIEvidence: true,
 			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
@@ -382,7 +385,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"api", "the delivery settings save and its GitHub access check and workflow reads", "api", func(t *testing.T) {
 			before := workflowReads.Load()
-			call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
+			call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
 				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 			if read := workflowReads.Load() - before; read != 2 {
@@ -409,15 +412,26 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
-			loop.Pass(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			asked := sentTo("/graphql")
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				loop.Run(ctx)
+			}()
+			testwait.Eventually(t, "the merge-state loop to read the record's pull request", func() bool { return sentTo("/graphql") > asked })
+			settle(t)
+			cancel()
+			testwait.Receive(t, "the merge-state loop to stop", ended)
 		}},
-		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
-			_ = window.Pass(t.Context())
+		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Sweep)", "merge_window", func(t *testing.T) {
+			_, _ = window.Sweep(t.Context(), true)
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
 			_ = window.Refresh(t.Context())
 		}},
-		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.Pass)", "merge_window", func(t *testing.T) {
+		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.PassUnder)", "merge_window", func(t *testing.T) {
 			evaluator := &mergewindow.Evaluator{
 				Pool:   database.Pool,
 				GitHub: appCtx.GitHub(),
@@ -426,7 +440,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 				},
 			}
-			evaluator.Pass(t.Context())
+			evaluator.PassUnder(t.Context(), database.Pool, 2*time.Second)
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
@@ -460,7 +474,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.Run(ctx, importer, architectureLeases, true, 0)
+				architecture.RunFromStart(ctx, importer, architectureLeases, 0)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {
@@ -721,12 +735,6 @@ func (k *gitHubCallKinds) total() int64 {
 	return int64(k.recorded)
 }
 
-type censusGrants struct{}
-
-func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
-	return brokertokens.Grant{Profile: profile, Placeholder: "census-placeholder-" + profile}, nil
-}
-
 type censusStagingReads struct{ mergebot.StagingReads }
 
 func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
@@ -743,7 +751,6 @@ func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]
 	return []mergebot.RunJob{
 		{Name: "test-arm64 (1)", HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
 		{Name: mergebot.CIOKCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "success"},
 	}, nil
 }
 

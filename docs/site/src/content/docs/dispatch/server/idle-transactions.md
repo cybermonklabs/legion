@@ -30,7 +30,7 @@ Neither they nor a compaction's read hold a lock that a write waits for.
 The edits of a document have no limit on their computing.
 Between two steps, a request that began to compute them more than a second ago lets its session sit idle for 75 seconds, up to its commit.
 A first step that computes for longer than 15 seconds still loses its session.
-A server that freezes over such a request holds the locks of the document and of its issue for up to those 75 seconds.
+A server that freezes over such a request holds the locks of the document and of its issue for up to those 75 seconds, unless another process replaces it as the publisher of the events outbox ([below](#what-a-frozen-process-can-still-hold-up)).
 
 Some transactions have a limit of their own in place of the 15 seconds.
 The streamed v1 issue list and the streamed v1 list of a project's current artifacts use `DISPATCH_ISSUE_STREAM_BOUND` as their idle timeout (130 seconds by default).
@@ -40,7 +40,18 @@ A batch of the search items worker uses 30 seconds, a write under a lease's fenc
 
 A frozen process or a cut link still holds up a write for about 15 seconds for each of its sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze while it waited for other work or computed edits.
 A batch of the search items worker that froze holds the lock of the search items for about 30 seconds, which the fills of the search counts and a search's own drain wait for.
+A step of the search index compaction keeps the lease `search-index-compaction` for about 15 seconds after its process froze, or after its statement ended where one still ran, up to about 4 minutes and 15 seconds in all, and no other step runs until then.
 A lock that a session holds outside a transaction, such as a document room's, has no limit.
+
+Another `worker` process can release some of these locks sooner when it takes the events outbox from a frozen publisher.
+The frozen publisher's hold lapses within 6 seconds, and the new process first ends the sessions that wait for their client inside a transaction begun before the lapse ([Roles](/legion/dispatch/running-dispatch/#roles)).
+It looks again for at most 2 seconds, because a freed lock can pass to another transaction of the frozen process.
+Work in progress, such as an index build or a VACUUM, goes on.
+The times above still apply to a frozen process that does not publish the outbox, to a replaced publisher whose sessions the new one could not end, and to a statement that was still at work at the last look and then left its transaction idle.
+The take-over cannot find a session that shows no process ID: a step of the search index compaction, a session that builds indexes, or a reading transaction of the meaning vector prewarm pass.
+If one of these freezes inside a transaction, its own idle limit ends it, 30 seconds for a compaction step and 15 seconds for the other two.
+None of them locks a row that the new publisher needs, so its first events go out all the same.
+If the publisher froze just before the commit of a write that had locked the hold's own row, the new publisher waits up to 15 seconds for the hold itself.
 
 ### The counter and the log
 
@@ -61,6 +72,7 @@ The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/
 | `event horizon` | `horizon` |
 | `event wakes` | `event-wakes` |
 | `display tree fill` | `text-trees` |
+| `background index builds` | `index-builds` |
 | `GitHub bulk GraphQL` | `github-graphql-bulk` |
 | `GitHub targeted GraphQL` | `github-graphql-targeted` |
 

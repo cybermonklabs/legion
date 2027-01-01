@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/asks/by-session", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The caller's counts (the person scope) of the open asks each session wrote, over the rows of " +
 			"GET /api/v1/inbox, by the rule whose browser-side statement is the web app's tallyBySession and " +
@@ -28,7 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"and most reads find them as they were: a read that names the tag of the counts it holds is answered " +
 				"304 with no body.",
 		},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: core.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

@@ -17,9 +17,9 @@ import (
 
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -98,21 +97,16 @@ type DepsInput struct {
 	// personal token's live in one cache and every writer that ends a credential drops its entry
 	// there. Nil builds one on Clock, which only this server's personal tokens then use.
 	IdentityCache *identity.Cache
-	// IdentityCacheOff builds the server with no identity cache, whatever IdentityCache holds:
-	// each request on a personal token runs its lookup. Only a test sets it, to count the
-	// statements a cache saves (TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement's
-	// negative control); a deployment leaves it false.
-	IdentityCacheOff bool
-	AgentTokens      *auth.SharedAgentTokens
-	ServerURL        string
+	AgentTokens   *auth.SharedAgentTokens
+	ServerURL     string
 	// ServedOrigins are the other addresses the server serves beside ServerURL
 	// (DISPATCH_SERVED_ORIGINS), and FormerOrigins the addresses it served before
 	// (DISPATCH_FORMER_ORIGINS): Deps.Origins reads dashboard URLs of both, so a link written at a
 	// former address keeps its target. Which address a request is answered at is the router's.
 	ServedOrigins []string
 	FormerOrigins []string
-	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
-	// Deps.WhoamiOrigins.
+	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami and GET /api/v2/me name;
+	// see Deps.WhoamiOrigins.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -185,9 +179,6 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// ListenerRosterUncached is for end-to-end test processes only; see
-	// Deps.ListenerRosterUncached.
-	ListenerRosterUncached bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
@@ -249,7 +240,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm),
+			envoy.WithCallDeadline(input.EnvoyCallDeadline)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -258,9 +250,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
-		}
-		if !input.EnvoyCallDeadline.IsZero() {
-			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
 		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
@@ -274,10 +263,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	identityPart := newIdentityDeps(input.IdentityDepsInput)
 	check := cmp.Or(input.CredentialCheck, apiaccess.DefaultCredentialCheck)
 	identityCache := input.IdentityCache
-	switch {
-	case input.IdentityCacheOff:
-		identityCache = nil
-	case identityCache == nil:
+	if identityCache == nil {
 		identityCache = identity.NewCache(input.Clock)
 	}
 	deps := core.Deps{
@@ -321,8 +307,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
 		Metrics:                  input.Metrics,
+		TreeLocks:                registerTreeLockSeries(input.Metrics),
 		Shares:                   input.Shares,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
@@ -375,7 +361,7 @@ type RouteMux interface {
 // GET /api/v2/me name its cut, caller-introspection routes answer with no cut, and the reads of
 // several records leave each member's route to answer the token. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
-// ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
+// ResultsScope (RouteRow.ResultsScope) nor CallerIntrospection
 // answers a results token 403 RESULTS_ONLY_TOKEN, and every route that the approve list does not
 // name (apiRoute.ApproveOnly) and that states no CallerIntrospection an approve-only token 403
 // APPROVE_ONLY_TOKEN. These refusals come before anything else the route does
@@ -423,7 +409,7 @@ func (s *server) background() Background {
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
-		QueueUndelivered:          (&conversations.Server{Server: s.Server}).QueueUndelivered,
+		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  s.timeAuth,
 		AskAtCommit:               s.askAtLinkCommit,
@@ -490,7 +476,7 @@ type Background struct {
 	// the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// QueueUndelivered queues the comment about end, a send to a role that ended undelivered in tx, a
+	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
 	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
 	// the end and its comment are stored together or not at all. It answers nil where no comment
@@ -498,8 +484,8 @@ type Background struct {
 	// document is gone, or another attempt of it for the role is on its way or arrived, and, with one
 	// Error line, where the event's row or its document is gone or the event is of neither an issue
 	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
-	// writes (outbox.Deps.QueueUndelivered).
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	// writes (outbox.Deps.Undelivered).
+	Undelivered rolesend.UndeliveredWriter
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before
@@ -513,7 +499,7 @@ type Background struct {
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
 	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
-	AskAtCommit func(ctx context.Context, w http.ResponseWriter, justResolved *http.Request) context.Context
+	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -630,7 +616,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
-	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
@@ -725,6 +710,8 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", undecodableRoutes(routes))
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", misplacedIssueTargets(routes))
+	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (keptAnswers): ", unstatedKeptAnswers(routes))
+	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
 	return refused
 }
 
@@ -788,7 +775,7 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
-	handler := s.routeOwnHandler(route)
+	handler := s.routeOwnHandler(route.Handler)
 	if route.RefusalFormForAPI() == apirefusal.V2Problem {
 		handler = withinHandlerScope(handler)
 	}
@@ -883,6 +870,7 @@ func routeLayerTable() []routeLayer {
 		// (withinSeenTarget).
 		{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
 		{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
+		{applies: everyRoute, wrap: (*server).hideAgentOrigins, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.refuseUnstorableParameters(route.Pattern, next)
 		}, judge: (*server).judgesNothing},
@@ -1031,7 +1019,7 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
-// credential's project (readsRoom), which is statements, runs on a timer of its own, once each
+// credential's project (readsRoom), which is a statement, runs on a timer of its own, once each
 // roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), so none waits
 // beside the upgrade's own read of the project, on the same tables, and refuses a sound upgrade at
 // its bound. It runs on a goroutine of its own and at most one at a time. The
@@ -1131,7 +1119,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
-				s.LiveChecksAwaitingUpgrade.Add(1)
+				s.Hooks.RunBeforeUpgradeWait()
 				select {
 				case <-ctx.Done():
 					return
@@ -1197,7 +1185,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			readIsDue := func() {
 				readAt = s.Clock().Now().Add(roomReadInterval)
 				reads.ResetAt(readAt)
-				s.RoomReadsStarted.Add(1)
+				s.Hooks.RunAfterRoomReadStart()
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
 			}
@@ -1233,7 +1221,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
-					s.RoomReadsAnswered.Add(1)
+					s.Hooks.RunAfterRoomReadAnswer()
 					if err != nil {
 						closeFor(err)
 						return
@@ -1256,7 +1244,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					}
 					// Counted once the check after it is armed, and before a refusal closes the
 					// socket, so a test that waits on the count reads where that check falls.
-					s.HeartbeatChecks.Add(1)
+					s.Hooks.RunAfterHeartbeatCheck()
 					if err != nil {
 						closeFor(err)
 						return
@@ -1296,9 +1284,12 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
 // it still reads the project of the room's document (documentSocketStillReadsRoom), on a timer of
-// its own (whileCallerResolves). The project read is statements, so it keeps that pace beside the
-// checks, which judge the credential every CredentialCheck from memory.
-const roomReadInterval = 15 * time.Second
+// its own (whileCallerResolves). A read ends within defaultSocketCheckBound, so a change that hides
+// the project while the socket is open closes it within nine seconds, which leaves the close one
+// second to reach the page within the ten seconds that a reader who lost the project may still read.
+// The project read is a statement, so it keeps that pace beside the checks, which judge the
+// credential every CredentialCheck from memory.
+const roomReadInterval = 6 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
 	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
@@ -1369,8 +1360,7 @@ func deploysOnlyRefusal(routes []core.ApiRoute) string {
 // the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
 // then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
 // It is built once from the rows of the route table (register), so it names every such route a
-// running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
-// of the results list is a /api/v1 route.
+// running Dispatch mounts, and no other.
 func resultsOnlyRefusal(routes []core.ApiRoute) string {
 	var listed []string
 	for _, route := range routes {
@@ -1413,6 +1403,19 @@ func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	return message + callerIntrospectionRefusalSuffix(routes)
 }
 
+func withoutAsOf(r *http.Request) *http.Request {
+	pairs := slices.DeleteFunc(strings.Split(r.URL.RawQuery, "&"), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(name)
+		return err == nil && key == core.AsOfParameter
+	})
+	target := *r.URL
+	target.RawQuery = strings.Join(pairs, "&")
+	r = r.WithContext(r.Context())
+	r.URL = &target
+	return r
+}
+
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
@@ -1433,6 +1436,9 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		}
 		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {
+				if queryDecoded {
+					r = withoutAsOf(r)
+				}
 				serveAtCut(w, r, name, absent, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return
 			}
@@ -1440,8 +1446,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
-		// the gate reads as_of only where the row answers it and its query declares it
-		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		// the gate reads as_of only where the row answers it.
 		if queryDecoded && !answers {
 			next(w, r)
 			return

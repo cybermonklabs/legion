@@ -8,7 +8,8 @@ Each claim records the contract its process registered with as `pluginContract`.
 A role's `pi-legion` declares the contract it was built against in the manifest its pack step writes (`packages/pi-legion/AGENTS.md`), and the daemon's boot pass (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon_reconciliation.go`) and its registration path (`internal/supervise/plugin.go`) agree on one rule:
 a registered claim whose recorded contract differs from the daemon's own, or is unrecorded
 — every claim is unrecorded the first time a daemon boots on a release that records contracts at all
-— runs on this daemon's plugin before it does anything else, and it gets there by being relaunched onto it, asked nothing first.
+— runs on this daemon's plugin before it takes its next task, and it gets there by being relaunched onto it, asked nothing first.
+A new release alone restarts no agent: the lane moves a claim only when it owes a task its process has not taken (`PluginWorkOwed` in `internal/supervise/plugin.go`), and that task goes to the relaunched process, so an agent idle or in a declared wait keeps its process until work arrives for it.
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
 A stale claim costs one paced wake, the relaunch itself, which keeps a worker's issue pod and its disk.
@@ -30,12 +31,13 @@ Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, w
 `claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
 
 Two relaunches stand outside the gate.
-The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push, and its wake is exempt from the pacing altogether, so an operator reads a running wave through the one session that comes back ahead of it.
+The project controller's own claim, idle and owed a task, is relaunched at once, whatever contract it records: its wake is exempt from the pacing altogether, so an operator reads a running wave through the one session that comes back ahead of it.
 A registration that still differs from the daemon's is relaunched at once too, under the plain `launch` kind, because it is that one claim's own launch rather than a wave: its agent is refused in words and its process exits on the refusal, so no running turn could lose anything.
 
-A worker's turn is waited out:
+A turn is waited out, the controller's too:
 a stale claim in a turn is left running, its relaunch held until the turn ends (`holdStaleRelaunch` records it, `turnEnded` runs it back through `refreshPlugin`, both in `packages/daemon/internal/supervise/`), because a worker the lane asks nothing is exactly the worker whose unpushed turn the relaunch would throw away.
-That end asks the gate for a credit of its own, and takes the next sweep's where the gate is full.
+That end relaunches the claim only when a task still waits that the process has not taken; a turn that ends owing nothing keeps its process.
+The relaunch at that end asks the gate for a credit of its own, and takes the next sweep's where the gate is full.
 The hold logs `supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end` once, and goes with the process it was made for if that process dies or is stopped first.
 The admitted wake re-reads its claim before it launches: a claim no longer stale, or in a turn since it was admitted, is relaunched not at all, keeps its turn and whatever task it holds, gives its credit back, and is admitted again once it is idle.
 Each relaunch is made once, uncharged, through the moved-address relaunch path (`interrupted` → `launch`;
@@ -129,6 +131,11 @@ The current `legion` states its own contract on every request to an operator rou
 A `legion` that knows the claim words but states no contract must be upgraded before the daemon: its `legion claims retry --failed` looks for `failed to start`, is served the stored `failed`, and retries nothing.
 Until it is upgraded, name each claim with `legion claims retry --claim <token>`.
 The default covers no other answer.
+
+The locator of an operator claim answer follows the request's header in the same way (entry `20261231152433`).
+A request with no header, with one that is not a positive number, or with a contract below `locator-task-repository` (entry `20261226215213`) is answered each locator without `sandbox.taskRepository`.
+A request like that, or one with a contract below `locator-outside-task` (entry `20261231133701`), is answered each locator without `outsideTask`.
+Every `legion` reads an operator claim strictly, so a `legion` from before an entry, the release an operator rolls back to included, refuses a claim that holds the entry's key.
 
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.

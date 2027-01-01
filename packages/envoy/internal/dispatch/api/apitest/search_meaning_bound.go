@@ -243,8 +243,9 @@ func (s *StatementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 }
 
 func (s *StatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	pid := conn.PgConn().PID()
 	s.Mu.Lock()
-	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: conn.PgConn().PID(), Sql: data.SQL, Err: data.Err})
+	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: pid, Sql: data.SQL, Err: data.Err})
 	s.Mu.Unlock()
 }
 

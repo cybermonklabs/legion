@@ -116,7 +116,7 @@ func hubOf(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
 
 func (h *hub) record(t *testing.T) presence.ServiceRecord {
 	t.Helper()
-	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js)
+	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js, native.ReadServiceKey)
 	require.NoError(t, err)
 	return record
 }
@@ -146,6 +146,7 @@ type waits struct {
 	waves  atomic.Pointer[chan func()]
 	turn   atomic.Pointer[time.Time]
 	turns  atomic.Int64
+	woken  atomic.Pointer[func(now time.Time) time.Time]
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -156,6 +157,19 @@ type wait struct {
 	of      *waits
 	lasts   time.Duration
 	forNote bool
+}
+
+func (w *waits) Now() time.Time {
+	now := w.Fake.Now()
+	if woken := w.woken.Load(); woken != nil {
+		return (*woken)(now)
+	}
+	return now
+}
+
+func (w *waits) sleep(t *testing.T, lasts time.Duration) {
+	woken := func(now time.Time) time.Time { return clocktest.AfterSleep(t, now, lasts) }
+	w.woken.Store(&woken)
 }
 
 func (w *waits) NewTimer(d time.Duration) clock.Timer {
@@ -239,8 +253,12 @@ func runReplicaOn(t *testing.T, url string, c *clocktest.Fake) *replica {
 
 func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string) *replica {
 	t.Helper()
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, token), ended: make(chan error, 1)}
-	settings := catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: r.token}
+	return runReplicaSet(t, c, catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: tokenFile(t, token)})
+}
+
+func runReplicaSet(t *testing.T, c *clocktest.Fake, settings catchup.Values) *replica {
+	t.Helper()
+	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: settings.TokenFile, ended: make(chan error, 1)}
 	r.service = catchup.New(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end

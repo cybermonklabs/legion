@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -61,7 +63,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	if _, err := database.Pool.RoomAppends(); err != nil {
 		t.Fatalf("open room-appends pool: %v", err)
 	}
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if _, err := database.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("open health pool: %v", err)
 	}
 	listener, err := database.Pool.Listener(ctx)
@@ -229,7 +231,7 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Pool.Close)
-	if _, err := server.Pool.Healthy(ctx); err != nil {
+	if _, err := server.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("open the health pool: %v", err)
 	}
 	rooms, err := server.Pool.Rooms()

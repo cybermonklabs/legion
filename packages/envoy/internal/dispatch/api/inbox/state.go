@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
 	"slices"
 	"time"
@@ -27,10 +26,19 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	seen, args := "", []any{actor.ID}
+	if !access.SeesEveryRow(viewer) {
+		seen, args = ` and `+access.ProjectClause(access.KeyProjectSQL("issue_key"), "$2"), append(args, access.VisibilityArgument(viewer))
+	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select issue_key, pinned, last_read_seq, dismissed, seq
-		from user_issue_state where login = $1 order by issue_key
-	`, actor.ID)
+		from user_issue_state where login = $1`+seen+` order by issue_key
+	`, args...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -341,7 +349,23 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }
 
+func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID string) error {
+	viewer, _ := core.ViewerFrom(ctx)
+	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
+		return nil
+	}
+	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
+	if err != nil || sees {
+		return err
+	}
+	return core.Errorf(apicode.SessionScope,
+		"this request's credential does not reach session %s; the person writes their mark on it at their own sign-in", sessionID)
+}
+
 func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, sessionID string, write userAgentStateWrite) (bool, error) {
+	if err := requireMarkableSession(ctx, tx, sessionID); err != nil {
+		return false, err
+	}
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
 	if clearedBefore != nil {

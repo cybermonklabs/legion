@@ -54,18 +54,18 @@ func renderKubeconfig(endpoint, ca, name string) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
-- name: %s
+- name: %q
   cluster:
     server: https://%s
     certificate-authority-data: %s
 contexts:
-- name: %s
+- name: %q
   context:
-    cluster: %s
-    user: %s
-current-context: %s
+    cluster: %q
+    user: %q
+current-context: %q
 users:
-- name: %s
+- name: %q
   user:
     exec:
       apiVersion: client.authentication.k8s.io/v1beta1
@@ -169,7 +169,7 @@ const (
 	dispatchProxyStartupTimeoutSeconds = 5
 	dispatchProxyStartupFailures       = 60
 	dispatchAppStartupPeriodSeconds    = 10
-	dispatchAppStartupFailures         = 180
+	dispatchAppStartupFailures         = core.DispatchStartupBudgetSeconds / dispatchAppStartupPeriodSeconds
 	dispatchStepStartupSeconds         = 2
 	dispatchStepStartupFailures        = 30
 	providerDeploymentAwaitSeconds     = 10 * 60
@@ -746,7 +746,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_IAP_AUDIENCE"), Value: dispatchIAPAudience(args.IapAudience, dispatch)},
 			valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_SERVER_URL", s.serverURL()))
+	appEnv = append(appEnv, valueEnv(core.EnvDispatchServerURL, s.serverURL()))
 	if len(s.servedOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SERVED_ORIGINS", strings.Join(s.servedOrigins, ",")))
 	}
@@ -770,6 +770,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.requireOutsideTaskArchitectSession {
 		appEnv = append(appEnv, valueEnv("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", "on"))
+	}
+	if s.forwardMergeManualResults {
+		appEnv = append(appEnv, valueEnv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "on"))
 	}
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
@@ -800,9 +803,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SESSIONS", strconv.Itoa(*s.meaningPrewarmSessions)))
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
-		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
+		corev1.EnvVarArgs{Name: pulumi.String(core.EnvNATSURLs), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	if s.ownReplyInbox {
 		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
+	}
+	if s.roleService {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
 	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
@@ -849,7 +855,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_MOVE_CONSUMERS", s.sessionMoveConsumers))
 	}
 	if s.projectOwnerFallback != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_PROJECT_OWNER_FALLBACK", s.projectOwnerFallback))
+		appEnv = append(appEnv, valueEnv(core.EnvDispatchProjectOwnerFallback, s.projectOwnerFallback))
 	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))

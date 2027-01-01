@@ -9,6 +9,8 @@ go_library(
         "client.go",
         "client_testhooks.go",
         "directory.go",
+        "nohooks.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -39,9 +41,12 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "listener_client_contract_test.go",
+        "listener_fixture_events_test.go",
         "listener_fixtures_test.go",
         "listener_identity_unchecked_test.go",
         "listener_maybe_stored_test.go",
+        "listener_readiness_test.go",
         "listener_refused_key_test.go",
         "listener_wire_contract_test.go",
         "send_limit_test.go",
@@ -51,6 +56,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/client-exchanges/refilling-lists.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/client-exchanges/roles-and-sessions.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/client-exchanges/subscription-and-removals.json",  # keep
         "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
         "//packages/envoy/cmd/listener:testdata/send-maybe-stored-answers.json",  # keep
     ],
@@ -67,7 +75,10 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/subjectnames",

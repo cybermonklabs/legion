@@ -150,7 +150,7 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 		told func(rig *waitRig) string
 	}{
 		{name: "its checker's claim fails", ends: checkerClaimFails, told: (*waitRig).workerDied},
-		{name: "its checker's start is held", ends: checkerStartHeld, told: (*waitRig).heldNotices},
+		{name: "its checker's start is held", ends: checkerStartHeld},
 	} {
 		t.Run("look 1 ends while parked: "+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -162,8 +162,13 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 			if got := rig.check(waitChild); !got.Open() || got.LookOpen || got.Last || got.Looks != 1 {
 				t.Fatalf("the check of %s after look 1 ended while parked = %+v, want it open at look 1 with no look", waitChild, got)
 			}
-			if told := tc.told(rig); !strings.Contains(told, "resume") {
-				t.Fatalf("the notice of %s's look 1 that ended while parked = %q, want it to say the next look waits for the issue's resume", waitChild, told)
+			if tc.told != nil {
+				if told := tc.told(rig); !strings.Contains(told, "resume") {
+					t.Fatalf("the notice of %s's look 1 that ended while parked = %q, want it to say the next look waits for the issue's resume", waitChild, told)
+				}
+			}
+			if held := rig.controllerNotices(waitChild, string(record.ProductionCheckHeldNotice)); held != 0 {
+				t.Fatalf("the end of %s's look 1 queued %d %s controller notices, want none", waitChild, held, record.ProductionCheckHeldNotice)
 			}
 		})
 	}

@@ -2,11 +2,8 @@ import { createContext, type ReactNode, useContext } from "react";
 
 import type { Actor } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
-import { MarkdownBody } from "../../refs/MarkdownBody";
-import { WHOLE_TEXT } from "../../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../../refs/text-references";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
-import { BULLET, rowDomId } from "../TreeRow";
+import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
 import { NodeActor } from "../tree-names";
 import { stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
@@ -173,15 +170,11 @@ export function Words({
 }): ReactNode {
   const { issueKey, tree } = useView();
   if (row.text === "") return null;
-  const source =
-    row.kind === "answer"
-      ? undefined
-      : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
     <div
       className={`min-w-0 [overflow-wrap:anywhere] ${WORD_SIZE[size]} ${stands(tree, row) ? tone : STRUCK}`}
     >
-      <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
+      <TreeRowMarkdown issueKey={issueKey} row={row} />
     </div>
   );
 }

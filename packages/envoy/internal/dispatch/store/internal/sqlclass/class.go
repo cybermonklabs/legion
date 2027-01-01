@@ -66,11 +66,15 @@ var bookkeepingTables = [...]string{
 	"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps", "doc_conditional_edit_queue",
 }
 
-// BookkeepingTables is the tables whose rows alone a statement of the class Bookkeeping changes.
+// BookkeepingTables is the tables that hold request keys, invocations and queued conditional edits:
+// a statement of the class Bookkeeping changes the rows of no other table.
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 
 // IsBookkeepingTable reports whether name, a table of the schema public, is one of BookkeepingTables.
-func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTables[:], name) }
+func IsBookkeepingTable(name string) bool {
+	tables := BookkeepingTables()
+	return slices.Contains(tables[:], name)
+}
 
 // Result is what Inspect reads from a text. SelectInto is a SELECT ... INTO, which creates a table
 // in SQL and assigns a variable in PL/pgSQL: Class leaves it out, since the text does not say which

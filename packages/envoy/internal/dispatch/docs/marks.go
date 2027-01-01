@@ -145,12 +145,29 @@ func anchorQuote(covered string) string {
 	return lineending.ToLF(covered)
 }
 
+type ErrQuoteTakesNoMark struct {
+	Kind  MarkKind
+	Place string
+}
+
+func (e *ErrQuoteTakesNoMark) Error() string {
+	noun := anchorKinds[string(e.Kind)]
+	if e.Kind == MarkAsk {
+		noun = "question"
+	}
+	return fmt.Sprintf("A %s cannot stand on text in %s. Quote a paragraph or a heading beside it.", noun, e.Place)
+}
+
 func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
 	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
+		var notAllowed *pmdoc.MarkNotAllowedError
+		if errors.As(err, &notAllowed) {
+			return pmdoc.Range{}, &ErrQuoteTakesNoMark{Kind: spec.Kind, Place: notAllowed.Place()}
+		}
 		return pmdoc.Range{}, documentSchemaError(err)
 	}
 	return range_, nil
@@ -182,9 +199,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return Anchored{}, err
 	}
-	if s.afterReadWarm != nil {
-		s.afterReadWarm(artifactID)
-	}
+	s.serviceSeams.runAfterReadWarm(artifactID)
 
 	wait, stop := s.markTimer(s.markWait)
 	defer stop()
@@ -204,9 +219,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		if final {
 			return Anchored{}, ErrAnchorMissing
 		}
-		if s.afterMarkMiss != nil {
-			s.afterMarkMiss(artifactID)
-		}
+		s.serviceSeams.runAfterMarkMiss(artifactID)
 
 		select {
 		case <-updates:
@@ -286,8 +299,7 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 
 func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	stagedLinks := 0
-	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
@@ -324,7 +336,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		}
 
 		write := func(next *pmdoc.Node, refused func(error) error) error {
-			stampWrittenBlockIDs(tree, next)
+			next = withWrittenBlockIDs(tree, next)
 			valid, err := pmdoc.ValidateDocument(next, "Update")
 			if err != nil {
 				return err
@@ -349,23 +361,24 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return write(next, nil)
 		}
 
+		if pmdoc.HoldsUnreadNode(tree, range_) {
+			return &ErrInvalidOp{Field: "anchor", Reason: "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
+				"and accepting it would remove that; reject the suggestion, or make it again without it"}
+		}
 		with := pmdoc.LineFeeds(replaceWith)
-		budget := pmdoc.NewWriteBudget()
-		next, err := acceptedSuggestionTree(valid, range_, id, with, budget)
+		next, err := acceptedSuggestionTree(valid, range_, id, with)
 		if err != nil {
 			return err
 		}
-		stagedLinks = budget.DroppedImageLinks()
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
 			)}
 		})
-	})
+	}))
 	if err != nil {
 		return "", err
 	}
-	s.logStagedImageLinks(artifactID, stagedLinks)
 	return kind, nil
 }
 

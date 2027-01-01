@@ -42,6 +42,7 @@ type namedAgent struct {
 	form   agentForm
 	agent  DispatchWorkflowActor
 	unread bool
+	placed bool
 	holds  []heldAgent
 }
 
@@ -50,6 +51,7 @@ type openText struct {
 	list               bool
 	member, name       []byte
 	kind, session, act textSpan
+	placed, actPlaced  bool
 	position           int
 	agents             []heldAgent
 }
@@ -130,6 +132,7 @@ func (open *openText) readMember(encoded []byte, at, end int) int {
 	case jsonStringIs(open.name, "kind"):
 		text = &open.kind
 	default:
+		open.placed = open.placed || open.placesAgent()
 		return end
 	}
 	*text = textSpan{}
@@ -138,6 +141,19 @@ func (open *openText) readMember(encoded []byte, at, end int) int {
 		return stop
 	}
 	return end
+}
+
+var (
+	actorPlaces = []string{"origin", "project"}
+	actPlaces   = []string{"origin", "session_title", "title", "cwd", "directory"}
+)
+
+func (open *openText) placesAgent() bool {
+	places := actorPlaces
+	if open.isMember("act") {
+		places = actPlaces
+	}
+	return slices.ContainsFunc(places, func(place string) bool { return jsonStringIs(open.name, place) })
 }
 
 func (a *DispatchAgents) add(named namedAgent, parent *openText) {
@@ -166,10 +182,11 @@ func (a *DispatchAgents) closeObject(closed openText, end int, parent *openText)
 	switch {
 	case kind == "session":
 		actor, err := decodeDispatchActor(a.encoded[closed.start:end])
-		a.add(namedAgent{textSpan: object, form: wholeActor, agent: actor, unread: err != nil}, parent)
+		a.add(namedAgent{textSpan: object, form: wholeActor, agent: actor, unread: err != nil, placed: closed.placed || closed.actPlaced}, parent)
 		if closed.act.end != 0 && actor.ActingSession != "" && actor.ActingSession != actor.ID {
 			a.found = append(a.found, namedAgent{
 				textSpan: closed.act, form: actAlone, agent: DispatchWorkflowActor{Kind: "session", ID: actor.ActingSession, Alone: true},
+				placed: closed.actPlaced,
 			})
 		}
 	case closed.act.end != 0:
@@ -177,14 +194,14 @@ func (a *DispatchAgents) closeObject(closed openText, end int, parent *openText)
 			Act struct{ Session string } `json:"act"`
 		}
 		err := json.Unmarshal(a.encoded[closed.start:end], &person)
-		named := namedAgent{textSpan: closed.act, form: actAlone, agent: DispatchWorkflowActor{Kind: "session", ID: person.Act.Session, Alone: true}, unread: err != nil}
+		named := namedAgent{textSpan: closed.act, form: actAlone, agent: DispatchWorkflowActor{Kind: "session", ID: person.Act.Session, Alone: true}, unread: err != nil, placed: closed.actPlaced}
 		if kind == "user" {
-			named.textSpan, named.form = object, personThroughAgent
+			named.textSpan, named.form, named.placed = object, personThroughAgent, closed.placed || closed.actPlaced
 		}
 		a.add(named, parent)
 	case session == "":
 	case parent != nil && closed.isMember("act"):
-		parent.act = object
+		parent.act, parent.actPlaced = object, closed.placed
 	case closed.isMember("through_token"), closed.isMember("agent"):
 		a.add(namedAgent{textSpan: closed.session, form: bareSession, agent: DispatchWorkflowActor{Kind: "session", ID: session, Alone: true}}, nil)
 	}
@@ -239,6 +256,64 @@ func (a DispatchAgents) Hide(hides func(DispatchWorkflowActor) bool) ([]byte, bo
 		return a.encoded, false
 	}
 	return shown, true
+}
+
+// Placed are the agents of which the text gives an origin or a project. An object that says it is a
+// session but does not decode as one stands among them as the zero actor.
+func (a DispatchAgents) Placed() []DispatchWorkflowActor {
+	var agents []DispatchWorkflowActor
+	for _, place := range a.found {
+		if place.placed {
+			agents = append(agents, place.agent)
+		}
+	}
+	return agents
+}
+
+// HideOrigins takes the origin and the project out of every agent that hides reports, and out of
+// every object that says it is a session but does not decode as one. The agent keeps its kind and
+// its id. Every other byte stays, and text with nothing to take out is returned as it came.
+func (a DispatchAgents) HideOrigins(hides func(DispatchWorkflowActor) bool) []byte {
+	var places []namedAgent
+	for _, place := range a.found {
+		if place.placed && (place.unread || hides(place.agent)) {
+			places = append(places, place)
+		}
+	}
+	if len(places) == 0 {
+		return a.encoded
+	}
+	slices.SortFunc(places, func(x, y namedAgent) int { return x.start - y.start })
+	return a.withoutOrigins(textSpan{0, len(a.encoded)}, places)
+}
+
+func (a DispatchAgents) withoutOrigins(span textSpan, places []namedAgent) []byte {
+	shown := make([]byte, 0, span.end-span.start)
+	at := span.start
+	for index, place := range places {
+		if place.start >= span.end {
+			break
+		}
+		if place.start < at {
+			continue
+		}
+		text := a.withoutOrigins(place.textSpan, places[index+1:])
+		shown = append(append(shown, a.encoded[at:place.start]...), withoutOrigin(place.form, text)...)
+		at = place.end
+	}
+	return append(shown, a.encoded[at:span.end]...)
+}
+
+func withoutOrigin(form agentForm, text []byte) []byte {
+	if form == actAlone {
+		return changedObject(text, func(act map[string]json.RawMessage) { deletePlaces(act, actPlaces) })
+	}
+	return changedObject(text, func(actor map[string]json.RawMessage) {
+		deletePlaces(actor, actorPlaces)
+		if act := actor["act"]; bytes.HasPrefix(act, []byte("{")) {
+			actor["act"] = withoutOrigin(actAlone, act)
+		}
+	})
 }
 
 func (a DispatchAgents) hideWithin(span textSpan, places []namedAgent, hidden []bool) []byte {
@@ -308,11 +383,16 @@ func rawTexts(values []json.RawMessage) [][]byte {
 
 func actWithoutAgent(act []byte) json.RawMessage {
 	return changedObject(act, func(members map[string]json.RawMessage) {
-		for _, name := range []string{"session_proven", "origin", "session_title", "title", "cwd", "directory"} {
-			delete(members, name)
-		}
+		delete(members, "session_proven")
+		deletePlaces(members, actPlaces)
 		members["session"] = json.RawMessage(dispatchHiddenSessionJSON)
 	})
+}
+
+func deletePlaces(members map[string]json.RawMessage, places []string) {
+	for _, place := range places {
+		delete(members, place)
+	}
 }
 
 func changedObject(text []byte, change func(map[string]json.RawMessage)) json.RawMessage {

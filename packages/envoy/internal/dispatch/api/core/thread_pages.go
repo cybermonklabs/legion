@@ -52,14 +52,34 @@ var commentThreadPageQuery = commentThreadsWith + threadpage.Select
 
 func (s *Server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadpage.Page, trees bool) (CommentThreadPage, error) {
 	pool := s.Deps.Store.Pool
-	selected, err := threadpage.Read(ctx, pool, commentThreadPageQuery, page.CommentArgs(key, artifact)...)
+	selected, err := s.SelectCommentThreads(ctx, pool, key, artifact, page)
 	if err != nil {
 		return CommentThreadPage{}, err
 	}
-	result := CommentThreadPage{Threads: make([]commentThreadRow, len(selected.Positions))}
+	comments, err := s.ReadCommentThreads(ctx, pool, who, key, artifact, selected)
+	if err != nil {
+		return CommentThreadPage{}, err
+	}
+	threads := s.ShapeCommentThreads(ctx, selected, comments, trees)
+	result := CommentThreadPage{Threads: make([]commentThreadRow, len(threads))}
 	result.Before, result.Remaining = selected.Older()
+	for i, thread := range threads {
+		result.Threads[i] = commentThreadRow{CommentRead: thread, LastActivityAt: selected.Positions[i].Activity()}
+	}
+	return result, nil
+}
+
+// SelectCommentThreads selects a page of the comment threads of an issue, or of those whose first
+// comment is anchored in artifact where it names one.
+func (s *Server) SelectCommentThreads(ctx context.Context, q Queryer, key, artifact string, page threadpage.Page) (threadpage.Selected, error) {
+	return threadpage.Read(ctx, q, commentThreadPageQuery, page.CommentArgs(key, artifact)...)
+}
+
+// ReadCommentThreads reads the comments of the threads that SelectCommentThreads selected for the
+// same issue and artifact, oldest first.
+func (s *Server) ReadCommentThreads(ctx context.Context, q Queryer, who model.Actor, key, artifact string, selected threadpage.Selected) ([]model.Comment, error) {
 	if len(selected.Positions) == 0 {
-		return result, nil
+		return nil, nil
 	}
 	statement := `select ` + inboxsql.CommentColumns + `
   from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
@@ -68,29 +88,30 @@ func (s *Server) readCommentThreadPage(ctx context.Context, who model.Actor, key
 	if artifact != "" {
 		statement = scopedCommentThreadRows
 	}
-	rows, err := pool.Query(ctx, statement, selected.IDs(), key)
+	rows, err := q.Query(ctx, statement, selected.IDs(), key)
 	if err != nil {
-		return CommentThreadPage{}, err
+		return nil, err
 	}
 	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return ScanComment(row) })
 	if err != nil {
-		return CommentThreadPage{}, err
+		return nil, err
 	}
-	comments, err = s.hydrateCommentReads(ctx, pool, EveryReader, who, comments)
-	if err != nil {
-		return CommentThreadPage{}, err
-	}
+	return s.hydrateCommentReads(ctx, q, EveryReader, who, comments)
+}
+
+// ShapeCommentThreads joins what ReadCommentThreads read to the selected threads, in their order. It
+// can read stored trees on the pool, so its caller holds no other connection.
+func (s *Server) ShapeCommentThreads(ctx context.Context, selected threadpage.Selected, comments []model.Comment, trees bool) []CommentRead {
+	threads := make([]CommentRead, len(selected.Positions))
 	indexes := make(map[string]int, len(selected.Positions))
 	for i, pos := range selected.Positions {
 		indexes[pos.ID] = i
-		result.Threads[i] = commentThreadRow{CommentRead: CommentRead{Replies: []displaymodel.ShapedComment{}}, LastActivityAt: pos.Activity()}
+		threads[i].Replies = []displaymodel.ShapedComment{}
 	}
 	parents := make(map[string]string)
-	if artifact != "" {
-		for _, comment := range comments {
-			if comment.ReplyTo != nil {
-				parents[comment.ID] = *comment.ReplyTo
-			}
+	for _, comment := range comments {
+		if comment.ReplyTo != nil {
+			parents[comment.ID] = *comment.ReplyTo
 		}
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
@@ -98,7 +119,7 @@ func (s *Server) readCommentThreadPage(ctx context.Context, who model.Actor, key
 	reader.Resolve()
 	for _, read := range reads {
 		if read.ReplyTo == nil {
-			result.Threads[indexes[read.ID]].Comment = read
+			threads[indexes[read.ID]].Comment = read
 		} else {
 			index, ok := indexes[*read.ReplyTo]
 			if !ok {
@@ -112,9 +133,9 @@ func (s *Server) readCommentThreadPage(ctx context.Context, who model.Actor, key
 				}
 			}
 			indexes[read.ID] = index
-			thread := &result.Threads[index]
+			thread := &threads[index]
 			thread.Replies = append(thread.Replies, read)
 		}
 	}
-	return result, nil
+	return threads
 }

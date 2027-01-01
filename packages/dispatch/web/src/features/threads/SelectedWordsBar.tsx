@@ -37,24 +37,31 @@ export function QuotableText({
   );
 }
 
-let asideFrom: Range | null = null;
+type SelectionEnds = Pick<Range, "endContainer" | "endOffset" | "startContainer" | "startOffset">;
+
+let asideFrom: SelectionEnds | null = null;
 const redraws = new Set<() => void>();
 
-export function stepAsideFromSelection(): void {
+function selectionEnds(): SelectionEnds | null {
   const selection = window.getSelection();
-  asideFrom = selection === null || selection.rangeCount === 0 ? null : selection.getRangeAt(0);
+  if (selection === null || selection.rangeCount === 0) return null;
+  const { endContainer, endOffset, startContainer, startOffset } = selection.getRangeAt(0);
+  return { endContainer, endOffset, startContainer, startOffset };
+}
+
+export function stepAsideFromSelection(): void {
+  asideFrom = selectionEnds();
   for (const redraw of redraws) redraw();
 }
 
 function steppedAside(): boolean {
-  const selection = window.getSelection();
-  if (asideFrom === null || selection === null || selection.rangeCount === 0) return false;
-  const range = selection.getRangeAt(0);
+  const ends = selectionEnds();
+  if (asideFrom === null || ends === null) return false;
   const same =
-    range.startContainer === asideFrom.startContainer &&
-    range.startOffset === asideFrom.startOffset &&
-    range.endContainer === asideFrom.endContainer &&
-    range.endOffset === asideFrom.endOffset;
+    ends.startContainer === asideFrom.startContainer &&
+    ends.startOffset === asideFrom.startOffset &&
+    ends.endContainer === asideFrom.endContainer &&
+    ends.endOffset === asideFrom.endOffset;
   if (!same) asideFrom = null;
   return same;
 }

@@ -2,19 +2,17 @@ package storetest
 
 import (
 	"context"
-	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) (*store.Pool, *pgxpool.Pool) {
@@ -93,53 +91,6 @@ func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 
 func (c *StatementCounter) Count() int64 {
 	return c.count.Load()
-}
-
-func AwaitQuiet(t testing.TB, counter *StatementCounter, quiet, within time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	last, since := counter.Count(), time.Now()
-	for time.Since(since) < quiet {
-		if time.Now().After(deadline) {
-			t.Fatalf("statements did not stop for %v within %v", quiet, within)
-		}
-		time.Sleep(20 * time.Millisecond)
-		if n := counter.Count(); n != last {
-			last, since = n, time.Now()
-		}
-	}
-}
-
-func AwaitQuietBecause(t testing.TB, counter *StatementCounter, quiet time.Duration, why string) {
-	t.Helper()
-	if strings.TrimSpace(why) == "" {
-		t.Fatal("storetest.AwaitQuietBecause needs a why: say which of the state, synctest.Wait and a later action's effect does not reach the code")
-	}
-	last, since := counter.Count(), time.Now()
-	testwait.Until(t, fmt.Sprintf("the statements counted to stop for %v (%s)", quiet, why), func() (int64, bool) {
-		if n := counter.Count(); n != last {
-			last, since = n, time.Now()
-		}
-		return last, time.Since(since) >= quiet
-	})
-}
-
-func RequireNoStatements(t testing.TB, counter *StatementCounter, window time.Duration, what string) {
-	t.Helper()
-	before := counter.Count()
-	time.Sleep(window)
-	if made := counter.Count() - before; made != 0 {
-		t.Errorf("%s: %d statements over %v, want none", what, made, window)
-	}
-}
-
-func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window time.Duration, what, why string) {
-	t.Helper()
-	before := counter.Count()
-	testwait.Span(t, window, why)
-	if made := counter.Count() - before; made != 0 {
-		t.Errorf("%s: %d statements over %v, want none", what, made, window)
-	}
 }
 
 type StatementRecorder struct {
@@ -302,6 +253,28 @@ func (c *CommitBetweenReads) Fired() bool {
 	return c.fired
 }
 
+// AfterCommit is a query tracer that runs a step once, right after PostgreSQL answers the first COMMIT
+// that stores something after Arm.
+type AfterCommit struct{ step atomic.Pointer[func()] }
+
+// Arm sets the step that the next stored COMMIT runs.
+func (c *AfterCommit) Arm(step func()) { c.step.Store(&step) }
+
+// TraceQueryStart leaves ctx as it is.
+func (c *AfterCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+// TraceQueryEnd runs the step at the end of a COMMIT that stored something.
+func (c *AfterCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if !store.AnsweredCommit(data.CommandTag) {
+		return
+	}
+	if step := c.step.Swap(nil); step != nil {
+		(*step)()
+	}
+}
+
 type StatementGate struct {
 	mu          sync.Mutex
 	match       func(pgx.TraceQueryStartData) bool
@@ -351,4 +324,96 @@ func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pg
 	if ended {
 		g.rolledBack <- data.Err
 	}
+}
+
+// RunningStatements is a tracer (Traced, TracedStore) that names the backends of the pool it
+// traces that run, at this moment, a statement it matches: from the start pgx reports of that
+// statement, sent on its own or in a batch (it is a pgx.BatchTracer too), to the end of that
+// statement or that batch. It is how a test names the backend of a call under test that runs on a
+// connection the product picks - a transaction it begins on its pool, a statement it sends on
+// whichever connection is free, a pool it opens from the pool's configuration, which carries the
+// tracer - and whose pid the test cannot read before the call sends it: the statement, while it
+// runs, names the call's backend. A backend that ran the statement once and runs another now - an
+// earlier attempt's, its connection back in the pool - is named no more, so no pid outlives the
+// attempt that sent the statement. A test waits for such a backend to queue behind a lock it
+// holds with WaitForRunningQueuedBehind.
+type RunningStatements struct {
+	matches func(sql string, args []any) bool
+	mu      sync.Mutex
+	running map[uint32]int
+}
+
+// NewRunningStatements is a RunningStatements on the statements whose SQL holds fragment. It
+// panics on an empty fragment: that matches every statement of the pool, so it would name the
+// backend of whatever else runs there, the fault a named backend is for.
+func NewRunningStatements(fragment string) *RunningStatements {
+	if fragment == "" {
+		panic("storetest: NewRunningStatements names no statement: give it a fragment of the call's own statement")
+	}
+	return NewRunningStatementsWhere(func(sql string, _ []any) bool { return strings.Contains(sql, fragment) })
+}
+
+// NewRunningStatementsWhere is a RunningStatements on the statements matches answers true for,
+// given each one's SQL and arguments: for a statement that other calls on the same pool send too,
+// told apart by the arguments the call under test sends it with. It panics on a nil matches.
+func NewRunningStatementsWhere(matches func(sql string, args []any) bool) *RunningStatements {
+	if matches == nil {
+		panic("storetest: NewRunningStatementsWhere names no statement: give it a matcher of the call's own statement")
+	}
+	return &RunningStatements{matches: matches, running: map[uint32]int{}}
+}
+
+type runningOn struct{ r *RunningStatements }
+
+func (r *RunningStatements) start(ctx context.Context, conn *pgx.Conn) context.Context {
+	pid := conn.PgConn().PID()
+	r.mu.Lock()
+	r.running[pid]++
+	r.mu.Unlock()
+	return context.WithValue(ctx, runningOn{r}, pid)
+}
+
+func (r *RunningStatements) end(ctx context.Context) {
+	pid, ok := ctx.Value(runningOn{r}).(uint32)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running[pid]--; r.running[pid] <= 0 {
+		delete(r.running, pid)
+	}
+}
+
+func (r *RunningStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !r.matches(data.SQL, data.Args) {
+		return ctx
+	}
+	return r.start(ctx, conn)
+}
+
+func (r *RunningStatements) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	r.end(ctx)
+}
+
+func (r *RunningStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil || !slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool {
+		return r.matches(queued.SQL, queued.Arguments)
+	}) {
+		return ctx
+	}
+	return r.start(ctx, conn)
+}
+
+func (r *RunningStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *RunningStatements) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	r.end(ctx)
+}
+
+// Backends is every backend that runs a statement r matches now, in pid order.
+func (r *RunningStatements) Backends() []uint32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.running))
 }

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -165,6 +167,60 @@ func requireNoWord(t *testing.T, answer searchAnswer, word, why string) {
 				t.Errorf("%s: the %s %s holds %q in %q", why, result.Kind, result.ID, word, text)
 			}
 		}
+	}
+}
+
+// The pages of a search at a past time hold the hundred comments that its reader may read and that hold
+// the word most often, in that order and none beyond, though comments of a private project and
+// comments deleted since hold it more often. This does not prove that the ranking keeps exactly a
+// hundred: one that keeps more costs time and changes no answer, so no answer can show it.
+func TestTheBestHundredCommentsAtACutFillThePages(t *testing.T) {
+	t.Parallel()
+	const beyond = 6
+	w := newSearchAtCutWorld(t, "BORDER", "Keep the light", "The keeper's notes.")
+	hidden := apitest.CreateInteractionIssue(t, w.handler, "BORDERH", "Keep the other light", "Other notes.").Key
+	body := func(times int) string { return strings.TrimSpace(strings.Repeat("lagoon ", times)) }
+	readable := make([]string, contracts.SearchKindDepth+beyond)
+	for index := range readable {
+		readable[index] = w.Comment(t, body(len(readable)-index))
+	}
+	for index := range 4 {
+		apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+hidden+"/comments", map[string]any{"body": body(len(readable) + 10 + index)}, "alice")
+	}
+	deleted := []string{w.Comment(t, body(len(readable)+1)), w.Comment(t, body(len(readable)+2))}
+	testserver.MakeProjectPrivate(t, w.database, *api.ServerDepsForTest(w.served), "BORDERH")
+	cut := w.Cut(t)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time())
+	for _, id := range deleted {
+		apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice")
+	}
+	w.Fill(t, cut)
+	hold := func(name string, query url.Values) {
+		t.Helper()
+		var got []string
+		for offset := 0; offset <= contracts.SearchKindDepth; offset += core.SearchMaxLimit {
+			query.Set("limit", strconv.Itoa(core.SearchMaxLimit))
+			query.Set("offset", strconv.Itoa(offset))
+			page := w.searchAtAs(t, query, cut, "bob")
+			if page.Total != len(readable) || page.Reachable != contracts.SearchKindDepth || page.Degraded != "" {
+				t.Errorf("%s: the page at %d counts %d, reaches %d and is degraded %q, want %d, %d and not", name, offset, page.Total, page.Reachable, page.Degraded, len(readable), contracts.SearchKindDepth)
+			}
+			for _, result := range page.Results {
+				got = append(got, result.ID)
+			}
+		}
+		if want := readable[:contracts.SearchKindDepth]; !slices.Equal(got, want) {
+			t.Errorf("%s: the pages hold %d comments, want the best %d in order:\n got %v\nwant %v", name, len(got), len(want), got, want)
+		}
+	}
+	hold("by words alone", apitest.Keywords("lagoon"))
+	hold("by meaning", meaning("lagoon"))
+	hold("by meaning in one project", url.Values{"q": {"lagoon"}, "project": {"BORDER"}})
+	*api.ServerSearchBesideWaitForTest(w.served) = apitest.PastTheRun
+	hold("by meaning on two connections", meaning("lagoon"))
+	testserver.AwaitBackgroundWrites(t, w.served)
+	if len(testserver.SearchRecordsWhere(t, w.database, "steps @> $1::jsonb", `[{"name":"second_connection","outcome":"ok"}]`)) == 0 {
+		t.Error("no search got a second connection, want one at least for the last pages")
 	}
 }
 
@@ -775,7 +831,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")
-	apitest.SeedExec(t, w.database, "the ask's typed block in a document of "+other,
+	facts.ExecItems(t, w.database.Pool,
 		`update public.asks set block_artifact_id = $1, block_id = 'seeded-block' where id = $2`, document.ID, ask)
 	w.Settle(t)
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", cutItem{kind: "ask", id: ask}.owner(), apitest.AngledVector(0.9, 3))

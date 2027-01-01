@@ -21,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).revokeSignInV2,
 		Resource: "signins", Kind: core.KindItemForAPI, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: core.BrokerRefusalAnswers(brokerRevokeSignInCall)},
+		ApproveOnly: true,
 		Scope:       core.ScopeDeploymentForAPI,
 		IDs:         &core.IdRoute{Reason: "a sign-in id at the secrets broker"},
 		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),

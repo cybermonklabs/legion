@@ -88,7 +88,7 @@ words() { jq -r --arg k "$1" '.lens_kinds[] | select(.id == $k) | .words' "$work
 
 sign_in setup "$login"
 
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Lens invocation check", force: true, actor: {kind: "session", id: $s},
     spec: "The spec three lenses are invoked on.\n\nIt holds one more paragraph."}')"
 want_status 201 setup "create the issue"
@@ -387,7 +387,7 @@ want_status 200 V2 "GET /api/v2/lens-kinds"
 expect V2 "GET /api/v2/lens-kinds matches /api/v1/schema/blocks lens_kinds" \
   "$(jq -cS '.lens_kinds' "$work/catalogue.json")" '.items'
 
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg parent "$key" --arg s "$session" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg parent "$key" --arg s "$session" \
   '{project: $p, title: "Lens v2 child", parent: $parent, force: true, actor: {kind: "session", id: $s}}')"
 want_status 201 V2 "create a child issue for v2 lens checks"
 child_key="$(jq -er '.key' "$work/body")" || fail V2 "create a child issue for v2 lens checks" "no key: $(body)"
@@ -458,7 +458,7 @@ cmp -s "$work/v1-refused.json" "$work/v2-refused.json" ||
     "v1: $(<"$work/v1-refused.json"); v2: $(<"$work/v2-refused.json")"
 pass V2 "GET /api/v2/lenses refusal matches v1 on person kind"
 
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Lens v2 sixty-lens chain", force: true, actor: {kind: "session", id: $s},
     spec: "Spec holding a sixty-lens triggered chain."}')"
 want_status 201 V2 "create chain issue"

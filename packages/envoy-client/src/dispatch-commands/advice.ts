@@ -169,6 +169,13 @@ export function renderAdvice(
     }
   }
 
+  for (const ask of advice.answered_asks_reverting ?? []) {
+    lines.push(
+      `This edit changed what the answered ask ${ask.id} asks: "${ask.question.slice(0, 80)}". ` +
+        "Dispatch writes back what the person answered when the document next settles, so this change does not last. A different question needs a new ask."
+    );
+  }
+
   const superseded = advice.superseded_approval;
   if (superseded !== undefined && (tool === "dispatch_doc_edit" || tool === "dispatch_artifact")) {
     const gates = Array.isArray(superseded.design_gates) ? superseded.design_gates : [];

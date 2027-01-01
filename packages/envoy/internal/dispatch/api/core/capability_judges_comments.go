@@ -54,11 +54,25 @@ func (s *Server) judgeComment(ctx context.Context, q Queryer, caller RuleCaller,
 	if err := ReplyQuoteRefusal(apicode.InvalidComment, "reply_to_block", input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return nil, err
 	}
+	if err := commentRespondsToInput(owner, input); err != nil {
+		return nil, err
+	}
+	if input, err = commentUnderInput(owner, input); err != nil {
+		return nil, err
+	}
+	reader := caller.Reader(ctx)
+	if input, err = commentRespondsTo(ctx, q, reader, owner, input); err != nil {
+		return nil, err
+	}
 	_, parties, err := ValidateCommentMentions(input, pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins))
 	if err != nil {
 		return nil, err
 	}
 	if err := OpenOwnerRefusal(ctx, q, owner, commentClosedWrite(input)); err != nil {
+		return nil, err
+	}
+	_, responds, err := commentTreePlace(ctx, q, reader, owner, input)
+	if err != nil {
 		return nil, err
 	}
 	thread, _, err := s.normalizeCommentThreadTarget(ctx, q, writer.Actor, owner, input)
@@ -70,6 +84,10 @@ func (s *Server) judgeComment(ctx context.Context, q Queryer, caller RuleCaller,
 	}
 	if input.Anchor != nil {
 		return s.anchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
+	}
+	if _, err := treePlaceKey(ctx, q, Deref(owner.IssueKey), Deref(input.Under), input.After, responds,
+		graphstore.KindComment, CommentRowID(), time.Now()); err != nil {
+		return nil, err
 	}
 	people, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, parties.People, parties.Explicit)
 	if err != nil {

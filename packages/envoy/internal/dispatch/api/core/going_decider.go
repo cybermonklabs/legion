@@ -19,21 +19,8 @@ type Decider struct {
 	Timeout      time.Duration   `json:"-" dispatch:"private"`
 }
 
-func (d *Decider) Model() string {
-	return d.ModelForAPI.ID
-}
-
 func (d *Decider) Record() going.Record {
 	return d.RecordForAPI
-}
-
-func (d *Decider) Reachable(ctx context.Context) bool {
-	_, err := d.ModelForAPI.Endpoint.Token(ctx)
-	return err == nil
-}
-
-func (d *Decider) Decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage) (agentloop.DecideResult, error) {
-	return d.decide(ctx, questions, state, nil)
 }
 
 func (d *Decider) decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage, authorize func(context.Context) error) (agentloop.DecideResult, error) {
@@ -46,11 +33,9 @@ func (d *Decider) decide(ctx context.Context, questions map[string]agentloop.Que
 			unread = err
 			return "", err
 		}
-		if authorize != nil {
-			if err := authorize(ctx); err != nil {
-				unauthorized = err
-				return "", err
-			}
+		if err := authorize(ctx); err != nil {
+			unauthorized = err
+			return "", err
 		}
 		return token, nil
 	}

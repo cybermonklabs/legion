@@ -96,10 +96,8 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // access again, and leaves the snapshot open for the reads that depend on what it found. An item
 // the reader may no longer read keeps what the page had and gets nothing newer.
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
-	if display && s.BeforeSearchAskStates != nil {
-		if err := s.BeforeSearchAskStates(ctx); err != nil {
-			return nil, err
-		}
+	if err := s.Hooks.beforeSearchAskStates(ctx, display); err != nil {
+		return nil, err
 	}
 	items := pageItemsOf(results)
 	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0

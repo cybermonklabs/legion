@@ -16,7 +16,7 @@ type shadow struct {
 	Definition func(cut string) string
 }
 
-// shadows are the shadowed tables, in the order Shadows writes them. Each one is the plan's
+// shadows are the shadowed tables, in the order Bind writes them. Each one is the plan's
 // decision 2 for its table. No definition reads another shadow: each reads public.<table>, and
 // what it needs of another table at the cut it reads from public.events itself. It is an array,
 // so that Bind marks the tables a statement names in an array of its length, with no allocation.
@@ -70,18 +70,8 @@ var shadows = [...]shadow{
 	// tuple at a cut; and no other read at a cut reads the store. With no row here, that holds of
 	// every statement that names graph_tuples at a cut, a later one that reads a tuple included: it
 	// reads no tuple, never the present store. A statement that names public.graph_tuples reads the
-	// present store outside the shadows, which the relation inventory test of the shadows refuses,
-	// since neither MachineryTables nor CutReadTables lists the table.
+	// present store outside the shadows.
 	{Table: "graph_tuples", Definition: noRowAtAnyCut("graph_tuples")},
-}
-
-// ShadowedTables are the names of the shadowed tables, in the order Shadows writes them.
-func ShadowedTables() []string {
-	tables := make([]string, len(shadows))
-	for index := range shadows {
-		tables[index] = shadows[index].Table
-	}
-	return tables
 }
 
 const cutSentinel = "\x00cut\x00"
@@ -123,10 +113,10 @@ func templateOf(s shadow) shadowTemplate {
 // keep. Every column of the table is the row's own, so a column added later is answered with no
 // change here. These writers change such a row after its insert, and the row as it stands is
 // right at the cut too:
-//   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
+//   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.Ledger.QueueReview).
 //   - artifact_reviews.carries_version: the back-fill 20261130181734 writes it, with no event, into
 //     a review written before migration 20261130181700, which left it null. Every later review
-//     holds it from its insert, which names it (docs.QueueReview) or, an insert of the release
+//     holds it from its insert, which names it (docs.Ledger.QueueReview) or, an insert of the release
 //     before, which names none, takes it from that migration's insert trigger. Each writes the
 //     version the review's carry followed, or nothing, and a carry was a carry from its insert,
 //     so the row as it stands is right at every cut.
@@ -310,27 +300,6 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 		end`
 }
 
-// Shadows is the body of a WITH list that holds one member for each shadowed table that tables
-// names, `<table> as not materialized (<definition>)`, in the order of shadows, the cut written in
-// each as a timestamptz literal. A name that is not a shadowed table adds no member, so with no
-// shadowed table named the body is empty. Bind puts the shadows of the tables a statement names in
-// front of it. NOT MATERIALIZED lets PostgreSQL push the statement's own filters into each
-// definition, as it does for the table, and drop each column of a definition that the statement
-// does not read. It stays so where a statement names a table many times: a materialized shadow is
-// read once, but for every row of the table and with every column, a search vector and a claim
-// included. On a copy of production's event log the issues shadow materialized made each statement
-// measured slower: the issue listing 6.7 s against 8.5 s, the issue read's row 0.15 s against 7.5
-// s, an issue's asks 0.4 s against 11 s.
-func Shadows(cut Cut, tables ...string) string {
-	var named [len(shadows)]bool
-	for _, table := range tables {
-		if index := shadowNamed(table, true); index >= 0 {
-			named[index] = true
-		}
-	}
-	return shadowList(cut, &named)
-}
-
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
@@ -396,6 +365,7 @@ func equalFoldASCII(word, name string) bool {
 	}
 	return true
 }
+<<<<<<< HEAD
 
 // MachineryTables are the tables that a past-time read reads as they are now, each with its
 // reason. Such a table holds no Dispatch content. It holds only the state of Dispatch's own
@@ -475,3 +445,5 @@ var CutReadTables = map[string]string{
 		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
 		"api's replyBlocksAtTheCut).",
 }
+=======
+>>>>>>> 42a0f1f9456d51a27ec8b9d73e13a2eadc09cdb1

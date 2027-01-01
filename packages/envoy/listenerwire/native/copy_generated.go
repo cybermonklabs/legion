@@ -142,10 +142,14 @@ const (
 	CopyPublisherGithub       = "github"
 	CopyPublisherEnvoy        = "envoy"
 	CopyPublisherLegionDaemon = "legion-daemon"
+	CopyPublisherProgram      = "program"
+	CopyPublisherSlack        = "slack"
+	CopyPublisherWhatsapp     = "whatsapp"
+	CopyPublisherGhostwispr   = "ghostwispr"
 )
 
 // copyPublisherWords is every word, in CopyBody's publisher's order.
-var copyPublisherWords = []string{CopyPublisherAgent, CopyPublisherDispatch, CopyPublisherGithub, CopyPublisherEnvoy, CopyPublisherLegionDaemon}
+var copyPublisherWords = []string{CopyPublisherAgent, CopyPublisherDispatch, CopyPublisherGithub, CopyPublisherEnvoy, CopyPublisherLegionDaemon, CopyPublisherProgram, CopyPublisherSlack, CopyPublisherWhatsapp, CopyPublisherGhostwispr}
 
 const (
 	FanoutGapStoodStill             = "stood_still"
@@ -155,10 +159,11 @@ const (
 	FanoutGapChainNotReadable       = "chain_not_readable"
 	FanoutGapSubagentMailBeforeList = "subagent_mail_before_list"
 	FanoutGapRowLost                = "row_lost"
+	FanoutGapCopyMissing            = "copy_missing"
 )
 
 // fanoutGapWords is every word, in FanoutGap's reason's order.
-var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost}
+var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost, FanoutGapCopyMissing}
 
 // CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of
 // a page's copy that no header carries. A project_removed word's body is a RemovalBody, and a gap
@@ -257,22 +262,45 @@ type FanoutGap struct {
 	// Why mail may be missing: one of fan-out's words when it writes, and any word of 1 to 64 of
 	// [a-z0-9_-] when it is read, so a reader of an older release takes a newer word (calls v77).
 	Reason string
-	// The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.
+	// The last log number lost, where fan-out knows it; never beside subagent_mail_before_list or
+	// copy_missing.
 	LastLostLogSeq uint64
-	// Since when mail may be missing, in milliseconds since 1970; for row_lost, 72 hours before the
-	// gap is written (calls v77).
+	// The log number of the one message whose copy is missing, under the entry's Envoy-Log-Id.
+	LogSeq uint64
+	// When the log stored that message, in nanoseconds since 1970.
+	LogTime int64
+	// Since when mail may be missing, in milliseconds since 1970: for row_lost, 72 hours before the
+	// gap is written (calls v77), and for copy_missing, when the log stored the message.
 	Since uint64
 }
 
 func readFanoutGap(r *recordReader) *FanoutGap {
-	r.keys([]string{"reason", "since"}, "last_lost_log_seq")
+	r.keys([]string{"reason", "since"}, "last_lost_log_seq", "log_seq", "log_time")
 	v := new(FanoutGap)
 	v.Reason = r.sessionWord("reason")
 	if r.has("last_lost_log_seq") {
-		if r.holds("reason", "subagent_mail_before_list") {
+		if !(!r.holds("reason", "subagent_mail_before_list") && !r.holds("reason", "copy_missing")) {
 			r.fail("%s is not held here", "last_lost_log_seq")
 		}
 		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1)
+	}
+	if r.holds("reason", "copy_missing") {
+		r.required("log_seq")
+	}
+	if r.has("log_seq") {
+		if !(r.holds("reason", "copy_missing")) {
+			r.fail("%s is not held here", "log_seq")
+		}
+		v.LogSeq = r.uintText("log_seq", 1)
+	}
+	if r.holds("reason", "copy_missing") {
+		r.required("log_time")
+	}
+	if r.has("log_time") {
+		if !(r.holds("reason", "copy_missing")) {
+			r.fail("%s is not held here", "log_time")
+		}
+		v.LogTime = r.timeText("log_time", 1)
 	}
 	v.Since = r.integerWithin("since", 1, JSONSequenceMax)
 	return v
@@ -283,6 +311,12 @@ func writeFanoutGap(v *FanoutGap) []byte {
 	o.text("reason", v.Reason)
 	if v.LastLostLogSeq != 0 {
 		o.text("last_lost_log_seq", strconv.FormatUint(v.LastLostLogSeq, 10))
+	}
+	if v.Reason == "copy_missing" || v.LogSeq != 0 {
+		o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
+	}
+	if v.Reason == "copy_missing" || v.LogTime != 0 {
+		o.text("log_time", strconv.FormatInt(v.LogTime, 10))
 	}
 	o.number("since", v.Since)
 	return o.bytes()

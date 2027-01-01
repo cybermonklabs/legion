@@ -10,14 +10,17 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,8 +40,9 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 		s.WriteAuthenticationError(w, r, err)
 		return false
 	}
-	key := r.PathValue("key")
-	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+	key, tasks := r.PathValue("key"), input.StoreTasks()
+	_, taskForm := input.PlanForm(tasks)
+	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -52,6 +56,14 @@ func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked [
 	}), err
 }
 
+// planVersionTasks answers the tasks of a plan write of tasks, and nil for any other write.
+func planVersionTasks(taskForm bool, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
+	if !taskForm {
+		return nil
+	}
+	return tasks
+}
+
 func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	input, ok := r.Context().Value(core.AdmittedPlanBodyKey{}).(core.PlanRecordInput)
 	if !ok {
@@ -62,6 +74,23 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
+	gitHub := planGitHubReads{
+		archives: sync.OnceValues(func() (map[string]workflowstore.TaskArchive, error) {
+			return s.verifyTaskArchives(r.Context(), input.Archives)
+		}),
+		pulls: originalTaskPulls{},
+	}
+	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.putIssuePlanUnderSchema(w, r, input, unchanged, gitHub)
+	})
+}
+
+type planGitHubReads struct {
+	archives func() (map[string]workflowstore.TaskArchive, error)
+	pulls    originalTaskPulls
+}
+
+func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
@@ -127,7 +156,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		if err := core.RequireTaskPlanSelection(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
+		if err := core.RequireTaskPlanVersion(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -138,13 +167,14 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 		actor = writer.Actor
 	}
+	var defectChecks []displaymodel.CheckBlock
 	if taskForm {
 		var err error
 		if dispositionWrite != nil && len(input.Archives) != 0 &&
 			s.answerPlanDispositionReplay(w, r, s.Deps.Store.Pool, dispositionWrite, nil) {
 			return
 		}
-		archives, err = s.verifyTaskArchives(ctx, input.Archives)
+		archives, err = gitHub.archives()
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -158,7 +188,11 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, func(preview []workflowstore.PlanTask) {
+		if defectChecks, err = s.readCheckDefectChecks(ctx, key, tasks); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, gitHub.pulls, func(preview []workflowstore.PlanTask) {
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
@@ -231,7 +265,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			}
 		}
 		if err == nil {
-			err = core.RequireTaskPlanSelection(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession)
+			err = core.RequireTaskPlanVersion(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks))
 		}
 		if err == nil && taskForm {
 			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn)
@@ -299,7 +333,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, pullReadErr)
 			return
 		}
-		if reasons, err = refusePlanDefectsAndCancellations(ctx, tx, key, previous, tasks, input.Cancellations); err != nil {
+		if reasons, err = refusePlanDefectsAndCancellations(ctx, tx, key, defectChecks, previous, tasks, input.Cancellations); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -821,8 +855,30 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 	return record, nil
 }
 
+// readCheckDefectChecks reads the issue's checks as its verified close compares them when a task
+// names a failed check result in fixes_defect: OpenCheckDefectIDs judges such a result from them,
+// and the comparison cannot run in the plan's transaction.
+func (s *Server) readCheckDefectChecks(ctx context.Context, issue string, tasks []workflowstore.PlanTask) ([]displaymodel.CheckBlock, error) {
+	var named []string
+	for _, task := range tasks {
+		if task.FixesDefect != "" && core.IsWriteID(task.FixesDefect) {
+			named = append(named, task.FixesDefect)
+		}
+	}
+	if len(named) == 0 {
+		return nil, nil
+	}
+	var failed bool
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from check_results
+		where check_issue_key = $1 and verdict = 'fail' and id = any($2::uuid[]))`, issue, named).Scan(&failed); err != nil || !failed {
+		return nil, err
+	}
+	return s.CheckDefectChecks(ctx, issue)
+}
+
 func refusePlanDefectsAndCancellations(
-	ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, tasks []workflowstore.PlanTask, cancellations []core.PlanTaskCancellation,
+	ctx context.Context, tx pgx.Tx, issue string, defectChecks []displaymodel.CheckBlock, previous *workflowstore.Plan,
+	tasks []workflowstore.PlanTask, cancellations []report.PlanTaskCancellation,
 ) (map[string]string, error) {
 	var named []string
 	for _, task := range tasks {
@@ -850,6 +906,11 @@ func refusePlanDefectsAndCancellations(
 				return nil, err
 			}
 			recorded = append(recorded, checks...)
+			open, err := core.OpenCheckDefectIDs(ctx, tx, issue, defectChecks, unbound, true)
+			if err != nil {
+				return nil, err
+			}
+			recorded = append(recorded, open...)
 		}
 		for _, task := range tasks {
 			if task.FixesDefect != "" && !slices.Contains(recorded, strings.ToLower(task.FixesDefect)) {

@@ -22,35 +22,20 @@ type requestPart struct {
 	form   settingsForm
 }
 
-// OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
+// OpenRequestPool opens a pool of up to size connections, which run as RequestRole and whose SQL requires a viewer.
 // It refuses effective ownership and privileges that can bypass row security. Closing system closes the request pool.
-func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	request, _ := system.SharedParts()
-	return openRequestPool(ctx, system, asRequestRole, int32(request))
+func OpenRequestPool(ctx context.Context, system *Pool, size int) (*Pool, error) {
+	return openRequestPool(ctx, system, asRequestRole, int32(size))
 }
 
 // OpenRequestStore copies system with a request pool in place of its owner-authorized pool.
 func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
-	pool, err := OpenRequestPool(ctx, system.Pool)
+	request, _ := system.Pool.SharedParts()
+	pool, err := OpenRequestPool(ctx, system.Pool, request)
 	if err != nil {
 		return nil, err
 	}
 	return system.RequestStore(pool), nil
-}
-
-// OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
-func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, requestSizeForTest(system))
-}
-
-// OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
-func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asOwnerForTest, requestSizeForTest(system))
-}
-
-func requestSizeForTest(system *Pool) int32 {
-	request, _ := system.SharedParts()
-	return min(int32(request), system.pool.Config().MaxConns)
 }
 
 func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
@@ -233,7 +218,7 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements)
+var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements())
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
@@ -243,11 +228,7 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 		_ = results.Close()
 		return nil, err
 	}
-	if err := readObservation(results); err != nil {
-		_ = results.Close()
-		return nil, err
-	}
-	return results, nil
+	return readObservation(results)
 }
 
 type viewedStatement interface {
@@ -277,11 +258,7 @@ func beginStatement(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptio
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	if err := observeRequestViewer(ctx, tx, sql); err != nil {
-		rollbackBounded(ctx, tx)
-		return nil, err
-	}
-	return tx, nil
+	return observeRequestViewer(ctx, tx, sql)
 }
 
 func queues(args []any) bool {
@@ -307,20 +284,11 @@ type txStatement struct {
 func (s txStatement) Query() (pgx.Rows, error)         { return s.tx.Query(s.ctx, s.sql, s.args...) }
 func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx, s.sql, s.args...) }
 
-const (
-	statementCommitTimeout = 5 * time.Second
-	rollbackTimeout        = time.Second
-)
-
-func rollbackBounded(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-	defer cancel()
-	_ = tx.Rollback(rollback)
-}
+const statementCommitTimeout = 5 * time.Second
 
 func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
-		rollbackBounded(ctx, tx)
+		RollbackDetached(ctx, tx)
 		return failed
 	}
 	commit, cancel := context.WithTimeout(ctx, statementCommitTimeout)

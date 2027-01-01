@@ -377,7 +377,7 @@ func TestARowWrittenBesideItsSourcesFirstKeyIsFilled(t *testing.T) {
 func TestEveryStepMarksItsBeginning(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	var asked, unmarked []string

@@ -16,14 +16,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Its fixed maximum size N comes from DISPATCH_MERGE_BOT_GROUP_SIZES at that pass. " +
 			"Each group also gives its mode, its judgement (the order Dispatch judged the day's groups in) and each omitted pull request's judged head, delivery rank and reason code. " +
 			"A reason can name the check, lower pull request or unread fact. A day with no group returns an empty list. " +
-			"To a caller who cannot see the issue's project, its rank says only that it has an issue, and its check is empty. " +
+			"A pull request that an issue of a project the caller cannot see holds or links, or that names one in its title, branch or rank, keeps its number, head and reason: its rank says only whether it has an issue, and its check is empty. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
 			"This route reads stored groups and makes no GitHub request.",
-		Handler:     (&Server{Server: s}).getMergeBotGroups,
-		Query:       mergeBotDayQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
-		Refusals:    mergeBotDayRefusals,
-		RefusalForm: core.RefusalProblem,
+		Handler:  (&Server{Server: s}).getMergeBotGroups,
+		Query:    mergeBotDayQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
+		Refusals: mergeBotDayRefusals,
 	}
 })

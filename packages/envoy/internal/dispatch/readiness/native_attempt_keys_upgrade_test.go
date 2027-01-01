@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package readiness_test
 
 import (
@@ -495,7 +497,7 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 			return err
 		}
 		defer database.Pool.Close()
-		_, err = database.MigrateVersions(ctx, nil, otherVersions)
+		_, err = storetest.MigrateVersions(ctx, database, otherVersions)
 		return err
 	})
 	login := admin.Pool.Config().ConnConfig.Database
@@ -571,7 +573,7 @@ func seedAttemptKeySlots(t *testing.T, ctx context.Context, admin *store.Store, 
 
 func migrateAttemptKeysDDL(t *testing.T, ctx context.Context, migrator *store.Store) {
 	t.Helper()
-	if err := migrator.MigrateThrough(ctx, attemptKeysDDLVersion); err != nil {
+	if err := storetest.MigrateThrough(ctx, migrator, attemptKeysDDLVersion); err != nil {
 		t.Fatalf("install attempt key projection: %v", err)
 	}
 }

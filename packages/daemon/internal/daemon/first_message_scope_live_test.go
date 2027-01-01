@@ -24,7 +24,7 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	implementer, tester, merger := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleMerger)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": "FOREIGN", "name": "Other project"}, nil)
 	var foreignCreated struct {
 		Key string `json:"key"`

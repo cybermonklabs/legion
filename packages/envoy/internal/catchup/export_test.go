@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -16,7 +17,7 @@ var (
 )
 
 func (s *Service) WriteRecordOn(ctx context.Context, last presence.ServiceRecord) error {
-	_, err := presence.WriteServiceRecord(ctx, s.standing().store.Conn, last)
+	_, err := presence.WriteServiceRecord(ctx, s.standing().store.Conn, native.ReadServiceKey, last)
 	return err
 }
 
@@ -45,11 +46,31 @@ func (s *Service) ApartUntil() time.Time {
 }
 
 // Queues are the queues of the standing login's subscriptions, and "" for one of its own.
-func (s *Service) Queues() (queues []string) {
-	for _, sub := range s.standing().subscriptions() {
+func (s *Service) Queues() (queues []string) { return s.standing().Queues() }
+
+// Queues are the queues of these logins' subscriptions, as Service.Queues says.
+func (p *logins) Queues() (queues []string) {
+	for _, sub := range p.subscriptions() {
 		queues = append(queues, sub.Queue)
 	}
 	return queues
+}
+
+// Leaving reports whether these logins have begun to leave.
+func (p *logins) Leaving() bool {
+	select {
+	case <-p.leaving:
+		return true
+	default:
+		return false
+	}
+}
+
+// StopWatching ends the watcher of these logins with the loss of a login beside them that it has not read.
+func (p *logins) StopWatching() {
+	p.answer.RemoveStatusListener(p.changed)
+	p.watching.Wait()
+	p.lostBeside <- struct{}{}
 }
 
 // Settled reports whether the standing login has answered every heartbeat that its client has.
@@ -73,6 +94,13 @@ func (s *Service) Failure() error {
 func (s *Service) HoldAttendance() (release func()) {
 	s.attendance.asking.Lock()
 	return s.attendance.asking.Unlock
+}
+
+// BreakNow begins a new time in which the replica takes every heartbeat, and leaves the standing login as it is.
+func (s *Service) BreakNow() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apartUntil = s.clock.Now().Add(ApartFor)
 }
 
 func (s *Service) Stopping() bool { return s.stopping.Load() }
@@ -169,8 +197,8 @@ func NotesWhileItAsks() bool {
 	return err == nil
 }
 
-// Standing is the pair of logins that counts, to tell it from the next one.
-func (s *Service) Standing() any { return s.standing() }
+// Standing is the pair of logins that counts. A test keeps it to follow the pair after the next one has taken over.
+func (s *Service) Standing() *logins { return s.standing() }
 
 func (s *Service) CloseAnsweringLogin() { s.standing().answer.Close() }
 

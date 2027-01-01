@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch's event relay can hand on each event as it commits, in no order, for live lists that need no order.
+  An event write that stays open no longer delays the events after it, up to 10,000, for such a reader; the ordered event feed still waits for it.
+  Nothing subscribes to the new feed yet.
+  `/metrics` counts the feed's reads and events in eight `envoy_dispatch_list_*` counters.
+time: 2026-12-30T08:00:00Z
+custom:
+  Issue: committed-event-feed

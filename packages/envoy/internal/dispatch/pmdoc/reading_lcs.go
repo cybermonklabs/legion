@@ -11,7 +11,7 @@ func (r *readings) everyLCS(part *readingPart, left *int) [][2]int {
 		return nil
 	}
 	live, next := r.live.siblingsOf(parent), r.next.siblingsOf(uploaded)
-	meter := readingMeter{left: *left, walks: r.walks}
+	meter := readingMeter{left: *left, readingCounts: r.readingCounts}
 	var walk readingWalk
 	charge := func(width int) bool {
 		var ok bool
