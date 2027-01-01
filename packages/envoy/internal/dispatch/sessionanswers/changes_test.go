@@ -1467,14 +1467,47 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 		}
 	}
 	for name, statement := range map[string]string{"the render": renderQuery, "the reach": reachQuery} {
-		var generic, custom int64
-		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`,
-			statement).Scan(&generic, &custom); err != nil {
-			t.Fatalf("read how the connection planned %s: %v", name, err)
+		requireTwoGenericRuns(t, single, name, statement)
+	}
+}
+
+func TestTheListRunsUnderItsGenericPlan(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	single := storetest.SingleConnection(t, f.database)
+	ctx := context.Background()
+	since, horizon := time.Now().Add(-7*24*time.Hour), f.newest(t)
+	for range 2 {
+		for _, commandOutcomes := range []bool{false, true} {
+			items, err := List(ctx, single.Pool, *model.ServerViewer, answersReader, since, commandOutcomes)
+			if err != nil {
+				t.Fatalf("read the list: %v", err)
+			}
+			if len(items) == 0 {
+				t.Fatal("the list holds nothing, so it says nothing of how a list is planned")
+			}
+			if _, _, err := ListAsOf(ctx, single.Pool, *model.ServerViewer, answersReader, horizon, since, since, commandOutcomes); err != nil {
+				t.Fatalf("read the list as of a position: %v", err)
+			}
 		}
-		if generic != 2 || custom != 0 {
-			t.Errorf("two after reads ran %s under %d generic and %d custom plans, want 2 generic and no custom", name, generic, custom)
-		}
+	}
+	for name, statement := range map[string]string{
+		"the list": query, "the list with failed commands": commandQuery,
+		"the list as of a position": asOfQuery, "the list as of a position with failed commands": commandAsOfQuery,
+	} {
+		requireTwoGenericRuns(t, single, name, statement)
+	}
+}
+
+func requireTwoGenericRuns(t *testing.T, single *store.Store, name, statement string) {
+	t.Helper()
+	var generic, custom int64
+	if err := single.Pool.QueryRow(t.Context(), `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`,
+		statement).Scan(&generic, &custom); err != nil {
+		t.Fatalf("read how the connection planned %s: %v", name, err)
+	}
+	if generic != 2 || custom != 0 {
+		t.Errorf("two reads ran %s under %d generic and %d custom plans, want 2 generic and no custom", name, generic, custom)
 	}
 }
 

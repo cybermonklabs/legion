@@ -52,12 +52,15 @@ var agentsV2Description = fmt.Sprintf("The agent sessions that the caller may re
 	"that has ended, which the copy no longer holds; and unknown where the listener has not answered, so Dispatch cannot "+
 	"tell. A session that is gone or unknown has its last title, last_seen 0, and no dir, machine, host, role or "+
 	"capability. include=pod, only with ids and not for a read-only or a delegated token, gives each item whose session "+
-	"runs in a pod its pod, with the fields of GET /api/v2/agents/pods. include=asks, only with the person scope, gives "+
+	"runs in a pod its pod, with the fields of GET /api/v2/agents/pods. The state of each item is then from before the "+
+	"read of the pods, which can take up to about 65 s, so a reader who needs fresh states asks for the pods in a "+
+	"request of its own. include=asks, only with the person scope, gives "+
 	"each item asks: waiting_on_you, waiting_on_agent and issue_keys, as GET /api/v2/me/asks/by-session counts them for "+
 	"the caller. Where one source fails, the list still answers and unread names the part that it lacks: state, role, pod "+
 	"or asks. Where it names state, the listener has not answered, and a named session of which Dispatch holds no record "+
 	"has no item, though it may run. Where it names role, the listener has not answered, and the sessions that hold the "+
-	"named roles are missing. "+
+	"named roles are missing. unread names a source that failed for this answer. It does not say why a named session has "+
+	"no item: such a session may still exist, and the answer does not tell why it has none. "+
 	"sort=session_id (the default) lists by session_id in byte order; sort=-last_seen lists the newest heartbeat first, "+
 	"then by session_id; sort=-session_id and sort=last_seen reverse every term of those. A heartbeat moves a session in "+
 	"the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of several pages in "+

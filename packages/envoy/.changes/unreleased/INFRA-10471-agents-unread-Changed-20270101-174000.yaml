@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The description of `GET /api/v2/agents` says two things more. `unread` names a source that failed
+  for the answer, and not why a named session has no item. With `include=pod` the state of each item
+  is from before the read of the pods, which can take up to about 65 s, so a reader who needs fresh
+  states asks for the pods in a request of its own. The answers are as before.
+time: 2027-01-01T17:40:00Z
+custom:
+  Issue: INFRA-10471
