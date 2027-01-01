@@ -449,7 +449,7 @@ func (c *core) readAhead() error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, requestTimeout)
 	defer cancel()
-	entries, err := c.d.History.At(ctx, c.ahead.session, native.FanoutBehind{LogID: c.logID, LogSeq: c.ahead.at})
+	entries, err := c.d.History.Ahead(ctx, c.ahead.session, native.FanoutBehind{LogID: c.logID, LogSeq: c.ahead.at})
 	var unread unreadNames
 	switch {
 	case errors.As(err, &unread):

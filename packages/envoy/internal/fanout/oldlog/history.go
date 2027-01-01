@@ -56,7 +56,8 @@ type Listed struct {
 	From   look.Known
 }
 
-// Stores are what a Walker reads, each at its leader. An error of any of them is a missing answer.
+// Stores are what a Walker reads, each at its leader. An error of any of them is a missing answer, except
+// ErrListUnreadable, which says that a value stands and cannot be read.
 type Stores interface {
 	// Row is a session's stored row, the zero one where none stands.
 	Row(ctx context.Context, session string) (native.FanoutRow, error)
@@ -64,7 +65,7 @@ type Stores interface {
 	Recorded(ctx context.Context, session string) ([]Listed, error)
 	// Leads are the other sessions whose replacement chain can lead to a session, or could once.
 	Leads(ctx context.Context, session string) ([]string, error)
-	// Marked reads the entry that a mark holds.
+	// Marked reads the entry that a mark holds, which does not say when the log stored it.
 	Marked(session string, mark native.FanoutBehind) (route.ListEntry, error)
 	// Entry reads the list entry at a log number, with nats.ErrMsgNotFound where no message stands.
 	Entry(ctx context.Context, seq uint64) (Listed, error)
@@ -87,15 +88,27 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
 	leads, err := w.stores.Leads(ctx, session)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrListUnreadable) {
 		return nil, err
 	}
+	return w.entries(ctx, session, mark, leads, err)
+}
+
+// Ahead is At for the session and the names to which its own chain leads, without those that it replaced.
+func (w *Walker) Ahead(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
+	return w.entries(ctx, session, mark, nil, nil)
+}
+
+func (w *Walker) entries(ctx context.Context, session string, mark native.FanoutBehind, leads []string, unreadLeads error) ([]route.ListEntry, error) {
 	ancestry, err := w.stores.Ancestry(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var entries []route.ListEntry
 	unread := &UnreadError{Session: session, Names: make(map[string]error)}
+	if unreadLeads != nil {
+		unread.Names[session] = unreadLeads
+	}
 	ahead := []string{session}
 	for i := 0; i < len(ahead)+len(leads); i++ {
 		var name string
@@ -114,6 +127,12 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			entry, err := w.stores.Marked(session, mark)
 			if err != nil {
 				return nil, err
+			}
+			if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
+				return nil, err
+			}
+			if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
+				entry.StoredAt = v.known[i].Entry.StoredAt
 			}
 			entry.FirstSeq, entry.Seq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom
 			entries = append(entries, entry)

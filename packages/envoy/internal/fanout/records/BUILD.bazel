@@ -36,6 +36,7 @@ go_test(
         "records_live_test.go",
         "restored_live_test.go",
         "sessions_live_test.go",
+        "unfinished_live_test.go",
     ],
     deadline = 60,  # keep
     gotags = ["natslive"],  # keep
@@ -48,6 +49,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/slice",
         "//packages/envoy/internal/fanout/state",
