@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// olderAdmit, olderDeregister and olderPrune are the statements with which v69.0.0 registers,
-// deregisters and prunes a process, and olderQuestions what it asks of the processes beside it: each
-// reads true where one lacks the fact. v65.6.0, the rollback floor, sends the same but for the
-// session recording.
 const (
 	olderAdmitFence = `
 		insert into server_process_fence_protocols (instance, fence_protocol)
@@ -173,9 +169,6 @@ func readFactTables(t *testing.T, q store.Queryer, id string) factTables {
 	return held
 }
 
-// requireFactTables reads id's rows through q: with a process, the value of each fact that every
-// build from the rollback floor on registers, and the cutoff that an older build registered for it,
-// if any; without one, no row at all.
 func requireFactTables(t *testing.T, q store.Queryer, id, what string, process bool, cutoff *time.Time) {
 	t.Helper()
 	held := readFactTables(t, q, id)

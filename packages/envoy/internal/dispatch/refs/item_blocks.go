@@ -954,13 +954,7 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 //
 // A document's version write does the same, in the same shape: it records the blocks and marks
 // the document owed its windows in the one transaction, for the tick's arm to write
-// (BlockIndexing.Queue, DocumentsOwedWindows). That write is the statement INFRA-988 measured as
-// the write path's blocker - 9.7% of an hour's database time over 31,241 calls at a 114.3 ms
-// mean, holding the issue row while a comment's `select status, closed_at is null from issues
-// where key = $1 for no key update` waited on it - and the two window writes are told apart in
-// pg_stat_statements by their state query: an item's reads `with state as ( update
-// comment_block_state s set …)`, a document's `with state as ( update document_block_versions v
-// set windows_owed_at = null …)`.
+// (BlockIndexing.Queue, DocumentsOwedWindows).
 func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	const owed = `owed_at = null, windows_owed_at = coalesce(windows_owed_at, now())`
 	what := fmt.Sprintf("record the blocks of %s %s indexed", i.kind, i.itemID)
