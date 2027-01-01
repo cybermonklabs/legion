@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The expired messages of a session that ended are counted when the answer to the delete of its
+  consumer is lost. The listener keeps the number that it read before the delete. When its next try
+  finds no consumer, it counts that number once. It counts nothing if the session has registered
+  again, because the session then gets those messages. Before, such messages were in neither
+  `envoy_session_delivery_outcomes_total` nor `envoy_session_delivery_expiries_total`.
+time: 2026-12-30T10:15:00Z
+custom:
+  Issue: INFRA-7052
