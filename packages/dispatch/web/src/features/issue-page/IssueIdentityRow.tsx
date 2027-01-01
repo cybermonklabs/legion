@@ -61,7 +61,7 @@ export function IssueIdentityRow({
         </span>
         {}
         <CopyRefButton
-          className={`${CONTROL_TARGET} size-6 min-h-6! min-w-6!`}
+          className="size-6!"
           primary={{ label: `issue key ${issueKey}`, value: issueKey }}
           route={{ key: issueKey, kind: "issue" }}
         />

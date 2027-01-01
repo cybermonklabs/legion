@@ -1,6 +1,6 @@
+import { CONTROL_WRAP, CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useContext, useId, useRef, useState } from "react";
 
-import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
 import { RefusalHost } from "../../components/refusal-host";
@@ -271,25 +271,31 @@ export function AskMoreMenu({
           </>
         )}
         {sessionAuthor === undefined ? null : (
-          <span className="flex flex-wrap items-center gap-2 px-2">
-            <CopyButton look="row" role="menuitem" value={sessionAuthor.id} what="session ID">
-              Copy ID
-            </CopyButton>
-            {sessionAuthor.title === undefined ? null : (
-              <CopyButton
-                look="row"
+          <span className={CONTROL_WRAP}>
+            <PaletteScope name="page">
+              <CopyWordsButton
+                label={`Copy session ID ${sessionAuthor.id}`}
                 role="menuitem"
-                value={sessionAuthor.title}
-                what="session title"
-              >
-                Copy title
-              </CopyButton>
-            )}
-            {sessionAuthor.tmux === undefined ? null : (
-              <CopyButton role="menuitem" showsValue value={sessionAuthor.tmux} what="tmux target">
-                <code className="font-mono">{sessionAuthor.tmux}</code>
-              </CopyButton>
-            )}
+                text={sessionAuthor.id}
+                words="Copy ID"
+              />
+              {sessionAuthor.title === undefined ? null : (
+                <CopyWordsButton
+                  label={`Copy session title ${sessionAuthor.title}`}
+                  role="menuitem"
+                  text={sessionAuthor.title}
+                  words="Copy title"
+                />
+              )}
+              {sessionAuthor.tmux === undefined ? null : (
+                <CopyWordsButton
+                  label={`Copy tmux target ${sessionAuthor.tmux}`}
+                  role="menuitem"
+                  text={sessionAuthor.tmux}
+                  words={sessionAuthor.tmux}
+                />
+              )}
+            </PaletteScope>
           </span>
         )}
       </span>

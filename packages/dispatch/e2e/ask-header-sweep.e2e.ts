@@ -804,7 +804,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   const status = menu.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
   await expect(
-    control.locator("[data-copy-mark]"),
+    menu.locator("[data-copy-ref] button[data-copy-mark]"),
     `${what}: the copy control draws its check mark while it says Copied`
   ).toBeVisible();
   const is = await boxes();
@@ -902,7 +902,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
-  const marked = await header.locator("[data-copy-ref] button [data-copy-mark]").isVisible();
+  const marked = await header.locator("[data-copy-ref] button[data-copy-mark]").isVisible();
   const after = await read("while it says Copied");
   await expect(status, `${what}: its readings were taken while it said Copied`).toHaveCount(1);
   expect
