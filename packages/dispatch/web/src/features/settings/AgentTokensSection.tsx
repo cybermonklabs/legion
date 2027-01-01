@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 
 import { ApiError, api } from "../../api/client";
 import { meQuery, projectsQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { replaceQueryData, signedInLogin } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
@@ -31,7 +31,6 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {

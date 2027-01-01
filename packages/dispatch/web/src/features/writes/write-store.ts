@@ -27,6 +27,7 @@ import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
+  type Attempt,
   endedWithoutVerdict,
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
@@ -40,7 +41,6 @@ import {
   writeUnderKey,
 } from "./keyed-write";
 import {
-  type Attempt,
   type Entry,
   endingLeftOpen,
   type From,
@@ -52,7 +52,7 @@ import {
   type Turn,
   type WriteEnd,
 } from "./write-entry";
-import { type GroupPick, WriteGroups, type WritePick } from "./write-groups";
+import { WriteGroups, type WritePick } from "./write-groups";
 import { type AnyKind, adoptedByItsKind, kinds, ofKind, type WriteKind } from "./write-kind";
 import {
   baseOf,
@@ -173,33 +173,6 @@ export function pressStillReaders(press: WritePress): boolean {
   return seen !== undefined && (seen.out > 0 || seen.mayHaveMade);
 }
 
-function picksOf(write: Write): GroupPick[] {
-  const picks: GroupPick[] = [
-    { id: write.id },
-    { key: write.key },
-    { pressedKey: write.pressedKey },
-    { kind: write.kind },
-  ];
-  if (write.subject !== undefined) picks.push({ subject: write.subject });
-  if (write.target !== undefined) picks.push({ target: write.target });
-  if (write.status === "late") picks.push({ late: true });
-  const kind = kinds.get(write.kind);
-  const destination = kind?.destination?.(write.detail);
-  if (destination !== undefined) picks.push({ destination });
-  const name = kind?.named?.(write.detail);
-  if (name !== undefined) {
-    picks.push({ named: name });
-    for (let length = 0; length <= name.length; length += 1) {
-      picks.push({ under: name.slice(0, length) });
-    }
-  }
-  return picks;
-}
-
-export function signedInLogin(client: QueryClient): string | undefined {
-  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
-}
-
 const watchers = new Set<(store: Writes) => void>();
 
 export class Writes {
@@ -208,7 +181,7 @@ export class Writes {
   readonly #kept: WriteStorage;
   readonly #files: KeptFiles;
   readonly #entries = new Map<number, Entry>();
-  readonly #groups = new WriteGroups(picksOf);
+  readonly #groups = new WriteGroups();
   readonly #outcomes = new Set<(outcome: WriteOutcome) => void>();
   readonly #issueWrites = new Map<string, Set<IssueWriteListener>>();
   readonly #signedOut = new Set<(login: string) => void>();
