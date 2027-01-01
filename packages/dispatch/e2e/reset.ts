@@ -225,6 +225,7 @@ const tables = [
   "merge_window_repositories",
   "repository_default_branches",
   "repository_default_branch_read_retries",
+  "workflow_task_pending_ci_failures",
   "workflow_task_readiness_base_tips",
   "merge_window_stack_lending",
   "merge_window_verdicts",
@@ -651,7 +652,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
   },
   key_fills: {
     class: "server",

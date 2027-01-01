@@ -37,6 +37,12 @@ var readerFormerReplayGrants = []string{
 	"request_keys.response",
 }
 
+var readerTaskTakeReplayWithheld = []string{
+	"workflow_task_take_requests.event_id",
+	"workflow_task_take_requests.refusal",
+	"workflow_task_take_requests.return_digest",
+}
+
 var dispatchReaderNeverRead = slices.Concat([]string{
 	"agent_read_tokens.token_hash",
 	"agent_tokens.token_hash",
@@ -64,7 +70,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants, readerFormerInvocationGrants)
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld)
 
 var readerFormerInvocationGrants = []string{
 	"request_invocation_steps.physical_key",
@@ -73,7 +79,7 @@ var readerFormerInvocationGrants = []string{
 	"request_invocations.invocation_id",
 }
 
-var readerTaskWorkflowWithheld = []string{
+var readerTaskWorkflowWithheld = slices.Concat([]string{
 	"qualified_need_activation.fence",
 	"workflow_run_report_acceptances.original_reply",
 	"workflow_run_report_acceptances.request_digest",
@@ -83,7 +89,7 @@ var readerTaskWorkflowWithheld = []string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}
+}, readerTaskTakeReplayWithheld)
 
 var readerColumnsOfReplacedTexts = []string{
 	"server_processes.excerpts_owed_by_document",
