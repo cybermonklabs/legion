@@ -43,8 +43,8 @@ const FirstLockTimeout = 2 * time.Second
 // table, and that its caller waits as long. Each wait is bounded, not the attempt: a build waits
 // more than once (for the table's writers, then for older snapshots), and an attempt that follows
 // a timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
-// more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
-// next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
+// more than LockTimeoutRetryBudget in that one wait, so that attempt is the run's last, and the
+// next run tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
 // budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
 // for ACCESS EXCLUSIVE or of a backend that holds it, so a concurrent build's wait for older
 // snapshots is not cancelled once its attempt would take the run past the budget: the build still
@@ -1131,7 +1131,7 @@ func (e *LockTimeoutError) Error() string {
 	var b strings.Builder
 	next := "the next attempt"
 	if e.RunDeadline {
-		next = "the next start"
+		next = "the next run"
 	}
 	effect := " and applied nothing"
 	switch {
@@ -1191,7 +1191,7 @@ func (e *LockTimeoutError) Error() string {
 	}
 	switch {
 	case e.RunDeadline:
-		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next start tries the migration again: %v", e.Err)
+		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next run tries the migration again: %v", e.Err)
 	case e.CallerRetries:
 		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
 	default:

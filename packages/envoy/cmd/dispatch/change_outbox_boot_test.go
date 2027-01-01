@@ -16,22 +16,9 @@ import (
 // server, which moves both once the lock is free.
 func TestDispatchStartsAndStopsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			checkStartsAndStopsWhileTheChangeLogIsHeld(t, mode)
-		})
-	}
-}
-
-func checkStartsAndStopsWhileTheChangeLogIsHeld(t *testing.T, mode string) {
-	t.Helper()
 	database := storetest.Open(t)
 	env := stepEnvironment(t, database)
-	env["DISPATCH_MIGRATE_STEP"] = mode
-	if mode == "on" {
-		releaseResult(t, env, 0, "", "migrate")
-	}
+	releaseResult(t, env, 0, "", "migrate")
 	ctx := t.Context()
 	recorded := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	if _, err := database.Pool.Exec(ctx, `

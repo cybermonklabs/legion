@@ -24,8 +24,8 @@ const deployPointerUsage = `usage:
       pointer and admit Apply receipts, both for every server at once. One pair that disagrees
       refuses the switch and writes nothing.
 
-Each mode refuses a database that has a migration still to apply, and applies none: boot a server
-of this build, which applies them, first. Each mode holds every repository's deploy writer lock
+Each mode refuses a database that has a migration still to apply, and applies none: run
+envoy-dispatch migrate of this build first. Each mode holds every repository's deploy writer lock
 while it runs, so no deploy write of either build commits between the comparison and the switch.
 The switch is thrown once, as the row of release_pass_receipts under the pass
 deploy-pointer-switch that names this build; a second switch changes nothing.
@@ -99,7 +99,7 @@ func openDeployPointerStore(ctx context.Context, databaseURL string, errOut io.W
 		if check.Recorded > 0 {
 			owed = strings.Join(check.Pending, ", ")
 		}
-		fmt.Fprintf(errOut, "deploy-pointer: the database has %s still to apply, and deploy-pointer applies no migration; boot a server of this build first\n", owed)
+		fmt.Fprintf(errOut, "deploy-pointer: the database has %s still to apply, and deploy-pointer applies no migration; run `envoy-dispatch migrate` of this build first\n", owed)
 		return nil, false
 	}
 	database, err := store.Open(ctx, databaseURL)

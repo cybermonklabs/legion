@@ -89,19 +89,17 @@ type startupState struct {
 	natsAccess       natsAccesses
 	roleSender       rolesend.Sender
 
-	database                  *store.Store
-	mergeWindow               []string
-	approvalCheck             mergewindow.ApprovalCheck
-	mergeableReadSince        time.Time
-	attributor                *delivery.Attributor
-	intakeLimits              delivery.IntakeLimits
-	githubRateFirstAfter      time.Duration
-	webDistDir                string
-	release                   readiness.Build
-	dashboardEntry            string
-	releaseEnv                releasePassEnv
-	fileStore                 files.Store
-	searchIndexesInBackground bool
+	database             *store.Store
+	mergeWindow          []string
+	approvalCheck        mergewindow.ApprovalCheck
+	mergeableReadSince   time.Time
+	attributor           *delivery.Attributor
+	intakeLimits         delivery.IntakeLimits
+	githubRateFirstAfter time.Duration
+	webDistDir           string
+	release              readiness.Build
+	dashboardEntry       string
+	fileStore            files.Store
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore

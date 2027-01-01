@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -296,7 +298,10 @@ func stopToReportStats(t *testing.T, db *store.Store, p *dispatchProcess) {
 
 func releaseWork(t *testing.T, p *dispatchProcess) []string {
 	t.Helper()
-	running := p.goroutines(t)
+	return releaseWorkIn(p.goroutines(t))
+}
+
+func releaseWorkIn(running []string) []string {
 	return append(holding(running, functionName((*readinessGate).poll)), holding(running, functionName(releasePass.run))...)
 }
 
@@ -387,25 +392,78 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 }
 
 //nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
+const repeatableMigration = "20261222175000_release_pass_receipts"
+
+func unrecordRepeatableMigration(t *testing.T, db *store.Store) string {
+	t.Helper()
+	version, _, _ := strings.Cut(repeatableMigration, "_")
+	removed := migrateRead[int](t, db, `with removed as (delete from schema_migrations where version = $1::bigint returning 1) select count(*) from removed`, version)
+	if removed != 1 {
+		t.Fatalf("%d recorded rows of the migration %s removed, want 1", removed, repeatableMigration)
+	}
+	return "migration " + repeatableMigration
+}
+
+func linesWaitingForTheStep(p *dispatchProcess) []string {
+	var lines []string
+	for line := range strings.Lines(p.Output.String()) {
+		if strings.Contains(line, "envoy-dispatch migrate") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
+	if value, set := env["DISPATCH_MIGRATE_STEP"]; set {
+		t.Fatalf("the server's environment holds DISPATCH_MIGRATE_STEP=%q, want it unset", value)
+	}
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
-	missing := removeMiddleMigration(t, db)
+	missing := unrecordRepeatableMigration(t, db)
 	assertNoDDL := installDDLWitness(t, db)
 	migrateSQL(t, db, `select pg_stat_force_next_flush()`)
 	before := readReleaseWrites(t, db, true)
+	stepEnv := maps.Clone(env)
 	nameServerConnections(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, missing)
 	awaitReadinessChecks(t, db, 6)
 	requireReadyz(t, p.url(""), time.Second, missing)
-	stopToReportStats(t, db, p)
+	if got := linesWaitingForTheStep(p); len(got) != 1 || !strings.Contains(got[0], missing) {
+		t.Errorf("the waiting server named the step in the lines %q, want one line, with %q", got, missing)
+	}
+	endServerConnectionsToReportStats(t, db)
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, true))
 	assertNoDDL()
 	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
 		t.Errorf("server processes = %d, want none", got)
+	}
+
+	releaseResult(t, stepEnv, 0, "", "migrate")
+	ready := time.Now()
+	waitReadyz(t, p)
+	if took := time.Since(ready); took > 30*time.Second {
+		t.Errorf("the waiting server was ready %s after the step ended, want at most 30 s", took)
+	}
+}
+
+func TestAWaitingServerNamesTheStepAgainWhenTheMissingListChanges(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	first := unrecordRepeatableMigration(t, db)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, first)
+	second := removeMiddleMigration(t, db)
+	waitReadyz(t, p, second, first)
+	awaitReadinessChecks(t, db, 3)
+	got := linesWaitingForTheStep(p)
+	if len(got) != 2 || !strings.Contains(got[0], first) || strings.Contains(got[0], second) ||
+		!strings.Contains(got[1], first) || !strings.Contains(got[1], second) {
+		t.Errorf("the waiting server named the step in the lines %q, want one with %q alone and one with %q too", got, first, second)
 	}
 }
 
@@ -441,11 +499,15 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	assertNoDDL()
 
 	coverageHold(t, db, "release_pass_receipts")
-	env["DISPATCH_MIGRATE_STEP"] = "off"
-	passing := stepProcess(t, db, env)
-	testwait.Until(t, "the goroutines of a server that runs its release passes at boot to name one, as the same read of the ready server looked for", func() (fmt.Stringer, bool) {
-		return passing.Output, len(releaseWork(t, passing)) != 0
-	})
+	step := startReleaseCommand(t, env, "migrate")
+	waitForReleaseLock(t, db, "relation", "%release_pass_receipts%", 1, step)
+	if err := step.Cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+		t.Fatal(err)
+	}
+	step.WaitExit(t, "printing its goroutines")
+	if len(releaseWorkIn(strings.Split(step.Output.String(), "\n\n"))) == 0 {
+		t.Errorf("the goroutines of a step that is held in a release pass name none, so the same read of the ready server shows nothing:\n%s", step.Output)
+	}
 }
 
 func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
@@ -472,64 +534,6 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	if migrateRead[bool](t, db, `select is_called from asset_write_attempts`) {
 		t.Fatal("the serving process ran an asset or asset-link write statement")
 	}
-}
-
-//nolint:paralleltest // /readyz must answer within requireReadyz's one second, and a held read must end at /readyz's one-second bound (readyzTimeout) inside requireReadyz's two seconds: wall-clock bounds load could make a correct product miss.
-func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
-	for _, mode := range []string{"unset", "off"} {
-		t.Run(mode, func(t *testing.T) {
-			db := storetest.Open(t)
-			env := stepEnvironment(t, db)
-			if mode == "unset" {
-				env["DISPATCH_MIGRATE_STEP"] = "off"
-			} else {
-				env["DISPATCH_MIGRATE_STEP"] = mode
-			}
-			seedReleaseFill(t, db, 1)
-			migrateSQL(t, db, `update workflow_step_fill set done = false;
-				drop table release_pass_receipts;
-				delete from schema_migrations where version = 20261222175000;`)
-			p := stepProcess(t, db, env)
-			p.awaitLoggedLine(t, p.listeningWant())
-			requireReadyz(t, p.url(""), time.Second)
-			requireServedAsset(t, p)
-			releaseWaitSnapshot(t, env, 0, "")
-			migrateEmbeddedVersions(t, db)
-			if !migrateRead[bool](t, db, `select done from workflow_step_fill where singleton`) {
-				t.Error("the server listened before it ended the workflow step order fill")
-			}
-			const message = "dispatch: published dashboard assets"
-			if at := p.logIndex(logLine(message)); at < 0 || at >= p.logIndex(p.listeningWant()) {
-				t.Errorf("%q did not precede listening:\n%s", message, p.Output.String())
-			}
-			removeMiddleMigration(t, db)
-			requireReadyz(t, p.url(""), time.Second)
-		})
-	}
-	t.Run("read error before ready", func(t *testing.T) {
-		ctx := testwait.Context(t)
-		db := storetest.Open(t)
-		env := stepEnvironment(t, db)
-		env["DISPATCH_MIGRATE_STEP"] = "off"
-		p := stepProcess(t, db, env)
-		p.waitForLoggedLine(t, time.Minute, p.listeningWant())
-		lock, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = lock.Rollback(context.Background()) }()
-		if _, err := lock.Exec(ctx, `lock table workflow_step_fill in access exclusive mode`); err != nil {
-			t.Fatal(err)
-		}
-		requireReadyz(t, p.url(""), 2*time.Second, "database")
-		missing := removeMiddleMigration(t, db)
-		if err := lock.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		testwait.Eventually(t, "/readyz to name the migration unrecorded after its failed read", func() bool {
-			return readReadyz(t, p.url(""), 2*time.Second).matches([]string{missing})
-		})
-	})
 }
 
 var taskRunStartsEndedLine = logLine("dispatch: no stored document version owes its task run starts")

@@ -150,11 +150,12 @@ func run(args []string) error {
 		}
 		if *privateProjects {
 			if err := withJetStream(srv.ClientURL(), func(js nats.JetStreamContext) error {
-				return bustest.ProvisionPrivateProjects(js, 1)
+				return errors.Join(bustest.ProvisionPrivateProjects(js, 1), bustest.ProvisionWebhookRedelivery(js, 1))
 			}); err != nil {
 				return err
 			}
 			fmt.Println("natsd: provisioned KV_envoy_private_projects")
+			fmt.Println("natsd: provisioned KV_envoy_webhook_redelivery")
 		}
 		if streamName != "" {
 			fmt.Printf("natsd: provisioned %s\n", streamName)

@@ -38,7 +38,7 @@ writes, holds one JSON object a line, in the order they are written:
                            the plan's statements write no version and no form row, themselves or
                            through a trigger
 
-It migrates the database first and installs the store's block schema, as the server does at boot.
+It migrates the database first and installs the store's block schema, as envoy-dispatch migrate does.
 
 A refused load leaves none of the plan's rows, though a sequence a step moved keeps its value, as it
 does in any rolled-back transaction. These checks guard the harness's own plan, not SQL written to

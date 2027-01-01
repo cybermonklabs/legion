@@ -53,7 +53,7 @@ The names begin with `conversation:` because a node of the graph names those who
 A trigger shares the row that it takes keys from (`for key share`). That conflicts with the delete of the row and with a change of a unique key of it, and with no other update.
 The removal of a document (`api/documents/artifact_removal.go`) is the one place that deletes in this order.
 
-Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
+Where a deployment runs the migrate step (`envoy-dispatch migrate`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
 It ends the pod and not a statement that PostgreSQL already runs: a concurrent index build runs on and holds its lock, and the next Job waits for that lock.
 The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
 A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
@@ -188,7 +188,7 @@ Where another process recorded the version after the run read it as not recorded
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
 A unique build can fail with SQLSTATE `23505` and leave an INVALID index; remove the duplicate keys before retrying, or each build can fail again.
-Where the step builds it, the migration's version is not recorded and the migrate run, or a step-off boot, fails; at the next attempt a run with no budget drops that index and builds it again, and a run with the budget finds that index standing and records the build as owed (above), so the background job builds it.
+Where the step builds it, the migration's version is not recorded and the migrate run fails; at the next attempt a run with no budget drops that index and builds it again, and a run with the budget finds that index standing and records the build as owed (above), so the background job builds it.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 Where the background job builds it, a unique violation is a failure no retry fixes: the job writes `dispatch: an index build failed` with `sqlstate` 23505, drops the INVALID index at once where no other build of the table runs, and builds the index no more until another process of the job starts ([Background index builds](background-index-builds.md)).
 Whatever its table's size, a marked unique build can be recorded as owed, by its size or by the budget, so two rules hold for every one.
@@ -247,7 +247,7 @@ Every other function takes two.
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
 With `roles`, each entry has a Deployment of its own, so two builds can serve at once even at one replica each.
-During a roll the new build's required migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
+During a roll the new build's required migrations run in `envoy-dispatch migrate`, before the rollout, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Spread a schema change over two or more releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that and once no running build uses it, because a migration runs while an earlier release still serves, and a run applies every migration that is pending.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
@@ -293,7 +293,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
-With the migrate step on, or with `roles` on `gcp:Dispatch`, `Recreate` does not stop every old pod first: scale every Deployment that runs `envoy-dispatch` to zero.
+`Recreate` does not stop the old pods before the migrate step runs: scale every Deployment that runs `envoy-dispatch` to zero.
 
 **A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
 Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.

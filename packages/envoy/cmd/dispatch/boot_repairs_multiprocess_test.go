@@ -40,7 +40,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			dsn := databaseURLOf(t, db)
 			env := migrateEnv(t, dsn)
 			delete(env, "DATABASE_URL")
-			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = takeoverRepairRetry.String()
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {

@@ -107,7 +107,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
 // heap to compile at its first parse in a process, and about ten times that time under -race: a
 // runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
-// migration gets at a boot. It refuses, before it touches the session, a text that holds no
+// migration gets in a run. It refuses, before it touches the session, a text that holds no
 // statement, every statement whose head is neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT
 // EXISTS <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and
 // every second statement. A build's head gives the index's name and table, and whether it is
@@ -157,7 +157,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // IndexBuildTimeout. A timed-out wait of either comes back as a *LockTimeoutError naming that bound;
 // after the attempt releases its locks, RetryLockTimeouts diagnoses the holders and tries again
 // within the run's budget. A wait that timed out after IndexBuildLockTimeout has spent more than
-// LockTimeoutRetryBudget, so the next start runs the migration again.
+// LockTimeoutRetryBudget, so the next run applies the migration again.
 // A drop that outlasts its statement bound fails with Postgres's SQLSTATE 57014, prefixed with the
 // migration's file name. A cancellation proven to precede the effective statement_timeout is
 // recognized by StatementCanceledBeforeBound. The executor reads that setting after Before and

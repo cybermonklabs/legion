@@ -34,13 +34,12 @@ const (
 
 type bootRepairDeps struct {
 	core.Deps
-	people               *peoplestore.PgPeopleStore
-	canRevoke            bool
-	issueLeases          duty.Leases
-	retry                time.Duration
-	leaseInterval        time.Duration
-	repairParentStatuses bool
-	taskRunStarts        store.TaskRunStartsFiller
+	people        *peoplestore.PgPeopleStore
+	canRevoke     bool
+	issueLeases   duty.Leases
+	retry         time.Duration
+	leaseInterval time.Duration
+	taskRunStarts store.TaskRunStartsFiller
 }
 
 type bootRepairJob struct {
@@ -54,7 +53,7 @@ type bootRepairOutcome struct{ finished, progressed bool }
 
 var bootRepairJobs = [...]bootRepairJob{
 	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
-		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
+		return !deps.ParentStatusRule.On()
 	}, run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
 		if err != nil && ctx.Err() != context.Canceled {

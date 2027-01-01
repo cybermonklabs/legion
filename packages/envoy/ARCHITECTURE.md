@@ -1779,7 +1779,7 @@ The four share one module, which pins their dependency versions, and one image; 
   No setting chooses, since a setting could contradict the database.
   It reads whether the server loads the library from `pg_textsearch.library_version`, because a login with no special rights cannot read `shared_preload_libraries`, and an unloaded server still accepts the extension's other settings.
   A run of migrations decides under the migration lock.
-  A server that leaves its migrations to `envoy-dispatch migrate` decides again at its boot without that lock, which the next release's run can hold for a whole index build; that boot is the only one that sees a library gained or lost between two releases.
+  A server, which applies no migration, decides again at its boot without that lock, which the next release's run can hold for a whole index build; that boot is the only one that sees a library gained or lost between two releases.
   The store creates the extension itself, since a recorded migration never runs again, and leaves the statement out of the landed files in memory, so the files keep their checksums.
   In the same way it lets a login that may not update the extension `vector` pass the one migration that updates it, since every query runs on the older version.
   A database that holds the extension on a server that lost its library is refused before any migration: every read and write of a table with a `bm25` index fails there.
@@ -4460,7 +4460,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The limit is on that wait and not on the migration's own time: most long files hold nobody up, and PostgreSQL's `transaction_timeout` would end them too, with their session.
   A file that was at work is broken off, and the release fails; a file that waited for a lock of its own steps aside and is tried again.
   The lock watch cancels only a statement that its reading before saw too, and the runner waits for a reading in flight before it goes on, so that no late cancel ends the next statement or the commit.
-  Only `migrationOptions` in `cmd/dispatch` sets the limit, for `envoy-dispatch migrate`, a server that migrates at its boot and the commands that migrate; the broker's runner has none.
+  Only `migrationOptions` in `cmd/dispatch` sets the limit, for `envoy-dispatch migrate` and the other commands that migrate; the broker's runner has none.
 
 - A `-- replaces:` line accepts an earlier migration text but does not change the schema it made.
   An edited landed migration is safe only if every later release can read and write both resulting schemas; use a forward migration to reconcile them or reset every database that ran the earlier text.

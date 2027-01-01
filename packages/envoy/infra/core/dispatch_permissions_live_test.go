@@ -145,6 +145,10 @@ func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) live
 	})
 	databaseURL := dispatchDatabase(t)
 	github := newDispatchGitHub(t)
+	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
+	dispatchJS, err := dispatchConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	require.NoError(t, bustest.ProvisionWebhookRedelivery(dispatchJS, 1))
 	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
 	t.Logf("Dispatch fixture reached /healthz in %s", time.Since(began).Round(time.Millisecond))
@@ -152,7 +156,6 @@ func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) live
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	sessionConn, sessionErrs := connect(t, uri, seeds.session)
-	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
 	return liveDispatch{server: server, github: github, process: process, port: port, uri: uri, clientSeed: seeds.client,
 		conn: conn, errs: errs, js: js, sessionConn: sessionConn, sessionErrs: sessionErrs,
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}

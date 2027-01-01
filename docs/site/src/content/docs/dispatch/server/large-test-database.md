@@ -30,7 +30,7 @@ The name option leaves the DSN and opaque `options` unchanged; later intentional
 Omit the flag to preserve the supplied root name; `--application-name=` explicitly clears it.
 An explicitly supplied flag, including an empty one, cannot be used with `--stored-questions`.
 
-After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server.
+After the seed, run `envoy-dispatch migrate` before timing requests through a server.
 The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.
 A serving process with the `worker` role still runs passes over the seeded rows, among them the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index, the recount of the coverage counts and the activation of the search upkeep (it has ended once `select activated_at from search_upkeep_state` answers a time), so let them finish before timing too, and run it without a working embedder, which would drop the seeded vectors.
 A server may run with an embedder on a database seeded with `--embedder-identity`, if that identity is the embedder's own: it then keeps the vectors and finds none to make.

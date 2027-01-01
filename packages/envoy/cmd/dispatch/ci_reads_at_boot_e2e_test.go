@@ -182,6 +182,8 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 		t.Logf("the hub's topology: %s", change)
 	}
 	envoybustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, s.natsURL)
+	provisionRedeliveryBucket(t, js)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

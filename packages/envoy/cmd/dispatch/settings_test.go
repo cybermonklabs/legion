@@ -917,17 +917,31 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 	}
 }
 
-func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+func TestTheMigrateStepSettingTakesOnlyOn(t *testing.T) {
 	t.Parallel()
 	requireConfigCheck(t, nil, 0, "OK")
-	for _, value := range []string{"on", "off"} {
-		t.Run(value, func(t *testing.T) {
-			requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 0, "OK")
-		})
+	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, 0, "OK")
+	for _, value := range []string{"", "yes"} {
+		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 1, "DISPATCH_MIGRATE_STEP: invalid")
 	}
-	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": ""}, 1, "DISPATCH_MIGRATE_STEP: invalid")
-	t.Run("invalid", func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
-		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
-	})
+}
+
+func TestTheServerAndTheStepRefuseAStartWithoutTheMigrateStep(t *testing.T) {
+	t.Parallel()
+	const refusal = "a server does no release work at its start; run `envoy-dispatch migrate` before it"
+	off := map[string]string{"DISPATCH_MIGRATE_STEP": "off"}
+	requireConfigCheck(t, off, 1, "DISPATCH_MIGRATE_STEP: invalid; "+refusal)
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	maps.Copy(env, off)
+	before := publicCatalog(t, db)
+	releaseResult(t, env, 1, refusal, "migrate")
+	server := stepProcess(t, db, env)
+	releaseProcessExit(t, server.Process, 1)
+	if out := server.Output.String(); !strings.Contains(out, "DISPATCH_MIGRATE_STEP=off is refused") || !strings.Contains(out, refusal) {
+		t.Errorf("the server refused DISPATCH_MIGRATE_STEP=off without naming the step:\n%s", out)
+	}
+	if after := publicCatalog(t, db); !reflect.DeepEqual(before, after) {
+		t.Error("a refused step or server changed the database's tables")
+	}
 }

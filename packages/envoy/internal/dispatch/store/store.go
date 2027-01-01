@@ -566,8 +566,8 @@ func (r *runState) judgedTable() *pgmigrate.Judged {
 const migrationLockKey int64 = 8150001
 
 // deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or in a step-off process's
-// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
+// the six index migrations that release defers, in its migrate run or in a
+// background job of a server that migrates at its start: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
 // build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
 // and no progress row, holding a snapshot that a search index build's last wait would wait for:
 // a search index build reads this key before its first drop or build of each index and defers while a

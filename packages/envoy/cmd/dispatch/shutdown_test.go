@@ -1829,9 +1829,6 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.Env["ENVOY_URL"] != "" && !tokenFile && !googleAudience {
 		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
 	}
-	if !options.EarlierBuild {
-		environment["DISPATCH_MIGRATE_STEP"] = "on"
-	}
 	maps.Copy(environment, options.Env)
 	if options.ListedSettingsOnly {
 		for name := range environment {

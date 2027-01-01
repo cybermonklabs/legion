@@ -31,7 +31,7 @@ func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *t
 		t.Errorf("migrate logged no line %q of public.ib_things_kind", largeBuildOwedLine)
 	}
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(2))
-	server := startDispatchProcessWith(t, rig.url, stepOnProcessEnv(env))
+	server := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	waitReadyz(t, server)
 	pid := waitForBuild(t, rig.database, "ib_things_kind")
 	requireBuiltByTheJob(t, rig.database, pid)

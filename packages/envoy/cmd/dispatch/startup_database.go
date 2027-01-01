@@ -75,34 +75,20 @@ func (startup *startupState) openDatabase() {
 	}
 
 	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
-	var database *store.Store
-	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
-		if database == nil {
-			startup.exitBoot()
-		}
-		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
-		go startup.gate.poll(ctx, database.Pool, release)
-		select {
-		case <-startup.gate.prerequisites:
-		case <-ctx.Done():
-			startup.exitBoot()
-		}
-		if err := database.DecideSearchRanking(ctx); err != nil {
-			slog.Error("dispatch: decide how keyword search ranks", "error", err)
-			startup.exitBoot()
-		}
-	} else {
-		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
-		if err != nil {
-			slog.Error("dispatch: open database", "error", err)
-			startup.exit(1)
-		}
-		if err := database.Migrate(ctx); err != nil {
-			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			startup.exit(1)
-		}
-		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
+	database := openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
+	if database == nil {
+		startup.exitBoot()
+	}
+	startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
+	go startup.gate.poll(ctx, database.Pool, release)
+	select {
+	case <-startup.gate.prerequisites:
+	case <-ctx.Done():
+		startup.exitBoot()
+	}
+	if err := database.DecideSearchRanking(ctx); err != nil {
+		slog.Error("dispatch: decide how keyword search ranks", "error", err)
+		startup.exitBoot()
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		slog.Error("dispatch: raise event ids", "error", err)
@@ -122,16 +108,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: record the display tree build", "error", err)
 		startup.exitBoot()
 	}
-	if !boot.MigrateStep {
-		if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
-			slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
-		}
-	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
-	var searchIndexesInBackground bool
-	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot)
-	}
 
 	applyStagedSetting(boot)
 	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
@@ -155,34 +132,6 @@ func (startup *startupState) openDatabase() {
 	}
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
 		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
-
-	releaseEnv := releasePassEnv{
-		Database: database, Build: release.ReleaseBuild, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
-	}
-	if !boot.MigrateStep {
-		for _, pass := range [...]struct {
-			index   int
-			failure string
-		}{
-			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
-			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
-		} {
-			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
-				slog.Error(pass.failure, "error", err)
-				startup.exit(1)
-			}
-		}
-
-		if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
-			slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
-		} else if outside > 0 {
-			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
-		}
-		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
-			slog.Error("dispatch: publish dashboard assets", "error", err)
-			startup.exit(1)
-		}
-	}
 
 	if startup.runner.allows(jobRecipientsCatchUp) {
 		pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL)
@@ -210,9 +159,7 @@ func (startup *startupState) openDatabase() {
 	startup.webDistDir = webDistDir
 	startup.release = release
 	startup.dashboardEntry = dashboardEntry
-	startup.releaseEnv = releaseEnv
 	startup.fileStore = fileStore
-	startup.searchIndexesInBackground = searchIndexesInBackground
 }
 
 func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig) {

@@ -118,6 +118,10 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return bustest.ProvisionPrivateProjects(js, replicas)
 }
 
+func ProvisionWebhookRedelivery(js natsgo.JetStreamContext, replicas int) error {
+	return bustest.ProvisionWebhookRedelivery(js, replicas)
+}
+
 func FillStream(t *testing.T, client *Client) {
 	t.Helper()
 	bustest.FillStream(t, client)

@@ -101,7 +101,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		Database: database, Build: build,
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		Events:               broker,
-		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
+		DashboardTimeout:     dashboardPublishTimeout,
 	}
 	rule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {

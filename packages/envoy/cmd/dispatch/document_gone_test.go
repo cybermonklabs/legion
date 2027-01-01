@@ -116,7 +116,7 @@ func goneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	}
 	router, background := routes.New(app, dispatchapp.MountAPI, roles.All)
 	waitRoutes = background.Wait
-	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
+	handler := goneHandler{dispatchHandler(router, metrics.New(), database, clock.Deadline{},
 		natsHealth{}, nil, nil, headBuildStamp, nil, issuers{}, nil)}
 	if answer := handler.send(t, http.MethodGet, "/healthz", "", nil); answer.status != http.StatusOK {
 		t.Fatalf("the candidate is not healthy: %s", answer)

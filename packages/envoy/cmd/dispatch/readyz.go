@@ -35,29 +35,11 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	core.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
-	var prerequisitesDone atomic.Bool
-	prerequisitesDone.Store(release == nil)
+func readyzHandler(database *store.Store, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
 	databaseMissing := func(r *http.Request) []string {
-		switch {
-		case database == nil:
+		if database == nil || database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
 			return []string{"database"}
-		case prerequisitesDone.Load():
-			if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
-				return []string{"database"}
-			}
-			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
-		report, err := readiness.Check(ctx, database.Pool, *release)
-		cancel()
-		switch {
-		case err != nil:
-			return []string{"database"}
-		case !report.Ready():
-			return report.Missing
-		}
-		prerequisitesDone.Store(true)
 		return nil
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

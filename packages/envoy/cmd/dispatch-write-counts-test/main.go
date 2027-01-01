@@ -3,8 +3,8 @@
 //
 // Cases mode makes one scratch database for each case it runs, on the loopback PostgreSQL 18 server
 // that DATABASE_URL names (with pgvector, and pg_textsearch preloaded; its login creates databases
-// and extensions), starts the envoy-dispatch binary --binary names on it, which migrates it at
-// boot, and drives the case through SQL, reading only the database. Each case writes its verdict,
+// and extensions), runs `migrate` of the envoy-dispatch binary --binary names on it, starts that
+// binary, and drives the case through SQL, reading only the database. Each case writes its verdict,
 // with every predicate it failed, to <output>/<case>/verdict.json and prints it; a case whose step
 // failed for any other cause, a build, a boot, an SQL error or a server that exited before the
 // driver stopped it, records that error, which is never taken for a rejected wrong build. A case's

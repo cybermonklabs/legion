@@ -67,7 +67,7 @@ Run it at the release that a deployment pins when it sets `ENVOY_STREAMS_OPERATO
 Later pins do not wait for it.
 
 It watches each start for 75 or 120 seconds and removes each store that the process uses in a run of its own.
-Each process but Dispatch with the roles `api,rooms` also has a run with the variable unset, where it must make a store.
+Each listener also has a run with the variable unset, where it must make a store.
 Those runs pass Bazel's cap for one test case, so the check runs with `go test` behind the build tag `storerelease`.
 
 `worker` runs on the build with the tag `testhooks` and with the four settings `DISPATCH_TEST_*`, which make its periods short enough to watch.

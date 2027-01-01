@@ -44,8 +44,8 @@ After confirmation, the database refuses registration below block schema 25, eve
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
-The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
-A restart of a step-on process without `worker`, such as an `api` pod, repairs nothing.
+The next `envoy-dispatch migrate` run, or the next start of a process whose roles include `worker`, repairs them ([The parent status repair](#parent-status-repair)).
+A restart of a process without `worker`, such as an `api` pod, repairs nothing.
 
 A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
@@ -113,7 +113,7 @@ What several processes share, and what each keeps of its own:
   It checks before each batch, and a batch that has started finishes.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
-  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: on Kubernetes the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run), and a failed step-off boot keeps that process from serving.
+  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run with exit 1 and writes no new receipt: on `gcp:Dispatch` the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run).
   Fix the failure and run it again.
   To restore serving with the rule disabled for the affected project, remove its key from `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and run it again.
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
@@ -477,7 +477,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and those of each build that it names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
+  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and those of each build that it names, and run `envoy-dispatch migrate` again after the latest time its refusal gives.
   A stop can start a new window, so a second refusal can give a later time.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
   Once the migration has applied, a protocol-0 server that publishes its web files is refused at that publish, before such writes; one that does not (no web files, or a build before `0136`) can still write before its registration is refused.
@@ -488,7 +488,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The wait counts transactions whose start PostgreSQL hides, but not a visible transaction that began after the recorded upper bound on retirement's commit.
   It takes no lock on `server_processes` or `dashboard_builds`.
   After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
-  Let the transactions its error lists finish, then retry the same migrate or boot command.
+  Let the transactions its error lists finish, then run the same command again.
   A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
   Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
   An isolated fresh copy needs no newer tool.

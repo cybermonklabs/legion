@@ -36,7 +36,7 @@ func openRetentionFill(t *testing.T) (*store.Store, *store.Pool) {
 	return database, fill
 }
 
-// A step-off boot can make the next version's partition before any row exists. It must not count toward the two-version fallback.
+// envoy-dispatch migrate can make the next version's partition before any row exists. It must not count toward the two-version fallback.
 func TestRetentionUsesBuildVersions(t *testing.T) {
 	t.Parallel()
 	type build struct {

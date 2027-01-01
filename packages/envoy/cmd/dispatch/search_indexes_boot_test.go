@@ -118,7 +118,7 @@ func TestMigrateOnASmallSearchTableBuildsTheSearchIndexesForAStepOnProcess(t *te
 		t.Fatalf("GET %s once /readyz answered 200 answered %d %s; want 200", presentSearch, answer.status, answer.body)
 	}
 	requireNoSearchIndexBuildLogged(t, process, "once it was ready",
-		searchIndexesBeforeServingLine, searchIndexesBackgroundLine, "dispatch: building a search index", searchIndexesOnceReadyLine)
+		"dispatch: building a search index", searchIndexesOnceReadyLine)
 }
 
 func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing.T) {
@@ -152,7 +152,6 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 	if answer.status != http.StatusOK || degraded.Degraded != contracts.SearchDegradedIndexesBuilding {
 		t.Fatalf("GET %s while the key holds the build off answered %d %s; want 200 marked degraded %s", presentSearch, answer.status, answer.body, contracts.SearchDegradedIndexesBuilding)
 	}
-	requireNoSearchIndexBuildLogged(t, process, "once it was ready", searchIndexesBeforeServingLine, searchIndexesBackgroundLine)
 	process.waitForLoggedLine(t, 30*time.Second, logLine(searchIndexesOnceReadyLine))
 	process.waitForLoggedLine(t, 30*time.Second, logLineStarting("dispatch: another session holds the search index build's advisory lock"))
 	requireBootSearchIndexesReady(t, database, false, "while the key holds the build off")

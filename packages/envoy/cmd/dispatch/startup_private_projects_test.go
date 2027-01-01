@@ -442,43 +442,13 @@ func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
 
 func TestAStopAfterTheComparisonServesNothing(t *testing.T) {
 	t.Parallel()
-	t.Run("without the migrate step", func(t *testing.T) {
-		t.Parallel()
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen: %v", err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		waiting, err := net.Dial("tcp", listener.Addr().String())
-		if err != nil {
-			t.Fatalf("dial: %v", err)
-		}
-		t.Cleanup(func() { _ = waiting.Close() })
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		server := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("Dispatch served a request") })}
-		t.Cleanup(func() { _ = server.Close() })
-		_, _ = io.WriteString(waiting, "GET / HTTP/1.1\r\nHost: dispatch\r\n\r\n")
-		startServing(ctx, cancel, server, listener)
-		turnedAway := make(chan error, 1)
-		go func() {
-			_, err := waiting.Read(make([]byte, 1))
-			turnedAway <- err
-		}()
-		if err := testwait.Receive(t, "the client that waits at the port to be turned away", turnedAway); err == nil {
-			t.Error("Dispatch answered the client")
-		}
-	})
-	t.Run("with it", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		gate := newReadinessGate(http.NotFoundHandler())
-		gate.poll(ctx, nil, readiness.Build{})
-		if gate.openAfterRegistration(ctx, http.NotFoundHandler()) || gate.served.Load() != nil {
-			t.Error("the readiness gate opened")
-		}
-	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	gate := newReadinessGate(http.NotFoundHandler())
+	gate.poll(ctx, nil, readiness.Build{})
+	if gate.openAfterRegistration(ctx, http.NotFoundHandler()) || gate.served.Load() != nil {
+		t.Error("the readiness gate opened")
+	}
 }
 
 type namedConnectionHold struct {
