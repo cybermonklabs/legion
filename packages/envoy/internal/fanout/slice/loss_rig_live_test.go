@@ -179,13 +179,14 @@ type toldLog struct {
 	rig *rig
 	run *running
 
-	mu     sync.Mutex
-	lead   look.Leadership
-	age    time.Duration
-	other  map[uint64]time.Time
-	silent bool
-	held   chan struct{}
-	asked  chan struct{}
+	mu      sync.Mutex
+	lead    look.Leadership
+	age     time.Duration
+	other   map[uint64]time.Time
+	silent  bool
+	held    chan struct{}
+	asked   chan struct{}
+	refused chan struct{}
 }
 
 func (r *rig) toldLog() *toldLog {
@@ -212,10 +213,11 @@ func (l *toldLog) hold() <-chan struct{} {
 	return l.asked
 }
 
-func (l *toldLog) silence() {
+func (l *toldLog) silence() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.silent = true
+	l.silent, l.refused = true, make(chan struct{}, 1)
+	return l.refused
 }
 
 func (l *toldLog) Leader(ctx context.Context) (look.Leadership, error) {
@@ -236,6 +238,10 @@ func (l *toldLog) Leader(ctx context.Context) (look.Leadership, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.silent {
+		select {
+		case l.refused <- struct{}{}:
+		default:
+		}
 		return look.Leadership{}, errors.New("the log's leader gives no answer")
 	}
 	return l.lead, nil

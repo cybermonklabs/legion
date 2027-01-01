@@ -345,6 +345,7 @@ func (c *core) readLog(next uint64, process string) {
 		switch {
 		case err == nil:
 			next = m.Seq + 1
+			c.r.holds.logDue(m.Seq)
 			c.r.queue.put(func() { c.arrive(m) })
 		case c.ctx.Err() != nil:
 			return

@@ -99,11 +99,18 @@ type served struct {
 	passes   context.CancelFunc
 	hold     chan struct{}
 	readable func() bool
+	asked    func()
+}
+
+func (s *served) CaughtUp(ctx context.Context, session string, turn, through uint64) (joined bool, read uint64, err error) {
+	joined, read, err = s.Runner.CaughtUp(ctx, session, turn, through)
+	s.asked()
+	return joined, read, err
 }
 
 func (r *rig) served(start Start, set func(*Config, *Dependencies)) *served {
 	r.t.Helper()
-	s := &served{hold: make(chan struct{}), readable: func() bool { return true }}
+	s := &served{hold: make(chan struct{}), readable: func() bool { return true }, asked: func() {}}
 	s.running = r.runner(start, func(cfg *Config, d *Dependencies) {
 		d.Marked = func(session string, mark native.FanoutBehind, turn uint64) {
 			if err := s.pass.Join(session, mark, turn); err != nil {
@@ -122,7 +129,7 @@ func (r *rig) served(start Start, set func(*Config, *Dependencies)) *served {
 			return logread.StoredAt(ctx, r.js, bus.Stream, seq)
 		},
 		Lists: s.d.Lists, Visible: s.d.Visible, Routing: s.d.Routing, History: oldlog.NewWalker(rigStores{r}),
-		Slice: s.Runner, RightsReadable: func() bool { return s.readable() },
+		Slice: s, RightsReadable: func() bool { return s.readable() },
 		Lost: func(session string, _ uint64, hole *logread.Hole) {
 			r.t.Errorf("the pass lost %v for %s", hole, session)
 		},

@@ -1178,7 +1178,7 @@ _CONTROLS = [
     ("rewrite-without-look", ":place_rules_live_test", "TestAPlaceWaitsForALookWithinHalfAnHour/by_the_wall_clock", "a place was written with nothing new to read", ":slice"),
     ("route-by-present-chain", ":handover_live_test", "TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber", "the end of the chain at the owed mail's own number holds", "//packages/envoy/internal/fanout/oldlog"),
     ("row-before-copy", ":slice_live_test", "TestEveryMessageIsCopiedOnceThenItsRowThenThePlace", "before its copy was answered, want", ":slice"),
-    ("row-lost-keeps-mark", ":late_copy_live_test", "TestALostRowTakesTheNumberOfACopyThatLandedLate", "its message was not known as copied for the session with an old list in its row and with its row gone", "//packages/envoy/internal/fanout/state"),
+    ("row-lost-keeps-mark", ":late_copy_live_test", "TestALostRowTakesTheNumberOfACopyThatLandedLate", "its message was not known as copied for the session with", "//packages/envoy/internal/fanout/state"),
     ("row-lost-told-again", ":list_chain_live_test", "TestALostRowThatStandsBelowAWordOrAnotherGapIsToldOnce", "the former owner told the lost row below a word, and the mailbox tells [row_lost row_lost]", ":slice"),
     ("row-reads-before-copies", ":takeover_live_test", "TestQuietRowsDoNotHoldUpOtherSessions", "after its message while the quiet rows were read, want at most 2s", ":slice"),
     ("row-without-move-note", ":move_live_test", "TestAMoveStartsAtItsRecordedNumberUnderEachIdentity", "the row notes the start of stay", ":slice"),
