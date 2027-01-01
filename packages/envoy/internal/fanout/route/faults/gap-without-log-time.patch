@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/route/id.go
++++ b/packages/envoy/internal/fanout/route/id.go
+@@ -20,7 +20,6 @@
+ 	}
+ 	if gap.LogSeq != 0 {
+ 		w.Number(gap.LogSeq)
+-		w.Number(uint64(gap.LogTime))
+ 	}
+ 	return w.Sum()
+ }

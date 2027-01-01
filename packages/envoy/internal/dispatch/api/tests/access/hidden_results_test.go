@@ -300,6 +300,9 @@ func TestTheRepeatOfARetractionNamesNoEarlierResultThatItsCallerLost(t *testing.
 			t.Errorf("the repeat by an outsider names %q: %s", said, outsider.Body)
 		}
 	}
+	if body := first[apitest.SightOutsider]; !strings.HasSuffix(outsider.Body.String(), body[strings.LastIndexByte(body, '}'):]) {
+		t.Errorf("the repeat by an outsider ends with %q, want the end of the first answer, %q", outsider.Body.String()[max(0, outsider.Body.Len()-2):], body[strings.LastIndexByte(body, '}'):])
+	}
 }
 
 func TestASupersessionAnswersAHiddenEarlierResultAsAMissingOne(t *testing.T) {
