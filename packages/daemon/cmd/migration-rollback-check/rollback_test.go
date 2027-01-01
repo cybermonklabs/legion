@@ -1862,9 +1862,9 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 // schema run with testdb's "migrated template <prefix>" lines, and the names file through
 // readReplayDatabases. The comparison prints the count of names and of templates on every run. It does
 // not judge them: runReplayPackage judges each package's names file after that package's test process
-// exits (TestEachPackageProcessJudgesItsOwnNamesFile), so each file with too few names gives one
-// UNKNOWN, under its own package's label. runReplayTests merges the packages' names, and the comparison
-// adds no UNKNOWN for them, even for an empty file.
+// exits (TestEachPackageProcessJudgesItsOwnNamesFile), so each file gives one UNKNOWN for each prefix
+// that falls short, under its own package's label. runReplayTests merges the packages' names, and the
+// comparison adds no UNKNOWN for them, even for an empty file.
 func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -1964,9 +1964,10 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 // it prints that line, so a file with fewer such names than lines lost names on the way: the run says
 // UNKNOWN for that package's file, once, with that package's label, however many other names the file
 // holds, template names with the other package's prefix among them, and whatever the other package's
-// file holds. With every file full, the run reads every name cleanly. When each binary also appends a
-// line that testdb.RandomName does not draw, the run returns that parse error and no UNKNOWN, because
-// runReplayPackage judges a names file only when it reads the whole file cleanly.
+// file holds. With every file full, the run reads every name cleanly. When each binary's file holds
+// clone names and no template name, and ends with a line that testdb.RandomName does not draw, the run
+// returns that parse error and no UNKNOWN: runReplayPackage judges a names file only when it reads the
+// whole file cleanly, so it does not judge the missing template names.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
 	unknown := func(drawn int, pkg, schema string) string {
@@ -1998,7 +1999,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 		{name: "each package's file holds a template name with the other package's prefix", store: drawn{1, 0},
 			otherPrefixByFile: map[string][]string{"store": {"legion_record_test_template_0000000000000000"}, "record": {"legion_store_test_template_0000000000000001"}},
 			wantUnknown:       []string{unknown(0, "record", "untouched")}},
-		{name: "both packages' files are full and end with a line that is not a drawn name", store: drawn{1, 50}, record: drawn{1, 50},
+		{name: "each package's file holds clone names and no template name, and ends with a line that is not a drawn name", store: drawn{0, 50}, record: drawn{0, 50},
 			malformed: "rollback replay database outbox_0123456789abcdef",
 			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
 	} {
@@ -2045,10 +2046,11 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 				}
 			case len(tc.wantUnknown) > 0:
 				// runReplayPackage judges each package's names file after that package's test process
-				// exits, and runReplayTests labels the error it returns as "run replay tests in <package>:
-				// <error>". When that error has several lines, only its first line holds the label, so a
-				// continuation line matches no wanted line. The lines must be the wanted UNKNOWN lines,
-				// each under the label of the package whose file fell short, each once, and nothing else.
+				// exits, and runReplayTests labels each package's error as "run replay tests in <package>:
+				// <error>" and joins them. When a package's error has several lines, only its first line
+				// holds the label, so a continuation line matches no wanted line. The lines must be the
+				// wanted UNKNOWN lines, each under the label of the package whose file fell short, each
+				// once, and nothing else.
 				var lines []string
 				if err != nil {
 					lines = strings.Split(err.Error(), "\n")
