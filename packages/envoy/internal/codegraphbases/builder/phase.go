@@ -93,7 +93,7 @@ func (r *phaseRecorder) emit(ctx context.Context, receipt phaseReceipt, bytes in
 		if receipt.engine {
 			name = "engine phase"
 		}
-		r.err = fmt.Errorf("write phase %d (%s %s): %w", receipt.Sequence, receipt.Event, name, err)
+		r.err = &typedReason{reason: fmt.Sprintf("write phase %d (%s %s): no receipt bucket accepted the phase receipt", receipt.Sequence, receipt.Event, name), err: err}
 	}
 	return r.err
 }
