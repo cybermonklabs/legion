@@ -133,7 +133,6 @@ func TestAReadAfterAChangeTakesEachUntouchedBlockFromTheReadBefore(t *testing.T)
 		}},
 		{"the first block deleted", -1, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) { fragment.Delete(txn, 0, 1) }},
 	} {
-		read := 0
 		for _, document := range oddDocuments(t) {
 			name := change.name + ", beside " + document.name
 			fragment := document.doc.GetXmlFragment("prosemirror")
@@ -150,14 +149,13 @@ func TestAReadAfterAChangeTakesEachUntouchedBlockFromTheReadBefore(t *testing.T)
 			}
 			document.doc.Transact(func(txn *crdt.Transaction) { change.make(txn, fragment) })
 			after, err := ReadUnsharedAfter(before, fragment, func(block *crdt.YXmlElement) *Node { return kept[block] })
-			want, wantErr := ReadUnshared(fragment)
-			if fmt.Sprint(err) != fmt.Sprint(wantErr) {
-				t.Fatalf("%s: the read answers the error %v, and one of the whole document %v", name, err, wantErr)
-			}
 			if err != nil {
-				continue
+				t.Fatalf("%s: read the document after the change: %v", name, err)
 			}
-			read++
+			want, err := ReadUnshared(fragment)
+			if err != nil {
+				t.Fatalf("%s: read the whole document: %v", name, err)
+			}
 			if !after.Node().EqualWithBlockIDs(want.Node()) {
 				t.Errorf("%s: the read differs from one of the whole document", name)
 			}
@@ -167,9 +165,6 @@ func TestAReadAfterAChangeTakesEachUntouchedBlockFromTheReadBefore(t *testing.T)
 					t.Errorf("%s: block %d was read again", name, index)
 				}
 			}
-		}
-		if read == 0 {
-			t.Errorf("no document holds %s", change.name)
 		}
 	}
 }
