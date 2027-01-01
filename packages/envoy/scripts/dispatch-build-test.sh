@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> [--skip <Test>]... | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
   exit 2
 }
 
@@ -12,7 +12,6 @@ base_build=
 wrapper=
 wrapper_args=()
 test=
-skipped=()
 while (($# > 0)); do
   case "$1" in
   --declare)
@@ -45,11 +44,6 @@ while (($# > 0)); do
     wrapper_args+=(--check "$2")
     shift 2
     ;;
-  --skip)
-    (($# >= 2)) && [[ "$2" =~ ^Test[A-Za-z0-9_]+$ ]] || usage
-    skipped+=("$2")
-    shift 2
-    ;;
   --test)
     (($# >= 2)) || usage
     test=$2
@@ -60,19 +54,12 @@ while (($# > 0)); do
   esac
 done
 (($# >= 1)) && [[ -n "$wrapper" ]] || usage
-[[ -z "$test" || ${#skipped[@]} == 0 ]] || usage
 inner=$1
 shift
 : "${TEST_TMPDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_TMPDIR}"
 : "${TEST_SRCDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_SRCDIR}"
 
 for pair in ${declared[@]+"${declared[@]}"}; do
-  variable=${pair%%=*}
-  case "$variable" in
-  DISPATCH_RELEASE_ONE_BASE_BUILD | DISPATCH_RELEASE_ONE_LISTENER_BUILD)
-    [[ ! -v "$variable" ]] || continue
-    ;;
-  esac
   path=$TEST_SRCDIR/${pair#*=}
   [[ -e "$path" ]] || {
     echo "dispatch-build-test.sh: ${pair%%=*} names ${pair#*=}, which the runfiles do not hold" >&2
@@ -105,11 +92,6 @@ fi
 
 filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
-skip=
-for name in ${skipped[@]+"${skipped[@]}"}; do
-  skip+=${skip:+|}$name
-done
-[[ -z "$skip" ]] || filter=(-test.skip "^($skip)\$")
 
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
@@ -123,9 +105,6 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     [[ ! -v seen[$name] ]] || usage
     seen[$name]=1
   done
-  for name in ${skipped[@]+"${skipped[@]}"}; do
-    [[ ! -v seen[$name] ]] || usage
-  done
   : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
   if ((TEST_SHARD_INDEX < count)); then
     name=${cases[TEST_SHARD_INDEX]}
@@ -138,7 +117,7 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     filter=(-test.run "^$name\$")
   else
     export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - count)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - count))
-    filter=(-test.skip "^(${dedicated//,/|}${skip:+|$skip})\$")
+    filter=(-test.skip "^(${dedicated//,/|})\$")
   fi
 fi
 if ((${TEST_TOTAL_SHARDS:-0} > 1)); then
