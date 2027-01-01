@@ -83,7 +83,8 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 			continue
 		}
 		rows = append(rows, eventRecipient{
-			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest), try: try,
+			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest),
+			Batched: event.reachedByBatchAlone(send.dest), try: try,
 		})
 	}
 	return rows

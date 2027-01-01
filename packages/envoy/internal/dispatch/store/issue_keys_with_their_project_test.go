@@ -31,6 +31,7 @@ func TestAForeignKeyCanNameAnIssueWithItsProjectOnceTheIndexStands(t *testing.T)
 			const issue = `insert into issues (key, project_key, number, title, created_by, rank)
 				select 'KEPT-' || n, 'KEPT', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 6, '0') from generate_series($1::int, $2::int) n`
 			execFixture(t, ctx, store, "seed the projects", `insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'alice'), ('OTHER', 'Other', 'alice')`)
+			execFixture(t, ctx, store, "keep the table's size", `alter table issues set (autovacuum_enabled = false)`)
 			execFixture(t, ctx, store, "fill issues", issue, 1, 2000)
 			execFixture(t, ctx, store, "make a table that copies an issue's project", `create table project_copies (issue_key text, project_key text)`)
 			bytes, err := tableBytes(ctx, store.Pool, "issues")
