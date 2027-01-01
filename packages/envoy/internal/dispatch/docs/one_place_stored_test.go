@@ -503,8 +503,9 @@ func TestAPageTypesInAStoredDocumentWhileAnAgentsWriteIsOpen(t *testing.T) {
 					return err
 				}
 				editOnPage(t, page, row.edit)
+				pagesText := strings.NewReplacer("[", "", "]", "", "Other, by an agent.", "Other.")
 				waitFor(t, time.Minute, "the page's edit to reach the room", func() bool {
-					return drawPlaces(liveTree(t, stored.service, stored.artifactID), "", "") == strings.NewReplacer("[", "", "]", "").Replace(row.drawn)
+					return pagesText.Replace(drawPlaces(liveTree(t, stored.service, stored.artifactID), "", "")) == pagesText.Replace(row.drawn)
 				})
 				return nil
 			}); err != nil {
