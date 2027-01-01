@@ -97,10 +97,14 @@ func SetOutput(w io.Writer) (restore func()) {
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
 
-// LiveSocketRoute is the route of the page's live socket (GET /ws/live), the one route whose line
-// reads the page's build off the query (pageBuild), since a browser sets no header on a websocket.
-// Package api mounts the socket under it.
-const LiveSocketRoute = "/ws/live"
+// LiveSocketRoute is the route of the page's live socket (GET /ws/live) and DocumentSocketRoute the
+// route of a document's socket, the two routes whose line reads what the page names of itself off the
+// query (webPageOf), since a browser sets no header on a websocket. Package api mounts each socket
+// under its route.
+const (
+	LiveSocketRoute     = "/ws/live"
+	DocumentSocketRoute = "/ws/doc/{room}"
+)
 
 const fieldBytes = 256
 
@@ -565,7 +569,11 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+	status := rec.status
+	if EndedByReadDeadline(rec.request) {
+		status = http.StatusServiceUnavailable
+	}
+	rec.observer.observe(rec.method, rec.route, status, rec.clock.Now().Sub(rec.start))
 }
 
 type sourceRead struct {
@@ -990,7 +998,8 @@ func MarkedClosedByClient(ctx context.Context) bool {
 // returned. For a socket, the context that ends with it has ended canceled (EndsWithItsClient). A
 // context no request made, one Detached masks, and a context.WithoutCancel of the request's context,
 // which carries its line but never ends, answer false. A child of that last one, which the server
-// cancels itself, answers true once the client has left.
+// cancels itself, answers true once the client has left. A request that the read deadline ended
+// (ErrReadDeadline) answers false.
 // Once a stream's recorded deadline is reached (Stream.Deadline), the end of its request is the server's
 // timeout, and ClientEnded reports false.
 func ClientEnded(ctx context.Context) bool {
@@ -1003,7 +1012,7 @@ func ClientEnded(ctx context.Context) bool {
 
 func requestEnded(ctx context.Context) bool {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	if rec == nil || !errors.Is(rec.request.Err(), context.Canceled) {
+	if rec == nil || !endedByClient(rec.request) {
 		return false
 	}
 	rec.mu.Lock()
@@ -1654,27 +1663,32 @@ type RefusalHolder interface {
 	HoldRefusal(name string)
 }
 
-func closedRecorder(w http.ResponseWriter) *recorder {
+func requestRecorder(w http.ResponseWriter) (rec *recorder, part bool) {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) {
-				return nil
-			}
-			return layer
+			return layer, part
+		case Part:
+			w, part = layer.PartOf(), true
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
-			return nil
+			return nil, part
 		}
 	}
+}
+
+func endedByClient(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && !EndedByReadDeadline(ctx)
 }
 
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
-// It changes nothing the client is sent. It reads the request's own context, which only the client
-// and a deadline set on its connection end while the handler runs. net/http cancels it when the
+// It changes nothing the client is sent. It reads the request's own context, which only the client,
+// a deadline set on its connection and the answer boundary's read deadline end while the handler
+// runs. The read deadline ends it with its own cause (ErrReadDeadline), which is never the
+// client's close: MarkClosedByClient reports false for it. net/http cancels it when the
 // connection fails a read or a write: the client closed the connection, half-closed its side (a
 // read that meets the end of the stream), or reset the stream, or a deadline set on the connection
 // ran out. A client that gives up waiting - a page at its own deadline, a proxy at its timeout -
@@ -1699,32 +1713,31 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 }
 
 func markClosedByClient(w http.ResponseWriter) *recorder {
-	for {
-		switch layer := w.(type) {
-		case *recorder:
-			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
-				return nil
-			}
-			layer.closedByClient.Store(true)
-			if layer.answer != nil {
-				layer.answer.Record(ClientClosed)
-			}
-			return layer
-		case Part:
-			return closedRecorder(layer.PartOf())
-		case interface{ Unwrap() http.ResponseWriter }:
-			w = layer.Unwrap()
-		default:
-			return nil
-		}
+	rec, part := requestRecorder(w)
+	if rec == nil || rec.answer.outranksClientClose() || !endedByClient(rec.request) {
+		return nil
 	}
+	if part {
+		return rec
+	}
+	if rec.timedOut() {
+		return nil
+	}
+	rec.closedByClient.Store(true)
+	if rec.answer != nil {
+		rec.answer.Record(ClientClosed)
+	}
+	return rec
 }
 
 const closedByClientMessage = "dispatch: request closed by its client"
 
-// ClosedByClient reports whether err failed the request w answers because the request's own
-// client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
+// ClosedByClient reports whether err failed the request w answers because the request had ended
+// before its answer, so that a guard of a warning or error line writes none: its own client closed
+// it, or the answer boundary's read deadline ended it.
+//
+// Its client closed it (a page that navigated away, a closed tab, a search the bar replaced): err
+// is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
 // client ended the request (MarkClosedByClient). Whether a 57014 came from the server's cancel of
 // the statement (store's request-abort handler) or from the statement's own bound, which can end
 // it while that cancel is on its way, the request's own context decides, as store.ClientLeft's
@@ -1739,21 +1752,28 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // other failure that reaches a request its client also ended, as a dependency's answer can land
 // together with the close, is that failure and reports false; so does a cancel the client did not
 // cause - a handler's own context, the server's lifetime - which leaves the request's context
-// live, a cancel at or after the deadline a stream recorded (Stream.Deadline), which is the
-// server's timeout, and a writer that hides the request's (core.KeyedAnswer). The debug line
-// carries no part of err: its chain carries whatever the request wrapped it in, the caller's own
-// identity among it, and the request line already names the route and the caller (CodeQL
-// go/clear-text-logging).
+// live, a cancel at or after the deadline a stream
+// recorded (Stream.Deadline), which is the server's timeout, and a writer that hides the
+// request's (core.KeyedAnswer). The debug line carries no part of err: its chain carries whatever
+// the request wrapped it in, the caller's own identity among it, and the request line already
+// names the route and the caller (CodeQL go/clear-text-logging).
+//
+// The read deadline ended it: err is ErrReadDeadline, or one of the errors above on a request whose
+// context ended with that cause. It marks no client close and writes no debug line, since the
+// boundary answers the request with its 503.
 func ClosedByClient(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, ErrReadDeadline) {
+		return true
+	}
 	if !errors.Is(err, context.Canceled) && !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) && !errors.Is(err, pgconn.ErrConnClosed) {
 		return false
 	}
-	rec := markClosedByClient(w)
-	if rec == nil {
-		return false
+	if rec := markClosedByClient(w); rec != nil {
+		rec.log().Debug(closedByClientMessage)
+		return true
 	}
-	rec.log().Debug(closedByClientMessage)
-	return true
+	rec, _ := requestRecorder(w)
+	return rec != nil && EndedByReadDeadline(rec.request)
 }
 
 // Member writes the line of one member of a read of several single reads (graph's
@@ -1882,7 +1902,11 @@ const (
 
 	fieldWriteMS = "write_ms"
 
-	fieldWebBuild = "web_build"
+	fieldWebBuild   = "web_build"
+	fieldWebBrowser = "web_browser"
+	fieldWebTab     = "web_tab"
+	fieldWebRead    = "web_read"
+	fieldStartedAt  = "started_at"
 
 	fieldQueryKeys = "query_keys"
 
@@ -1969,7 +1993,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	overloadRefusal := rec.overloadRefusal
 	memberRoutes := routeCounts(rec.memberRoutes)
 	rec.mu.Unlock()
-	closedByClient, deadlineCut := rec.closedByClient.Load(), false
+	closedByClient, deadlineCut, readDeadline := rec.closedByClient.Load(), false, false
 	writeMS := int64(0)
 	hasWriteMS := false
 	if rec.answer != nil {
@@ -1977,8 +2001,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			rec.answer.Record(ClientClosed)
 		}
 		outcome := rec.answer.Outcome
-		closedByClient, deadlineCut = outcome == ClientClosed, outcome == DeadlineCut
-		aborted = outcome != Answered && !closedByClient
+		closedByClient, deadlineCut, readDeadline = outcome == ClientClosed, outcome == DeadlineCut, outcome == ReadDeadline
+		aborted = outcome != Answered && !closedByClient && !readDeadline
 		if rec.answer.Status != 0 {
 			rec.status = rec.answer.Status
 		}
@@ -2084,17 +2108,18 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
 	}
-	if deadlineCut {
+	switch word := cut.word(); {
+	case deadlineCut:
 		attrs = append(attrs, slog.String(fieldCut, "write_deadline"))
-	} else if word := cut.word(); word != "" {
+	case readDeadline:
+		attrs = append(attrs, slog.String(fieldCut, "read_deadline"))
+	case word != "":
 		attrs = append(attrs, slog.String(fieldCut, word))
 	}
 	if hasWriteMS {
 		attrs = append(attrs, slog.Int64(fieldWriteMS, writeMS))
 	}
-	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, slog.String(fieldWebBuild, ClipShown(build)))
-	}
+	attrs = webPageOf(rec.route, r).attrs(attrs, rec.start)
 	var query url.Values
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
 		query = r.URL.Query()
@@ -2231,11 +2256,64 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-func pageBuild(route string, r *http.Request) string {
-	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
-		return build
+const (
+	webIdentifierBytes = 64
+	startedAtLayout    = "2006-01-02T15:04:05.000Z07:00"
+)
+
+type webPage struct{ build, browser, tab, read string }
+
+func webPageOf(route string, r *http.Request) webPage {
+	page := webPage{
+		build:   r.Header.Get(contracts.DispatchWebBuildHeader),
+		browser: r.Header.Get(contracts.DispatchWebBrowserHeader),
+		tab:     r.Header.Get(contracts.DispatchWebTabHeader),
+		read:    r.Header.Get(contracts.DispatchWebReadHeader),
 	}
-	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	if route == LiveSocketRoute || route == DocumentSocketRoute {
+		query := r.URL.Query()
+		page.build = cmp.Or(page.build, query.Get(contracts.LiveSocketWebBuildParam))
+		page.browser = cmp.Or(page.browser, query.Get(contracts.SocketWebBrowserParam))
+		page.tab = cmp.Or(page.tab, query.Get(contracts.SocketWebTabParam))
+	}
+	page.build = ClipShown(page.build)
+	page.browser = webIdentifier(page.browser)
+	page.tab = webIdentifier(page.tab)
+	if !slices.Contains(contracts.DispatchWebReads, page.read) {
+		page.read = ""
+	}
+	return page
+}
+
+func (page webPage) attrs(attrs []slog.Attr, start time.Time) []slog.Attr {
+	if page == (webPage{}) {
+		return attrs
+	}
+	for _, field := range [...]struct{ key, value string }{
+		{fieldWebBuild, page.build},
+		{fieldWebBrowser, page.browser},
+		{fieldWebTab, page.tab},
+		{fieldWebRead, page.read},
+	} {
+		if field.value != "" {
+			attrs = append(attrs, slog.String(field.key, field.value))
+		}
+	}
+	return append(attrs, slog.String(fieldStartedAt, start.UTC().Format(startedAtLayout)))
+}
+
+func webIdentifier(sent string) string {
+	if len(sent) > webIdentifierBytes {
+		return ""
+	}
+	for _, letter := range []byte(sent) {
+		switch {
+		case '0' <= letter && letter <= '9', 'a' <= letter && letter <= 'z', 'A' <= letter && letter <= 'Z', letter == '-':
+		default:
+			return ""
+		}
+	}
+	return sent
 }
 
 // ClipID cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells

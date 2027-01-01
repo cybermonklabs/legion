@@ -1,13 +1,13 @@
 # nats-loss-kept-project-deleted: a loss deletes the kept answer that shows the project, so an older one counts again that there is no such project.
 # package: ./internal/cipher/requests/
-# must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_person_loses_a_project_that_was_made_since
+# must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_person_becomes_limited
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -212,7 +212,7 @@
+@@ -217,7 +217,7 @@
  				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
  					join project_standing kept on kept.person = loss.person and loss.project = '')
  			order by project, person for no key update)
--		update project_standing kept set visible = false from named where kept.project = named.project and kept.person = named.person`
+-		update project_standing kept set visibility = coalesce(kept.visibility, 'private'), visible = false from named where kept.project = named.project and kept.person = named.person`
 +		delete from project_standing kept using named where kept.project = named.project and kept.person = named.person`
  
  // lossOfEach joins each row of live, by its person and its projects, with the losses that name it: a

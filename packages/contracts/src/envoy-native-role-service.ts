@@ -129,8 +129,11 @@ export interface RoleServiceCaller {
  * a digest of its text into the id, because all such callers whom nobody verified are one sender to the
  * role service, which takes a second text under one id for a repeat.
  *
- * `projects` is every project that the message names, sorted by their bytes, each once, at most
- * `ROLE_SEND_PROJECTS_MAX`. It is no right: the caller's rights are in `authority` alone.
+ * `projects` are projects that the message names, sorted by their bytes, each once, at most
+ * `ROLE_SEND_PROJECTS_MAX`: of an item of Dispatch, its own project and the second one that an event of
+ * two projects names. The envelope can name more, such as the private projects that protect the item,
+ * and the role service judges by each that the envelope names, however many they are. `projects` is no
+ * right: the caller's rights are in `authority` alone.
  *
  * `envelope` is the message, its bytes carried unchanged. The stored message keeps its `event_id` for
  * a caller of kind `dispatch` alone; for every other caller the listener makes one, and the answer
@@ -522,7 +525,7 @@ export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendReques
     publication_id: r.text("publication_id", ROLE_SERVICE_TEXT_MAX_BYTES, true),
     role,
     project,
-    projects: readProjectKeys(r, ROLE_SEND_PROJECTS_MAX),
+    projects: readProjectKeys(r, "projects", ROLE_SEND_PROJECTS_MAX),
     envelope,
     delivery_mode: r.oneOf("delivery_mode", ROLE_DELIVERY_MODES),
     authority,

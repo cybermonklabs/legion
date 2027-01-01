@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,14 +114,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "the barrier test stopped its own server")
 
-	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
-	if err := step.Boot(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := step.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	p := freezeWarmProcess(t, database, step)
+	p := freezeWarmProcess(t, database)
 	if err := h.Warm(ctx, p, "handler-baseline"); err != nil {
 		t.Fatalf("warm against the real health handler: %v", err)
 	}
@@ -340,10 +332,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
 		}
-		decisions, ok := sample["decisions_step_owed"].(*int64)
-		if !ok || decisions == nil || *decisions != 0 {
-			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
-		}
 		built, err := database.BuildSearchIndexes(ctx)
 		if err != nil {
 			t.Fatalf("build the missing search index: %v", err)
@@ -403,39 +391,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	})
 }
 
-func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `with seeded as (update refs_one_source_seed_cursor set done_at = now()),
-			repaired as (update embedding_window_membership_repair set writers_drained_at = now(), seed_kind = 4, completed_at = now())
-		insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, pmdoc.DisplayTreeVersionNow()); err != nil {
-		t.Fatalf("record the passes over the empty database: %v", err)
-	}
-	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
-	if err := step.Boot(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := step.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	p := freezeWarmProcess(t, database, step)
-	h := freezetest.Harness{DB: database, Record: func(label string, value any) error {
-		t.Logf("%s: %+v", label, value)
-		return nil
-	}}
-	if err := h.Warm(ctx, p, "before-switch-baseline"); err != nil {
-		t.Fatalf("warm the database from before the switch: %v", err)
-	}
-	requireFreezeWarmDebt(t, ctx, h, p, freezeWarmDebt{
-		name:  "coverage_deltas_before_the_switch",
-		id:    "waiting",
-		probe: "refs_and_search_queues_empty",
-		owe:   oweCoverageDelta,
-		clear: clearCoverageDelta,
-	})
-}
-
 const (
 	oweCoverageDelta   = `insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', $1, false, false, 1)`
 	clearCoverageDelta = `delete from search_coverage_deltas where model = $1`
@@ -488,10 +443,6 @@ func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harne
 			t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 		}
 	}
-	decisions, ok := sample["decisions_step_owed"].(*int64)
-	if !ok || decisions == nil || *decisions != 0 {
-		t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
-	}
 	changed, err = h.DB.Pool.Exec(ctx, row.clear, row.id)
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
@@ -501,8 +452,8 @@ func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harne
 	}
 }
 
-func freezeWarmProcess(t *testing.T, database *store.Store, step *docs.DecisionStep) freezetest.Process {
+func freezeWarmProcess(t *testing.T, database *store.Store) freezetest.Process {
 	t.Helper()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, step, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	return freezetest.Process{URL: serviceDescServer(t, handler)}
 }

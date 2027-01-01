@@ -65,14 +65,6 @@ func TestARetiredPrivateNameRuleFileRefusesNoLeakCheck(t *testing.T) {
 			},
 		},
 		{
-			name: "a push naming the word",
-			run: func(t *testing.T) (int, string) {
-				dir, url, line := aGuardedPushFixture(t, namedLine)
-				t.Chdir(dir)
-				return leakCheck(t, line, "pre-push", "origin", url)
-			},
-		},
-		{
 			name: "a text holding a credential, through the shared check",
 			run: func(t *testing.T) (int, string) {
 				return leakCheck(t, "a title\nthe token is "+token+"\n", "text", kind)

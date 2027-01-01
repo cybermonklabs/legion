@@ -89,6 +89,13 @@ func TestListenerDrainGivesBackIntakeWhenSignalContextIsLive(t *testing.T) {
 
 	put(lateID)
 	request := testwait.Receive(t, "the late delivery to reach the listener handler", started)
+	parts.stopPushes = func() {
+		select {
+		case <-parts.intakeDone:
+		default:
+			t.Error("the drain ended the work on pushes while the intake reader still held a delivery")
+		}
+	}
 	atJoin := make(chan struct{})
 	drained := make(chan struct{})
 	go func() {

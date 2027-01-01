@@ -29,9 +29,14 @@ func newDedicatedRepairRig(t *testing.T) dedicatedRepairRig {
 
 func (r dedicatedRepairRig) startDedicated() (stop func()) {
 	r.t.Helper()
+	return r.startDedicatedWith(func() *ciIntakeTuning { return r.tuning })
+}
+
+func (r dedicatedRepairRig) startDedicatedWith(tuning func() *ciIntakeTuning) (stop func()) {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(r.t.Context())
 	bound := metrics.New()
-	ended, err := startDedicatedCIIntake(ctx, func() *ciIntakeTuning { return r.tuning }, func(name string) (*envoybustest.Client, error) {
+	ended, err := startDedicatedCIIntake(ctx, tuning, func(name string) (*envoybustest.Client, error) {
 		return envoybustest.Connect([]string{r.url}, envoybustest.WithName(name))
 	}, r.pool, storetest.RawLeases(r.t, r.pool), bound, CIWindow{})
 	if err != nil {
