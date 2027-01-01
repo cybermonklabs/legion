@@ -619,7 +619,7 @@ func readDocument(t *testing.T, what string, doc *crdt.Doc) documentReading {
 // wholeTree writes a tree in full. Its token leaves out the block ids and the attributes that the
 // server writes, so each node's attributes and marks follow it.
 func wholeTree(tree *pmdoc.Node) ([]byte, error) {
-	encoded, err := pmdoctest.EncodeTokenJSON(tree, nil)
+	encoded, err := pmdoctest.EncodeTokenJSON(tree)
 	if err != nil {
 		return nil, err
 	}

@@ -682,7 +682,6 @@ func New(deps Deps) *Service {
 	service.hooks = deps.TestHooks.state()
 	service.parkCompactions(pg)
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
-	deps.shutCompactions(service.compactions)
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
