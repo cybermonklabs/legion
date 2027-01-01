@@ -113,12 +113,18 @@ func newOnePlaceDocumentOnOccurrence(t *testing.T, service *Service, markdown, q
 func (d *onePlaceDocument) anchorOnOccurrence(t *testing.T, quote string, occurrence *int, kind onePlaceKind) {
 	t.Helper()
 	mark := MarkSpec{Kind: kind.mark, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}
-	if kind.suggests != "" {
-		mark.Attrs = &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+	var (
+		anchored Anchored
+		err      error
+	)
+	if kind.suggests == "" {
+		anchored, err = joinedMarkQuote(d.service, d.artifactID, mark, quote, occurrence)
+	} else {
+		browserMarkOnOccurrence(t, d.service, d.artifactID, string(kind.mark), quote, occurrence, pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
 			ID: pmdoc.Some(mark.ID), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests),
-		}}
+		}})
+		anchored, err = d.service.VerifyMark(context.Background(), d.artifactID, kind.mark, mark.ID)
 	}
-	anchored, err := joinedMarkQuote(d.service, d.artifactID, mark, quote, occurrence)
 	if err != nil {
 		t.Fatalf("mark %q for %s: %v", quote, kind.name, err)
 	}
