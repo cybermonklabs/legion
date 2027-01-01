@@ -25,8 +25,8 @@ import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
 import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, type KindStore } from "../writes/write-kind";
 import { isLive, type Write, type WriteOutcome } from "../writes/write-rows";
-import { defineWriteKind, type KindStore } from "../writes/write-store";
 import {
   answeredLooks,
   answeredMoments,
