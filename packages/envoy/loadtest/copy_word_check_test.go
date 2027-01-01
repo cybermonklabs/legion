@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +62,9 @@ func TestCopyFillsBuildNoIndexOverARowUpdatedInPlace(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "rows updated in place: search_items holds 2 of them") {
 		t.Fatalf("a fill with two rows updated in place ended with %v", err)
 	}
+	if repair := (exitStatusError{}); !errors.As(err, &repair) || repair.status != copyRepairStatus {
+		t.Errorf("the refusal ends loadgen with status %d, want %d, for which prepare waits", repair.status, copyRepairStatus)
+	}
 	if left := indexes(); left != 0 || had == 0 {
 		t.Errorf("search_items has %d indexes after the refusal, of %d before the fill, want none", left, had)
 	}
@@ -91,6 +97,42 @@ func TestCopyFillsBuildNoIndexOverARowUpdatedInPlace(t *testing.T) {
 	}
 	if built := indexes(); built != had || extensions != 0 {
 		t.Errorf("the fill left %d of %d indexes, and the extension that counts %d times", built, had, extensions)
+	}
+}
+
+// The loop and row-reach.sql are prepare's own, with psql on this server. The repair by hand comes where prepare
+// sleeps, and nothing of prepare's may then hold search_items.
+func TestPrepareWaitsForTheRepairOfAKeywordIndex(t *testing.T) {
+	t.Parallel()
+	db := openWordCheckFixture(t)
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	// row-reach.sql asks an index for each row without this word, so it misses the row that holds it.
+	const word = "zzqxzznone"
+	fillFixtureExec(t, db, `update public.search_items set text = coalesce(text, '') || ' ' || $1::text
+		where (kind, id) = (select kind, id from public.search_items where kind = 'issue' order by id limit 1)`, word)
+	prepare := exec.Command("bash", "-c", `source cluster/cluster.sh
+CMD=prepare RUN_DIR=$1 RESTORE_POD="" word=$2
+mkdir -p "$RUN_DIR/logs"
+sql_pod_up() { :; }
+restore_delete() { :; }
+kube() { cp -- "$2" "$RUN_DIR/row-reach.sql"; }
+sql_pod_psql() { psql -X -v ON_ERROR_STOP=1 -At -f "$RUN_DIR/row-reach.sql"; }
+sleep() {
+  psql -X -q -v ON_ERROR_STOP=1 -c "set lock_timeout = '5s'" -c "update public.search_items set text = replace(text, ' $word', '')" -c 'vacuum full public.search_items'
+}
+repair_wait $(($(now) + 3600)) "row-reach.sql, on the large copy" prepare_row_reach row-reach`, "bash", t.TempDir(), word)
+	at := db.Pool.Config().ConnConfig
+	prepare.Env = append(os.Environ(), "PGHOST="+at.Host, fmt.Sprintf("PGPORT=%d", at.Port), "PGUSER="+at.User, "PGPASSWORD="+at.Password, "PGDATABASE="+at.Database)
+	out, err := prepare.CombinedOutput()
+	if err != nil {
+		t.Fatalf("prepare's wait for a repair: %v\n%s", err, out)
+	}
+	said := regexp.MustCompile(`PREPARE (?:WAITS FOR|GOES ON AFTER) A REPAIR: [^|\n]*[^ |\n]`).FindAllString(string(out), -1)
+	const lost = "row-reach.sql, on the large copy, search_items_bm25 LOST ROWS 1; search_items_bm25_issue LOST ROWS 1"
+	if want := []string{"PREPARE WAITS FOR A REPAIR: " + lost, "PREPARE GOES ON AFTER A REPAIR: " + lost}; !slices.Equal(said, want) {
+		t.Errorf("prepare said %q, want %q:\n%s", said, want, out)
 	}
 }
 

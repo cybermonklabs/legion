@@ -203,7 +203,8 @@ func (mp *copyMultiplier) buildLargeWordIndexes(ctx context.Context, logger *log
 
 // useLimits sets a build's memory and workers for its transaction. The build also reads its table from the first
 // block on: a scan of a large table can start where another one stands, and a BM25 index that is built from
-// the middle of its table can lose words.
+// the middle of its table can lose words. The transaction keeps the server's isolation level, read committed: in a
+// repeatable read one, pg_textsearch's build with workers leaves out each row committed after the transaction began.
 func (s copyIndexSet) useLimits(ctx context.Context, tx pgx.Tx) (memory, workers string, err error) {
 	if _, err := tx.Exec(ctx, `set local synchronize_seqscans = off`); err != nil {
 		return "", "", fmt.Errorf("have the build read its table from the first block: %w", err)

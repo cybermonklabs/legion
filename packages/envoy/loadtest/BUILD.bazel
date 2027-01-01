@@ -963,9 +963,17 @@ go_test(
         "copy_word_check_test.go",
         "testmain_test.go",
     ],
-    data = glob(["testdata/fillcompat/**"]),
+    data = ["common.sh"] + glob([
+        "cluster/*.sh",
+        "cluster/*.sql",
+        "testdata/fillcompat/**",
+    ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tools = [
+        "jq",
+        "postgresql",
+    ],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",

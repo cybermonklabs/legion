@@ -1138,9 +1138,11 @@
 #       start to seed-finish's settled read: graph-build-sized (meaning_vectors) and word-counts
 #       (the term statistics totals). In image mode search-items-rebuild times copy-fills between
 #       multiply and server boot; the seed keeps its search_items_fill wait. copy-fills builds no index
-#       where a row of search_items was updated in place, and then looks for a row whose score lacks a word
-#       (-check-word-scores), on the 1x clone also for rows that an index does not find
-#       (-check-word-rows); each stops prepare. --scope-questions-sql
+#       where a row of search_items was updated in place. After the builds, here and on the 1x clone,
+#       row-reach.sql holds the rows that each keyword index returns against its table's, and copy-fills
+#       -check-word-scores looks for a row whose score lacks a word, which stops prepare. The first two
+#       end no prepare: it says PREPARE WAITS FOR A REPAIR, asks again every ten minutes and goes on once
+#       the answer is good, for as long as its own time or the clone's lasts. --scope-questions-sql
 #       FILE gives each document its row in document_scope_questions: it runs once on dispatch in the
 #       SQL pod behind the target guard, after those and before the copy's Dispatch starts, since a
 #       server that writes one of the rows meanwhile ends its one snapshot (scope-questions;
@@ -5954,6 +5956,12 @@ copy_fills_script() {
   printf '%s\n' "${script/\/work\/loadgen copy //work/loadgen copy-fills }"
 }
 
+copy_fills() {
+  local bound
+  bound=$(copy_step_bound) || exit 1
+  copy_detached "$1" "$bound" "$2" "$(copy_fills_script "$1" "$COPY_DIR" "${3:-}")"
+}
+
 copy_fill_counts_check() {
   local record differences
   record=$(runner_exec cat "$COPY_DIR/copy-fills.json") ||
@@ -6023,10 +6031,39 @@ copy_sets_say() {
   note "copy: $COPY_SETS_LATE_HOURS hours after the restore began at $COPY_SETS_BEGAN the sets of the copy are not all written, for which nothing stops: ${late:-none is}${last:+; the last step to end: $last}"
 }
 
+# COPY_REPAIR_STATUS is copy-fills' exit status where search_items must be written anew by hand before it can go on.
+COPY_REPAIR_STATUS=75 REPAIR_WAIT_SECONDS=600 REPAIR_WHY=""
+
+# repair_asked NAME STATUS: whether the runner job asks a prepare for a repair, which REPAIR_WHY then says.
+repair_asked() {
+  [ "$2" = "$COPY_REPAIR_STATUS" ] && [ "$CMD" = prepare ] || return 1
+  REPAIR_WHY=$(sed -n 's/.*rows updated in place: \(.*\)\. A keyword index.*/\1/p' "$RUN_DIR/logs/$1.log" | tail -n 1)
+  REPAIR_WHY=${REPAIR_WHY:-see $RUN_DIR/logs/$1.log}
+}
+
+# repair_wait END CHECK COMMAND...: runs COMMAND, and again every ten minutes for as long as it asks for a repair by
+# hand. Between two runs nothing of prepare's holds a lock on the table.
+repair_wait() {
+  local end=$1 check=$2 said="" rc
+  shift 2
+  while :; do
+    rc=0
+    "$@" || rc=$?
+    [ "$rc" = "$COPY_REPAIR_STATUS" ] || break
+    said="$check, $REPAIR_WHY"
+    (($(now) + REPAIR_WAIT_SECONDS < end)) || die "prepare: its time ends before the repair: $said"
+    note "PREPARE WAITS FOR A REPAIR: $said | asked again at $(hold_at $(($(now) + REPAIR_WAIT_SECONDS)))"
+    sleep "$REPAIR_WAIT_SECONDS"
+  done
+  [ "$rc" = 0 ] || return "$rc"
+  [ -z "$said" ] || note "PREPARE GOES ON AFTER A REPAIR: $said"
+}
+
 copy_detached() {
   local name=$1 timeout=$2 desc=$3 script=$4 then=${5:-} rc
   runner_start "$name" sh -c "$script" sh
   rc=$(runner_wait "$name" "$timeout")
+  ! repair_asked "$name" "$rc" || return "$rc"
   [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log${then:+; $then}"
 }
 
@@ -6191,8 +6228,13 @@ copy_run() {
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
     bound=$(copy_step_bound) || exit 1
-    copy_detached copy-fills "$bound" "the explicit search_items copy fill (loadgen copy-fills)" "$(copy_fills_script copy-fills "$COPY_DIR" "${COPY_DEFER_READY:+ -check-word-scores}")"
+    bound=$(($(now) + bound))
+    repair_wait "$bound" "rows updated in place, on the large copy" copy_fills copy-fills "the explicit search_items copy fill (loadgen copy-fills)"
     copy_fill_counts_check
+    if [ -n "$COPY_DEFER_READY" ]; then
+      repair_wait "$bound" "row-reach.sql, on the large copy" prepare_row_reach row-reach
+      copy_fills copy-word-scores "the check of the keyword indexes' words (loadgen copy-fills -check-word-scores)" " -check-word-scores"
+    fi
     copy_step search-items-rebuild "$started"
   fi
   [ -z "$COPY_SCOPE_QUESTIONS_SQL" ] || prepare_scope_fill "$COPY_SCOPE_QUESTIONS_SQL"

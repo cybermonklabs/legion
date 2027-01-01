@@ -121,18 +121,24 @@ scrubbed_order_checks() {
     fail "$what started a server on the copy before its multiply, or made a ranking copy: $(grep -nE 'scale deployment dispatch-(fill|rank) |copy-rank-make' "$fake/kubectl.log" | cut -c1-200)"
   in_order "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" "m1-deadlock-on=$(deadlock_at m1 set 10s)" "m1-deadlock-10s=$(deadlock_at m1 read 10s)" "m1-multiply=$(kline '# prepare-m1-multiply')" \
     "m1-deadlock-off=$(deadlock_at m1 set 1s)" "m1-deadlock-1s=$(deadlock_at m1 read 1s)" "m1-fills=$(kline '# prepare-m1-fills')" \
+    "m1-row-reach=$(kline 'row-reach-m1-x5k1d:/work/row-reach.sql')" "m1-row-reach-gone=$(kline 'dispatch-loadtest/role=row-reach-m1')" "m1-words=$(kline '# prepare-m1-word-scores')" \
     "m1-up=$(kline 'scale deployment dispatch-m1 --replicas 1')" "m1-seed-finish=$(kline '-only meaning_vectors')" \
     "m1-rank=$(kline 'copy -rank -rank-side clone')" "m1-down=$(kline 'scale deployment dispatch-m1 --replicas 0')" "m1-count=$(kline '-out /work/copy/hnsw-m1.json')" "m1-delete=$m1_delete_at" \
     "ranking-read=$(kline 'cat /work/copy-m1/copy.json')" "rank-copy=$(kline 'copy -rank -rank-side copy')" "m10=$(kline '-out /work/copy/hnsw-m10.json')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
   in_order "clone=$clone_at" "deadlock-on=$(deadlock_at main set 10s)" "deadlock-10s=$(deadlock_at main read 10s)" "multiply=$(kline '# copy-multiply')" \
-    "deadlock-off=$(deadlock_at main set 1s)" "deadlock-1s=$(deadlock_at main read 1s)" "fills=$(kline '# copy-fills')" "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')"
+    "deadlock-off=$(deadlock_at main set 1s)" "deadlock-1s=$(deadlock_at main read 1s)" "fills=$(kline '# copy-fills')" \
+    "row-reach=$(kline 'row-reach-x5k1d:/work/row-reach.sql')" "row-reach-gone=$(kline 'dispatch-loadtest/role=row-reach ')" "words=$(kline '# copy-word-scores')" \
+    "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')"
   grep -A12 '^prepare-m1-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy -target cloudsql .* -image-migrated -after-copy-fill search_items -multiple 1 -private-projects none -out /work/copy-m1 -copy-id $id -public-projects /work/copy-m1/public-projects.json -title-check-accept comments\.body( sh)?$" &&
     [ "$(grep '^prepare-m1-multiply ' "$starts")" = "prepare-m1-multiply sh -c DSN_HOST=10.9.8.11" ] ||
     fail "$what: the clone's second run is not one at multiple 1 of the copy $id on the clone's address, into a directory of its own: $(grep -A12 '^prepare-m1-multiply ' "$starts")"
-  grep -A12 '^prepare-m1-fills ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1 -check-word-rows -check-word-scores( sh)?$" || fail "$what: the clone's search fill checks no words or is not of the copy $id: $(grep -A12 '^prepare-m1-fills ' "$starts")"
+  grep -A12 '^prepare-m1-fills ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1( sh)?$" || fail "$what: the clone's search fill is not of the copy $id: $(grep -A12 '^prepare-m1-fills ' "$starts")"
+  grep -A12 '^prepare-m1-word-scores ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1 -check-word-scores( sh)?$" || fail "$what: the words of the clone's keyword indexes are not checked, or not of the copy $id: $(grep -A12 '^prepare-m1-word-scores ' "$starts")"
+  [ "$(sed -n '/- name: DSN_HOST/{n;s/.*value: "\(.*\)"/\1/p}' "$fake/row-reach-m1.yaml")" = 10.9.8.11 ] || fail "$what: the clone's row-reach.sql did not read the clone"
   grep -A12 '^copy-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy .* -multiple 10 -max-multiple 490 -private-projects none -out /work/copy -copy-id $id -public-projects /work/public-projects.json -title-check-accept comments\.body( sh)?$" ||
     fail "$what: the main copy's second run is not one at multiple 10 of the copy $id: $(grep -A12 '^copy-multiply ' "$starts")"
-  grep -A12 '^copy-fills ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy -check-word-scores( sh)?$" || fail "$what: the main copy's search fill checks no words or is not of the copy $id"
+  grep -A12 '^copy-fills ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy( sh)?$" || fail "$what: the main copy's search fill is not of the copy $id"
+  grep -A12 '^copy-word-scores ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy -check-word-scores( sh)?$" || fail "$what: the words of the main copy's keyword indexes are not checked, or not of the copy $id"
   grep -qF -- "-server http://dispatch-m1.$ns.svc:8766 -out /work/copy-m1" "$fake/rank-clone-runs" && grep -qF 'DSN_HOST=10.9.8.11' "$fake/rank-clone-runs" ||
     fail "$what: the source was not ranked on the clone through its own server: $(cat "$fake/rank-clone-runs")"
   jq -e '.multiple == 12 and .largest == {rule: "the rule", candidates: 20, clone: [{key: "PUB-1", answer_bytes: 900}], copy: null} and (.ready_at | type == "string")' "$fake/runner/work/copy/copy.json" >/dev/null ||
@@ -208,6 +214,7 @@ pass "prepare refuses a claim's dump without the manifest's SHA-256 or with --sc
 
 part_prepare_scrub_first_stops() {
 
+local said
 prepare_stop_setup "$tmp/root-scrub-first-stops"
 mkdir -p "$fake/graph-jobs" && echo 1 >"$fake/graph-jobs/prepare-m1-multiply.rc"
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
@@ -215,14 +222,17 @@ run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[
 [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && [ ! -f "$fake/lock.json" ] || fail "the failed second run on the clone did not delete the clone once and run down: $(scratch_verbs)"
 [ -z "$(kline 'scale deployment dispatch-m1 --replicas 1')$(kline 'copy -rank -rank-side copy')" ] || fail "prepare went on after the clone's second run had failed"
 prepare_stop_setup "$tmp/root-scrub-first-in-place"
-mkdir -p "$fake/graph-jobs" && echo 1 >"$fake/graph-jobs/prepare-m1-fills.rc"
-echo 'loadgen copy-fills: rows updated in place: search_items holds 7 of them and 3 places that lead on' >"$fake/graph-jobs/prepare-m1-fills.log"
-run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
-((RC == 1)) && grep -qF "the clone shows rows updated in place: search_items holds 7 of them and 3 places that lead on" "$tmp/out" ||
-  fail "prepare whose clone holds rows updated in place exited $RC, or does not give their two numbers: $(tail -n 5 "$tmp/out")"
+mkdir -p "$fake/graph-jobs" && echo 75 >"$fake/graph-jobs/prepare-m1-fills.rc-once" && echo 1 >"$fake/graph-jobs/prepare-m1-word-scores.rc"
+echo 'loadgen copy-fills: rows updated in place: search_items holds 7 of them and 3 places that lead on to another row, among 99 rows. A keyword index built' >"$fake/graph-jobs/prepare-m1-fills.log"
+FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 600" run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
+said='rows updated in place, on the 1x clone, search_items holds 7 of them and 3 places that lead on to another row, among 99 rows'
+[ "$(grep -cF "PREPARE WAITS FOR A REPAIR: $said | asked again at 20" "$tmp/out") $(grep -c "PREPARE GOES ON AFTER A REPAIR: $said\$" "$tmp/out") $(grep -c '^prepare-m1-fills ' "$fake/runner-starts")" = "1 1 2" ] ||
+  fail "prepare whose clone held rows updated in place at the first count did not wait, count again and go on: $(grep -F REPAIR "$tmp/out")"
+((RC == 1)) && grep -qF "check of the keyword indexes' words (loadgen copy-fills -check-word-scores) ended with 1" "$tmp/out" ||
+  fail "prepare whose clone's keyword indexes lack words exited $RC, or does not name the check: $(tail -n 5 "$tmp/out")"
 prepare_stop_setup "$tmp/root-scrub-first-refused"
 FAKE_COPY_PROJECTS=ACME,ZULU run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
 { ((RC == 1)) && grep -qF 'copy: the scrub (loadgen copy -scrub-only) ended with 1' "$tmp/out"; } || fail "prepare whose scrub was refused exited $RC, or does not name it: $(tail -n 5 "$tmp/out")"
 ! grep -q ' clone ' "$fake/scratch-sql-calls" || fail "prepare cloned a copy whose scrub was refused"
-pass "a failed second run on the clone stops prepare --scrub-first, deletes the clone once and starts no server on it; a fill that found rows updated in place gives their numbers; a refused scrub stops it before the clone is made"
+pass "a failed second run on the clone stops prepare --scrub-first, deletes the clone once and starts no server on it; a fill that found rows updated in place has prepare wait, fill again and go on, and a word that a keyword index lacks stops it; a refused scrub stops it before the clone is made"
 }

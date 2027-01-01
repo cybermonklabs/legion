@@ -1457,7 +1457,7 @@ prepare_m1_settings() {
 # prepare_m1_job NAME SECONDS WHAT WHILE SCRIPT: a runner job on the 1x clone, for at most SECONDS and until five
 # minutes before the clone's delete time.
 prepare_m1_job() {
-  local name=$1 what=$3 while=$4 end left bound rc found
+  local name=$1 what=$3 while=$4 end left bound rc
   end=$(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s)
   left=$((end - $(now) - PREPARE_M1_MARGIN_SECONDS))
   ((left > 0)) ||
@@ -1466,11 +1466,33 @@ prepare_m1_job() {
   runner_start "$name" sh -c "$5" sh
   rc=$(runner_wait "$name" "$bound") || rc=no-exit-status
   [ "$rc" != 0 ] || return 0
+  ! repair_asked "$name" "$rc" || return "$rc"
   if { [ "$rc" = timeout ] && ((bound == left)); } || (($(now) >= end - PREPARE_M1_MARGIN_SECONDS)); then
     die "prepare: --m1-life reached five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while $while"
   fi
-  found=$(grep -o 'rows updated in place: .*' "$RUN_DIR/logs/$name.log" | tail -n 1) || found=""
-  die "prepare: the 1x clone $PREPARE_M1's $what ended with $rc${found:+, since the clone shows $found}; see $RUN_DIR/logs/$name.log"
+  die "prepare: the 1x clone $PREPARE_M1's $what ended with $rc; see $RUN_DIR/logs/$name.log"
+}
+
+# prepare_row_reach ROLE [VALUES...]: row-reach.sql, which is INFRA-7302's as it stands at 6bf78e5c (sha256
+# d5f04b974c4a4335a43261ce27a33ad2d8b3ce8b3791e51010899c78120c23bc), over every keyword index of a database. An
+# index that is not "right", or no answer, asks for a repair.
+prepare_row_reach() {
+  local role=$1 log=$RUN_DIR/logs/sql-$1.log said rc=0
+  shift
+  said=$(
+    LOADTEST_DIE_FILE="" SQL_POD_ROLE=$role SQL_POD_VALUES=("$@")
+    sql_pod_up "prepare: row-reach.sql"
+    kube cp "$here/row-reach.sql" "$RESTORE_POD:/work/row-reach.sql" -c restore >&2 &&
+      sql_pod_psql 7200 dispatch -f /work/row-reach.sql 2>&1
+  ) 2>>"$log" || rc=$?
+  SQL_POD_ROLE=$role restore_delete
+  printf '%s\n' "$said" >>"$log"
+  said=$(sed -n 's/^.*NOTICE: *//p' <<<"$said")
+  REPAIR_WHY=$(grep -v '  right, [0-9]* ms$' <<<"$said" |
+    sed -E 's/^([^ ]+) +[0-9]+ +[0-9]+ +[0-9]+ +(-?[0-9]+)  (.*), [0-9]+ ms$/\1 \3 \2/; s/  +/ /g' | paste -sd';' | sed 's/;/; /g')
+  [ "$rc" = 0 ] && [ -n "$said" ] || REPAIR_WHY="no answer (exit $rc), see $log"
+  [ -z "$REPAIR_WHY" ] || return "$COPY_REPAIR_STATUS"
+  note "prepare: row-reach.sql ($role): each of the $(wc -l <<<"$said") keyword indexes returns every row of its table"
 }
 
 PREPARE_M1_COPY_DIR=/work/copy-m1
@@ -1478,7 +1500,7 @@ PREPARE_M1_COPY_DIR=/work/copy-m1
 # prepare_m1_multiply PRIVATE DSN: the scrubbed copy's second run on the clone, at multiple 1, and its search fill. Its
 # list of the public projects lies in a directory of its own, since copy_run puts the main copy's anew at the same time.
 prepare_m1_multiply() {
-  local started PUBLIC_PROJECTS_RUNNER=$PREPARE_M1_COPY_DIR/public-projects.json ACCEPT_PRIVATE_POD=$PREPARE_M1_COPY_DIR/accept-private-projects
+  local started end PUBLIC_PROJECTS_RUNNER=$PREPARE_M1_COPY_DIR/public-projects.json ACCEPT_PRIVATE_POD=$PREPARE_M1_COPY_DIR/accept-private-projects
   runner_exec mkdir -p "$PREPARE_M1_COPY_DIR" || die "prepare: mkdir $PREPARE_M1_COPY_DIR in the runner failed"
   public_projects_put
   scratch_deadlock "$PREPARE_M1" 10s "$2"
@@ -1489,8 +1511,14 @@ prepare_m1_multiply() {
   scratch_step multiply-1x "$started"
   scratch_deadlock "$PREPARE_M1" 1s "$2"
   started=$(utc_ms)
-  prepare_m1_job prepare-m1-fills 86400 "search_items fill (loadgen copy-fills)" "its search_items were still filled" \
-    "$2"$'\n'"$(copy_fills_script prepare-m1-fills "$PREPARE_M1_COPY_DIR" " -check-word-rows -check-word-scores")"
+  end=$(($(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - PREPARE_M1_MARGIN_SECONDS))
+  repair_wait "$end" "rows updated in place, on the 1x clone" \
+    prepare_m1_job prepare-m1-fills 86400 "search_items fill (loadgen copy-fills)" "its search_items were still filled" \
+    "$2"$'\n'"$(copy_fills_script prepare-m1-fills "$PREPARE_M1_COPY_DIR")"
+  repair_wait "$end" "row-reach.sql, on the 1x clone" \
+    prepare_row_reach row-reach-m1 "DSN_INSTANCE=$PREPARE_M1" "DSN_HOST=$PREPARE_M1_ADDRESS" "DSN_LOGIN_SECRET=$PREPARE_M1_SECRET"
+  prepare_m1_job prepare-m1-word-scores 86400 "check of the keyword indexes' words (loadgen copy-fills -check-word-scores)" "the words of its keyword indexes were still checked" \
+    "$2"$'\n'"$(copy_fills_script prepare-m1-word-scores "$PREPARE_M1_COPY_DIR" " -check-word-scores")"
   scratch_step search-items-1x "$started"
 }
 

@@ -1368,13 +1368,15 @@ case $verb in
           spec: {nodeName: "node-3", containers: [{name: "restore", image: "example.io/x@sha256:00", resources: {}}]},
           status: {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.restore.json"
       printf 'create %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/restore-job.log"
-    elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: graph-reads$' <<<"$input"; then
-      # prepare --graph-reads' pod, beside the restore's: its login's host and Secret are its manifest's.
+    elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: (graph-reads|row-reach|row-reach-m1)$' <<<"$input"; then
+      # The pods of prepare --graph-reads and of row-reach.sql, beside the restore's: the login's host and Secret are
+      # those of the pod's manifest.
+      role=$(sed -n 's/^ *dispatch-loadtest\/role: //p' <<<"$input" | sort -u)
       printf '%s\n---\n' "$input" >>"$FAKE_DIR/created.yaml"
-      printf '%s\n' "$input" >"$FAKE_DIR/graph-reads.yaml"
-      jq -n '{items: [{metadata: {name: "graph-reads-x5k1d", labels: {"dispatch-loadtest/role": "graph-reads"}},
+      printf '%s\n' "$input" >"$FAKE_DIR/$role.yaml"
+      jq -n --arg r "$role" '{items: [{metadata: {name: ($r + "-x5k1d"), labels: {"dispatch-loadtest/role": $r}},
         spec: {nodeName: "node-3", containers: [{name: "restore", image: "example.io/x@sha256:00", resources: {}}]},
-        status: {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.graph-reads.json"
+        status: {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.$role.json"
     elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: scratch-sql$' <<<"$input"; then
       name=$(awk '$1 == "name:" { print $2; exit }' <<<"$input")
       printf '%s\n' "$input" >"$FAKE_DIR/sq.$name.yaml"
@@ -1501,8 +1503,8 @@ case $verb in
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
       exit 0
     fi
-    if [[ $sel == *,dispatch-loadtest/role=graph-reads ]]; then
-      rm -f "$FAKE_DIR/pods.role.graph-reads.json"
+    if [[ $sel == *,dispatch-loadtest/role=graph-reads || $sel == *,dispatch-loadtest/role=row-reach || $sel == *,dispatch-loadtest/role=row-reach-m1 ]]; then
+      rm -f "$FAKE_DIR/pods.role.${sel##*=}.json"
       exit 0
     fi
     if [[ $sel == *,dispatch-loadtest/role=restore ]]; then
@@ -1604,9 +1606,10 @@ case $verb in
     # database outside the pod and the SQL pod's, runs here as that pod runs it, with each /work of
     # its arguments mapped to FAKE_DIR/restore/work, its loadgen the run's fake one and its psql the
     # fake below.
-    if [[ " $* " =~ \ exec\ (-i\ )?graph-reads-x5k1d\ -c\ restore\  ]] && [ -f "$FAKE_DIR/pods.role.graph-reads.json" ]; then
-      DSN_HOST=$(grep -A1 -- '- name: DSN_HOST' "$FAKE_DIR/graph-reads.yaml" | sed -n 's/.*value: "\(.*\)"/\1/p') \
-        "${cmd[@]//\/work/$FAKE_DIR/graph-reads/work}"
+    if [[ " $* " =~ \ exec\ (-i\ )?(graph-reads|row-reach|row-reach-m1)-x5k1d\ -c\ restore\  ]] && [ -f "$FAKE_DIR/pods.role.${BASH_REMATCH[2]}.json" ]; then
+      role=${BASH_REMATCH[2]}
+      DSN_HOST=$(grep -A1 -- '- name: DSN_HOST' "$FAKE_DIR/$role.yaml" | sed -n 's/.*value: "\(.*\)"/\1/p') \
+        "${cmd[@]//\/work/$FAKE_DIR/$role/work}"
       exit $?
     fi
     restore_re=' exec (-i )?(restore-[a-z0-9]+) -c '
@@ -2644,6 +2647,11 @@ case $verb in
         rc_job=${cmd[1]##*/}
         rc_job=${rc_job%.rc}
         [ ! -e "$FAKE_DIR/graph-jobs/$rc_job.held" ] || exit 1
+        if [ -f "$FAKE_DIR/graph-jobs/$rc_job.rc-once" ]; then
+          cat -- "$FAKE_DIR/graph-jobs/$rc_job.rc-once"
+          rm -f -- "$FAKE_DIR/graph-jobs/$rc_job.rc-once"
+          exit 0
+        fi
         if [ -f "$FAKE_DIR/graph-jobs/$rc_job.rc" ]; then
           cat -- "$FAKE_DIR/graph-jobs/$rc_job.rc"
           exit 0
@@ -3121,7 +3129,7 @@ case $verb in
     case $5 in
       drive-*:*) dst=$FAKE_DIR/drive${5#*:} ;;
       restore-*:*) dst=$FAKE_DIR/restore${5#*:} ;;
-      graph-reads-*:*) dst=$FAKE_DIR/graph-reads${5#*:} ;;
+      graph-reads-*:* | row-reach-*:*) dst=$FAKE_DIR/${5%-x5k1d:*}${5#*:} ;;
       recall-*-r8m2c:/work/check/*)
         if [ -n "${FAKE_RECALL_CP_FAIL:-}" ]; then
           echo "error: unable to upgrade connection: container not found (\"recall\")" >&2
@@ -4228,6 +4236,11 @@ case $file in
     echo "psql:$file:11: ERROR:  refusing: not the marked copy" >&2
     exit 3
     ;;
+  */row-reach.sql)
+    echo 'rows returned: index, rows in the table, returned, entries read, lost, verdict'
+    printf 'psql:%s:84: NOTICE:  %-32s       100       100       100        0  right, 12 ms\n' "$file" search_items_bm25 "$file" search_items_bm25_document >&2
+    exit 0
+    ;;
   */copy-check.sql)
     printf '%s\n' "${FAKE_COPY_CHECK:-comments|author|12|0}"
     [ -z "${FAKE_COPY_CHECK_FAIL:-}" ] || { echo "psql:$file:9: ERROR:  57014" >&2; exit 3; }
@@ -4507,7 +4520,7 @@ reset_fake() {
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
-    "$fake/pods.role.restore.json" "$fake/pods.role.graph-reads.json" "$fake/graph-reads.yaml" "$fake/graph-reads-calls" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
+    "$fake/pods.role.restore.json" "$fake/pods.role.graph-reads.json" "$fake/graph-reads.yaml" "$fake/graph-reads-calls" "$fake"/pods.role.row-reach*.json "$fake"/row-reach*.yaml "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
@@ -4520,7 +4533,7 @@ reset_fake() {
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
-  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
+  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake/row-reach" "$fake/row-reach-m1" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"

@@ -37,6 +37,10 @@ type copyRowsInPlace struct {
 	Seconds        float64 `json:"seconds"`
 }
 
+// copyRepairStatus ends a fill that built no index because search_items must be written anew by hand first.
+// cluster.sh prepare waits for that and runs the fill again.
+const copyRepairStatus = 75
+
 // requireNoRowInPlace refuses a search_items of which pg_textsearch 1.5.1 would lose rows. Its build with
 // parallel workers points at the row itself, and where an update left that row in its page, a search finds
 // nothing there. Neither the build nor the index's own count of documents says so.
@@ -60,9 +64,9 @@ func requireNoRowInPlace(ctx context.Context, pool *store.Pool) (copyRowsInPlace
 	}
 	found.Seconds = time.Since(began).Seconds()
 	if found.UpdatedInPlace != 0 || found.Redirects != 0 {
-		return found, fmt.Errorf("rows updated in place: search_items holds %d of them and %d places that lead on to another row, among %d rows. "+
+		return found, exitStatusError{copyRepairStatus, fmt.Errorf("rows updated in place: search_items holds %d of them and %d places that lead on to another row, among %d rows. "+
 			"A keyword index built with workers would lose such rows, so no index of search_items was built. Only a table written anew (vacuum full) has none",
-			found.UpdatedInPlace, found.Redirects, found.Rows)
+			found.UpdatedInPlace, found.Redirects, found.Rows)}
 	}
 	return found, nil
 }
