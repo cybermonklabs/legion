@@ -353,6 +353,7 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	if !ok {
 		return nil, false
 	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
 	if !ok {
 		return nil, false
@@ -365,8 +366,6 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
-
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	var held struct {
 		Recipients *model.WriteRecipients `json:"write_recipients"`
 	}
