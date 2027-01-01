@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
@@ -50,9 +51,9 @@ func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var table []core.ApiRouteForTest
 			for _, row := range test.rows {
-				table = append(table, dispatchapi.MountRowForTest(row)...)
+				table = append(table, requestkit.MountRowForTest(row)...)
 			}
-			faults := core.ApprovePolicyFaults(table)
+			faults := asks.ApprovePolicyFaults(table)
 			if len(faults) != len(test.faults) {
 				t.Fatalf("the faults = %q; want one for each of %q", faults, test.faults)
 			}
