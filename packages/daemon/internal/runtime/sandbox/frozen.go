@@ -42,7 +42,6 @@ func frozen(pod *corev1.Pod) bool {
 // endedForSilence closes the word that the Sandbox keeps of the end, so that the next daemon knows it too.
 const endedForSilence = ", so the daemon ended the pod"
 
-// frozenEnd is the end of a pod that did not answer. counted says that the daemon counts it for the pod.
 type frozenEnd struct {
 	ownEnd
 	counted bool

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// podFailed tells the daemon of a failed start of an issue's pod, and answers the error of that start. It is
-// runtime.ErrPodFailed when the daemon counts the failure for the pod. waitedIn is the UID of the pod in which
-// the start waited for its launcher, if it got one.
 func (r *Runtime) podFailed(ctx context.Context, s *sandbox, of claim.Token, waitedIn string, cause error) error {
 	if r.tellFailure(ctx, s, runtime.PodFailure{Claim: of, WaitedIn: waitedIn}, cause) {
 		return fmt.Errorf("%w: %w", runtime.ErrPodFailed, cause)
@@ -21,9 +18,6 @@ func (r *Runtime) podFailed(ctx context.Context, s *sandbox, of claim.Token, wai
 	return cause
 }
 
-// tellFailure says that the daemon counts the failure for the pod. A start or an update that was cut, for
-// example by the stop of the daemon, did not fail. While the daemon does not see the pods, it cannot say that
-// one failed.
 func (r *Runtime) tellFailure(ctx context.Context, s *sandbox, f runtime.PodFailure, cause error) bool {
 	if errors.Is(cause, context.Canceled) || !r.countsPod(s) || r.callersInStep() != nil {
 		return false
@@ -37,7 +31,6 @@ func (r *Runtime) tellFailure(ctx context.Context, s *sandbox, f runtime.PodFail
 	return true
 }
 
-// countsPod says that the daemon counts the failures of the pod of s. It has no count for the controller's pod.
 func (r *Runtime) countsPod(s *sandbox) bool {
 	return r.tellPodFailed != nil && s.Labels[labelIssue] != ""
 }

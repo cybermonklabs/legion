@@ -70,6 +70,8 @@ type overrides struct {
 	appCalls                *appCallBounds
 	refreshClock            legionclock.Clock
 	owedRest                time.Duration
+	retainedRelistAfter     time.Duration
+	readRetry               *bootprobe.Retry
 	owedPasses              func(*owedPassTimer)
 	gate                    func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)

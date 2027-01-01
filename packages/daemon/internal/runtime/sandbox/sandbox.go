@@ -75,7 +75,7 @@ type Runtime struct {
 	dispatchURL                              string
 	dispatch                                 DispatchCredential
 	listenerBroker                           bool
-	natsURLs                                 []string
+	natsURLs, nativeNATSURLs                 []string
 	tools                                    Tools
 	pod                                      Pod
 	issueRoles                               []claim.Role
@@ -400,7 +400,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, nativeNATSURLs: opts.NativeNATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
@@ -1026,17 +1026,6 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
-}
-
-const issueRoleReleaseGrace = 3 * time.Second
-
-func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
-	stop := r.stopFrame(s.Generation)
-	if s.Container == runtime.IssuePodContainer {
-		stop.ID = "release-" + stop.ID
-		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
-	}
-	return stop
 }
 
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
