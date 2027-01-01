@@ -124,6 +124,9 @@ export class PiScenarios extends Scenarios {
       }
     }
   }
+  async conversationOf(host: PiHost): Promise<string> {
+    return JSON.stringify(piEntries(await host.journal()).filter(({ type }) => type === "message"));
+  }
   async committed(host: Host, delivery: Json): Promise<Json> {
     const completion = await super.committed(host, delivery);
     assert.equal(
