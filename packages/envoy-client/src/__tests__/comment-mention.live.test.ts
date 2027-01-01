@@ -121,11 +121,8 @@ describe.skipIf(!dispatchStackEnabled)(
         `/api/v1/artifacts/${artifact.id}/comments`,
         { body: "How small?\n\nAnd for how long?" }
       );
-      const reply = async (replyTo: string) => {
-        const run = await runAs(SESSION, "comment", ["--reply-to", replyTo, "--body", "An hour."]);
-        console.log(`--reply-to '${replyTo}' exits ${run.code}: ${run.stdout}${run.stderr}`);
-        return run;
-      };
+      const reply = (replyTo: string) =>
+        runAs(SESSION, "comment", ["--reply-to", replyTo, "--body", "An hour."]);
       const thread = `dispatch://${PROJECT}/artifact/C# notes.md/comment/${root}`;
 
       const taken = await reply(`${thread}#b-b2`);
@@ -148,7 +145,7 @@ describe.skipIf(!dispatchStackEnabled)(
           body: "An hour.",
         },
       ]);
-    }, 120_000);
+    });
 
     test("dispatch read --comment prints an issue comment's thread", async () => {
       const issue = await createIssue(PROJECT, "Say when the deploy is done");
