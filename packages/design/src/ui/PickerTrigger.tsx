@@ -48,7 +48,7 @@ export function PickerTrigger({
       type="button"
     >
       <span
-        className={`min-w-0 grow ${whole ? "wrap-anywhere" : "truncate"}`}
+        className={`relative min-w-0 grow ${whole ? "wrap-anywhere" : "truncate"}`}
         id={wordsId}
         title={whole ? undefined : wordsTitle}
       >
