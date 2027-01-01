@@ -246,6 +246,9 @@ async function executeWrite(
         )
       );
     }
+    if (target.searchParams.has("dry_run")) {
+      return response({ id: body.comparison, outcome: "passed" });
+    }
     if (target.pathname === "/api/v2/issues/DSP-42/asks" && method === "POST") {
       return response(
         withAdvice(
