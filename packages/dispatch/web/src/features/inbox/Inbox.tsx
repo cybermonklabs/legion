@@ -1,4 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+import { EmptyState } from "@legion/design/compositions";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -19,7 +20,6 @@ import type { InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
-import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import {
   armAtRowMarks,

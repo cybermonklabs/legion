@@ -1,19 +1,16 @@
-import { type ButtonActionValue, PlaceActions } from "./places";
+import type { ReactNode } from "react";
 
-export interface EmptyValue {
+export interface EmptyStateProps {
+  readonly children?: ReactNode;
+  readonly elementTiming?: string | undefined;
   readonly label: string;
-  readonly message: string;
-  readonly action?: ButtonActionValue;
-}
-
-export interface EmptyStateProps extends EmptyValue {
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
+  readonly message: string;
   readonly tabIndex?: -1;
-  readonly elementTiming?: string;
 }
 
 export function EmptyState({
-  action,
+  children,
   elementTiming,
   label,
   marks,
@@ -26,15 +23,11 @@ export function EmptyState({
     <section
       {...marks}
       aria-label={label}
-      className={`rounded-xl border border-dashed border-border-strong bg-surface-hover px-4 py-6 text-center text-sm text-empty-state ${focusRing}`}
+      className={`rounded-lg border border-dashed border-border-strong bg-surface-hover px-4 py-6 text-center text-sm text-empty-state ${focusRing}`}
       tabIndex={tabIndex}
     >
       <p {...{ elementtiming: elementTiming }}>{message}</p>
-      {action === undefined ? null : (
-        <div className="mt-3">
-          <PlaceActions actions={[action]} />
-        </div>
-      )}
+      {children === undefined ? null : <div className="mt-3">{children}</div>}
     </section>
   );
 }
