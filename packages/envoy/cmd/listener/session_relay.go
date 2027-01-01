@@ -2023,7 +2023,7 @@ func (m *sessionRelays) owedSince(ctx context.Context, sessionID string, read bu
 	if err != nil {
 		return 0, err
 	}
-	return entry.OwedSince(read), nil
+	return m.delivery.ofStay(sessionID, entry).OwedSince(read), nil
 }
 
 func (m *sessionRelays) consumerStands(ctx context.Context, run *relayRun, start bus.SessionConsumerStart) *standingConsumer {
