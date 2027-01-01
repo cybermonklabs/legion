@@ -6,6 +6,7 @@ import {
   attachmentNote,
   type CodexAttachmentNote,
   type CodexItemCall,
+  type CodexPicture,
   type CodexTranscriptEvent,
 } from "./codex-transcript"
 
@@ -15,6 +16,21 @@ const UNFAILED_RESULTS_MAX = 512
 function retainedOutput(output: string): string {
   const shown = capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars)
   return Buffer.from(shown, "utf16le").toString("utf16le")
+}
+
+function sizesOnly(images: readonly CodexPicture[] | undefined): { images?: CodexPicture[] } {
+  if (images === undefined) return {}
+  return {
+    images: images.map((picture) =>
+      "data" in picture
+        ? {
+            bytes: Buffer.byteLength(picture.data, "base64"),
+            mimeType: picture.mimeType,
+            type: "image",
+          }
+        : picture,
+    ),
+  }
 }
 
 export interface CodexRowContext {
@@ -96,7 +112,7 @@ export function codexRow(
         message:
           event.card === undefined
             ? {
-                content: [{ text: event.text, type: "text" }],
+                content: [{ text: event.text, type: "text" }, ...(event.images ?? [])],
                 role: "user",
                 streamId: event.id,
                 timestamp,
@@ -151,7 +167,7 @@ export function codexRow(
       return {
         dispatchMessageId: undefined,
         message: {
-          content: [{ text: event.output, type: "text" }],
+          content: [{ text: event.output, type: "text" }, ...(event.images ?? [])],
           isError: failed,
           role: "toolResult",
           timestamp,
@@ -277,7 +293,11 @@ export function codexRowDrawing(
           place,
         )
         if (event.kind === "tool-result" && !failed) {
-          const shown = { ...event, output: retainedOutput(event.output) }
+          const shown = {
+            ...event,
+            output: retainedOutput(event.output),
+            ...sizesOnly(event.images),
+          }
           const drawnResult = { context, event: shown, place: timestamp, read, toolName }
           unfailedResults.delete(id)
           rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)

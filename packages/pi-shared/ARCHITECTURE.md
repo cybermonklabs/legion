@@ -106,7 +106,9 @@ This file owns the interface between those two plugins and the rules both follow
   Base64 without padding or with line breaks is listed and sent padded.
   A picture part with neither data nor a byte count lists nothing and counts nothing, so it keeps its `[image]` text.
   A picture part with a type and a byte count but no data is a picture whose bytes only the runtime's record keeps, as Claude Code's mod posts a picture too large for its post: it is listed, its cursor names the picture by that byte count in place of a digest, and the record answers with the part at that place when its bytes have that count, and with no other part.
-  Claude Code's publisher gives a picture part its type and bytes wherever Claude Code recorded the picture as base64, in a message, an event or a tool result, and Codex passes the text `[image]` only for a generated image.
+  Claude Code's publisher gives a picture part its type and bytes wherever Claude Code recorded the picture as base64, in a message, an event or a tool result.
+  Codex's publisher does the same for a picture that a person's message or a tool's output records as a base64 data URL; a person's picture that Codex records only by its local path or by a remote address lists nothing, and Codex passes the text `[image]` for a generated image.
+  The Codex live view keeps its latest 512 tool results to draw again if Codex reports a failure later, and keeps them without their pictures' bytes: such a result is drawn again with each picture's type and byte count, and the rollout answers the read.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
   A row keeps a description of each such picture, its place, type, byte count and digest, and never its bytes: the facts are read once for the description, and again when a viewer asks for a picture's bytes.

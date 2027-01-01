@@ -55,6 +55,7 @@ export type CodexTranscriptEvent =
       readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
       readonly texts?: readonly string[]
       readonly attachments?: readonly CodexLocalAttachment[]
+      readonly images?: readonly CodexPicture[]
     }
   | {
       readonly kind: "attachment-notes"
@@ -87,6 +88,7 @@ export type CodexTranscriptEvent =
       readonly kind: "tool-result"
       readonly callId: string
       readonly output: string
+      readonly images?: readonly CodexPicture[]
       readonly at: number
     }
   | {
@@ -165,6 +167,11 @@ export interface CodexLocalAttachment {
   readonly path: string
 }
 
+export type CodexPicture = { readonly type: "image"; readonly mimeType: string } & (
+  | { readonly data: string }
+  | { readonly bytes: number }
+)
+
 export interface CodexNoteCandidate {
   readonly kind: "note"
   readonly id: string
@@ -202,11 +209,27 @@ function contentText(content: unknown): string {
   return pieces.join("\n")
 }
 
-function outputText(output: unknown): string {
-  if (typeof output === "string") return output
+function outputParts(output: unknown): unknown {
   const asRecord = record(output)
-  if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"])
-  return contentText(output)
+  return asRecord === undefined ? output : (asRecord["content"] ?? asRecord["body"])
+}
+
+function outputText(output: unknown): string {
+  return contentText(outputParts(output))
+}
+
+const DATA_URL = /^data:([^;,]+);base64,/
+
+function pictures(parts: unknown, type: "image" | "input_image"): { images?: CodexPicture[] } {
+  const images: CodexPicture[] = []
+  for (const part of Array.isArray(parts) ? parts : []) {
+    const item = record(part)
+    const found = DATA_URL.exec((item?.["type"] === type && text(item["image_url"])) || "")
+    const mimeType = found?.[1]
+    if (found === null || mimeType === undefined) continue
+    images.push({ data: found.input.slice(found[0].length), mimeType, type: "image" })
+  }
+  return images.length === 0 ? {} : { images }
 }
 
 const SCRIPT_FAILED = /^Script failed\nWall time [^\n]+\nOutput:\n$/
@@ -582,7 +605,11 @@ export function attachmentNote(
   return undefined
 }
 
-function userInput(content: unknown): { texts: string[]; attachments: CodexLocalAttachment[] } {
+function userInput(content: unknown): {
+  texts: string[]
+  attachments: CodexLocalAttachment[]
+  images?: CodexPicture[]
+} {
   const texts: string[] = []
   const attachments: CodexLocalAttachment[] = []
   for (const part of Array.isArray(content) ? content : []) {
@@ -598,7 +625,7 @@ function userInput(content: unknown): { texts: string[]; attachments: CodexLocal
       }
     }
   }
-  return { attachments, texts }
+  return { attachments, texts, ...pictures(content, "image") }
 }
 
 const XML_ESCAPES: Readonly<Record<string, string>> = {
@@ -1206,7 +1233,13 @@ function lineEvents(
                 tools: payload["tools"],
               })
             : outputText(payload["output"])
-        const result: CodexTranscriptEvent = { at, callId, kind: "tool-result", output }
+        const result: CodexTranscriptEvent = {
+          at,
+          callId,
+          kind: "tool-result",
+          output,
+          ...pictures(outputParts(payload["output"]), "input_image"),
+        }
         const codeMode = codeModeCalls.delete(callId)
         return codeMode && scriptFailed(payload["output"])
           ? [{ at, callId, kind: "tool-failed" }, result]
