@@ -41,8 +41,10 @@ type core struct {
 	arrived        []route.Message
 	retrying       bool
 	read, applied  uint64
-	room           chan uint64
+	log, mail      *reading
 	limit, roomFor uint64
+	stand          *native.FanoutStop
+	ending         *ending
 
 	rowsOpen int
 	rowQueue []*session
@@ -95,7 +97,6 @@ type core struct {
 	storesChanged  bool
 
 	mailRoom chan struct{}
-	endMail  context.CancelFunc
 	holdEnds bool
 	holdLast uint64
 
@@ -124,8 +125,7 @@ func (c *core) run(parent context.Context, start Start) error {
 	c.load(start)
 	c.wakes.begin(start.Place)
 	c.hold(c.taken)
-	c.workers.Add(1)
-	go c.readLog(c.read+1, c.owner.Process)
+	c.readLogFrom(c.read + 1)
 	ticker := time.NewTicker(c.cfg.PlaceEvery)
 	defer ticker.Stop()
 	for {
@@ -275,12 +275,13 @@ func (c *core) pump() {
 	if limit := c.front.p.LogSeq + uint64(c.cfg.Window); limit != c.limit {
 		c.limit = limit
 		select {
-		case <-c.room:
+		case <-c.log.room:
 		default:
 		}
-		c.room <- limit
+		c.log.room <- limit
 	}
 	c.pumpOwner()
+	c.pumpEnding()
 }
 
 func (c *core) makeRoom() {
@@ -297,7 +298,7 @@ func (c *core) makeRoom() {
 	}
 }
 
-func (c *core) readLog(next uint64, process string) {
+func (c *core) readLog(in *reading, next uint64, process string) {
 	defer c.workers.Done()
 	var reader *logread.Reader
 	closeReader := func() {
@@ -310,29 +311,37 @@ func (c *core) readLog(next uint64, process string) {
 	for limit := uint64(0); ; {
 		for next > limit {
 			select {
-			case limit = <-c.room:
-			case <-c.ctx.Done():
+			case limit = <-in.room:
+			case <-in.ctx.Done():
 				return
 			}
 		}
 		var m route.Message
 		var err error
 		if reader == nil {
-			reader, err = logread.OpenDurable(c.ctx, c.d.Log, bus.Stream, topology.FanoutLogReaderName(c.cfg.Slice), next,
+			reader, err = logread.OpenDurable(in.ctx, c.d.Log, bus.Stream, topology.FanoutLogReaderName(c.cfg.Slice), next,
 				logread.WithWindow(min(c.cfg.Window, logread.DefaultWindow)))
 		}
 		if err == nil {
-			m, err = reader.Next(c.ctx)
+			m, err = reader.Next(in.ctx)
 		}
 		var hole *logread.Hole
 		switch {
 		case err == nil:
 			next = m.Seq + 1
-			c.r.queue.put(func() { c.arrive(m) })
-		case c.ctx.Err() != nil:
+			c.r.queue.put(func() {
+				if c.log == in {
+					c.arrive(m)
+				}
+			})
+		case in.ctx.Err() != nil:
 			return
 		case errors.As(err, &hole):
-			c.r.queue.put(func() { c.hole(hole) })
+			c.r.queue.put(func() {
+				if c.log == in {
+					c.hole(hole)
+				}
+			})
 			return
 		default:
 			slog.WarnContext(c.ctx, "fanout: a slice's log reader is opened again", "slice", c.cfg.Slice, "next", next, "error", err)
@@ -343,7 +352,7 @@ func (c *core) readLog(next uint64, process string) {
 			}
 			select {
 			case <-time.After(c.cfg.RetryEvery):
-			case <-c.ctx.Done():
+			case <-in.ctx.Done():
 				return
 			}
 		}

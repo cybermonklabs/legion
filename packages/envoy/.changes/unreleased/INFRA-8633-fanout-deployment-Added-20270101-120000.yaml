@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The component `envoy-infra:gcp:Fanout` runs `envoy-fanout` on GKE, and the Envoy image holds the program.
+  `infra/README.md`, "Deploy fan-out", lists the steps and the inputs.
+  In this release the program runs no slice, so it copies nothing and no replica becomes ready: wait with a deployment.
+
+  Five alert rules with the owner `fanout` say that no replica is ready (`envoy_fanout_away`), that replicas are missing (`envoy_fanout_replicas_short`), that a login met a refused build of the NATS server (`envoy_fanout_hub_refused`), that no process can take a slice (`envoy_fanout_slice_untaken`) and that the claims on a slice end again and again (`envoy_fanout_ownership_lost`).
+  The two rules on replicas need `kube_deployment_spec_replicas` and `kube_deployment_status_replicas_available` of kube-state-metrics.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-8633
