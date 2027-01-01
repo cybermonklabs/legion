@@ -23,6 +23,7 @@ import (
 func TestACommandBarRunKeepsTheTickedIssuesTheSelectionAndTheAgentOnThePage(t *testing.T) {
 	t.Parallel()
 	mux, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateTestProject(t, mux, "FERRY")
 	ticked := func(count int) []string {
 		keys := make([]string, count)
 		for n := range keys {

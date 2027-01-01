@@ -478,13 +478,13 @@ func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goi
 		}
 	}
 	hides := make([]bool, len(frames))
-	hidden, unread := false, false
+	unread := false
+	sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
+	if err != nil {
+		return nil, false, err
+	}
+	hidden := sights[run.ID].Hidden
 	if hiding {
-		sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
-		if err != nil {
-			return nil, false, err
-		}
-		hidden = sights[run.ID].Hidden
 		reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
 		if err != nil {
 			return nil, false, err
