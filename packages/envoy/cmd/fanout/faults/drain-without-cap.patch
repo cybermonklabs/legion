@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/service/slices.go
 +++ b/packages/envoy/internal/fanout/service/slices.go
-@@ -294,9 +294,7 @@
+@@ -290,9 +290,7 @@
  	if h == nil || h.slice == nil {
  		return nil
  	}
