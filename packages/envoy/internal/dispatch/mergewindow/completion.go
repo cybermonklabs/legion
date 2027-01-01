@@ -402,7 +402,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 	}
 	c.addStack(i)
 	offer := w.botUnread(i)
-	if offer == "" && w.s.Bot != nil && !staleStackFact(w.unreadLayer[i]) && (w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && w.takeMayMatter(i) || w.mayTakeOnceStacked(i)) &&
+	if offer == "" && w.s.Bot != nil && (w.unreadLayer[i].Unread != "" && !staleStackFact(w.unreadLayer[i]) && w.mayLendUnreadRank(i) && w.takeMayMatter(i) || w.mayTakeOnceStacked(i)) &&
 		!w.botLeavesOut(i) {
 		if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
 			offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
