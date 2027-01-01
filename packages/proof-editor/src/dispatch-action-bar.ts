@@ -122,10 +122,16 @@ function clearOfFlagStrip(
   return top;
 }
 
-function placeTouchBar(bar: HTMLElement): void {
+// The host's rules dock a touch bar at the foot of the screen, or over a sheet there, as a
+// phone's open review panel is. A bar that wraps to more rows than the room above that sheet would
+// start above the screen, with its first buttons out of reach, so its top comes down to MARGIN.
+function placeTouchBar(bar: HTMLElement, clearsFlagStrips: boolean): void {
   bar.style.bottom = "";
   const bounds = bar.getBoundingClientRect();
-  const top = clearOfFlagStrip(bar.ownerDocument, bounds, MARGIN, bounds.top);
+  const clear = clearsFlagStrips
+    ? clearOfFlagStrip(bar.ownerDocument, bounds, MARGIN, bounds.top)
+    : bounds.top;
+  const top = Math.max(MARGIN, clear);
   if (top !== bounds.top) bar.style.bottom = `${window.innerHeight - top - bounds.height}px`;
 }
 
@@ -179,7 +185,7 @@ class ActionBarController {
   private readonly positionRead = createFrameRead(() => {
     if (this.destroyed || this.bar.style.display === "none") return;
     if (this.isTouchSelection()) {
-      if (this.lastQuote !== undefined) placeTouchBar(this.bar);
+      placeTouchBar(this.bar, this.lastQuote !== undefined);
       return;
     }
     const anchor = this.lastQuote ?? this.lastRange;
@@ -378,7 +384,7 @@ class ActionBarController {
         this.bar.style.left = "";
         this.bar.style.top = "";
         this.bar.style.display = "flex";
-        if (this.lastQuote !== undefined) this.positionRead.schedule();
+        this.positionRead.schedule();
       },
       Math.max(0, TOUCH_SELECTION_SETTLE_DELAY - elapsed)
     );

@@ -82,8 +82,10 @@ class FakeElement {
     this.parentElement = null;
   }
 
+  rect = { width: 120, height: 40, top: 0, bottom: 40, left: 0, right: 120 };
+
   getBoundingClientRect() {
-    return { width: 120, height: 40, top: 0, bottom: 40, left: 0, right: 120 };
+    return this.rect;
   }
 }
 
@@ -663,6 +665,41 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
     controller.destroy();
     fixture.runLastTimer();
     assert(bar.style.display === "none", "Expected a destroyed action bar to remain hidden");
+  } finally {
+    fixture.restore();
+  }
+});
+
+await test("a touch bar the host docks above a sheet taller than the room over it comes down to the screen's top margin", async () => {
+  const fixture = installActionBarDom(true);
+  try {
+    const controller = await createActionBarController(fixture.view);
+    controller.update(fixture.view);
+    const bar = fixture.actionBar() as FakeElement;
+    assert(bar !== undefined, "Expected action bar element to be attached");
+    const place = (top: number, height: number) => {
+      bar.rect = { width: 360, height, top, bottom: top + height, left: 15, right: 375 };
+      fixture.document.dispatch("selectionchange");
+      fixture.runTimers();
+      assert(bar.style.display === "flex", "Expected the settled touch selection bar to show");
+      assert(fixture.pendingFrames() === 1, "Expected the shown touch bar to be placed in a frame");
+      fixture.runFrame();
+    };
+
+    // Three rows of 44 px buttons over a phone's open review panel, 88 px from the screen's top.
+    place(-62, 150);
+    assert(
+      bar.style.bottom === `${900 - 12 - 150}px`,
+      `Expected the bar's top at the 12 px margin, got bottom=${bar.style.bottom}`
+    );
+
+    // One row that fits over the panel keeps the place the host's rules give it.
+    place(34, 54);
+    assert(
+      bar.style.bottom === "",
+      `Expected no inline bottom on a bar inside the screen, got ${bar.style.bottom}`
+    );
+    controller.destroy();
   } finally {
     fixture.restore();
   }
