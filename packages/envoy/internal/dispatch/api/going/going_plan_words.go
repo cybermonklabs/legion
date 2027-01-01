@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -247,9 +248,34 @@ const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' 
 	where this.id = $1::uuid`
 
 func goingNamesIn(text string) []string {
-	names := append(goingWordsKey.FindAllString(text, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
+	var names []string
+	for start := 0; start < len(text); {
+		if goingNamesApart(text[start]) {
+			start++
+			continue
+		}
+		end, capitals := start+1, false
+		for end < len(text) && !goingNamesApart(text[end]) {
+			capitals = capitals || goingCapital(text[end-1]) && (goingCapital(text[end]) || '0' <= text[end] && text[end] <= '9')
+			end++
+		}
+		if capitals {
+			part := text[start:end]
+			names = append(names, goingWordsKey.FindAllString(part, -1)...)
+			names = append(names, goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(part, " "), -1)...)
+		}
+		start = end
+	}
 	slices.Sort(names)
 	return slices.Compact(names)
+}
+
+func goingNamesApart(b byte) bool {
+	return b < utf8.RuneSelf && b != '-' && b != '_' && !goingCapital(b) && !('a' <= b && b <= 'z') && !('0' <= b && b <= '9')
+}
+
+func goingCapital(b byte) bool {
+	return 'A' <= b && b <= 'Z'
 }
 
 func goingAnswerWords(answer []byte) string {
@@ -289,7 +315,7 @@ var goingProseFields = func() map[string]bool {
 const goingProjectList = "/api/v2/projects"
 
 func goingNameWhole(value string) bool {
-	return value != "" && (text.IsIssueKey(value) || goingWordsProject.FindString(value) == value)
+	return value != "" && (text.IsIssueKey(value) || goingCapital(value[0]) && goingWordsProject.FindString(value) == value)
 }
 
 func goingIdentityNames(path string, answer []byte) []string {
