@@ -1,0 +1,42 @@
+gazelle's go_repository_tools runs its source lister with `go run ... -check` before it builds its
+tools, to catch a go_repository_tools_srcs.bzl that no longer lists gazelle's sources. In a released
+module the list and the sources come from one archive, so the check cannot fail here. On a new CI
+runner it still compiles the lister and the standard packages it imports, 8 s alone and 25 s beside
+the test inventory, and every go_repository waits for the tools. This removes the check.
+
+A patch to gazelle that adds a Go source file to its tools must also add that file to
+internal/go_repository_tools_srcs.bzl, or Bazel does not rebuild the tools when the file changes.
+MODULE.bazel applies this patch.
+
+diff --git a/internal/go_repository_tools.bzl b/internal/go_repository_tools.bzl
+index 9e8b9d0..ee0c487 100644
+--- a/internal/go_repository_tools.bzl
++++ b/internal/go_repository_tools.bzl
+@@ -64,27 +64,6 @@ def _go_repository_tools_impl(ctx):
+     bin_dir = str(ctx.path("bin"))
+     gazelle_dir = str(ctx.path(Label("//:MODULE.bazel")).dirname)
+ 
+-    # Make sure the list of source is up to date.
+-    # We don't want to run the script, then resolve each source file it returns.
+-    # If many of the sources changed even slightly, Bazel would restart this
+-    # rule each time. Compiling the script is relatively slow.
+-    # Don't try this on Windows: bazel does not set up symbolic links.
+-    if "windows" not in ctx.os.name:
+-        watch(ctx, ctx.attr._list_repository_tools_srcs)
+-        result = env_execute(
+-            ctx,
+-            [
+-                go_tool,
+-                "run",
+-                ctx.path(ctx.attr._list_repository_tools_srcs),
+-                "-dir=" + gazelle_dir,
+-                "-check=internal/go_repository_tools_srcs.bzl",
+-            ],
+-            environment = env,
+-        )
+-        if result.return_code:
+-            fail("list_repository_tools_srcs: " + result.stderr)
+-
+     # Build the tools.
+     ctx.file("bin/empty", "")  # HACK: we want mkdir, but repository_ctx doesn't have it
+     gazelle_version = ctx.attr.gazelle_version if ctx.attr.gazelle_version != None else ""

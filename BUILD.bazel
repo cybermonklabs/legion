@@ -543,6 +543,22 @@ harness_test(
 )
 
 # keep
+harness_test(
+    name = "repo_contents_keep_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "repo_contents_keep_test",
+    ],
+    data = [
+        ".github/scripts/repo-contents-keep.py",
+        ".github/scripts/repo_contents_keep_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
 filegroup(
     name = "workflows",
     srcs = glob([".github/workflows/*.y*ml"]),

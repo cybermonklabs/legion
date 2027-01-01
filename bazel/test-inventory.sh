@@ -105,6 +105,7 @@ done <<< "$other_tests" > "$scratch/other"
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 read -r -d '' READ_GRAPH <<'PY' || true
+import atexit
 import errno
 import json
 import os
@@ -115,9 +116,9 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
-from casecap.bun_timeouts import held_files  # noqa: E402
+from casecap.bun_timeouts import _CHECK_PATH as BUN_TIMEOUTS_CHECK, held_files, registration_scope, tracked_files  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
-from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
+from size_ratchet import change_base, check as check_test_sizes, check_deadlines  # noqa: E402
 import slow_tests  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
@@ -138,6 +139,60 @@ def report_errors(problems):
             print(f"::error::{message}")
             fields.write(b"\0" + message.encode() + b"\0")
 
+
+# Two parts of the checks below need nothing from this tree's rule graph, so they start beside its
+# query instead of after it. Each only does ahead what its check would do itself; where it fails, the
+# check does that part again, as it would without it, and reports what went wrong.
+# - The change base's rule graph, which the size ratchet compares. Its query runs in a worktree of the
+#   base and changes directory, so it runs in a process of its own.
+# - In GitHub Actions, the build of the TypeScript compiler that the Bun timeout ratchet loads when
+#   the change can move the limit of every Bun test source (registration_scope), so it parses them all.
+early = []
+early_base_rules = None
+EARLY_BASE_GRAPH = """
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0, "bazel")
+from size_ratchet import base_graph
+base, scratch, answer = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+graph = base_graph(base, scratch)
+with open(answer + ".partial", "w") as out:
+    out.writelines(f"{rule.line}\\n" for rule in graph.rules.values())
+os.replace(answer + ".partial", answer)
+"""
+
+
+def start_early(args, log):
+    with open(scratch / log, "w") as out:
+        early.append(subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL))
+    return early[-1]
+
+
+def stop_early():
+    for child in early:
+        if child.poll() is None:
+            child.terminate()
+
+
+atexit.register(stop_early)
+early_base = early_compiler = None
+try:
+    early_change_base = change_base()
+    size_lists = all(Path(path).is_file() for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv"))
+    if early_change_base and size_lists and not sys.argv[3]:
+        early_base_rules = scratch / "early" / "base-rules.jsonl"
+        early_base_rules.parent.mkdir()
+        early_base = start_early([sys.executable, "-c", EARLY_BASE_GRAPH, early_change_base,
+                                  str(early_base_rules.parent), str(early_base_rules)], "early-base-graph.log")
+    if early_change_base and size_lists and os.environ.get("GITHUB_ACTIONS") == "true":
+        changed = set(subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", early_change_base, "--"],
+                                     capture_output=True, text=True, check=True).stdout.split("\0")) - {""}
+        if registration_scope(changed, introduced=BUN_TIMEOUTS_CHECK in tracked_files(early_change_base)) is None:
+            early_compiler = start_early([os.environ.get("BAZEL", "bazel"), "build", "//bazel/bun:typescript"],
+                                         "early-typescript.log")
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    print(f"test inventory: nothing starts ahead of the rule graph query: {error}", file=sys.stderr)
 
 try:
     graph = RuleGraph.load(sys.argv[2])
@@ -310,10 +365,14 @@ if any(old_lists) and not all(old_lists):
     problems.append("test size ratchet: bazel/test-size-exceptions.tsv and bazel/test-case-exceptions.tsv "
                     "go together; this tree holds only one of them")
 elif all(old_lists):
-    result = check_test_sizes(
-        graph, scratch, check_cases=check_test_cases,
-        base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
-    )
+    saved_base_rules = Path(sys.argv[3]) if sys.argv[3] else None
+    if early_base is not None and early_base.wait() == 0 and early_base_rules.is_file():
+        saved_base_rules = early_base_rules
+    elif early_base is not None:
+        print(f"test inventory: the early query of the change base's rule graph failed, so the size ratchet "
+              f"queries it again (log: {(scratch / 'early-base-graph.log').read_text(errors='replace')[-2000:]})",
+              file=sys.stderr)
+    result = check_test_sizes(graph, scratch, check_cases=check_test_cases, base_rules=saved_base_rules)
     problems.extend(result.errors)
     for warning in result.warnings:
         print(f"::warning::{warning}")
