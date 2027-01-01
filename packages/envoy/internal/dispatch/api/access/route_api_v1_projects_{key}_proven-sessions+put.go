@@ -33,8 +33,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Use dispatch config set proven-sessions true --project <KEY> for PUT or dispatch config unset " +
 		"proven-sessions --project <KEY> for DELETE. " +
 		"The answer is the project as GET /api/v1/projects lists it.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putProjectProvenSessions(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putProjectProvenSessions(arg0, arg1)
 	},
 	GoingExempt: goingWriteProvenSessions,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),

@@ -161,24 +161,28 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	log.Printf("seeded %d issues in %s; routing them", len(sf.Issues), time.Since(start).Round(time.Second))
 
 	sortIssues(sf.Issues)
-	g, gctx = errgroup.WithContext(ctx)
-	g.SetLimit(workers)
-	for i := range sf.Issues {
-		g.Go(func() error {
-			route := "session:" + sessionID(i)
-			res := a.callRetry(gctx, "PATCH", "/api/v2/issues/"+sf.Issues[i].Key, who{}, map[string]any{"route": route, "actor": sessionActor("ses-seed")})
-			if !res.ok() {
-				return fmt.Errorf("route %s: %d %s %v", sf.Issues[i].Key, res.status, trunc(res.body), res.err)
-			}
-			sf.Issues[i].Route = route
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
+	if err := routeIssues(ctx, a, sf.Issues, workers); err != nil {
 		return sf, err
 	}
 	log.Printf("seed done: %d issues in %s", len(sf.Issues), time.Since(start).Round(time.Second))
 	return sf, nil
+}
+
+func routeIssues(ctx context.Context, a *api, issues []seedIssue, workers int) error {
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(workers)
+	for i := range issues {
+		g.Go(func() error {
+			route := "session:" + sessionID(i)
+			res := a.callRetry(gctx, "PATCH", "/api/v2/issues/"+issues[i].Key, who{}, map[string]any{"route": route, "actor": sessionActor(sessionID(i))})
+			if !res.ok() {
+				return fmt.Errorf("route %s: %d %s %v", issues[i].Key, res.status, trunc(res.body), res.err)
+			}
+			issues[i].Route = route
+			return nil
+		})
+	}
+	return g.Wait()
 }
 
 func seedIssueWith(ctx context.Context, a *api, sess, project string, projectIndex, n, comments int) (seedIssue, error) {

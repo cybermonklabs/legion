@@ -95,7 +95,7 @@ func requirePlacements(t *testing.T, database *store.Store, moment, refKey strin
 	if !maps.Equal(got.placed, want.placed) {
 		t.Errorf("%s the census reads the placements %v, want %v", moment, got.placed, want.placed)
 	}
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, nil)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false)
 	if err != nil {
 		t.Fatalf("%s take the store census: %v", moment, err)
 	}

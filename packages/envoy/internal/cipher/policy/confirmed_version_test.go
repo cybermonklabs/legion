@@ -57,7 +57,7 @@ func TestRereadReusesOnlyTheMatchingValidationRead(t *testing.T) {
 				mu:     make(chan struct{}, 1), values: map[string]*valueState{name: {listed: read.key}},
 			}
 			lk := Lookup{Secret: Secret{Name: name, Source: TypeSource(TypeGoogleLogin, confirmationSource)}, Served: true, version: "1"}
-			if err := c.readValues(t.Context(), t.Context(), []valueRead{read}, false, &lk); err != nil {
+			if err := c.readValues(t.Context(), t.Context(), []valueRead{read}, false, &lk, readCause{reread: name}); err != nil {
 				t.Fatal(err)
 			}
 			if c.values[name].decoded != read.key || c.values[name].refused {

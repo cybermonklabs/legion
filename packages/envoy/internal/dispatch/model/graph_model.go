@@ -102,6 +102,7 @@ type NodeParent struct {
 // pinned reference, the block's whole text at that version, and how the block stands now. State
 // is "unchanged" when its current text equals Text, "changed" when it differs, and "removed"
 // when no current version holds the block; RemovedVersion is then the version that deleted it.
+// "saved" names text addressed in a saved version without a current block identity.
 // The tree of Text stands on the read shape that shows it (api's blockPinRead), as GraphNode's
 // does.
 type BlockPin struct {
@@ -111,6 +112,8 @@ type BlockPin struct {
 	State          string `json:"state"`
 	RemovedVersion int    `json:"removed_version,omitempty"`
 }
+
+const BlockPinSaved = "saved"
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
