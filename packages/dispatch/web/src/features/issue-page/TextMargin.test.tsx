@@ -407,3 +407,53 @@ test("a refused reply opened from another post's address on a decided suggestion
     createComment.mockRestore();
   }
 });
+
+test("Reject beside the quoted text is held to the document that the card read", async () => {
+  const user = userEvent.setup();
+  const anchored = comment("root-1", "Name the export ledger.", {
+    anchor: {
+      artifact_id: "spec-1",
+      block_id: "b-1",
+      mark_id: "mark-1",
+      orphaned: false,
+      quote: "the ledger",
+      version: 1,
+    },
+    suggestion: { accepted: null, replace_with: "the export ledger" },
+  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    token: "sha256:spec",
+  } as never);
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({
+    ...anchored,
+    resolved: true,
+  } as never);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+          })
+        }
+      >
+        <Margin landing={landingOn(anchored, anchored, [])} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledTimes(1));
+    await user.click(await screen.findByRole("button", { name: "Reject suggestion" }));
+    await waitFor(() =>
+      expect(rejectCommentHeld).toHaveBeenCalledWith(
+        "root-1",
+        { document: "sha256:spec" },
+        keyedAttempt
+      )
+    );
+  } finally {
+    view.unmount();
+    rejectCommentHeld.mockRestore();
+    getArtifactText.mockRestore();
+  }
+});
