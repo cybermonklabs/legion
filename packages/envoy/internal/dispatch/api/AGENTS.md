@@ -1,22 +1,145 @@
 # Dispatch's HTTP API
 
-`/api/v2` has a fixed set of routes, with one file for each in `internal/dispatch/routes/v2/final/`.
-Do not add a route, and do not start a new version.
+The web page, the `dispatch` command, the plugins and people's own scripts all use `/api/v2`, and it grows with Dispatch's features.
+It is easy to use where every kind of thing works the same way: whoever can read issues can guess how to read priorities.
+This page helps you to find the place for your feature, and then to build it.
 
-- Find the route in `final/` for that kind of thing, and give it the filter, the field or the parameter that you miss.
-  If that route is not served yet, serve it.
+Paths below start at `packages/envoy/internal/dispatch/`, and addresses at `/api/v2`.
 
-- What a thing belongs to is a filter of its one list: `GET /asks?issue=…`, never `GET /issues/{key}/asks`.
+## How the API is built
 
-- To close, move or assign a thing, `PATCH` it.
-  Its state is a field, never an address such as `/close`.
+A kind of thing has one list, and one address for each thing in it.
 
-- These are parameters, never routes: a count, a part of a thing (`include`), many things at once, another order, an earlier moment, a try that writes nothing, a live stream.
+| To | Use | Example |
+| --- | --- | --- |
+| find things | the list, with a filter for each question | `GET /asks?project=CORE&state=open` |
+| read one | its address, and `include` for a part that costs more to read | `GET /issues/CORE-1?include=children` |
+| create one | `POST` to the list | `POST /priorities` |
+| change, move, close or assign one | `PATCH` with the fields that change | `PATCH /issues/CORE-1` with `{"assignee":"ada@example.com"}` |
+| remove one | `DELETE` | `DELETE /priorities/{id}` |
 
-- Many routes of today break these rules.
-  They stand in `routes/v2/going/` and get deleted, so copy none of them and add nothing to them.
+Some things work alike on every list or read that has them, so callers know them already: `total` for a count, `sort=-created_at` for another order, `limit` and `offset` for a page, `as_of` for an earlier moment, and `dry_run` for a try that writes nothing.
 
-A test refuses a route that is in neither folder.
-Do not add a file to get past it.
-If no route in `final/` can carry the need, show in the pull request which ones come nearest and why each of them fails.
-Without that, its reviewer refuses the route.
+## Where your feature goes
+
+Look first at what is there, since a list may already answer your question: `packages/contracts/schemas/dispatch-openapi-v2/paths/` has one file for each address, with its description, filters and fields inside.
+A list that answers one more question is less to learn for callers, and less to build and test for you.
+An act is different: squeezed into an address that nearly fits, it makes that address harder for everybody who uses it.
+
+- **It asks something new about things that are there:** add a filter to their list.
+  Access, pages and the count work at once, and every other reader of the list gets the filter too.
+
+- **It tells something new about a thing:** add a field to the thing, in the list and at its own address, and to its `PATCH` if people change it.
+  If that part is slow to get, comes from another system or changes much more often than the thing, give it a small read of its own: `GET /agents/states` stands beside `GET /agents`, so a page can ask it every few seconds.
+
+- **It is a new kind of thing,** which people create, find or open by itself: give it a list and an address of its own.
+  For votes on an issue that is `/votes` and `/votes/{id}`.
+  With the issue as a filter, `GET /votes?issue=CORE-1`, the same list can also show a person all of theirs, which `/issues/{key}/votes` could not.
+  A new kind squeezed into another one, such as a vote as a field of the issue, soon limits what people can do with it.
+
+- **It is an act, and more than a new value in a field,** such as stopping an agent or sending a message again: give it an address of its own below the thing that it acts on.
+  `PUT /projects/{key}/access` stands beside `PATCH /projects/{key}` for that reason, and `POST /artifacts/{id}/edits` beside `PATCH /artifacts/{id}`.
+  It is the better home when other people may do it than may change the thing, since the handler would else read the body to know who may send it, and when it answers something else than the thing.
+  If it leaves something that people open later, such as a report, that is a new kind of thing, as above.
+
+- **It acts on many things at once:** one call for each thing is often best, because each can be refused by itself and the page can say which.
+  Where all of them have to change together, let the `PATCH` of the list take them, as `PATCH /me/marks` does.
+
+- **Only the daemon or another program that we deploy with the server calls it:** give it an address under `/api/internal`, in a file `route_api_internal_<path>+<method>.go`.
+
+Some older routes have another shape, such as `GET /issues/{key}/asks` or `PUT /asks/{id}/state`.
+They are being replaced, and `routes/v2/going/` has a file for each with the address that takes its place.
+So look there before you copy a route or build on one.
+If nothing serves that address yet, your feature is its first use: search Dispatch for who builds it, or build it yourself.
+
+## Add a route, step by step
+
+1. **Write the route file** in the folder of its subject, such as `api/issues/` or `api/documents/`.
+   Copy one that is near:
+
+   - a list of things that everybody shares: `api/issues/route_api_v2_priorities+get.go`, with its `POST`, `PATCH` and `DELETE` beside it
+
+   - a list of a person's own things: `api/graph/route_api_v2_definitions+get.go`
+
+   - a change of one thing: `api/documents/route_api_v2_artifacts_{id}+patch.go`
+
+   The row says who may call (`Caller`), which rows a caller gets to see (`Sight`, see below), what goes in (`Query`, `Body`) and out (`Shape`), and each way the handler can refuse (`Refusals`).
+   For a page, put `core.PageQuery` into the type of the query and answer `core.NewPage`.
+   Callers act on the code of a refusal, so a shared one such as `core.ProjectMissingRefusal` is worth more to them than a new one.
+   For a token that may do one thing and nothing else, look at `ResultsScope` in `api/checks/route_api_v2_projects_{key}_spec-check-results+post.go`.
+
+2. **Write the published description:** `go run -tags testhooks ./cmd/dispatch openapi` in `packages/envoy`, and commit what it writes.
+   `bun run gen:api` in `packages/contracts` then gives the web page its types, which Git ignores.
+
+3. **Let the tests tell you what is missing.**
+   Several tests go over all routes and need an example of yours: a request that works, what each kind of caller gets, what somebody gets who may not see the project.
+   Begin with the request that works, in `api/apitest/testserver/`: a test that has none for your route passes over it.
+   After that each failure names the missing row and its file, or prints the command that writes it.
+   In `packages/envoy`:
+
+   ```sh
+   go test -tags testhooks -p 1 -timeout 20m ./internal/dispatch/api/tests/{routes,access,rest}/
+   ```
+
+   They take some minutes each and need a PostgreSQL in `DISPATCH_TEST_DATABASE_URL`; without it most of them skip, and `go test` still prints `ok`.
+
+4. **Test what the route does** in the folder of its subject below `api/tests/`.
+
+5. **Finish:** `bazel run //:gazelle` from the repository root, and a changelog entry like those in `packages/envoy/.changes/unreleased/`.
+
+A new table needs a few things more, which the beginning of `store/README.md` lists.
+
+## Who may see what
+
+People and agents can lack access to a project, and a route must not tell them what is in it.
+`Sight` says how your route keeps that:
+
+- `SightPath`: the address names a thing, and somebody who may not see it gets the answer for a thing that does not exist.
+
+- `SightFiltered`: a list leaves out what its caller may not see, and its `total` does not count it.
+
+- `SightOwn`: the caller gets their own things alone.
+
+The server does the first by itself, once `ProjectOf` in the row says what the address names.
+In a list, the handler does it, and reads what the caller may see in the transaction that reads the rows:
+
+```go
+err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+	ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `select v.id, v.issue from votes v
+		where `+access.ProjectClause("v.project_key", "$1")+`
+		order by v.created_at desc, v.id limit $2 offset $3`,
+		access.VisibilityArgument(viewer), query.Limit, query.Offset)
+```
+
+So the rows and the right to see them are of one moment.
+
+A good first test sends one request for a hidden thing and one for a missing one, and compares status, code and words.
+It also shows in which order the handler has to ask.
+
+## What costs people time here
+
+- **A green `ci` has not tested your route.**
+  It runs the small tests, and the ones in step 3 are medium, so they would first fail on `main`.
+  Run them before you push.
+
+- **Two changes can each be green and fail together,** because the tests look at all routes at once, and Git shows no conflict.
+  Git can also bring back a row that you had deleted from a list of examples.
+  Join the newest `main` shortly before you push, write the descriptions again (step 2), and run `bazel test //packages/envoy/internal/dispatch/api/tests/routes:no_database_test`.
+
+- **A read that takes long ends with `503`.**
+  Give it its own bound in the first line of the handler, with `httpanswer.DeclareReadBound`.
+
+- **A new filter or field does not reach every server at once.**
+  The `dispatch` command and the plugins can talk to a server that is older than they are, and it refuses a filter that it does not know.
+  A new field in a body it ignores without a word, so the write succeeds and lacks that part.
+  So let them use it once production serves it.
+
+## Change or remove a route
+
+A new field or filter breaks nobody.
+To rename or remove one, serve the new one beside the old, move the callers, and then take the old one away; that works without a new version of the API.
+When a route goes, its callers get `410` with the address to use instead: `packages/envoy/ARCHITECTURE.md`, "Remove a route only when nothing calls it", says how.
