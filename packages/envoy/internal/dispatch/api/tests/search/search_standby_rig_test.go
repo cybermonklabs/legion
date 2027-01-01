@@ -152,6 +152,9 @@ func writeRestOfTheLog(ctx context.Context, primary store.Queryer) error {
 }
 
 func awaitReplay(ctx context.Context, primary, standby store.Queryer, position string) error {
+	if position != "" {
+		return nil
+	}
 	began, asked := time.Now(), false
 	poll := time.NewTicker(time.Millisecond)
 	defer poll.Stop()

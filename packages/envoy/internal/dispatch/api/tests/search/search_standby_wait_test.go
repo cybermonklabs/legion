@@ -199,7 +199,7 @@ type standbyTries struct {
 func (w *standbyWorld) searchWithOneMoreTry(ends *replayEnds, words string) standbyTries {
 	tries := standbyTries{onStandby: w.serve(words)}
 	tries.answer, tries.ended = tries.onStandby, ends.ended()
-	if tries.ended != nil {
+	if tries.ended != nil && words == "" {
 		w.serveFrom(w.primary)
 		tries.answer = w.serve(words)
 	}

@@ -77,6 +77,9 @@ func newStandbyStates(t *testing.T) *standbyStates {
 	s.server = startStandby(t, s.database)
 	s.openStandby(t)
 	s.limited[s.database] = s.underRowSecurity(t, s.database)
+	if _, err := s.standby.Pool.Exec(t.Context(), `select pg_wal_replay_pause()`); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
