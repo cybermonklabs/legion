@@ -77,19 +77,13 @@ func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer
 	return lazy.Viewer, true
 }
 
-// WritesByItsListAlone reports whether token writes for the project it lists and not for the person
-// its entry names: a CI run's results token and a Legion daemon's own token.
-func WritesByItsListAlone(token *model.Credential) bool {
-	return token != nil && (token.ResultsOnly || token.Holds(model.ScopeLegionStatus))
-}
-
 func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
 	if access.SeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen || !viewer.Restricted && !WritesByItsListAlone(token) {
+	if seen || !viewer.Restricted && !access.WritesByItsListAlone(token) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)

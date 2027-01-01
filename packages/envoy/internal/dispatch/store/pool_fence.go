@@ -1,8 +1,16 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 type fenceStepKey struct{}
+
+// ErrFenceRefused is the refusal of a transaction whose write a raise of the Legion fence overtook
+// (legion.StaleEpochError is it, by errors.Is). A step that could not read the fence returns another
+// error.
+var ErrFenceRefused = errors.New("the Legion fence refused the transaction")
 
 // WithFenceStep returns ctx carrying step in the Legion fence's slot, which every transaction this
 // pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), but one
