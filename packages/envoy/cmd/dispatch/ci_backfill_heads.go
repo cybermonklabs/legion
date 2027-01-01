@@ -32,6 +32,7 @@ type backfillHead struct {
 	repo, sha string
 	open      bool
 	issues    []string
+	mergedAt  *time.Time
 }
 
 func (h backfillHead) needed() bool { return h.open || len(h.issues) > 0 }
@@ -109,14 +110,9 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, scope backfillScop
 		listed = append(listed, h)
 	}
 	for _, h := range listed {
-		owes, held, err := backfillOwed(ctx, pool, h, scope == backfillStatuses)
+		owes, _, err := backfillOwed(ctx, pool, h, scope)
 		if err != nil {
 			return nil, nil, err
-		}
-		// The events and the repair finish a record that began after the activation. Only a backfill
-		// fills an empty one, or finishes one that a stopped run began.
-		if scope == backfillNeededByOpen || scope == backfillNeededByAll {
-			owes = !held.Known || waitsForCover(held)
 		}
 		if owes {
 			owed = append(owed, h)
@@ -147,12 +143,8 @@ func headsIssuesNeed(ctx context.Context, pool *store.Pool, issues string) ([]ba
 	if err != nil {
 		return nil, err
 	}
-	type merged struct {
-		backfillHead
-		at time.Time
-	}
 	attributor := delivery.NewAttributor()
-	var newest []merged
+	var heads []backfillHead
 	for _, key := range keys {
 		attributed, err := attributor.HeadsAttributedTo(ctx, pool, key, delivery.HeadAnswers{}, nil, nil)
 		if err != nil {
@@ -163,31 +155,43 @@ func headsIssuesNeed(ctx context.Context, pool *store.Pool, issues string) ([]ba
 		for _, h := range attributed {
 			if repo := strings.ToLower(h.Repo); !h.Open && !read[repo] {
 				read[repo] = true
-				head := merged{backfillHead: backfillHead{repo: h.Repo, sha: h.HeadSHA, issues: []string{key}}}
-				if at := cmp.Or(h.MergedAt, h.EventAt); at != nil {
-					head.at = *at
-				}
-				newest = append(newest, head)
+				heads = append(heads, backfillHead{repo: h.Repo, sha: h.HeadSHA, issues: []string{key}, mergedAt: cmp.Or(h.MergedAt, h.EventAt)})
 			}
 		}
 	}
-	slices.SortStableFunc(newest, func(a, b merged) int { return b.at.Compare(a.at) })
-	heads := make([]backfillHead, len(newest))
-	for i, h := range newest {
-		heads[i] = h.backfillHead
-	}
+	slices.SortStableFunc(heads, func(a, b backfillHead) int {
+		return cmp.Or(b.mergedAt, &time.Time{}).Compare(*cmp.Or(a.mergedAt, &time.Time{}))
+	})
 	return heads, nil
 }
 
-func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statusesOnly bool) (owed bool, head cievents.Head, err error) {
+const backfillCover = `with latest as (
+		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
+	select exists (select 1 from ci_lane_covers join latest using (generation) where repo = lower($1) and head_sha = $2),
+		coalesce($3 <= (select recorded_at from latest), true)`
+
+// An old commit can read whole although only a suite that started after the activation is in its
+// record: nothing tells the record of the older ones. A backfill's cover is the one proof.
+func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, scope backfillScope) (owed bool, head cievents.Head, err error) {
 	head, err = cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
 		return false, cievents.Head{}, err
 	}
-	if statusesOnly {
+	if scope == backfillStatuses {
 		return head.Known && !head.Whole(), head, nil
 	}
-	return !head.Known || !head.Whole(), head, nil
+	var covered, mergedBefore bool
+	if err := pool.QueryRow(ctx, backfillCover, h.repo, h.sha, h.mergedAt).Scan(&covered, &mergedBefore); err != nil {
+		return false, cievents.Head{}, fmt.Errorf("read whether a backfill covered %s@%s: %w", h.repo, h.sha, err)
+	}
+	switch scope {
+	case backfillNeededByAll:
+		return !covered, head, nil
+	case backfillNeededByOpen:
+		// It runs every hour, and the events bring all of a commit that began after the activation.
+		return !covered && (!head.Known || mergedBefore || waitsForCover(head)), head, nil
+	}
+	return !covered || !head.Whole(), head, nil
 }
 
 func waitsForCover(head cievents.Head) bool {

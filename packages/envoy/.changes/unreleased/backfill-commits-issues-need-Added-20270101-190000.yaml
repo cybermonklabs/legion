@@ -7,6 +7,9 @@ body: |-
   activation, before `ci-lane serve` or right after it, or such a check can read unread on the page
   of a closed issue. Only one backfill runs at a time now: a second one reads nothing and exits 2, or
   0 with `--needed`. A backfill of an older release does not know of this, so let it end first.
+  A full run and `--head` now read each commit that no backfill has covered since the latest
+  activation, also one whose record reads whole. If a new check suite started on an old commit after
+  the activation, the record held that suite alone, and GitHub's older results never came in.
   `ci-backfill --head` also takes the commit ids of a SHA-256 repository, which have 64 digits.
 time: 2027-01-01T19:00:00Z
 custom:

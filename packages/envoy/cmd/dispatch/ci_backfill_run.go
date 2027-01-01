@@ -275,7 +275,7 @@ func (r *ciBackfillRun) readHeads(ctx context.Context, inst *backfillInstallatio
 			missed(h)
 			continue
 		}
-		owed, held, err := backfillOwed(ctx, r.pool, h, r.scope == backfillStatuses)
+		owed, held, err := backfillOwed(ctx, r.pool, h, r.scope)
 		if err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: judge %s %s: %v\n", h.repo, h.sha, err)
 			r.failed.Store(true)

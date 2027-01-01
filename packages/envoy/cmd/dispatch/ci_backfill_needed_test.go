@@ -42,23 +42,26 @@ func (r *backfillRig) forgetRequests() {
 	r.github.requests = nil
 }
 
-func TestTheNeededRunReadsOnlyCommitsWithAnEmptyRecord(t *testing.T) {
+func TestTheNeededRunReadsOnlyCommitsThatNoEventCompletes(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
-	empty, unfinished, noCI, refused, open := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5)
-	every := []string{empty, unfinished, noCI, refused, open}
-	rig.openIssues(4)
-	for issue, sha := range map[int]string{1: empty, 2: unfinished, 3: noCI, 4: refused} {
+	empty, unfinished, noCI, refused, open, complete := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
+	every := []string{empty, unfinished, noCI, refused, open, complete}
+	rig.openIssues(6)
+	for issue, sha := range map[int]string{1: empty, 2: unfinished, 3: noCI, 4: refused, 6: complete} {
 		rig.mergedFor(issue, sha)
 	}
+	rig.exec(`update pull_request_heads set merged_at = now() where number in (2, 6)`)
 	rig.openPR(5, open)
 	now := time.Now()
 	rig.storeSuiteAt(unfinished, 21, 2, now)
 	rig.storeCheckRunAt(unfinished, 201, 21, "build", now, now)
-	if head := rig.record(unfinished); !head.Known || head.Whole() {
-		t.Fatalf("the fixture's unfinished record reads %+v, want one with a gap", head)
+	rig.storeRun(complete, 601, 61, "build", false)
+	rig.github.head(complete, passedHead(complete, 601))
+	if short, whole := rig.record(unfinished), rig.record(complete); !short.Known || short.Whole() || !whole.Whole() {
+		t.Fatalf("the fixture's records read %+v and %+v, want one with a gap and a whole one", short, whole)
 	}
 	rig.github.head(empty, passedHead(empty, 301))
 	failing := startedAgainHead(refused)
@@ -86,6 +89,54 @@ func TestTheNeededRunReadsOnlyCommitsWithAnEmptyRecord(t *testing.T) {
 	if want := []string{noCI, refused}; code != 0 || !slices.Equal(rig.asked(every...), want) || !rig.whole(refused) {
 		t.Errorf("once GitHub answers, the next run exited %d, asked for %v and left the commit whole %t, want 0, %v and true:\n%s",
 			code, rig.asked(every...), rig.whole(refused), want, out)
+	}
+
+	rig.forgetRequests()
+	code, out = rig.run("--needed=all")
+	if want := []string{unfinished, noCI, complete}; code != 0 || !slices.Equal(rig.asked(every...), want) {
+		t.Errorf("--needed=all exited %d and asked for %v, want 0 and %v, which no backfill has covered:\n%s", code, rig.asked(every...), want, out)
+	}
+}
+
+func TestABackfillReadsAnOldCommitWhoseRecordHoldsOnlyANewSuite(t *testing.T) {
+	old := backfillSHA(1)
+	for name, form := range map[string]struct {
+		args []string
+		pr   func(*backfillRig)
+	}{
+		"the full run": {nil, func(r *backfillRig) { r.openPR(1, old) }},
+		"--head":       {[]string{"--head", backfillRepo + "@" + old}, func(r *backfillRig) { r.openPR(1, old) }},
+		"--needed":     {[]string{"--needed"}, func(r *backfillRig) { r.mergedFor(1, old) }},
+		"--needed=all": {[]string{"--needed=all"}, func(r *backfillRig) { r.mergedFor(1, old) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.activatedElevenMinutesAgo()
+			rig.startIntake()
+			rig.github.installation("acme", 7, 15000)
+			rig.openIssues(1)
+			form.pr(rig)
+			rig.github.head(old, &fakeHead{
+				runs:         []map[string]any{fakeCheckRun(101, 11, old, "build", "completed", "failure"), fakeCheckRun(201, 21, old, "label", "completed", "success")},
+				suites:       []map[string]any{fakeCheckSuite(11, old, 1), fakeCheckSuite(21, old, 1)},
+				workflowRuns: []map[string]any{fakeWorkflowRun(901, 11, old), fakeWorkflowRun(902, 21, old)},
+			})
+			rig.storeRun(old, 201, 21, "label", false)
+			rig.serve(true)
+			if head := rig.record(old); !head.Whole() || len(head.Runs) != 1 {
+				t.Fatalf("the fixture's record reads %+v, want the new suite's run alone, whole", head)
+			}
+
+			code, out := rig.run(form.args...)
+
+			if head := rig.record(old); code != 0 || !head.Whole() || len(head.Runs) != 2 || head.Runs[0].Name != "build" {
+				t.Errorf("the run exited %d and the record reads %+v, want 0 and the older failed build too:\n%s", code, head, out)
+			}
+			rig.forgetRequests()
+			if code, out := rig.run(form.args...); code != 0 || len(rig.asked(old)) != 0 {
+				t.Errorf("a second run exited %d and asked for the covered commit %t, want 0 and false:\n%s", code, len(rig.asked(old)) != 0, out)
+			}
+		})
 	}
 }
 

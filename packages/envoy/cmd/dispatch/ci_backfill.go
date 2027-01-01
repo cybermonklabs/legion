@@ -45,7 +45,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed[=all]")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --head OWNER/REPO@SHA")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --compare")
-		fmt.Fprintln(errOut, "Reads the CI of each head whose record holds no row or is not whole and publishes it on the CI lane.")
+		fmt.Fprintln(errOut, "Reads the CI of each head that no backfill has covered since the latest activation, and of each covered head whose record is not whole, and publishes it on the CI lane.")
 		fmt.Fprintln(errOut, "It permits ci-lane serve once it has read the head of every open pull request, and for each open issue the newest commit that it merged in each repository.")
 		fmt.Fprintln(errOut, "Opens DATABASE_URL, NATS as the server does, and signs as the App DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64 name.")
 		fmt.Fprintln(errOut, "One backfill runs at a time: a second one reads nothing and exits 2, or 0 with --needed.")
@@ -55,7 +55,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
 	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads whose record holds a row and is not whole, after a recorded lane gap")
 	scope := backfillEveryHead
-	flags.BoolFunc("needed", "read only the merged commits that open issues need and that only a backfill can read, and nothing before ci-lane serve; with --needed=all also those of closed issues with a check that CI proves, and before ci-lane serve too; permits nothing, and takes no other flag", func(value string) error {
+	flags.BoolFunc("needed", "read only the merged commits that open issues need and that events do not complete, and nothing before ci-lane serve; with --needed=all every such commit that no backfill has covered, also those of closed issues with a check that CI proves, and before ci-lane serve too; permits nothing, and takes no other flag", func(value string) error {
 		switch value {
 		case "true":
 			scope = backfillNeededByOpen
