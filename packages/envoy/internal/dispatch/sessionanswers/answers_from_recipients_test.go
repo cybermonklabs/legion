@@ -306,6 +306,9 @@ func TestAnItemIsListedFromItsOwnTime(t *testing.T) {
 		t.Fatalf("list as of the newest event: %v", err)
 	}
 	requireListedItems(t, "the list as of a position", listedItems(items), want)
+	later := posted.Add(time.Nanosecond)
+	requireListedItems(t, "the list from a nanosecond later", listItems(t, ctx, f, answersReader, later), itemSet())
+	requireListedItems(t, "the list at a past time from a nanosecond later", listItems(t, asof.WithCut(ctx, asof.CutAt(posted.Add(time.Hour))), f, answersReader, later), itemSet())
 
 	for _, touch := range touches {
 		touch()
@@ -316,6 +319,50 @@ func TestAnItemIsListedFromItsOwnTime(t *testing.T) {
 		t.Fatalf("read the changes after %+v: %v", position, err)
 	}
 	requireListedItems(t, "the changes after a position", listedItems(change.Changed), want)
+	change, err = Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, position, f.newest(t), later, false)
+	if err != nil {
+		t.Fatalf("read the changes after %+v from a nanosecond later: %v", position, err)
+	}
+	requireListedItems(t, "the changes after a position from a nanosecond later", listedItems(change.Changed), itemSet())
+}
+
+// The answer that reached the session lies in the hour before the window. The one that replaced it
+// lies in the window and reached a role alone. The list holds an ask with its current answer.
+func TestAnAskThatReachedTheSessionIsListedWithTheAnswerThatReplacedThatOne(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	ctx := t.Context()
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "An agent's question", nil, nil)
+	since := f.now.Add(-2 * time.Hour)
+	ask := f.ask(issueOwner("AN-1"), asker, "Which pool?", since.Add(-time.Hour))
+	f.answer(ask, alice, "The small one.", since.Add(-30*time.Minute), agentTopic(answersReader))
+	f.answer(ask, alice, "The large one.", since.Add(30*time.Minute), roleTopic)
+	f.send()
+
+	for _, read := range []struct {
+		name string
+		list func() ([]model.SessionAnswer, error)
+	}{
+		{"the list at the present", func() ([]model.SessionAnswer, error) {
+			return List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		}},
+		{"the list at a past time", func() ([]model.SessionAnswer, error) {
+			return List(asof.WithCut(ctx, asof.CutAt(since.Add(time.Hour))), f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		}},
+		{"the list as of a position", func() ([]model.SessionAnswer, error) {
+			_, items, err := ListAsOf(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.newest(t), since, since, false)
+			return items, err
+		}},
+	} {
+		items, err := read.list()
+		if err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		if len(items) != 1 || items[0].ID != ask.ID || items[0].Text != "The large one." || !items[0].Replaced {
+			t.Errorf("%s holds %+v, want the ask %s alone, with its newer answer, marked as replaced", read.name, items, ask.ID)
+		}
+	}
 }
 
 // A message stays in the list through a Retry in another mode: its own intent lists it while its

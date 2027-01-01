@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/comments/{id}/corrections` and `GET /api/v2/messages/{id}/corrections` now refuse a
+  `before` or an `after` whose time falls outside the years 0 to 9999 in UTC, for example
+  `9999-12-31T23:59:59-01:00,1`, with the `400 POSITION_INVALID` of every other wrong position.
+  Before, they read it as a position.
+time: 2027-01-01T15:20:00Z
+custom:
+  Issue: INFRA-10471

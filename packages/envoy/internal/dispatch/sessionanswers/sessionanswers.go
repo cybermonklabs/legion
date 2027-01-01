@@ -8,11 +8,11 @@
 // mention's or a message's own write commits to the session, until an attempt's receipt decides
 // them, a message's through a Retry in another mode (attemptKind.unsettled). The
 // read finds the session's rows in the window through the partial index event_recipients_session,
-// keyed by the addressee and the event's time, so it reads no row of another session and no row
-// before the window (query). List reads the list the current state decides; a read that hands out a
-// cursor reads it as of its position (ListAsOf), and an after read (Changes) answers what changed in
-// that list since an earlier read's position, rendering the items that changed as List renders
-// them.
+// keyed by the addressee and the event's time, so it reads no row of another session and none from
+// more than an hour before the window (query). List reads the list the current state decides; a
+// read that hands out a cursor reads it as of its position (ListAsOf), and an after read (Changes)
+// answers what changed in that list since an earlier read's position, rendering the items that
+// changed as List renders them.
 package sessionanswers
 
 import (
@@ -180,8 +180,8 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 	if hidden {
 		return []model.SessionAnswer{}, nil
 	}
-	seen := access.VisibilityArgument(viewer)
-	statement, arguments := query, []any{session, since, seen}
+	seen, start := access.VisibilityArgument(viewer), store.MicrosecondCeiling(&since)
+	statement, arguments := query, []any{session, start, seen}
 	if commandOutcomes {
 		statement = commandQuery
 	}
@@ -190,7 +190,7 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 		if commandOutcomes {
 			statement = commandCutQuery
 		}
-		arguments = []any{session, since, cut.Time(), seen}
+		arguments = []any{session, start, cut.Time(), seen}
 	} else if asOf != nil {
 		statement, arguments = asOfQuery, append(arguments, asOf.id, asOf.moved)
 		if commandOutcomes {

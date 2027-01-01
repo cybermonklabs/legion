@@ -117,6 +117,24 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	}
 }
 
+func TestAPositionInAPostsCorrectionsIsNoTimeThatJSONCannotHold(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A comment", "before")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the body"}, "alice")
+	for _, key := range []string{"before", "after"} {
+		for at, want := range map[string]int{
+			"9999-12-31T23:59:59-01:00": http.StatusBadRequest, "0000-01-01T00:00:00%2B01:00": http.StatusBadRequest,
+			"9999-12-31T23:59:59Z": http.StatusOK, "0000-01-01T00:00:00Z": http.StatusOK,
+		} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"/corrections?"+key+"="+at+",1", nil, "alice")
+			if response.Code != want || want == http.StatusBadRequest && !strings.Contains(response.Body.String(), apicode.PositionInvalid.Name()) {
+				t.Errorf("%s=%s,1 answered %d %s, want %d, and %s where it is refused", key, at, response.Code, response.Body, want, apicode.PositionInvalid.Name())
+			}
+		}
+	}
+}
+
 // One answer holds the newest contracts.PostHistoryPageLimit rows, the page `dispatch read
 // --history` takes as full (POST_HISTORY_PAGE_LIMIT, the declaration this constant is generated
 // from); the one row past it is the page after, ?before= the oldest row the first page gave.

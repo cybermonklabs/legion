@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -132,43 +133,69 @@ func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *te
 
 func TestAFillMayReturnWhileItsStoreMakesAConnectionThatNoCallerWaitsFor(t *testing.T) {
 	t.Parallel()
-	OpenFilled(t, Filled{Key: "a connection in the making as the Fill returns", Fill: func(ctx context.Context, database *store.Store) error {
-		held, err := database.Pool.Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		defer held.Release()
-		if _, err := held.Exec(ctx, `create function slow_login() returns event_trigger language plpgsql as 'begin perform pg_sleep(1); end'`); err != nil {
-			return err
-		}
-		if _, err := held.Exec(ctx, `create event trigger slow_login on login execute function slow_login()`); err != nil {
-			return err
-		}
-		asking, leave := context.WithCancel(ctx)
-		defer leave()
-		left := make(chan error, 1)
-		go func() {
-			connection, err := database.Pool.Acquire(asking)
-			if err == nil {
-				connection.Release()
-			}
-			left <- err
-		}()
-		testwait.Eventually(t, "the second connection's login to sleep", func() bool {
-			var sleeping bool
-			err = held.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep')`).Scan(&sleeping)
-			return err != nil || sleeping
-		})
-		if err != nil {
-			return err
-		}
-		leave()
-		if err := <-left; !errors.Is(err, context.Canceled) {
-			return fmt.Errorf("the caller that left got %v, want %w", err, context.Canceled)
-		}
-		_, err = held.Exec(ctx, `drop function slow_login() cascade`)
-		return err
+	OpenFilled(t, Filled{Key: filledKey(t), Fill: func(ctx context.Context, database *store.Store) error {
+		return leaveALoginAsleep(t, ctx, database, 1)
 	}})
+}
+
+func TestAFillThatHoldsAConnectionFailsThoughItIsGivenBackWhileItsStoreMakesAnother(t *testing.T) {
+	t.Parallel()
+	err := eagerError(Filled{Key: filledKey(t), Fill: func(ctx context.Context, database *store.Store) error {
+		kept, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		if err := leaveALoginAsleep(t, ctx, database, 2); err != nil {
+			kept.Release()
+			return err
+		}
+		time.AfterFunc(time.Second, kept.Release)
+		return nil
+	}})
+	if want := "returned with 1 connection(s) of its store still held"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("the template answers the error %v, want one that says it %s", err, want)
+	}
+}
+
+// leaveALoginAsleep returns while database's pool makes a connection that no caller waits for any
+// more, whose login sleeps for seconds.
+func leaveALoginAsleep(t *testing.T, ctx context.Context, database *store.Store, seconds int) error {
+	t.Helper()
+	held, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer held.Release()
+	if _, err := held.Exec(ctx, fmt.Sprintf(`create function slow_login() returns event_trigger language plpgsql as 'begin perform pg_sleep(%d); end'`, seconds)); err != nil {
+		return err
+	}
+	if _, err := held.Exec(ctx, `create event trigger slow_login on login execute function slow_login()`); err != nil {
+		return err
+	}
+	asking, leave := context.WithCancel(ctx)
+	defer leave()
+	left := make(chan error, 1)
+	go func() {
+		connection, err := database.Pool.Acquire(asking)
+		if err == nil {
+			connection.Release()
+		}
+		left <- err
+	}()
+	testwait.Eventually(t, "the second connection's login to sleep", func() bool {
+		var sleeping bool
+		err = held.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep')`).Scan(&sleeping)
+		return err != nil || sleeping
+	})
+	if err != nil {
+		return err
+	}
+	leave()
+	if err := <-left; !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("the caller that left got %v, want %w", err, context.Canceled)
+	}
+	_, err = held.Exec(ctx, `drop function slow_login() cascade`)
+	return err
 }
 
 func randomName(t testing.TB, prefix string) string {

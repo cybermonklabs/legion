@@ -8,9 +8,8 @@ import (
 // recipientsArm is the select of S1 (reached_by_destination): the event of each row of
 // event_recipients that addresses the session $1 as a session, of a person's event of the five
 // types created since an hour before the window's start $2, by its type, the id its payload names
-// and the resolution an ask.resolved carries. An event's created_at is its transaction's now(),
-// which precedes the clock_timestamp() of the comment it names, so itemRows holds each item to the
-// window by the item's own time. Its tests of the row repeat the predicate of
+// and the resolution an ask.resolved carries. itemRows holds each item to the window by the item's
+// own time, for the reason that query gives. Its tests of the row repeat the predicate of
 // event_recipients_session (a session's row of a person's words) and name both of its keys, the
 // addressee and the event's time, so the planner reads the session's rows in the window from that
 // index alone and each row's event by its primary key. The row alone holds the arm's tests of the
@@ -102,9 +101,9 @@ func answerBound(event, bound string) string {
 //     attempts are pending (pendingIntents).
 //
 // The created_at of an event, of a delivery row and of an intent is its transaction's now(), which
-// for a post's own event or first attempt can precede the comment's or message's own
-// clock_timestamp() created_at by as long as that transaction ran, so the window is applied to the
-// comment or message and not to its event or its delivery. Each arm still reads only the session's
+// for a comment's own event or first attempt can precede the comment's own created_at, its
+// clock_timestamp(), by as long as that transaction ran (a message takes its transaction's now()),
+// so the window is applied to the comment or message and not to its event or its delivery. Each arm still reads only the session's
 // rows created since an hour before the window, a range of its index on (addressee, event_at), on
 // (session_id, created_at desc) or on (target, created_at), so a long-lived session's earlier
 // deliveries - a session that receives every broadcast copy holds tens of thousands - are not read

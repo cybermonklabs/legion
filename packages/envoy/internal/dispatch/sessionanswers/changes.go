@@ -629,7 +629,7 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 	batch := &pgx.Batch{}
 	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)
 	var items []model.SessionAnswer
-	batch.Queue(render, arguments(floor, next)...).Query(func(rows pgx.Rows) error {
+	batch.Queue(render, arguments(store.MicrosecondCeiling(&floor), next)...).Query(func(rows pgx.Rows) error {
 		var err error
 		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
 			return scan(row, session)
