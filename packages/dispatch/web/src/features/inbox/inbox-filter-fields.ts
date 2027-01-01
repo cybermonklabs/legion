@@ -142,6 +142,8 @@ export function inboxFilterFields({
   for (const field of INBOX_FILTER_FIELDS) {
     const chosen = filters[field] ?? [];
     const counts = filterCounts(candidates, field, (row) => matchesOtherFields(row, field), viewer);
+    const countsOption = (value: string): boolean =>
+      counted && (field !== "type" || value !== "check-in" || chosen.includes(value));
     const label = DIMENSION_LABELS[field];
     const noun = label.toLowerCase();
     const read = INBOX_FILTER_VOCABULARY[field] === undefined ? rowsRead : EVERY_ROW_READ;
@@ -158,8 +160,9 @@ export function inboxFilterFields({
           : undefined,
       name: `Filter by ${noun}`,
       onChange: (next) => chooseField(field, next),
-      optionDetail: (value) => (counted ? `${counts.get(value) ?? 0}` : undefined),
-      optionDetailLabel: (value) => (counted ? `${counts.get(value) ?? 0} rows` : undefined),
+      optionDetail: (value) => (countsOption(value) ? `${counts.get(value) ?? 0}` : undefined),
+      optionDetailLabel: (value) =>
+        countsOption(value) ? `${counts.get(value) ?? 0} rows` : undefined,
       optionLabel: (value) => dimensionValueLabel(field, value),
       options: fieldOptions(field, candidates, viewer),
       searchLabel: field === "project" ? `Search ${noun}` : undefined,

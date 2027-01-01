@@ -1,4 +1,11 @@
-import { ListboxAction, nearestClip, useListbox } from "@legion/design/ui";
+import {
+  ListboxAction,
+  ListboxHead,
+  ListboxNote,
+  ListboxSearch,
+  nearestClip,
+  useListbox,
+} from "@legion/design/ui";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -9,8 +16,7 @@ import {
 } from "react";
 
 import { foldPerson } from "../lib/fold-person";
-import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
-import { ChoiceRows, FieldClear, FieldFailure, FieldSearch, useKeptFoot } from "./field-list";
+import { ChoiceRows, FieldClear, useKeptFoot } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
 import { PeopleReads } from "./people-read";
 
@@ -104,7 +110,7 @@ export function FieldChoices({
     field.kind === "one"
       ? field.value === value
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
-  const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
+  const optionId = (value: string) => `${listId}-option-${encodeURIComponent(value)}`;
   const startQuery = searchable ? typed : undefined;
   const input = useRef<HTMLInputElement>(null);
   const head = useRef<HTMLLabelElement>(null);
@@ -196,24 +202,23 @@ export function FieldChoices({
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
-        <FieldSearch
-          headRef={head}
-          inline
-          input={{
-            "aria-activedescendant": active === undefined ? undefined : optionId(active),
-            "aria-controls": `${listId}-options`,
-            "aria-describedby": listed.error === null ? undefined : errorId,
-            "aria-label": field.searchLabel ?? field.label,
-            onChange: (event) => {
+        <ListboxHead htmlFor={`${listId}-search`} inline ref={head}>
+          <ListboxSearch
+            aria-activedescendant={active === undefined ? undefined : optionId(active)}
+            aria-controls={`${listId}-options`}
+            aria-describedby={listed.error === null ? undefined : errorId}
+            aria-label={field.searchLabel ?? field.label}
+            id={`${listId}-search`}
+            onChange={(event) => {
               search(event.target.value);
               if (field.kind === "many") field.onQueryChange?.(event.target.value);
-            },
-            onKeyDown: keys,
-            placeholder: field.searchLabel,
-            ref: input,
-            value: query,
-          }}
-        />
+            }}
+            onKeyDown={keys}
+            placeholder={field.searchLabel}
+            ref={input}
+            value={query}
+          />
+        </ListboxHead>
       ) : null}
       <ChoiceRows
         active={active}
@@ -243,12 +248,11 @@ export function FieldChoices({
       />
       {listed.error === null ? null : (
         <>
-          <FieldFailure id={errorId} message={listed.error} />
+          <ListboxNote failed id={errorId}>
+            {listed.error}
+          </ListboxNote>
           {listed.retry === undefined ? null : (
-            <ListboxAction
-              className={`field-control w-full rounded-md px-3 text-left text-sm ${textMutedOnSurfaceMuted}`}
-              onClick={listed.retry}
-            >
+            <ListboxAction afterMark onClick={listed.retry}>
               Retry
             </ListboxAction>
           )}
