@@ -14,6 +14,7 @@ go_library(
         "lacking_servers.go",
         "request_info.go",
         "role_mail.go",
+        "role_service_stores.go",
         "server_sets.go",
         "session_records.go",
         "topology.go",

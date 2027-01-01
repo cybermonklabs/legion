@@ -86,7 +86,7 @@ func requestedUnsubscribe(t *testing.T) (w *testserver.AtCommitWorld, key string
 	listener.Interests[atCommitNamed] = []string{"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"}
 	listener.Mu.Unlock()
 	since := w.Since(t)
-	w.Must(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
+	w.Must(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
 	return w, key, w.Written(t, "subscription.remove_requested", since)
 }
 
