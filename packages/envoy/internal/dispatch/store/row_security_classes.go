@@ -1111,6 +1111,8 @@ var RowSecurityClasses = RowSecurityList{
 	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
 	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
+	"table_copies":                         {Class: RowSecurityServer, Holds: "the item that the copy of an old table into a new one reached"},
+	"table_copy_open":                      {Class: RowSecurityServer, Holds: "an item that such a copy does not have right, with the names of its columns or the code of an error"},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"task_run_starts_fill_unreadable":      {Class: RowSecurityServer, Holds: "a document version whose text or tasks the fill of task run starts could not read, with the class of the error", Surface: "content"},
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},
