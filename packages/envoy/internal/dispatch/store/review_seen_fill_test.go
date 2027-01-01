@@ -8,9 +8,9 @@ import (
 func TestTheReviewSeenFillMarksOnlyTheStoredDecisionsThatShowAReview(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const fill = "20270101194134_pull_request_window_review_seen_fill"
+	const fill, version = "20270101194134_pull_request_window_review_seen_fill", 20270101194134
 	db := openEmptyTestStore(t)
-	if err := db.migrate(ctx, migrationsWithout(t, fill)); err != nil {
+	if _, err := db.MigrateLoaded(ctx, EmbeddedMigrations, func(v int) bool { return v != version }); err != nil {
 		t.Fatalf("migrate without %s: %v", fill, err)
 	}
 	if _, err := db.Pool.Exec(ctx, `

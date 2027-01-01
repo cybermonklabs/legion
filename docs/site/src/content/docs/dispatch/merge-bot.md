@@ -107,7 +107,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   label to a held pull request and removes it from a free or unread one, also where another
   writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
   session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
-  leaves a pull request's label alone until its peer-read deadline has passed. A pass
+  leaves a pull request's label alone until its peer-read deadline has passed: 15 minutes from the
+  first pass that waits for the peer's read, or from the time a read the peer owes became owed,
+  whichever is sooner, so the label changes in the same pass as the check. A pass
   spends at most 20 seconds on label writes, because it holds the merge-window lease meanwhile; a write left over then is sent by the next pass. A gated
   start with no broker, or whose broker refuses that profile or serves it with a token that does
   not read each gated repository, refuses startup; one whose broker does not answer waits, as the
@@ -189,8 +191,13 @@ If GitHub definitively refuses readiness, the window still posts a verdict but d
 the pull request to the group's admission list.
 A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
 merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
-request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
-nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+request outside its stack at any rank, unless it is a draft. A member last read as a draft whose
+state is not read now (its last state read failed, or a read it owes is past
+`mergewindow.GitHubReadBound`) may be no draft, so a pull request that it conflicts with is Not
+judged, at any rank, and the bot reads that member's state as a fact not read, not as a draft: a
+staging or landing with that member waits for the state as for any fact not read. A place in
+GitHub's merge queue holds nobody by itself. The check's summary names other conflicts with pull
+requests of higher rank as
 information only, after the pull request's line, as far as the conflict worker has answered and
 the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
 holds no information. An unread issue result or design gate leaves the verdicts it could change
@@ -632,7 +639,8 @@ A known hold, base conflict, or other readiness failure ends the entire staging 
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it. The departure does not exclude the member from another group once it is ready.
-A member the window holds, or that its tree made a draft again, leaves the same way.
+A member the window holds, or that its tree made a draft again, leaves the same way. A member last
+read as a draft whose state the last read left unread waits for that read, as for any fact not read.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.

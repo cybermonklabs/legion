@@ -535,12 +535,21 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 }
 
 func windowPushMovesBase(p map[string]string) (branch string, moved, uncertain bool) {
-	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
+	before, after, forced := p["before"], p["after"], windowPushForced(p)
 	created, deleted := commitid.Zero(before), commitid.Zero(after)
 	uncertain = forced == "" && !created && !deleted && before != "" && before != after
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
 	moved = isBranch && branch != "" && (forced == "true" || created || deleted || uncertain)
 	return branch, moved, moved && uncertain
+}
+
+func windowPushForced(p map[string]string) string {
+	switch forced := p[contracts.GithubPushForcedField]; forced {
+	case "true", "false":
+		return forced
+	default:
+		return ""
+	}
 }
 
 func windowPushTime(value string, received time.Time) *time.Time {
