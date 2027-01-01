@@ -5,10 +5,10 @@
 ! conformance sensitive cmd/good -normal cmd/good
 stdout 'the leak check finds no part of the token in the normal program''s output, so it is not shown to see one there: UNKNOWN'
 
-# cobra's default help command quotes an unknown topic.
+# cobra's default help command answers an unknown topic with the root's help and exit 0.
 ! conformance sensitive cmd/mutant -x main.mutant=cobra-help
 stdout '--- FAIL: TestChildConformance/sensitive-mode/help-topic '
-stdout 'help "t0k\\"n with space": its output shows'
+stdout 'help "t0k\\"n with space": exit 0, want 2'
 
 # cobra's __complete and __completeNoDesc answer a malformed request.
 ! conformance sensitive cmd/mutant -x main.mutant=cobra-complete

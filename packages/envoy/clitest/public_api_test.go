@@ -103,7 +103,7 @@ func TestPublicCrossModuleConformanceAPI(t *testing.T) {
 	}
 	doc := map[string]consumerEntry{
 		"sensitive-good":       {Bin: good.Binary, Sensitive: &sensitive},
-		"sensitive-faulty":     {Bin: mutant.Binary, Sensitive: &sensitive, Want: "its output shows"},
+		"sensitive-faulty":     {Bin: mutant.Binary, Sensitive: &sensitive, Want: `help "t0k\"n with space": exit 0, want 2`},
 		"server-good":          {Bin: server.Binary, Server: &svc},
 		"server-faulty":        {Bin: loose.Binary, Server: &svc, Want: "clitest-positional: exit 0, want 2"},
 		"read-boundary-good":   {ReadBoundary: &goodRead},
