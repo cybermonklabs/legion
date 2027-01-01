@@ -390,7 +390,7 @@ func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicat
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
 	activateStateOnly(t, database)
 	original := deliveryWriteEvents(t, database, seeded)
-	const wantOnDestinations, wantKept = 2*count + count/2, count
+	const wantOnDestinations, wantKept = count + count/2, count
 	if _, err := database.Pool.Exec(t.Context(), `
 		create function refuse_mark() returns trigger language plpgsql as $$
 		begin

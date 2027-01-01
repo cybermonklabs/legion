@@ -529,7 +529,7 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 	group.refuseRecords(t, 2, pgerrcode.RaiseException)
 	copiesOfRefused := func(items []contracts.Envelope) []string {
 		return sentKeys(slices.DeleteFunc(slices.Clone(items), func(item contracts.Envelope) bool {
-			return item.Topic != lastTopicOf(2) && item.Topic != contracts.LegacyDispatchIssueSubject(groupIssue(2), refused.Type)
+			return item.Topic != lastTopicOf(2)
 		}))
 	}
 	requireTogetherThenAlone := func(records [][]int64, ids ...int64) {
@@ -575,8 +575,8 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 	group.requirePublished(t, true, next...)
 	group.requirePublished(t, false, refused)
 	before, again := copiesOfRefused(first), copiesOfRefused(publisher.all()[len(first):])
-	if len(before) != 2 || !slices.Equal(again, before) {
-		t.Fatalf("the next batch sent the refused owner's event as %v, want again its two copies %v", again, before)
+	if len(before) != 1 || !slices.Equal(again, before) {
+		t.Fatalf("the next batch sent the refused owner's event as %v, want again its one copy %v", again, before)
 	}
 	if counted := publishedTotal(t, registry); counted != 4 {
 		t.Fatalf("the records counted %v events published, want 4", counted)
@@ -901,10 +901,7 @@ func TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage(t *testing.T) {
 	for _, number := range []int{1, 2} {
 		key, session := groupIssue(number), fmt.Sprintf("s-%d", number)
 		requireOrder("mention "+session, contracts.LegacyAgentSubject(session))
-		requireOrder(
-			contracts.LegacyDispatchIssueSubject(key, "comment.created"), contracts.DispatchIssueSubject("TT", key, "comment.created"),
-			contracts.LegacyDispatchIssueSubject(key, "message.created"), contracts.DispatchIssueSubject("TT", key, "message.created"),
-		)
+		requireOrder(contracts.DispatchIssueSubject("TT", key, "comment.created"), contracts.DispatchIssueSubject("TT", key, "message.created"))
 	}
 	var ids []int64
 	for _, record := range group.recorded() {
