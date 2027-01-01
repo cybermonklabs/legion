@@ -110,7 +110,7 @@ func servedPath(policy Policy, path string, version int) string {
 // not served at that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's
 // own path without its _test segment.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
-	if version == 1 && facts.Policy.Versions == OnlyV2 {
+	if facts.Policy.Versions == OnlyInternal || version == 1 && facts.Policy.Versions == OnlyV2 {
 		return huma.Operation{}, false
 	}
 	registered := facts.Huma

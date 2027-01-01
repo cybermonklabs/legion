@@ -261,8 +261,13 @@ func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q,
 				return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
 			}
 			output, err := h(ctx, &In[Q, B]{request: request})
-			if refusal, refused := errors.AsType[*Problem](err); refused && request.Refused != nil {
-				request.Refused(refusal)
+			if refusal, refused := errors.AsType[*Problem](err); refused {
+				if refusal.code == "" {
+					return nil, fmt.Errorf("the handler answered an error that Huma made, %d %q, which has no code of the API", refusal.status, refusal.message)
+				}
+				if request.Refused != nil {
+					request.Refused(refusal)
+				}
 			}
 			return output, err
 		})
@@ -302,19 +307,10 @@ type Layer struct {
 	TestHooks bool
 }
 
-const layerMetadata = "routing.layer"
-
-type nextKey struct{}
-
-type humaNext struct {
-	operation *huma.Operation
-	next      func(huma.Context)
-}
-
 // Compose registers each binding on api behind the policy layer, at each version of the API that
 // serves its operation. Before it serves anything, it refuses a binding whose form does not match its
 // operation, and one that lacks a lookup its policy reads, so no nil lookup is reached at request
-// time. It adds the layer to api, so an API is composed once.
+// time.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of
@@ -354,7 +350,6 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 			}
 		}
 	}
-	api.UseMiddleware(policyLayer)
 	for _, binding := range bindings {
 		if binding.facts.Policy.TestHook && !layer.TestHooks {
 			continue
@@ -369,17 +364,17 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 }
 
 func (binding Binding) serve(api huma.API, layer Layer, registered huma.Operation) {
-	if registered.Metadata == nil {
-		registered.Metadata = map[string]any{}
-	}
 	facts := binding.facts
 	facts.Huma = registered
-	registered.Metadata[layerMetadata] = layer.Chain(facts)(binding.innermost(layer))
 	registered.RequestBody = nil
-	binding.register(api, registered)
+	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
+		return layer.Chain(facts)(binding.innermost(layer, operation, answer))
+	}}, registered)
 }
 
-func (binding Binding) innermost(layer Layer) http.Handler {
+// innermost is the last step of an operation's chain. It holds answer, Huma's own work on operation, and
+// takes nothing of it from the request, so it answers on any mux that serves the operation's pattern.
+func (binding Binding) innermost(layer Layer, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if value := layer.Request(r); value != nil {
 			value.writer = w
@@ -393,19 +388,43 @@ func (binding Binding) innermost(layer Layer) http.Handler {
 			binding.handler(w, r)
 			return
 		}
-		step := r.Context().Value(nextKey{}).(humaNext)
 		asked := r.WithContext(r.Context())
 		asked.Header = r.Header.Clone()
 		asked.Header.Set("Accept", "application/json")
-		step.next(humago.NewContext(step.operation, asked, w))
+		answer(humago.NewContext(operation, asked, w))
 	})
 }
 
-func policyLayer(ctx huma.Context, next func(huma.Context)) {
-	operation := ctx.Operation()
-	chain := operation.Metadata[layerMetadata].(http.Handler)
-	r, w := humago.Unwrap(ctx)
-	chain.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), nextKey{}, humaNext{operation: operation, next: next})))
+// layeredAPI mounts an operation behind the chain that chain builds around Huma's own work on it.
+type layeredAPI struct {
+	huma.API
+	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+// Config is the wrapped API's, which Huma asks an API for outside the huma.API interface.
+func (api layeredAPI) Config() huma.Config {
+	configured, ok := api.API.(interface{ Config() huma.Config })
+	if !ok {
+		return huma.Config{}
+	}
+	return configured.Config()
+}
+
+func (api layeredAPI) Adapter() huma.Adapter {
+	return layeredAdapter{Adapter: api.API.Adapter(), chain: api.chain}
+}
+
+type layeredAdapter struct {
+	huma.Adapter
+	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+func (adapter layeredAdapter) Handle(operation *huma.Operation, answer func(huma.Context)) {
+	chain := adapter.chain(operation, answer)
+	adapter.Adapter.Handle(operation, func(ctx huma.Context) {
+		r, w := humago.Unwrap(ctx)
+		chain.ServeHTTP(w, r)
+	})
 }
 
 // Raw is an answer that Huma writes as its bytes.

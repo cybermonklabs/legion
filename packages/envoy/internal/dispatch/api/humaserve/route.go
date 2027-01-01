@@ -14,7 +14,8 @@ import (
 // holds what the declaration states: the server adds what the declarations of its other routes
 // decide (Stamped) and the module's hooks.
 //
-// It is mounted as a row of the route table is. A computation stores nothing, so it reports no
+// It is mounted as a row of the route table is: a path that names an issue, a project or another
+// project's item is held to that project where the operation states no other (ProjectOf). A computation stores nothing, so it reports no
 // write's recipients. A /api/v1 route's successor is the same operation at /api/v2.
 func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRoute, bool) {
 	registered, served := facts.Registration(int(version))
@@ -23,6 +24,7 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	}
 	policy, answers := facts.Policy, facts.Answers
 	policy.Undecoded = !facts.Decoded()
+	policy.ProjectOf = core.ProjectPathOf(policy.ProjectOf, facts.Huma.Path)
 	route := core.RouteFromPolicy(registered.Method, registered.Path, policy, facts.Query, facts.Body)
 	route.Shape = core.RouteShape{
 		Status: answers.Status, Response: answers.Response, Headers: answers.Headers, Nullable: answers.Nullable,

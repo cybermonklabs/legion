@@ -31,6 +31,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_decision_test.go
   - packages/envoy/internal/dispatch/api/going/deps_going.go
   - packages/envoy/internal/dispatch/api/core/deps_going.go
+  - packages/envoy/internal/dispatch/api/going/server_going_state.go
   - packages/envoy/internal/dispatch/api/server_going_state.go
   - packages/envoy/internal/dispatch/api/core/server_going_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_going.go

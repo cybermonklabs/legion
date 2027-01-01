@@ -117,8 +117,8 @@ func (c Composition) serverDeps() core.Deps {
 // serve. Its faults are each reason the server could not serve them: a route two modules declare, a
 // route a line serves that is another module's, a route with no handler, a route whose policy
 // leaves its read class or its write scope undecided, a /api/v1 declaration whose approve or
-// delegation policy names a /api/v2 route that no module serves, and an operation that a set of
-// humadoc.Sets declares and no module binds. Of a route with cases it judges the entries.
+// delegation policy names a /api/v2 route that no module serves, an operation that a set of
+// humadoc.Sets declares and no module binds, and an operation that states an internal address alone. Of a route with cases it judges the entries.
 func Build(modules []Module, deps core.Deps) Composition {
 	return BuildSets(modules, humadoc.Sets(), deps)
 }
@@ -159,7 +159,13 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 			compose(module.Name, route)
 		}
 		for _, binding := range composition.built[index].Operations {
-			if binding.Facts().Policy.TestHook && !deps.TestHooks.On() {
+			facts := binding.Facts()
+			if facts.Policy.Versions == routing.OnlyInternal {
+				faults = append(faults, fmt.Sprintf("%s: %s %s is served under %s alone (OnlyInternal), where no operation has an address",
+					module.Name, facts.Ref.Method, facts.Ref.Path, core.InternalPrefix))
+				continue
+			}
+			if facts.Policy.TestHook && !deps.TestHooks.On() {
 				continue
 			}
 			for _, route := range api.OperationRoutes(binding) {
