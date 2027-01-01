@@ -1458,7 +1458,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 			return nil, false, err
 		}
 		if closed.Event == 0 {
-			if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
+			if err := q.checkTaskRootAdmission(ctx, snapshot, intake.ParentKey(issue.Parent)); err != nil {
 				return nil, false, err
 			}
 			return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, false, nil
@@ -1466,7 +1466,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 		fact := closed.Fact.(intake.DispatchIssue)
 		closeRevision, closedAt = fact.Seq, fact.VerifiedCloseAt
 	}
-	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt)
+	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt, intake.ParentKey(issue.Parent))
 	// A complete history whose authorized reopen no person's todo follows yet (only the daemon's own
 	// todo, say) admits nothing: the recovery waits for that person's todo, which comes as its own event.
 	if errors.Is(err, intake.ErrTaskRootMembershipChanged) || errors.Is(err, intake.ErrTaskReopenNotAdmitted) {
@@ -1475,7 +1475,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	if err != nil {
 		return nil, false, err
 	}
-	if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
+	if err := q.checkTaskRootAdmission(ctx, snapshot, recovered.Issue.Parent); err != nil {
 		return nil, false, err
 	}
 	if err := q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered); err != nil {
@@ -1497,7 +1497,7 @@ func (q *taskIssueQueue) rootNeedsHistory(ctx context.Context, snapshot dispatch
 	return issue.TaskRootNeedsHistory(snapshot.Revision), nil
 }
 
-func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot, parent string) error {
 	if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" || snapshot.Parent != nil {
 		return errTaskRootAdmissionMoved
 	}
@@ -1505,7 +1505,7 @@ func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot di
 	if err != nil {
 		return err
 	}
-	if !current.HandedOver || current.Parent != nil && intake.TaskReadmissionFact(snapshot) == nil {
+	if !current.HandedOver || intake.ParentKey(current.Parent) != parent {
 		return errTaskRootAdmissionMoved
 	}
 	return nil
@@ -2305,7 +2305,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 	}
 	if recovered {
-		if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
+		if err := q.checkTaskRootAdmission(ctx, snapshot, fact.Parent); err != nil {
 			return false, err
 		}
 	}
@@ -2410,7 +2410,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 				})
 				return nil
 			}
-			if snapshotRootHistory && current.Parent == nil && claim.IsTreeRoot(current.Key, current.Tree) {
+			if snapshotRootHistory && claim.IsTreeRoot(current.Key, current.Tree) {
 				if q.work.engine.NeedsTaskRootReopen(*current) || q.work.engine.TaskRootStatusWaitsForHistory(*current, issue) {
 					return fmt.Errorf("resume %s at Dispatch sequence %d: the root history must be read again", hint.Issue, issue.Seq)
 				}

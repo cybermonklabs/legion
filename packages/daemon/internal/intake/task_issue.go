@@ -1008,8 +1008,8 @@ var ErrTaskReopenNotAdmitted = errors.New("has no authorized admission after reo
 
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
 // A change of the root's parent in it means the admission it would prove has moved (ErrTaskRootMembershipChanged).
-func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
-	recovered, err := readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, true)
+func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time, parent string) (TaskReopenRecovery, error) {
+	recovered, err := readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, &parent)
 	if err != nil {
 		return TaskReopenRecovery{}, err
 	}
@@ -1022,24 +1022,24 @@ func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 // ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked, for the
 // root's stop. A change of its parent in that history is part of it: the stop admits nothing.
 func ReadTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
-	return readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, false)
+	return readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, nil)
 }
 
 func readTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64,
-	closedAt time.Time, admission bool,
+	closedAt time.Time, parent *string,
 ) (TaskReopenRecovery, error) {
 	if cursor <= 0 || through <= cursor || closedAt.IsZero() {
 		return TaskReopenRecovery{}, fmt.Errorf("no readable verified close and reopen interval for %s at revisions %d–%d", issue, cursor, through)
 	}
-	recovered, err := readTaskReopenRecovery(ctx, read, issue, cursor-1, through, closedAt, admission)
+	recovered, err := readTaskReopenRecovery(ctx, read, issue, cursor-1, through, closedAt, parent)
 	if cursor > 1 && errors.Is(err, errVerifiedTaskCloseUnavailable) {
-		return readTaskReopenRecovery(ctx, read, issue, 0, through, closedAt, admission)
+		return readTaskReopenRecovery(ctx, read, issue, 0, through, closedAt, parent)
 	}
 	return recovered, err
 }
 
 func readTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
-	closedAt time.Time, admission bool,
+	closedAt time.Time, parent *string,
 ) (TaskReopenRecovery, error) {
 	var recovered TaskReopenRecovery
 	for after < through {
@@ -1074,6 +1074,9 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					}
 					close := fact.(DispatchIssue)
 					if close.VerifiedCloseAt != nil && close.VerifiedCloseAt.Equal(closedAt) {
+						if parent != nil && close.Parent != *parent {
+							return TaskReopenRecovery{}, ErrTaskRootMembershipChanged
+						}
 						recovered.CloseRevision, recovered.ClosedAt = event.Seq, *close.VerifiedCloseAt
 					}
 				}
@@ -1087,7 +1090,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				if err != nil {
 					return TaskReopenRecovery{}, err
 				}
-				if admission && (change.ParentChanged || fact.Parent != "") {
+				if parent != nil && (change.ParentChanged || fact.Parent != *parent) {
 					return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s at revision %d: %w", issue, event.Seq, ErrTaskRootMembershipChanged)
 				}
 				if change.Parked || change.RemovedLabel {

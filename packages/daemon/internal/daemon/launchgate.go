@@ -152,15 +152,19 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		if err != nil && !dispatch.Missing(err) {
 			return fmt.Errorf("confirm the readmission of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 		}
+		if snapshot.Parent != nil {
+			return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+		}
 		if fact := intake.TaskReadmissionFact(snapshot); fact != nil {
 			if snapshot.Issue != c.Issue || snapshot.Project != root.Project || snapshot.Revision != root.LastSeq ||
-				snapshot.Parent != nil || fact.RootStartFenceSeq > readmission.Seq {
+				fact.RootStartFenceSeq > readmission.Seq ||
+				snapshot.Lifecycle.Last != nil && snapshot.Lifecycle.Last.Seq > readmission.Seq {
 				return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, snapshot.Revision, supervise.ErrLaunchWaits)
 			}
 			return nil
 		}
 	}
-	if root.Parent != nil || issue.Parent != nil {
+	if intake.ParentKey(root.Parent) != intake.ParentKey(issue.Parent) {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)

@@ -163,8 +163,14 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 		}
 		return state
 	}
+	if kind == "issue.updated" && (slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != "") {
+		state.UnattributedTodo = nil
+	}
 	if kind != "issue.updated" || event.Status != "todo" || state.Holding == nil {
 		return state
+	}
+	if moved {
+		state.UnattributedTodo = nil
 	}
 	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
 	if !child && moved && !controller && event.Actor.Kind == "session" {

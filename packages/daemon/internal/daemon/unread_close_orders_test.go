@@ -34,6 +34,7 @@ func (b unreadCloseOrdersBoard) WorkflowSnapshot(ctx context.Context, issue stri
 	}
 	if b.disposition != "" && snapshot.Revision >= 4 {
 		lifecycle["close_sequence"] = 4
+		lifecycle["readmission"] = map[string]any{"root_start_fence_seq": 4}
 		if b.disposition == "verified" {
 			readmission := map[string]any{"close": map[string]any{"event_id": 7003, "sequence": 4},
 				"close_was_root": true, "root_start_fence_seq": 4}

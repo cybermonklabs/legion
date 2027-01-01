@@ -135,6 +135,13 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			continue
 		}
 		recorded := records[fact.Key]
+		if w.taskIssues != nil && recorded != nil && recorded.Project == w.dispatchProject && recorded.VerifiedClosedRoot() {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
+				w.taskIssues.deferRead(hint)
+			}
+			continue
+		}
 		if w.taskIssues != nil && recorded != nil && stoppedRootListedBehind(recorded, fact, w.dispatchProject) {
 			// A stopped root's own todo waits for its own event, as a stopped child's does: a listing that
 			// took its revision while the stop holds would leave that event outdated, so the root would stay
@@ -157,10 +164,10 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
 			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
-			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
+			settled, err := w.recoverListedTaskChildTodo(ctx, *recorded, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
-				if recorded.StoppedBy != "" {
+				if recorded.StoppedBy != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 					w.taskIssues.deferAdmissionRead(fact.Key)
 				} else {
 					w.taskIssues.deferReads(hint, err)
@@ -183,8 +190,8 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		}
 		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
-			recoverClose := recorded.VerifiedClosedRoot()
-			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
+			recoverClose := false
+			if recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
 				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
 					continue
@@ -454,6 +461,9 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	if snapshotPersonTodo(snapshot) != nil {
 		return w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
 	}
+	if snapshotVerifiedRootClose(snapshot) != nil {
+		return w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
+	}
 	if snapshot.Open || fact.Status != record.DoneStatus {
 		return nil
 	}
@@ -563,7 +573,7 @@ func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Cont
 	return w.admission.ReadTaskGrantChecks(ctx, reservations)
 }
 
-func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, local record.Issue, fact intake.DispatchIssue) (bool, error) {
 	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
 	if err != nil {
 		return false, err
@@ -582,6 +592,13 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 		if snapshot.Revision > fact.Seq {
 			w.taskIssues.deferAdmissionRead(fact.Key)
 			return true, nil
+		}
+		if close := snapshotVerifiedRootClose(snapshot); claim.IsTreeRoot(local.Key, local.Tree) && close != nil && close.Seq > local.LastDispatchSeq {
+			return true, w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
+		}
+		if lifecycle := snapshot.Lifecycle; claim.IsTreeRoot(local.Key, local.Tree) &&
+			lifecycle != nil && lifecycle.Last != nil && lifecycle.Last.Seq > local.LastDispatchSeq {
+			return false, w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
 		}
 		return false, nil
 	}

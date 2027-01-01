@@ -120,8 +120,11 @@ func (b *readmissionHistoryBoard) DeliveryRank(ctx context.Context, project stri
 
 func storeReadmissionHistoryMove(board *xpBoard, kind, status string, actor dispatch.Actor, changed []string, extra map[string]any) intake.IssueHint {
 	board.setStatus(xpRoot, status)
+	board.mu.Lock()
+	parent := record.ParentOf(board.issues[xpRoot].parent)
+	board.mu.Unlock()
 	payload := map[string]any{"key": xpRoot, "title": xpRoot, "status": status, "rank": "Y", "labels": []string{dispatch.LegionLabel},
-		"resolved_repo": gcRepo, "changed": changed, "parent": nil}
+		"resolved_repo": gcRepo, "changed": changed, "parent": parent}
 	for key, value := range extra {
 		payload[key] = value
 	}
