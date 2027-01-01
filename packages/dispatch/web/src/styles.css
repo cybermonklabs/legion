@@ -1554,3 +1554,10 @@ html[data-issue-page-drawn]
   border-left-color: var(--color-line);
   background-color: transparent;
 }
+
+/* probe sdb-h-b-input44: a field in Details takes a 44 px box of its own on a coarse pointer at every width */
+@media (any-pointer: coarse) {
+  aside[data-details] input:not([type="checkbox"]):not([type="radio"]) {
+    min-height: 44px;
+  }
+}
