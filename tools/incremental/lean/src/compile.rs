@@ -338,6 +338,15 @@ impl<'a> Ready<'a> {
                 crate::hold::at("one file is in place");
             }
         }
+        // Each side puts its own files in their places first and then takes the other side's away: a compile here takes the note
+        // of the build service, and a compile there the files that stayed there, which a compile here may have put in their
+        // places meanwhile. So in each order of two compiles, no file of another result stays beside the note. A result that
+        // comes back from the store does the same ([`came_back`]).
+        if self.away.is_empty() {
+            gone(&files.part(THERE))?;
+        } else {
+            files.away_go(self.away.iter().map(|(part, _)| *part).filter(|part| !parts.contains(part)))?;
+        }
         // The setup file and the times of the commands (`.qtimes`) go with the compile's own directory. Lake keeps them beside
         // the outputs, but nothing reads them there: Lake writes the setup anew for each compile and reads the times from the
         // compile's own directory. No record names them, so they would stay where their module goes, and compile-time code that
@@ -420,6 +429,23 @@ pub fn away(lib: &Lib, module: &Module) -> Vec<(PathBuf, String)> {
 /// The file that says which ones stayed there ([`THERE`]).
 pub fn there_file(lib: &Lib, module: &Module) -> PathBuf {
     Files::of(lib, module).part(THERE)
+}
+
+/// After the result of a module came back from the store, with the outputs `restored`: as at the end of a compile
+/// ([`Ready::take`]), what says another result goes. Where its note came back, the files here of the parts that stayed on the
+/// build service go. Else a note that says that a part which came back stayed there is of another result, and goes.
+pub(crate) fn came_back(lib: &Lib, module: &Module, restored: &[String]) -> Result<()> {
+    let files = Files::of(lib, module);
+    let text = std::fs::read_to_string(files.part(THERE)).unwrap_or_default();
+    let away: Vec<&str> = text.lines().filter_map(|line| Some(line.split_once('\t')?.0)).collect();
+    let is_back = |part: &str| restored.iter().any(|name| name == part);
+    if is_back(THERE) {
+        files.away_go(away.into_iter().filter(|part| !is_back(part)))
+    } else if away.into_iter().any(is_back) {
+        gone(&files.part(THERE))
+    } else {
+        Ok(())
+    }
 }
 
 /// The text of the setup file that a compile of the module at `node` gives `lean` (`--setup`). Lake writes the same text
@@ -533,10 +559,21 @@ impl Files {
         gone(&self.setup)?;
         Ok(())
     }
+
+    /// Takes away the files here of these parts, which stayed on the build service, with the hashes that Lake keeps beside them
+    /// ([`Files::clear`]): one that lies here is of another result.
+    fn away_go<'p>(&self, parts: impl IntoIterator<Item = &'p str>) -> Result<()> {
+        for part in parts {
+            let file = self.part(part);
+            gone(&file)?;
+            gone(Path::new(&format!("{}.hash", file.display())))?;
+        }
+        Ok(())
+    }
 }
 
 /// Removes a file, if it is there.
-fn gone(file: &Path) -> Result<()> {
+pub(crate) fn gone(file: &Path) -> Result<()> {
     match std::fs::remove_file(file) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(on(file, error)),
         _ => Ok(()),

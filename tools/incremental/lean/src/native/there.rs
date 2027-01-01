@@ -142,16 +142,20 @@ pub(crate) fn request(
 /// Says beside the place of a step's file that the service has it, and removes one that lies there from another result. What it
 /// gives is the note, what the step left there, and where another build put its own note there meanwhile, why the record can not
 /// hold.
+///
+/// The file goes before the note comes, and once more after: a step here puts its file in place first and then takes the note
+/// away ([`super::run`]). So whichever order the two have, no file of another result stays beside this note.
 pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<Linked> {
     let (part, kind) = step.made.names();
     let there = there_file(&step.output);
     if let Some(dir) = there.parent() {
         std::fs::create_dir_all(dir).map_err(|error| on(dir, error))?;
     }
-    match std::fs::remove_file(&step.output) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(on(&step.output, error)),
-        _ => {}
-    }
+    let file_goes = || match std::fs::remove_file(&step.output) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(on(&step.output, error)),
+        _ => Ok(()),
+    };
+    file_goes()?;
     let new = crate::ended::beside(project, &there, "new");
     std::fs::write(&new, format!("{part}\t{digest}\n")).map_err(|error| on(&new, error))?;
     // As for a file that a step makes here ([`super::run`]): the note is read before it goes to its place, where another build
@@ -159,6 +163,7 @@ pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<Link
     let left = crate::compile::left_in(&new).map_err(|error| on(&new, error))?;
     let look = crate::compile::renamed(&new, &there).map_err(|error| on(&there, error))?;
     let missing = look.is_none().then(|| format!("its file {} was written by somebody else", there.display()));
+    file_goes()?;
     incremental::clock::settle(std::slice::from_ref(&there));
     Ok(Linked {
         outputs: BTreeMap::from([(THERE.to_owned(), output_of(project, kind, &there)?)]),

@@ -737,6 +737,31 @@ impl Lake {
         }
     }
 
+    /// After the result of `unit` came back from the store, with the outputs `restored`: what says another result goes, as at the
+    /// end of a run ([`crate::compile::came_back`], [`there::takes`], [`native::run`]). For a step, the file where its note came
+    /// back, and the note where its file came back.
+    fn came_back(&self, unit: &str, restored: &[String]) -> Result<()> {
+        let project = &self.shared.project;
+        let is_back = |name: &str| restored.iter().any(|one| one == name);
+        match self.shared.work(unit) {
+            Some(Work::Module(node)) => {
+                match self.shared.graph.nodes[node].module.map(|module| &project.modules[module]) {
+                    Some(module) => crate::compile::came_back(project.lib(module), module, restored),
+                    None => Ok(()),
+                }
+            }
+            Some(Work::Step(step)) => {
+                let step = &self.shared.steps[step];
+                match (is_back(THERE), is_back(step.made.names().0)) {
+                    (true, false) => crate::compile::gone(&step.output),
+                    (false, true) => crate::compile::gone(&there::there_file(&step.output)),
+                    _ => Ok(()),
+                }
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The file that says what this unit left on a build service ([`THERE`]).
     pub fn there_file(&self, unit: &str) -> Option<PathBuf> {
         let project = &self.shared.project;
@@ -971,11 +996,18 @@ impl Plugin for Lake {
     }
 
     fn ended_without_run(&mut self, units: Vec<incremental::plugin::WithoutRun>) -> Result<()> {
+        let back: Vec<_> = units.iter().filter(|unit| !unit.restored.is_empty()).collect();
+        // What came back is in its place now, and what says another result goes after it, as at the end of a run. A build that
+        // puts nothing back does nothing here.
+        for unit in &back {
+            self.came_back(&unit.unit, &unit.restored)?;
+        }
         // What the engine put back holds as it is now, for the compiles that import it ([`crate::compile::Entries::put_back`]).
         let (project, graph) = (&self.shared.project, &self.shared.graph);
         let entries = crate::compile::Entries::of(graph);
-        let back = units.iter().filter(|unit| !unit.restored.is_empty());
-        back.filter_map(|unit| self.shared.node(&unit.unit)).for_each(|node| entries.put_back(project, graph, node));
+        back.iter()
+            .filter_map(|unit| self.shared.node(&unit.unit))
+            .for_each(|node| entries.put_back(project, graph, node));
         Ok(())
     }
 
