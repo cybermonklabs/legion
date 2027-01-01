@@ -19,11 +19,11 @@ type ProblemType struct {
 	Meaning string `json:"meaning"`
 }
 
-// ProblemTypes is the entry of each name /api/v2 answers, sorted by name, given the (condition,
+// ProblemTypes is the entry of each name that is InV2, sorted by name, given the (condition,
 // code) pairs the /api/v2 rows declare. An entry's meaning is the Meaning of each code of its name
 // in turn, each sentence once, then one sentence that names the conditions the pairs declare for
-// those codes. The code /api/v1 answers under the same name comes first: the others are cases of
-// it, as DocSchemaInternal is of INTERNAL.
+// those codes. The entry of a code that is OnlyInternal says so. The code /api/v1 answers under the
+// same name comes first: the others are cases of it, as DocSchemaInternal is of INTERNAL.
 func ProblemTypes(refusals []Refusal) []ProblemType {
 	conditions := map[string][]string{}
 	for _, refusal := range refusals {
@@ -58,6 +58,9 @@ func ProblemTypes(refusals []Refusal) []ProblemType {
 		parts := make([]string, 0, len(codes[name])+1)
 		for _, code := range codes[name] {
 			parts = append(parts, code.Meaning())
+			if code.OnlyInternal() {
+				parts = append(parts, "Only a call under /api/internal answers it.")
+			}
 		}
 		if declared := conditions[name]; len(declared) > 0 {
 			slices.Sort(declared)
