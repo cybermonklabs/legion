@@ -85,7 +85,6 @@ export type CardPalette = keyof typeof TONES;
 const PAGE_BUTTONS = {
   primary: PAGE_LOOKS.primary,
   secondary: PAGE_LOOKS["secondary-compact"],
-  "secondary-compact": PAGE_LOOKS["secondary-compact"],
 } as const;
 
 export interface CardLink {
@@ -409,7 +408,6 @@ function CardButton({
   type = "button",
 }: CardButtonProps): ReactNode {
   if (palette === "main") {
-    const face = look === "secondary-compact" ? { variant: look } : { variant: look, wrap: true };
     return (
       <Button
         aria-expanded={expanded}
@@ -417,8 +415,9 @@ function CardButton({
         pending={pending}
         ref={ref}
         type={type}
+        variant={look}
+        wrap
         {...refusedFor(refused)}
-        {...face}
         {...marks?.pageChrome}
       >
         {children}
@@ -479,7 +478,7 @@ function DecisionActs({
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <CardButton
-            look="secondary-compact"
+            look="secondary"
             marks={marks}
             onClick={(event) => {
               armHeldClick(event);
@@ -494,7 +493,7 @@ function DecisionActs({
         {change === undefined ? null : (
           <CardButton
             expanded={changing}
-            look="secondary-compact"
+            look="secondary"
             marks={marks}
             onClick={() => (changing ? close() : setChanging(true))}
             palette={palette}
@@ -571,7 +570,7 @@ function DecisionActs({
             </>
           )}
           <CardButton
-            look="secondary-compact"
+            look="secondary"
             marks={marks}
             onClick={(event) => {
               armHeldClick(event);

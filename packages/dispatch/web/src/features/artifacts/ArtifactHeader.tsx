@@ -113,7 +113,6 @@ export function ArtifactHeader({
         onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
         pending={toolbar.isNamingVersion}
         {...refusedFor(isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined)}
-        variant="secondary-compact"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </Button>
@@ -254,10 +253,7 @@ export function ArtifactHeader({
                   {version === undefined ? (
                     nameVersion
                   ) : (
-                    <Button
-                      onClick={() => onShowDiffChange?.(!showDiff)}
-                      variant="secondary-compact"
-                    >
+                    <Button onClick={() => onShowDiffChange?.(!showDiff)}>
                       {showDiff ? "Show version" : "Diff vs current"}
                     </Button>
                   )}

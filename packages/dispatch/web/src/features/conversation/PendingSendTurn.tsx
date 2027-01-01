@@ -76,7 +76,6 @@ export function PendingSendStatus({
               armHeldClick(event);
               sends.retry(held);
             }}
-            variant="secondary-compact"
           >
             Retry
           </Button>
@@ -85,7 +84,6 @@ export function PendingSendStatus({
               armHeldClick(event);
               sends.discard(held);
             }}
-            variant="secondary-compact"
           >
             Discard
           </Button>
@@ -101,7 +99,6 @@ export function PendingSendStatus({
                 armHeldClick(event);
                 sends.discard(held);
               }}
-              variant="secondary-compact"
             >
               Discard
             </Button>
@@ -117,7 +114,6 @@ export function PendingSendStatus({
               armHeldClick(event);
               sends.discard(held);
             }}
-            variant="secondary-compact"
           >
             Discard
           </Button>

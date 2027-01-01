@@ -209,7 +209,6 @@ export function BroadcastSends({
                     armHeldClick(event);
                     onDiscard(row);
                   }}
-                  variant="secondary-compact"
                 >
                   {DISCARD_LABEL}
                 </Button>
@@ -221,7 +220,6 @@ export function BroadcastSends({
                       armHeldClick(event);
                       onRetry(row);
                     }}
-                    variant="secondary-compact"
                   >
                     Retry
                   </Button>
@@ -235,7 +233,6 @@ export function BroadcastSends({
                         ? undefined
                         : { id: restoreReasonId, words: restoreRefusal }
                     }
-                    variant="secondary-compact"
                   >
                     Restore draft
                   </Button>
@@ -245,7 +242,6 @@ export function BroadcastSends({
                         armHeldClick(event);
                         onDiscard(row);
                       }}
-                      variant="secondary-compact"
                     >
                       {DISCARD_LABEL}
                     </Button>

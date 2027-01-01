@@ -523,7 +523,6 @@ export function AgentConversationPage({
                 aria-expanded={paneShown}
                 data-testid="agent-activity-toggle"
                 onClick={() => setPaneOpen(!paneOpen)}
-                variant="secondary-compact"
               >
                 Activity
               </Button>

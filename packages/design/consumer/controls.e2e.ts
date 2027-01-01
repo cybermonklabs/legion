@@ -228,25 +228,6 @@ for (const width of [1440, 390]) {
   });
 }
 
-for (const width of [1440, 390]) {
-  test(`a compact button has words of 12 px and sides of 8 px at ${width} px`, async ({ page }) => {
-    await open(page, width);
-    const drawn = await page
-      .locator('[data-row="compact"]')
-      .getByRole("button")
-      .evaluateAll((buttons) =>
-        buttons.map((button) => {
-          const { fontSize, fontWeight, paddingLeft, paddingRight } = getComputedStyle(button);
-          return [button.textContent, fontSize, fontWeight, paddingLeft, paddingRight];
-        })
-      );
-    expect(drawn).toEqual([
-      ["Approve v3", "12px", "500", "8px", "8px"],
-      ["Request changes", "12px", "500", "8px", "8px"],
-    ]);
-  });
-}
-
 const radioRows = (page: Page) =>
   page
     .getByTestId("radio-list")
@@ -333,9 +314,7 @@ test.describe("with a touch screen", () => {
     });
   }
 
-  test("two compact buttons on lines 8 px apart are named as pressed over each other", async ({
-    page,
-  }) => {
+  test("two buttons on lines 8 px apart are named as pressed over each other", async ({ page }) => {
     await open(page, 1280);
     await page.locator('[data-case="wrapped"]').evaluate((row: HTMLElement) => {
       row.style.rowGap = "8px";
@@ -345,9 +324,7 @@ test.describe("with a touch screen", () => {
     ]);
   });
 
-  test("a compact button 4 px under a box that scrolls is named as pressed over it", async ({
-    page,
-  }) => {
+  test("a button 4 px under a box that scrolls is named as pressed over it", async ({ page }) => {
     await open(page, 1280);
     await page.locator('[data-case="under-a-scroll-box"]').evaluate((column: HTMLElement) => {
       column.style.rowGap = "4px";
@@ -380,7 +357,7 @@ test.describe("with a touch screen", () => {
     }
   });
 
-  test("a compact and a small button keep their faces and take a press from 44 px", async ({
+  test("a button and a small button keep their faces and take a press from 44 px", async ({
     page,
   }) => {
     await open(page, 1280);
@@ -1085,7 +1062,7 @@ for (const scheme of SCHEMES) {
     expect(await renderedContrast(page.locator("html"), "text")).toBeGreaterThanOrEqual(4.5);
   });
 
-  test(`text contrast of a held compact button in ${scheme}`, async ({ page }) => {
+  test(`text contrast of a held button in ${scheme}`, async ({ page }) => {
     await open(page, 1440, scheme);
     const held = page.getByRole("button", { exact: true, name: "Unfollowing" });
     await expect(held).toHaveAttribute("aria-busy", "true");

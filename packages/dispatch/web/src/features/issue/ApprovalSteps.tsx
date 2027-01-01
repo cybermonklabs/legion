@@ -132,7 +132,6 @@ function StepState({
             ? document.id === primaryArtifactId
             : actionsOn.includes(document.id))
         }
-        size={size}
         variant="header"
       />
       {page === null || versions === undefined || version === undefined ? null : (

@@ -120,7 +120,6 @@ export function IssuePropertiesRow({
           keepActionsTogether
           layout="contents"
           showActions={requested.includes(documentArtifact.id)}
-          size="compact"
           variant="header"
         />
       )}

@@ -11,7 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { Button } from "@legion/design/ui";
+import { Button, IconButton } from "@legion/design/ui";
 import {
   type ComponentProps,
   lazy,
@@ -84,31 +84,29 @@ function PaneControls({
   return (
     <div className={`ml-auto flex shrink-0 items-center gap-1 ${pressClearanceAcross}`}>
       {workspace.right === null ? (
-        <Button
-          aria-label="Open next agent to the side"
+        <IconButton
           icon="square-plus"
+          label="Open next agent to the side"
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
+          variant="secondary"
           {...refusedFor(unavailable)}
-          variant="secondary-compact"
         />
       ) : (
         <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
           onClick={() => workspace.openAt(sessionId, other, true)}
-          variant="secondary-compact"
         >
           {other === "right" ? "→" : "←"}
         </Button>
       )}
-      <Button
-        aria-label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
+      <IconButton
+        icon="close"
+        label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
         onClick={() => onClose(sessionId)}
-        variant="secondary-compact"
-      >
-        ×
-      </Button>
+        variant="secondary"
+      />
     </div>
   );
 }

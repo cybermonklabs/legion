@@ -31,15 +31,9 @@ export const HEADING_LOOK = `${BASE} ${BARE} max-w-full text-left text-xs text-t
 
 export const LINK_ROW_LOOK = `${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`;
 
-export function buttonLook(
-  variant: SharedLook,
-  square: boolean,
-  fill: boolean = false,
-  size?: "compact"
-): string {
-  const [sides, letters] = size === "compact" ? ["px-2", "text-xs"] : ["px-3", "text-sm"];
-  const words = `${BASE} whitespace-nowrap ${letters}`;
+export function buttonLook(variant: SharedLook, square: boolean, fill: boolean = false): string {
+  const words = `${BASE} whitespace-nowrap text-sm`;
   if (variant === "plain") return `${words} ${BARE} text-text`;
-  const face = square ? (fill ? "size-full" : CONTROL_SQUARE) : `${CONTROL_FACE} ${sides}`;
+  const face = square ? (fill ? "size-full" : CONTROL_SQUARE) : `${CONTROL_FACE} px-3`;
   return `${words} ${face} justify-center border ${VARIANT[variant]}`;
 }

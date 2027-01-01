@@ -234,9 +234,7 @@ function KeptEditEntry({
             >
               {copySaid}
             </p>
-            <Button onClick={() => copy(insertedText)} variant="secondary-compact">
-              Copy text
-            </Button>
+            <Button onClick={() => copy(insertedText)}>Copy text</Button>
           </>
         ) : null}
         {onApply === undefined ? null : (
@@ -252,7 +250,6 @@ function KeptEditEntry({
               });
             }}
             pending={applyHeld}
-            variant="secondary-compact"
           >
             Apply to this document
           </Button>
@@ -265,7 +262,6 @@ function KeptEditEntry({
             void discard(pressOfWrite());
           }}
           pending={discardHeld}
-          variant="secondary-compact"
         >
           {discardHeld ? "Discarding…" : "Discard"}
         </Button>

@@ -196,7 +196,6 @@ export function CreateDocument({
           armHeldClick(event);
           start();
         }}
-        variant="secondary-compact"
       >
         {NEW_DOCUMENT_LABEL}
       </Button>

@@ -1180,11 +1180,7 @@ function SelectionHeader({
       <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}
       </span>
-      {selected.size === 0 ? null : (
-        <Button onClick={onClear} variant="secondary-compact">
-          Clear selection
-        </Button>
-      )}
+      {selected.size === 0 ? null : <Button onClick={onClear}>Clear selection</Button>}
     </div>
   );
 }

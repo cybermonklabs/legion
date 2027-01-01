@@ -14,15 +14,13 @@ import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type LinkVariant = "link" | "link-danger";
-type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
+type OwnLookVariant = "secondary-small" | LinkVariant;
 export type ButtonVariant = SharedLook | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
 
 const HELD =
   "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
-
-const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
 
 const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted ${HELD}`;
 
@@ -48,8 +46,7 @@ const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
 
 const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
 
-const OWN_LOOK: Readonly<Record<"secondary-compact" | TextVariant, string>> = {
-  "secondary-compact": COMPACT_SECONDARY,
+const TEXT_LOOK: Readonly<Record<TextVariant, string>> = {
   text: `${TEXT_NAME} text-sm font-medium text-text`,
   "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
   "text-inherit": TEXT_NAME,
@@ -68,18 +65,17 @@ function pressLook(
   variant: SharedLook | OwnLookVariant | TextVariant,
   square: boolean,
   fill: boolean,
-  wrap: boolean | "over-a-note",
-  size?: "compact"
+  wrap: boolean | "over-a-note"
 ): string {
   if (hasSharedLook(variant)) {
     const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
-    return `${buttonLook(variant, square, fill, size)}${wrap ? ` ${wraps}` : ""}`;
+    return `${buttonLook(variant, square, fill)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   if (variant === "secondary-small") {
     return `${SMALL_SECONDARY} ${wrap ? SMALL_WRAPS : SMALL_FITS}`;
   }
-  return OWN_LOOK[variant];
+  return TEXT_LOOK[variant];
 }
 
 export { buttonLook };
@@ -109,7 +105,6 @@ export type SquareLook =
 type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNode } & (
     | ({
         readonly square: true;
-        readonly size?: never;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
@@ -120,7 +115,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly square: false;
         readonly variant?: SharedLook | OwnLookVariant;
         readonly fill?: never;
-        readonly size?: "compact";
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
@@ -131,7 +125,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly square: false;
         readonly variant: TextVariant;
         readonly fill?: never;
-        readonly size?: never;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
@@ -143,7 +136,6 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly type?: "button";
         readonly variant: "inline";
         readonly fill?: never;
-        readonly size?: never;
         readonly wrap?: never;
         readonly corner?: never;
       } & InlinePresentation)
@@ -164,8 +156,7 @@ function pressButtonLook(all: PressButtonProps): string {
     all.variant ?? "secondary",
     all.square,
     all.fill ?? false,
-    all.wrap ?? false,
-    all.size
+    all.wrap ?? false
   );
   return all.corner === undefined ? look : `${look} ${CORNER[all.corner]}`;
 }
@@ -174,7 +165,6 @@ export function PressButton(all: PressButtonProps) {
   const look = pressButtonLook(all);
   const {
     variant,
-    size,
     presentation,
     surface,
     fill,
@@ -260,7 +250,6 @@ export type ButtonProps = PressProps &
         readonly children: string;
         readonly count?: ButtonCount;
         readonly variant?: StandardButtonVariant;
-        readonly size?: "compact";
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
@@ -268,32 +257,15 @@ export type ButtonProps = PressProps &
         readonly children: string;
         readonly count?: ButtonCount;
         readonly variant: "plain";
-        readonly size?: never;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
     | {
         readonly children: string;
         readonly count?: ButtonCount;
-        readonly variant: "secondary-compact";
-        readonly size?: never;
-        readonly icon?: never;
-      }
-    | {
-        readonly children: string;
-        readonly count?: ButtonCount;
         readonly variant: LinkVariant | "secondary-small";
-        readonly size?: never;
         readonly icon?: never;
         readonly wrap?: boolean;
-      }
-    | {
-        readonly "aria-label": string;
-        readonly children?: never;
-        readonly count?: never;
-        readonly variant: OwnLookVariant;
-        readonly size?: never;
-        readonly icon: IconName;
       }
   );
 
@@ -301,7 +273,6 @@ export type InlineButtonProps = Omit<PressProps, "type"> &
   InlinePresentation & {
     readonly children: ReactNode;
     readonly icon?: never;
-    readonly size?: never;
     readonly type?: "button";
     readonly variant: "inline";
   };
