@@ -32,6 +32,12 @@ export interface CheckInTimerDeps {
 
 export const CHECK_IN_CHANGED = "check_in.changed";
 const RETRY_MS = 60_000;
+// The list shows these states, so reading it again arms nothing until the state changes back.
+const LISTED_REFUSALS: Readonly<Record<string, true>> = {
+  CHECK_IN_PAUSED: true,
+  ISSUE_CLOSED: true,
+  CHECK_IN_OTHER_SESSION: true,
+};
 
 function msUntil(time: string, now: string): number {
   return Math.max(0, Date.parse(time) - Date.parse(now));
@@ -48,6 +54,8 @@ function errorText(error: unknown): string {
 interface Wait {
   handle: unknown;
   key?: string;
+  keyDue?: string | null;
+  keyGeneration?: number;
 }
 
 export class CheckInTimer {
@@ -63,7 +71,7 @@ export class CheckInTimer {
   #outage = false;
   #unroutedLogged = false;
   readonly #waits = new Map<string, Wait>();
-  readonly #refusedDue = new Map<string, string | null>();
+  #generation = 0;
   #listRetry: unknown;
 
   constructor(deps: CheckInTimerDeps) {
@@ -83,12 +91,12 @@ export class CheckInTimer {
 
   onNotice(type: string): void {
     if (type !== CHECK_IN_CHANGED) return;
-    this.#refusedDue.clear();
+    this.#generation += 1;
     this.#background(this.#refresh());
   }
 
   onConnection(): void {
-    this.#refusedDue.clear();
+    this.#generation += 1;
     this.#background(this.#refresh());
   }
 
@@ -102,7 +110,6 @@ export class CheckInTimer {
     this.#outage = false;
     this.#unroutedLogged = false;
     this.#clearWaits();
-    this.#refusedDue.clear();
     this.#clearListRetry();
   }
 
@@ -137,8 +144,6 @@ export class CheckInTimer {
     for (const checkIn of listed.check_ins) {
       if (!takesReminders(checkIn) || checkIn.next_due_at === null) continue;
       if (this.#waits.has(checkIn.id)) continue;
-      if (this.#refusedDue.get(checkIn.id) === checkIn.next_due_at) continue;
-      this.#refusedDue.delete(checkIn.id);
       this.#wait(checkIn.id, msUntil(checkIn.next_due_at, checkIn.now));
     }
   }
@@ -163,7 +168,11 @@ export class CheckInTimer {
         this.#arm(listed);
         return;
       }
-      wait.key ??= crypto.randomUUID();
+      if (wait.key === undefined) {
+        wait.key = crypto.randomUUID();
+        wait.keyDue = checkIn.next_due_at;
+        wait.keyGeneration = this.#generation;
+      }
       due = checkIn.next_due_at;
       result = await this.#dispatch.record(session, checkIn.issue_key, id, wait.key);
     } catch (error) {
@@ -184,7 +193,7 @@ export class CheckInTimer {
         this.#waits.delete(id);
         this.#background(this.#refresh());
       } else {
-        this.#next(id, result, due);
+        this.#next(id, result, wait, due);
       }
     }
     if (result.kind === "recorded") await this.#hand(session, id, result.reminder);
@@ -216,7 +225,7 @@ export class CheckInTimer {
     );
   }
 
-  #next(id: string, result: RecordReminderResult, due: string | null): void {
+  #next(id: string, result: RecordReminderResult, wait: Wait, due: string | null): void {
     switch (result.kind) {
       case "recorded":
         this.#wait(id, msUntil(result.next_due_at, result.now));
@@ -234,14 +243,15 @@ export class CheckInTimer {
           `check-in timer: Dispatch refused the reminder of check-in ${id}: ${result.code}`
         );
         this.#waits.delete(id);
+        // The refusal answers the schedule its key was made for; a notice, a connection or a
+        // new due time since then can have made it stale.
         if (
-          result.code !== "CHECK_IN_PAUSED" &&
-          result.code !== "ISSUE_CLOSED" &&
-          result.code !== "CHECK_IN_OTHER_SESSION"
+          LISTED_REFUSALS[result.code] === true ||
+          wait.keyGeneration !== this.#generation ||
+          wait.keyDue !== due
         ) {
-          this.#refusedDue.set(id, due);
+          this.#background(this.#refresh());
         }
-        this.#background(this.#refresh());
         return;
     }
   }

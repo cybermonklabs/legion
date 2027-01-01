@@ -28,8 +28,9 @@ This file owns the interface between those two plugins and the rules both follow
 
 - The check-in timer (`src/check-in-timer.ts`): it reads the check-ins that name a session, waits for each due time, has Dispatch record the reminder and gives the host the message Dispatch composed for the agent, unchanged.
   It reads them from the issue list with `check_in=<session>&include=check_in`, every page; a Dispatch that refuses `check_in` as an unknown query key is older than the filter, and the client reads that Dispatch's session list of check-ins in its place.
-  It keeps the request key while the write's outcome is unknown and reads the schedule again after a refusal or an unavailable answer.
-  A refusal whose answer echoes the request key is one Dispatch kept under that key: for a code the timer has no case for, the timer sends no reminder for that check-in's refused due time until the next Envoy connection, the next `check_in.changed` notice or a new due time of that check-in, whichever comes first, so the same refused write does not go out each minute.
+  It keeps the request key while the write's outcome is unknown and reads the schedule again after an unavailable answer.
+  A refusal whose answer echoes the request key is one Dispatch kept under that key: it ends that check-in's wait, and the timer sends the reminder again only after it reads the list again, so the same refused write does not go out each minute.
+  It reads the list at once after a refusal of a paused check-in, a closed issue or another session's check-in, and after a kept refusal whose key was made before the latest `check_in.changed` notice or Envoy connection, or for a due time other than the one the refused attempt read, since such a refusal can be stale.
   A refusal without the echo, such as a `403` for a token that may only read, kept nothing, so the timer sends it again each minute with the same key.
   When Dispatch confirms a write without returning the reminder, the timer waits for the next due time.
   A Dispatch that has no check-in routes gets one info line and no retry each minute: the timer reads the list again only at the next Envoy connection or `check_in.changed` notice.
