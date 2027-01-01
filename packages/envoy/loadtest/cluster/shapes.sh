@@ -451,6 +451,7 @@ shape_run() {
   scratch_log_flags "$name"
   scratch_insights "$name" on
   scratch_up "$name"
+  scratch_workers_check "$name"
   ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_unlisted
   mv -- "$SCRATCH_SQL_RECORD" "$RUN_DIR/verbs.json" || die "shape: moving $SCRATCH_SQL_RECORD into $RUN_DIR failed"
   SCRATCH_SQL_RECORD=$RUN_DIR/verbs.json

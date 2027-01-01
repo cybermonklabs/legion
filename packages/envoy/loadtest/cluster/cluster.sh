@@ -1229,8 +1229,10 @@
 #       it is read back at 1 s before anything else runs there.
 #       --multiply-end-by and --index-allowance are the instance's multiply's -end-by and -index-allowance:
 #       after each replica it posts when it will end, and stops where that is later. Without them it only posts.
-#       --index-builds (default 1) is its -index-builds, how many indexes it builds at once. Above 1 the instance
-#       has max_worker_processes 32 while it multiplies, set and read back with deadlock_timeout.
+#       --index-builds (default 1) is its -index-builds, how many indexes it builds at once. The instance has
+#       max_worker_processes 32 from its multiply, set and read back with deadlock_timeout, until its freeze has
+#       ended, so for each index build; prepare then takes the flag back and reads 8 before it marks the copy
+#       ready (workers-back). Both changes restart it.
 #       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
 #       the counts nor the scrub run, both second runs take the copy id that the database holds, and
 #       prepare stops where the record names no scrubbed copy. The migrations that the migrate Job applied

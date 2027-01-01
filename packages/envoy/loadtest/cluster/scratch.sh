@@ -867,6 +867,7 @@ prepare_run() {
   PREPARE_COPY_CHECK=null
   [ -z "${OPT[copy-check-sql]:-}" ] || prepare_copy_check "${OPT[copy-check-sql]}"
   scratch_freeze
+  prepare_workers_back "$name"
   prepare_ready
   prepare_ship
   [ -z "${OPT[ready-tier]:-}" ] || prepare_ready_tier "$name"
@@ -1717,24 +1718,41 @@ scratch_log_flags() {
   [ -z "$open" ] || die "$CMD: nothing connects to $name, since $SCRATCH_LOG_WHY: $open"
   open=$(jq -r '[.databaseFlags | to_entries[] | select(.key == "deadlock_timeout" or .key == "max_worker_processes") | "\(.key) is \(.value)"] | join(" and ")' "$file") ||
     die "$CMD: reading the flags of $name's multiply from the tool's answer $file failed"
-  [ -z "$open" ] || die "$CMD: nothing connects to $name: its flag $open, which a prepared copy has only while it multiplies"
+  [ -z "$open" ] || die "$CMD: nothing connects to $name: its flag $open, which a prepared copy has only while it is built"
 }
 
 # scratch_deadlock NAME 10s|1s [AT]: a multiply's sessions wait for each other's locks, and each wait past
 # deadlock_timeout has the server search for a deadlock, so it is 10 s while a copy multiplies. A clone has its
 # source's flags, so the copy goes on only once the server is back at Cloud SQL's default, 1 s. AT holds the DSN lines of
-# an instance that is not the run's own.
+# an instance that is not the run's own. The copy itself also gets 32 worker processes before its multiply, which
+# prepare_workers_back takes back.
 scratch_deadlock() {
-  local change=(--no-flag deadlock_timeout) processes=8 also=""
-  [ "$2" = 1s ] || change=(--flag deadlock_timeout=10000) processes=32
-  if ((PREPARE_INDEX_BUILDS > 1)) && [ "$1" = "$COPY_DEADLOCK_INSTANCE" ]; then
-    if ((processes == 32)); then change+=(--flag max_worker_processes=32); else change+=(--no-flag max_worker_processes); fi
-    also=" -max-worker-processes $processes"
+  local change=(--no-flag deadlock_timeout) also=""
+  [ "$2" = 1s ] || change=(--flag deadlock_timeout=10000)
+  if [ "$1 $2" = "$COPY_DEADLOCK_INSTANCE 10s" ]; then
+    change+=(--flag max_worker_processes=32) also=" -max-worker-processes 32"
   fi
   scratch_sql_run set "$1" "${change[@]}"
   runner_check "$CMD: checking that $1 runs with deadlock_timeout $2 (loadgen copy -check-target -deadlock-timeout $2$also)" \
     "$CMD: the target guard of $1 with deadlock_timeout $2 refused it" "; its message is above" \
     "${3:+$3$'\n'}$(copy_script "" dispatch -check-target "-deadlock-timeout $2$also")"
+}
+
+# scratch_workers_check NAME: NAME's server runs with as many worker processes as production's.
+scratch_workers_check() {
+  runner_check "$CMD: checking that $1 runs with max_worker_processes 8 (loadgen copy -check-target -max-worker-processes 8)" \
+    "$CMD: the target guard of $1 with max_worker_processes 8 refused it" "; its message is above" \
+    "$(copy_script "" dispatch -check-target "-max-worker-processes 8")"
+}
+
+# prepare_workers_back NAME: after the last index build and before a clone, which has its source's flags. The
+# change restarts the server.
+prepare_workers_back() {
+  local started
+  started=$(utc_ms)
+  scratch_sql_run set "$1" --no-flag max_worker_processes
+  scratch_workers_check "$1"
+  scratch_step workers-back "$started"
 }
 
 # scratch_insights NAME on|off: Query Insights in the tool's answer for an instance, before anything
