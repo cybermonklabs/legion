@@ -1759,9 +1759,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.ReadmittedSeq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
-	if o.ActiveReopen {
-		stored.Status, stored.DispatchStatus = o.Status, o.Shown
-	}
 	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.Rank = o.Rank
 	stored.ShowPriority(o.Priority, o.Resolved, o.PrioritySeq)
