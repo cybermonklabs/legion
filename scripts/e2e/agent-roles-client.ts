@@ -94,7 +94,11 @@ class Agent {
   async history(first: number, last: number): Promise<Notice[]> {
     const parts: Notice[][] = [];
     for (let to = last; to >= Math.max(first, 1); ) {
-      const part = await this.need("_session/history", { sessionId: this.session, from: Math.max(first, 1), to });
+      const part = await this.need("_session/history", {
+        sessionId: this.session,
+        from: Math.max(first, 1),
+        to,
+      });
       parts.unshift(part.updates as Notice[]);
       to = Number(part.from) - 1;
     }
@@ -117,7 +121,12 @@ const metaOf = (notice: Notice, key: string): unknown =>
 
 function lineOf(notice: Notice): Json {
   const update = notice.update ?? {};
-  const line: Json = { n: metaOf(notice, "line"), at: metaOf(notice, "at"), kind: "other", text: "" };
+  const line: Json = {
+    n: metaOf(notice, "line"),
+    at: metaOf(notice, "at"),
+    kind: "other",
+    text: "",
+  };
   switch (update.sessionUpdate) {
     case "user_message_chunk":
       return {
@@ -179,7 +188,7 @@ async function call(verb: string, role: string, rest: string[]): Promise<unknown
       });
       let refused: Json | undefined;
       let over = false;
-      answered.then(({ error }) => {
+      void answered.then(({ error }) => {
         refused = error;
         over = true;
       });

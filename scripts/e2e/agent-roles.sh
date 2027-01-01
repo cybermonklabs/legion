@@ -491,9 +491,12 @@ else
     *) cases=(fourth-program) ;;
   esac
 fi
-for each in AGENT_ROLES_NAMESPACE AGENT_ROLES_DAEMON STAGING_RUN_DISPATCH_URL STAGING_RUN_DISPATCH_BIN STAGING_RUN_BROKER_URL; do
-  [ -n "${!each:-}" ] || unknown "$each is not set"
-done
+is_set() { [ -n "${!1:-}" ] || unknown "$1 is not set"; }
+is_set AGENT_ROLES_NAMESPACE
+is_set AGENT_ROLES_DAEMON
+is_set STAGING_RUN_DISPATCH_URL
+is_set STAGING_RUN_DISPATCH_BIN
+is_set STAGING_RUN_BROKER_URL
 dir=${dir:-$(mktemp -d)/run}
 [ ! -e "$dir" ] || unknown "$dir is there already"
 self_test >/dev/null || unknown "the judge does not see its own faults"
