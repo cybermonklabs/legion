@@ -16,6 +16,9 @@ type ApproveGrants struct {
 	Store *Store
 }
 
+const approveGrantsLive = `approve_grants a join launcher_credentials c on c.id = a.credential_id
+	where a.expires_at > now() and c.revoked_at is null and c.expires_at > now()`
+
 func placeholderSHA256(placeholder string) string {
 	sum := sha256.Sum256([]byte(placeholder))
 	return hex.EncodeToString(sum[:])
@@ -27,11 +30,16 @@ func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, crede
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: encode the approve grant's claims: %w", err)
 	}
-	if _, err := s.db(ctx).Exec(ctx, `insert into approve_grants
-		(id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		grant.ID, grant.PlaceholderSHA256, credentialID, grant.Subject, grant.Session, grant.Principal, grant.Scopes, extra, grant.EntryDigest, grant.ExpiresAt); err != nil {
-		return MintedGrant{}, fmt.Errorf("oauthstore: write the approve grant: %w", err)
+	if err := s.storeGrant(ctx, grant.Claims, func(ctx context.Context) error {
+		if _, err := s.db(ctx).Exec(ctx, `insert into approve_grants
+			(id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			grant.ID, grant.PlaceholderSHA256, credentialID, grant.Subject, grant.Session, grant.Principal, grant.Scopes, extra, grant.EntryDigest, grant.ExpiresAt); err != nil {
+			return fmt.Errorf("oauthstore: write the approve grant: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return MintedGrant{}, err
 	}
 	return grant, nil
 }
@@ -51,8 +59,7 @@ func (g ApproveGrants) live(ctx context.Context, where, arg string) (MintedGrant
 	var grant MintedGrant
 	var extra []byte
 	err := g.Store.db(ctx).QueryRow(ctx, `select a.id::text, a.placeholder_sha256, a.subject, a.session, a.principal, a.scopes, a.extra, a.expires_at, a.entry_digest
-		from approve_grants a join launcher_credentials c on c.id = a.credential_id
-		where `+where+` and a.expires_at > now() and c.revoked_at is null and c.expires_at > now()`, arg).
+		from `+approveGrantsLive+` and `+where, arg).
 		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.ExpiresAt, &grant.EntryDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MintedGrant{}, ErrMintedGrantNotLive

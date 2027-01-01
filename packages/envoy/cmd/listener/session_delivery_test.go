@@ -119,7 +119,12 @@ func (rig *sessionConsumerRig) post(t *testing.T, path, body string) string {
 
 func (rig *sessionConsumerRig) subscribe(t *testing.T, body string) subscribeAnswer {
 	t.Helper()
-	answer := subscribeAnswer{raw: rig.post(t, "/v1/interests/subscribe", body)}
+	return subscribeAnswerOf(t, rig.post(t, "/v1/interests/subscribe", body))
+}
+
+func subscribeAnswerOf(t *testing.T, raw string) subscribeAnswer {
+	t.Helper()
+	answer := subscribeAnswer{raw: raw}
 	if err := json.Unmarshal([]byte(answer.raw), &answer); err != nil {
 		t.Fatalf("decode the registration's answer %s: %v", answer.raw, err)
 	}
@@ -886,6 +891,12 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 	r.calls = append(r.calls, call)
 }
 
+func (r *recordingRelay) recordDirectSendOrigin(bus.DirectSendAttempt, bus.DirectSendPublication) <-chan struct{} {
+	ended := make(chan struct{})
+	close(ended)
+	return ended
+}
+
 func (r *recordingRelay) snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1283,9 +1294,9 @@ type heldCreates struct {
 
 func (h *heldCreates) let() { h.once.Do(func() { close(h.release) }) }
 
-func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
+func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
 	t.Helper()
-	rig := newSessionConsumerRig(t)
+	rig := newSessionConsumerRig(t, sessionOptions...)
 	clock := clocktest.New(time.Now())
 	rig.deps.clock, rig.deps.consumers.clock = clock, clock
 	relay := &recordingRelay{}

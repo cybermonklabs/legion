@@ -57,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue its reason names. Deciding " +
 			"needs the person and approve scopes, dismissing the person scope; a credential scoped to one project is " +
 			"refused. An approve-only token (the secrets broker's proxy for a person's approvals) may decide, and " +
-			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + core.BrokerRelayText + ".",
+			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).putCredentialRequestStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
@@ -67,7 +67,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: cipherwire.RecordResponse{},
 			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: cipherwire.DismissResponse{}}},
-			Refusals: core.BrokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
+			Refusals: BrokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, BrokerLookupCall.Without(apicode.NoSuchCode)),
 		},
 		Authorities: []core.AuthorityRuleForAPI{
 			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "approved", Scopes: core.V2SettlesScope},
@@ -79,7 +79,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ApproveStates:           []string{"approved", "denied"},
 		Scope:                   core.ScopeDeploymentForAPI,
 		IDs:                     &core.IdRoute{Reason: "a credential request id"},
-		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, scopesWithoutApprovalRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
+		Refusals:                BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, scopesWithoutApprovalRefusal}, brokerDecisionCall, brokerDismissalCall, BrokerLookupCall.Without(apicode.NoSuchCode)),
 		RefusalForm:             core.RefusalProblem,
 	}
 })

@@ -21,7 +21,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
 	record := func(issue string) string {
 		t.Helper()
-		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
+		body := apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"request_id": "step/one", "ran": false})
 		delete(body, "role")
 		response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
 		apitest.RequireTaken(t, "record a result against the visible issue's check", response, http.StatusCreated)
@@ -71,7 +71,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 			if fields.Result == hiddenResult {
 				seen[event.Type] = true
 				for _, said := range map[string][]string{
-					"result.recorded": {`"verdict"`, apitest.HeadCommit}, "result.retracted": {"mistaken", apitest.HeadCommit},
+					"result.recorded": {`"verdict"`, apitest.HeadCommit, `"request_id"`, `"attempt_id"`, `"ran"`}, "result.retracted": {"mistaken", apitest.HeadCommit},
 				}[event.Type] {
 					if bytes.Contains(event.Payload, []byte(said)) != authorized {
 						t.Errorf("%s for authorized=%t holds %q: %t: %s", event.Type, authorized, said, !authorized, event.Payload)

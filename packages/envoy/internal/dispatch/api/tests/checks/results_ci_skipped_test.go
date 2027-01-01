@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -121,7 +122,7 @@ func assertFixtureDerived(t *testing.T, check displaymodel.CheckBlock, verdict, 
 		t.Fatalf("the fixture's run %s completed at %q: %v", want, completed, err)
 	}
 	if result.ID != want || result.Run != name || result.Verdict != verdict || result.CommitSHA != sha ||
-		result.Actor.Kind != core.CiResultActorKindForTest || result.Actor.ID != "github-actions" || !result.CreatedAt.Equal(completedAt) {
+		result.Actor.Kind != checkkit.CiResultActorKindForTest || result.Actor.ID != "github-actions" || !result.CreatedAt.Equal(completedAt) {
 		t.Fatalf("c1's derived result = %+v, want %s, %s's %s at %s by github-actions, completed %s", result, want, name, verdict, sha, completed)
 	}
 	if observed := "conclusion: " + conclusion + "\n" + url; result.Observed != observed {
@@ -153,7 +154,7 @@ func TestASkippedRunNeverReplacesARunOfItsName(t *testing.T) {
 			workflows: skippedRunWorkflows(t), run: ciFixtureRun(t, tasks, ciSkippedTasksPass), state: model.CIStatePass},
 		{name: "a run not completed beside a later skipped run", check: skippedCheck(apitest.CiCheckRun),
 			runs:  []map[string]any{apitest.PendingRun(43, apitest.CiCheckRun, "in_progress"), apitest.CompletedRun(44, apitest.CiCheckRun, "skipped")},
-			state: model.CIStateNoResult, ciCase: core.CiCaseNotCompletedForTest},
+			state: model.CIStateNoResult, ciCase: checkkit.CiCaseNotCompletedForTest},
 		{name: "a pass delivered before a later skipped run", check: skippedCheck(apitest.CiCheckRun),
 			runs: []map[string]any{pass, apitest.CompletedRun(46, apitest.CiCheckRun, "skipped")},
 			run:  pass, state: model.CIStatePass},

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The subscriber lists of an issue and of a document hold only the sessions that their reader may see, by the rule of the agents list. A request to unsubscribe any other session answers as for a session that follows nothing, `404 SUBSCRIBER_NOT_FOUND` or the listener's own failure, and Dispatch records nothing. A session whose credential proves it can always end its own subscription.
+time: 2027-01-01T00:25:00Z
+custom:
+  Issue: INFRA-10021

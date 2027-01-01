@@ -67,6 +67,8 @@ var (
 	// or its 404 for a repository it cannot find or the installation cannot see;
 	// Branch also answers it for a name that is not exactly a branch's (see Branch).
 	ErrNoBranch = githubreads.OfKind(githubreads.NotFound, errors.New("the branch does not exist"))
+	// ErrBranchRefNotFound identifies HTTP 404 on an exact branch read.
+	ErrBranchRefNotFound = errors.New("exact branch ref returned HTTP 404")
 	// ErrTreeTruncated is GitHub's truncated=true on a tree read: the
 	// directory exceeds the tree API caps (100k entries / 7 MB), so the
 	// listing is not trustworthy and the sync must fail whole.
@@ -1850,7 +1852,9 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	noBranch := fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	switch status {
 	case http.StatusOK:
-	case http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
+	case http.StatusNotFound:
+		return "", fmt.Errorf("%w: %w", noBranch, ErrBranchRefNotFound)
+	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
 		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
@@ -2101,12 +2105,34 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	for _, file := range listing.Files {
 		content, err := c.blob(ctx, token, repoBase, file.Path, file.SHA)
 		if err != nil {
-			return nil, err
+			return nil, &FileError{path: file.Path, err: err}
 		}
 		files[file.Name] = content
 	}
 	return files, nil
 }
+
+// FileError is why DirFiles could not read one file. Its text can name the file.
+type FileError struct {
+	path string
+	err  error
+}
+
+func (e *FileError) Error() string { return e.err.Error() }
+
+func (e *FileError) Unwrap() error { return e.err }
+
+// Unnamed is e with a text that does not name its file, for a line of the log. The refusal of a file
+// past the size limit still names it, so a caller logs that one by its class.
+func (e *FileError) Unnamed() error { return &unnamedFileError{e} }
+
+type unnamedFileError struct{ *FileError }
+
+func (e *unnamedFileError) Error() string {
+	return strings.ReplaceAll(e.err.Error(), inBrackets(e.path), "")
+}
+
+func inBrackets(path string) string { return " (" + ShownBody(path) + ")" }
 
 func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([]byte, error) {
 	target := repoBase + "/git/blobs/" + url.PathEscape(sha)
@@ -2115,16 +2141,16 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body)))
+		return nil, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s%s: %s", ShownBody(target), inBrackets(path), StatusText(status, body)))
 	}
 	var payload struct {
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("decode blob %s (%s): %w", ShownBody(sha), ShownBody(path), ShownErr(err))
+		return nil, fmt.Errorf("decode blob %s%s: %w", ShownBody(sha), inBrackets(path), ShownErr(err))
 	}
-	return decodeContent(fmt.Sprintf("blob %s (%s)", ShownBody(sha), ShownBody(path)), path, payload.Encoding, payload.Content)
+	return decodeContent("blob "+ShownBody(sha)+inBrackets(path), path, payload.Encoding, payload.Content)
 }
 
 func decodeContent(what, path, encoding, content string) ([]byte, error) {

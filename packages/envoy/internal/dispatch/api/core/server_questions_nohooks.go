@@ -6,4 +6,4 @@ type questionsTestHooks struct{}
 
 func (*questionsTestHooks) RunAfterReferencesViewer() {}
 
-func (*questionsTestHooks) beforePersonPageRows() {}
+func (*questionsTestHooks) BeforePersonPageRows() {}

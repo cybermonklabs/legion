@@ -116,9 +116,9 @@ func TestAPriorityListAnswersEachFiltersTotalOrderAndPages(t *testing.T) {
 			}
 			return got.issues[at]
 		}
-		movedAt := listGraphStart.Add(time.Minute)
-		if got := find(target + "&moved=true"); got.MovedAt == nil || !got.MovedAt.Equal(movedAt) || got.MovedBy == nil || got.MovedBy.ID != "alice" {
-			t.Errorf("%s&moved=true says %s was moved at %v by %v, want its event's %v by alice", target, got.Key, got.MovedAt, got.MovedBy, movedAt)
+		movedAt, movedBy := listGraphStart.Add(time.Minute), model.Actor{Kind: "user", ID: "alice"}
+		if got := find(target + "&moved=true"); got.MovedAt == nil || !got.MovedAt.Equal(movedAt) || got.MovedBy == nil || *got.MovedBy != movedBy {
+			t.Errorf("%s&moved=true says %s was moved at %v by %+v, want its event's %v by %+v", target, got.Key, got.MovedAt, got.MovedBy, movedAt, movedBy)
 		}
 		if got := find(target); got.MovedAt != nil || got.MovedBy != nil {
 			t.Errorf("%s says %s was moved at %v by %v, want neither unless the request asks", target, got.Key, got.MovedAt, got.MovedBy)
@@ -206,7 +206,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 
 const valuesPastTheCapProject = "DEEPV"
 
-// chain that deep (refuseParentTooDeep), so the rows go in as SQL, as a direct database write
+// chain that deep (RefuseParentTooDeep), so the rows go in as SQL, as a direct database write
 func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -271,7 +271,7 @@ func refuseRepoPastTheCap(t *testing.T, database *store.Store, handler http.Hand
 	}
 }
 
-// the priority, and `own=true` keeps it. No write builds a chain that deep (refuseParentTooDeep),
+// the priority, and `own=true` keeps it. No write builds a chain that deep (RefuseParentTooDeep),
 func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) (deepest, parent string) {
 	t.Helper()
 	ctx := context.Background()

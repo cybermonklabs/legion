@@ -229,16 +229,26 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			},
 		},
 	},
+	"passes_over_version": {{
+		at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
+		ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			t.Helper()
+			plan := uuid.NewString()
+			apitest.WantStatus(t, "select the owner's plan that a guarded write passes over", g.tasks.Call(t, http.MethodPut, "/plans/"+plan, g.tasks.Daemon,
+				apitest.WithFields(ownedPlan(planDocument(t, g, 1)), map[string]any{"version": 1})), http.StatusOK)
+			return g.selects(t, plan, map[string]any{"source": "default", "generation": 1, "plan_group": "default", "tasks": []map[string]any{apitest.JoinedTask()}})
+		}),
+		read: planVersionRead("passes_over_version"),
+		later: func(t *testing.T, g *guarding) {
+			t.Helper()
+			document := readsPlan(t, g).Document
+			revisePlanDocument(t, g, document, 2)
+			selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"], apitest.WithFields(ownedPlan(document), map[string]any{"version": 2}))
+		},
+	}},
 	"previous_version": {{
 		at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon", ready: guardedTasks(importedPlan),
-		read: func(t *testing.T, g *guarding) map[string]any {
-			t.Helper()
-			selected := readsPlan(t, g).Version
-			if selected == nil {
-				t.Fatalf("the plan selected on %s names no version of its document", g.record)
-			}
-			return map[string]any{"previous_version": *selected}
-		},
+		read: planVersionRead("previous_version"),
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
 			selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"],

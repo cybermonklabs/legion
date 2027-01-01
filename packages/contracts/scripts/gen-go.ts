@@ -161,6 +161,7 @@ import {
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
   UNCOUNTED_IMAGE_ATTRIBUTES,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
   WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import {
@@ -327,7 +328,13 @@ import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderLegionWakeReportGo } from "./gen-go-legion-wake-report";
 import { renderDispatchTools } from "./gen-go-tools";
-import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
+import {
+  blockComment,
+  goASCIIString,
+  goConcat,
+  goNamedValues,
+  splitAtSentinels,
+} from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -564,12 +571,14 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
-// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
-// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
-// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
-// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
-// the message may have been stored, so the listener and the client cannot word it apart.
+// /v1/messages/publish answer for a message the listener never published: one the bus refused
+// before it sent anything, because the deployed stream does not capture a topic this build stores
+// (bus.ErrSubjectNotDeployed), a send whose lookup of its idempotency_key's message id got no
+// answer, and one refused because the listener is at the end of its stop. Nothing was stored, and
+// the same message may be sent again: after a refused topic once the stream captures it, after a
+// stop once a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
+// envoy-client's transport reads to tell this answer from a 5xx after which the message may have
+// been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -1359,6 +1368,11 @@ var NoRouteRetryDelaysMS = []int{${NO_ROUTE_RETRY_DELAYS_MS.join(", ")}}
 
 const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_MESSAGE)}
 
+// UserTurnAcceptLongest is the longest a session waits for the accept of a post before the post
+// arrives as a card: the listener tries that long to record a first handling, and Dispatch waits
+// for the record no longer. Generated from USER_TURN_ACCEPT_TIMEOUT_MS in packages/contracts.
+const UserTurnAcceptLongest = ${Math.max(...Object.values(USER_TURN_ACCEPT_TIMEOUT_MS))} * time.Millisecond
+
 // CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
 // handoff waits for its issue's check states, when the check states its issue's results changed
 // are not all published within its wait: nothing is recorded. The keyed layer stores it under the
@@ -1477,10 +1491,11 @@ const ListenerCallTimeout = ${LISTENER_CALL_TIMEOUT_MS} * time.Millisecond
 const ListenerCallRetryDelay = ${LISTENER_CALL_RETRY_DELAY_MS} * time.Millisecond
 const ListenerCallAttempts = ${LISTENER_CALL_ATTEMPTS}
 
-// BusUnansweredPrefix opens the error of every 503 the listener answers when its message bus did
-// not answer a request. Generated from BUS_UNANSWERED_PREFIX in packages/contracts, which
-// envoy-client's isBusUnanswered reads, so the words the listener writes and the words a client
-// tells that answer by cannot drift apart.
+// BusUnansweredPrefix opens the error of the 503 the listener answers when its message bus did not
+// answer a request, except a send whose lookup of its idempotency_key's message id got no answer,
+// which published nothing and opens with MessageNotSentPrefix. Generated from
+// BUS_UNANSWERED_PREFIX in packages/contracts, which envoy-client's isBusUnanswered reads, so the
+// words the listener writes and the words a client tells that answer by cannot drift apart.
 const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login
@@ -1695,16 +1710,22 @@ func SlackSubject(team string, channel string, kind string) string {
 	return "notifications.slack." + team + "." + channel + "." + kind
 }
 
-// SanitizeSubjectSegment makes a value one NATS subject segment: a dot, which a subject splits on,
-// and whitespace and the wildcards * and >, which a published subject may not hold, each become an
-// underscore. A slash is kept. Generated from SUBJECT_SEGMENT_REPLACED in packages/contracts, which
-// \`sanitizeSubjectSegment\` reads too, so what the listener publishes and what a consumer expects
-// cannot drift apart.
+// SanitizeSubjectSegment makes a value one NATS subject segment: each character that
+// native.ValidSubjectToken refuses, a dot, the wildcards * and >, white space and control
+// characters, becomes an underscore, and so does each run of bytes that are not UTF-8. A slash is
+// kept, and an empty value stays empty. Generated from SUBJECT_SEGMENT_REPLACED in
+// packages/contracts, which \`sanitizeSubjectSegment\` reads too, so what the listener publishes and
+// what a consumer expects cannot drift apart.
 func SanitizeSubjectSegment(value string) string {
-	return subjectSegmentSanitizer.Replace(value)
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(subjectSegmentReplaced, r) {
+			return '_'
+		}
+		return r
+	}, strings.ToValidUTF8(value, "_"))
 }
 
-var subjectSegmentSanitizer = strings.NewReplacer(${SUBJECT_SEGMENT_REPLACED.flatMap((char) => [JSON.stringify(char), '"_"']).join(", ")})
+const subjectSegmentReplaced = ${goASCIIString(SUBJECT_SEGMENT_REPLACED.join(""))}
 
 func SlackThreadSubject(team, channel, threadTs, kind string) string {
 	return "notifications.slack." + team + "." + channel + ".thread." + SanitizeSubjectSegment(threadTs) + "." + kind
@@ -2081,12 +2102,14 @@ const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
 const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
 
 // The codes of the keyed layer's own answers: a key used for another request (422), a key whose
-// first request still runs (409), and a key whose request committed and whose answer was lost
-// (409). Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT and
-// IDEMPOTENCY_KEY_COMMITTED in packages/contracts.
+// first request still runs (409), a key whose request committed and whose answer was lost (409),
+// and a first answer that Dispatch gives no copy of. Generated from IDEMPOTENCY_KEY_REUSED,
+// IDEMPOTENCY_KEY_IN_FLIGHT, IDEMPOTENCY_KEY_COMMITTED and IDEMPOTENCY_ANSWER_NOT_KEPT in
+// packages/contracts.
 const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+const IdempotencyAnswerNotKept = ${JSON.stringify(IDEMPOTENCY_ANSWER_NOT_KEPT)}
 
 // StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
 // fence. The keyed layer stores no answer for one refused at its commit, so where no part of the

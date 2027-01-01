@@ -96,6 +96,17 @@ _LISTENER_BINARY = {
     "command": "envoy-listener",
 }
 
+_CIPHERD_BINARY = {
+    "binaries": [{
+        "flags": [
+            "-tags",
+            "cipher_test_time_unit",
+        ],
+        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
+    }],
+    "command": "cipherd-test-time-unit",
+}
+
 def _limit(size, timeout, deadline):
     return struct(size = size, timeout = timeout, deadline = deadline)
 
@@ -154,7 +165,60 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+        "branch_discovery",
+        "carried_results",
+        "defined_terms",
+        "gate_answers",
+        "listener_results",
+        "open_head_states",
+        "published_states",
+        "read_only_results",
+        "settle_stops",
+        "settler_ci_record",
+        "spec_form_carries",
+        "spec_form_documents",
+        "spec_form_versions",
+        "state_marks",
+    ]
+} | {
+    "failed_discovery_%d_test" % part: _part(
+        ["failed_discovery_%d" % part],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:5000"],
+    )
+    for part in range(1, 6)
+} | {
+    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+    )
+    for group in [
+        "one_list_depth",
+        "one_list_depth_counts",
+        "one_list_equal_scores",
+        "one_list_index_builds",
+        "one_list_indexes",
+        "one_list_kind_scan_ends",
+        "one_list_kind_scans",
+        "one_list_long_texts",
+        "one_list_order",
+        "one_list_pages",
+        "one_list_private_full",
+        "one_list_private_full_routes",
+        "one_list_private_full_stopped",
+        "one_list_private_keyword_routes",
+        "one_list_private_keywords",
+        "one_list_scan_counts",
+        "one_list_scores",
+        "one_list_settings",
+        "one_list_ties",
+        "one_list_totals",
+        "one_list_twins",
+        "one_list_upkeep",
+        "one_list_ways",
+    ]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -182,6 +246,14 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
+    ),
+    # A change of cmd/cipherd runs this part and no shard.
+    "broker_program_test": _part(
+        ["broker_program"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
+        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
     ),
     "capability_checks_test": _part(
         ["capability_checks"],
@@ -275,6 +347,19 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_targets_test": _part(
+        ["hidden_targets"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
+    "issue_key_census_test": _part(
+        ["issue_key_census"],
+        check = _CASES_CHECK,
+        env = {"REQUIRED_CASES": "TestTheIssueKeyCensusPartsHoldEveryRow"},
+    ),
     "issue_create_scope_test": _part(
         ["issue_create_scope"],
         check = _SKIPS_CHECK,
@@ -312,6 +397,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = _MEMORY + ["cpu:4"],
     ),
+    "live_visibility_test": _part(
+        ["live_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
@@ -322,57 +412,9 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
-    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
-    "one_list_depth_test": _part(
-        ["one_list_depth"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_indexes_test": _part(
-        ["one_list_indexes"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_kind_scans_test": _part(
-        ["one_list_kind_scans"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_order_test": _part(
-        ["one_list_order"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_private_full_test": _part(
-        ["one_list_private_full"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_private_keywords_test": _part(
-        ["one_list_private_keywords"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_scores_test": _part(
-        ["one_list_scores"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_settings_test": _part(
-        ["one_list_settings"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_ties_test": _part(
-        ["one_list_ties"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_totals_test": _part(
-        ["one_list_totals"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_twins_test": _part(
-        ["one_list_twins"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_upkeep_test": _part(
-        ["one_list_upkeep"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_ways_test": _part(
-        ["one_list_ways"],
+    "one_source_test": _part(
+        ["one_source"],
+        limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
@@ -438,6 +480,8 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
+    # Its test reads a skill: an edit under skills/ runs this part and no other.
+    "route_index_test": _part(["route_index"], **dict(_NO_DATABASE, data = ["//skills:tree"])),
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
@@ -450,6 +494,34 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "search_rerank_test": _part(
+        ["search_rerank"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_routes_test": _part(
+        ["search_rerank_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_callers_test": _part(
+        ["search_rerank_callers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_timeouts_test": _part(
+        ["search_rerank_timeouts"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_attempts_test": _part(
+        ["session_answers_attempts"],
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_writers_test": _part(
+        ["session_answers_writers"],
+        check = _SKIPS_CHECK,
     ),
     "task_take_races_test": _part(
         ["task_take_races"],
@@ -632,10 +704,8 @@ _PARTS = {
         env_inherit = [
             "DISPATCH_APPEND_COST",
             "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",
@@ -682,10 +752,19 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+} | {
+    "sight_walk_%d_test" % part: _part(
+        ["sight_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
-# These parts add a build, a server or a setting to a test, or hold one that the race build leaves
-# out, so the package's go_test keeps the test. A test of every other group leaves it.
+# These parts add a build, a server or a setting to a test, hold one that the race build leaves
+# out, or hold a small part's test that Full CI's larger selection must run too, so the package's
+# go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_project_access",
@@ -695,6 +774,7 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
+    "issue_key_census",
     "norace",
     "project_access",
     "snapshot_grants",

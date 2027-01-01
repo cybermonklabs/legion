@@ -149,7 +149,7 @@ func hold(t *testing.T, database *store.Store, take func(context.Context, pgx.Tx
 	if err := take(t.Context(), tx); err != nil {
 		t.Fatalf("take the lock that the test holds: %v", err)
 	}
-	return holder{tx: tx, backend: tx.Conn().PgConn().PID()}
+	return holder{tx: tx, backend: store.BackendPID(tx)}
 }
 
 func holdTree(t *testing.T, database *store.Store, root string) holder {

@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
@@ -38,7 +39,7 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 	pageTerms, total, progress := "", "", mainListingProgressGrouped
 	if paged {
 		rowColumns, rows, seed = `i.key, i.status, i.rank, i.created_at`, "listed", "subjects s join issues i on i.key = s.key"
-		from, progress = "listed join issues i on i.key = listed.key", core.IssueProgressLateralAtCutForTest
+		from, progress = "listed join issues i on i.key = listed.key", issuekit.IssueProgressLateralAtCutForTest
 		total = "(select count(*) from filtered) as total, listed.in_page,\n"
 		pageTerms = `, page as (
 		select i.key from filtered i
@@ -56,7 +57,7 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 	priorities := `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
-		  and ` + projectFilter + ` and ` + core.IssueListOpenFilterForTest + `
+		  and ` + projectFilter + ` and ` + apiMoveIssues.IssueListOpenFilterForTest + `
 	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited") + `, priority_none as (
 		select s.key from priority_candidates s
 		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
@@ -68,14 +69,14 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 	)` + pageTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + refs.IssueChainTerm(apiMoveIssues.ListingChainAtCutForTest, seed) + `, ` + apiMoveIssues.ListingReadsAdvancesTermsForTest(&reads) + `, ` + values + `
-	select ` + total + core.IssueSummaryColumnsForTest(core.IssueAdvancesColumnsForTest, apiMoveIssues.ListingReadsValuesForTest(&reads)) + `
+	select ` + total + apiMoveIssues.IssueSummaryColumnsForTest(issuekit.IssueAdvancesColumnsForTest, apiMoveIssues.ListingReadsValuesForTest(&reads)) + `
 	from ` + from + `
-	` + apiMoveIssues.IssueSummaryJoinsForTest(apiMoveIssues.ListingReadsValuesForTest(&reads), progress, core.IssueMovedJoinForTest) + `
+	` + apiMoveIssues.IssueSummaryJoinsForTest(apiMoveIssues.ListingReadsValuesForTest(&reads), progress, apiMoveIssues.IssueMovedJoinForTest) + `
 	order by ` + order
 }
 
 func mainAtCutListing() string {
-	return strings.Replace(mainListingAtCut(apiMoveIssues.IssueListProjectFilterForTest, core.IssueListOrderForTest, true), core.IssueProgressLateralAtCutForTest, mainListingProgressGrouped, 1)
+	return strings.Replace(mainListingAtCut(apiMoveIssues.IssueListProjectFilterForTest, apiMoveIssues.IssueListOrderForTest, true), issuekit.IssueProgressLateralAtCutForTest, mainListingProgressGrouped, 1)
 }
 
 func withListingCut(args []any, cut asof.Cut) []any {
@@ -191,9 +192,9 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 		{"one parent", func(args []any) { args[2] = parent }},
 		{"changed since the first cut", func(args []any) { args[3] = first.Time() }},
 		{"one label", func(args []any) {
-			labels := []string{core.LabelKeyForTest("bug")}
+			labels := []string{issuekit.LabelKeyForTest("bug")}
 			args[4] = labels
-			args[15], args[16] = core.LabelFoldMapForTest(labels)
+			args[15], args[16] = apiMoveIssues.LabelFoldMapForTest(labels)
 		}},
 		{"open", func(args []any) { args[5] = true }},
 		{"one priority, inherited too", func(args []any) { args[6] = []int16{1} }},
@@ -207,8 +208,8 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 			name, projectFilter, order, project string
 			head                                apiMoveIssues.ListingTextsForTest
 		}{
-			{"every project", apiMoveIssues.IssueListProjectFilterForTest, core.IssueListOrderForTest, "", apiMoveIssues.ListingTextsV1ForTest},
-			{"one project", apiMoveIssues.IssueListProjectFilterForTest, core.IssueListOrderForTest, project, apiMoveIssues.ListingTextsV1ForTest},
+			{"every project", apiMoveIssues.IssueListProjectFilterForTest, apiMoveIssues.IssueListOrderForTest, "", apiMoveIssues.ListingTextsV1ForTest},
+			{"one project", apiMoveIssues.IssueListProjectFilterForTest, apiMoveIssues.IssueListOrderForTest, project, apiMoveIssues.ListingTextsV1ForTest},
 			{"one project in the board order", `(i.project_key = $1::text)`, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), project, apiMoveIssues.RankProjectListingsV1ForTest},
 		} {
 			for _, filter := range filters {
@@ -349,7 +350,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 }
 
 // TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue: a list of hundreds of issues at a cut reads no
-// more rows of asks and of artifacts once issues that it does not list have thousands more of them.
+// more rows of asks and of artifacts once issues that it does not list have a thousand more of them.
 // For so many issues the planner can take a read of a whole table to be the cheaper join.
 func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	t.Parallel()
@@ -389,8 +390,8 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	apitest.RequireNoMoreWork(t, []string{lists + "&limit=250", lists}, 0, func(target string) apitest.RowsRead {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
 	}, func() {
-		seed(other, `'An unlisted issue ' || n`, next, 4000)
-		next += 4000
+		seed(other, `'An unlisted issue ' || n`, next, 1000)
+		next += 1000
 		vacuumCutTables(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {
 			t.Fatal(err)

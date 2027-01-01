@@ -114,6 +114,54 @@ func TestAStepGivesWayToEachWriteAndThenKeepsItsPlace(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestTheStepsOfAPassLetTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		firstTry time.Duration
+		owners   int
+	}{
+		{"the first step waits for its turn", 0, 1},
+		{"the first try takes the whole time to give way", quickTurns.GiveWay, 1},
+		{"the first try of several owners takes a whole round", quickTurns.Round, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(3*test.owners)
+			process := newTurnProcess(t, database, "step-pass", quickTurns)
+			pass := WithBackgroundPass(turnBackground(t))
+			var tries atomic.Int32
+			for index := range 3 {
+				owners := issues[index*test.owners:][:test.owners]
+				holder := process.begin(turnRequestContext(t), "the holder", owners[0])
+				lock := lockAtMost(owners)
+				step := process.startStep(WithBackgroundPass(pass), BackgroundStep{
+					Name: "role-copies",
+					Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+						if tries.Add(1) == 1 {
+							time.Sleep(test.firstTry)
+						}
+						return lock(ctx, tx, most)
+					},
+					Work: noWork,
+				})
+				if test.owners > 1 {
+					testwait.Eventually(t, "the step to begin again with fewer owners", func() bool { return tries.Load() > 1 })
+				}
+				process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
+				if index == 0 && test.owners == 1 {
+					testwait.Eventually(t, "the first step to take its place", process.hasStepWithNumber)
+				} else if !process.hasStepWithNumber() {
+					t.Errorf("step %d of the pass lets the writes go first again", index+1)
+				}
+				requireTurnCommit(t, holder)
+				requireStep(t, fmt.Sprintf("step %d", index+1), step)
+			}
+			process.requireNobodyLeft()
+		})
+	}
+}
+
 func TestAStepOfManyOwnersEndsWhileRequestsKeepComing(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -467,6 +515,82 @@ func TestAStepThatHasWaitedOneRoundGoesBeforeNewWritesOfItsFreeLock(t *testing.T
 	process.requireNobodyLeft()
 }
 
+func TestAStepOfOneIssueAndItsDocumentKeepsItsPlacePastARound(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, 300*time.Millisecond
+	process := newTurnProcess(t, database, "step-document", limits)
+	opening := claimDocuments(issues[0], "one-document")
+	checking := process.granted(process.start(turnRequestContext(t), "the write that checks", opening), "the write that checks")
+	release := HoldTurn(checking)
+	requireTurnCommit(t, checking)
+	LeaveOwners(checking)
+	went := make(chan string, 2)
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name:    "issue-ask-repair",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return opening(ctx, tx) },
+		Work:    func(context.Context, pgx.Tx) error { went <- "the step"; return nil },
+	})
+	process.awaitCounts("the step behind the check", turnCounts{inMemory: 1, working: 1})
+	queue := process.pool.turns
+	queue.mu.Lock()
+	came := queue.turns[slices.IndexFunc(queue.turns, func(turn *turn) bool { return turn.step })]
+	queue.mu.Unlock()
+	late := process.start(turnRequestContext(t), "the later write", opening)
+	process.awaitCounts("the later write behind the step", turnCounts{inMemory: 2, working: 1})
+	granted := make(chan turnWriteResult, 1)
+	go func() {
+		got := <-late
+		went <- "the later write"
+		granted <- got
+	}()
+	testwait.Eventually(t, "the step to have waited a round, or to have begun again", func() bool {
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		return came.waitedRound || !slices.Contains(queue.turns, came)
+	})
+	release()
+	if first := testwait.Receive(t, "the first turn after the check", went); first != "the step" {
+		t.Errorf("%s went first after the check, want the step, which came before it", first)
+	}
+	requireTurnCommit(t, process.granted(granted, "the later write"))
+	requireStep(t, "the step of one issue and its document", done)
+	process.requireNobodyLeft()
+}
+
+func TestAStepThatKnowsNoIssueYetGivesUpItsFreeLocksAfterARound(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, 50*time.Millisecond
+	process := newTurnProcess(t, database, "step-no-issue", limits)
+	free, busy := PullRequestHeadLockOf("acme/widgets", 7004), PullRequestHeadLockOf("acme/widgets", 7005)
+	holder := process.granted(process.startLocking(t, busy), "the write that keeps the busy head")
+	var beganAgain atomic.Bool
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "stored-attribution",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			heads := []string{busy.Arg, free.Arg}
+			if most == 1 {
+				beganAgain.Store(true)
+				heads = heads[:1]
+			}
+			return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, heads)
+		},
+		Work: noWork,
+	})
+	testwait.Eventually(t, "the step to have waited a round, or to have begun again", func() bool {
+		process.pool.turns.mu.Lock()
+		defer process.pool.turns.mu.Unlock()
+		return beganAgain.Load() || slices.ContainsFunc(process.pool.turns.turns, func(turn *turn) bool { return turn.step && turn.waitedRound })
+	})
+	requireTurnCommit(t, process.granted(process.startLocking(t, free), "a write of the free head while the step waits for the busy one"))
+	requireTurnCommit(t, holder)
+	requireStep(t, "the step of two heads", done)
+	process.requireNobodyLeft()
+}
+
 func TestAStepWaitsForASharedLockOnlyWhileAWriteHoldsItAlone(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
@@ -642,8 +766,8 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 			return end(tx)
 		})
 		var ended *HoldEndedError
-		if err := s.process.pool.InBackground(turnBackground(t), late); !errors.As(err, &ended) || s.stored(t, what) != 0 {
-			t.Errorf("%s, a step whose work ends after its limit: %v with %d rows, want a HoldEndedError and none", what, err, s.stored(t, what))
+		if err := s.process.pool.InBackground(turnBackground(t), late); !errors.As(err, &ended) || !CommitStoredNothing(err) || s.stored(t, what) != 0 {
+			t.Errorf("%s, a step whose work ends after its limit: %v with %d rows, want a HoldEndedError that proves nothing is stored, and none", what, err, s.stored(t, what))
 		}
 	}
 	s.process.requireNobodyLeft()
@@ -884,6 +1008,65 @@ func TestAStepWhoseContextEndsWithItsGivingWayIsStillDone(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestAStepWaitsForItsTurnForAsLongAsItsWaitAlone(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for i, place := range []struct {
+		name string
+		hold func(process *turnProcess, issue Owner) (release func())
+	}{
+		{"in memory", func(process *turnProcess, issue Owner) func() {
+			holder := process.begin(turnRequestContext(process.t), "the holder", issue)
+			return func() { requireTurnCommit(process.t, holder) }
+		}},
+		{"in Postgres", func(process *turnProcess, issue Owner) func() {
+			return holdOutside(process.t, database, issue)
+		}},
+	} {
+		t.Run(place.name, func(t *testing.T) {
+			t.Parallel()
+			issues := turnIssues(2)[i : i+1]
+			process := newTurnProcess(t, database, fmt.Sprintf("step-wait-%d", i), quickTurns)
+			release := place.hold(process, issues[0])
+			step := BackgroundStep{Name: "role-copies", Wait: 2 * quickTurns.GiveWay, Opening: lockAtMost(issues), Work: func(context.Context, pgx.Tx) error {
+				t.Error("the work of a step that did not get its turn ran")
+				return nil
+			}}
+			if err := testwait.Receive(t, "the step to end at its wait", process.startStep(turnBackground(t), step)); !errors.Is(err, ErrStepWaited) {
+				t.Errorf("a step that waited for as long as it may: %v, want %v", err, ErrStepWaited)
+			}
+			step.Wait = time.Hour
+			ending, end := context.WithTimeout(turnBackground(t), 2*quickTurns.GiveWay)
+			defer end()
+			if err := testwait.Receive(t, "the step to end with its context", process.startStep(ending, step)); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrStepWaited) {
+				t.Errorf("a step whose context ended first: %v, want %v alone", err, context.DeadlineExceeded)
+			}
+			release()
+			process.requireNobodyLeft()
+		})
+	}
+}
+
+func TestTheWorkOfAStepMayOutlastItsWait(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-wait-work")
+	var waitEnds time.Time
+	step := s.step("long work", -1, func(ctx context.Context, tx pgx.Tx) error {
+		time.Sleep(time.Until(waitEnds) + 50*time.Millisecond)
+		return ctx.Err()
+	})
+	step.Wait = 5 * time.Second
+	opening := step.Opening
+	step.Opening = func(ctx context.Context, tx pgx.Tx, most int) error {
+		waitEnds, _ = ctx.Deadline()
+		return opening(ctx, tx, most)
+	}
+	if err := s.process.pool.InBackground(turnBackground(t), step); err != nil || waitEnds.IsZero() || s.stored(t, "long work") != 1 {
+		t.Errorf("a step whose work went on past its wait, which ended at %s: %v with %d rows, want it stored", waitEnds, err, s.stored(t, "long work"))
+	}
+	s.process.requireNobodyLeft()
+}
+
 type lineMoment struct {
 	line  int
 	ended bool
@@ -1064,7 +1247,7 @@ func standOutside(t *testing.T, database *Store, lock AdvisoryLock) (release fun
 	if err != nil {
 		t.Fatalf("open the other process's transaction: %v", err)
 	}
-	pid, taken := tx.Conn().PgConn().PID(), make(chan error, 1)
+	pid, taken := BackendPID(tx), make(chan error, 1)
 	release = sync.OnceFunc(func() {
 		if err := testwait.Receive(t, "the other process to get the lock", taken); err != nil {
 			t.Errorf("lock in the other process: %v", err)

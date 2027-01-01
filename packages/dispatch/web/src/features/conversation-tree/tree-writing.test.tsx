@@ -1674,3 +1674,36 @@ test("in a zoom, Enter on the post that is open writes under it, its menu offers
     expect(store.sent).toHaveLength(1);
   });
 });
+
+test("Tab on a new row right below a question that waits for its answer leaves the row beside the question; it is stored there and stands there after a load", async () => {
+  const waiting = treeNode({ id: IDS.q2, kind: "ask", text: "How wide should the map be?" });
+  const inThread = treeNode(
+    { id: IDS.reply2, kind: "comment", text: "As wide as a list." },
+    waiting
+  );
+  const store: Store = { held: undefined, nodes: [waiting, inThread], sent: [] };
+  const question = `ask/${IDS.q2}`;
+  const written = "comment/c-new-0";
+  await withTree(store, async ({ row, user }) => {
+    const line = await lineFrom(row(`comment/${IDS.reply2}`), user);
+    await user.keyboard("{Shift>}{Tab}{/Shift}{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(levelOf(line)).toBe(levelOf(row(question))));
+    await user.keyboard("{Tab}");
+    expect(levelOf(line), "Tab puts no row under a question that waits").toBe(
+      levelOf(row(question))
+    );
+    await user.keyboard("Beside the question.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(1));
+    expect(store.sent[0]?.body).toMatchObject({
+      after: `dispatch://${KEY}/ask/${IDS.q2}`,
+      under: `dispatch://${KEY}`,
+    });
+    await waitFor(() => expect(drawnRows()).toContain(written));
+    expect(row(written).getAttribute("data-tree-parent")).toBeNull();
+  });
+  await withTree(store, async ({ row }) => {
+    expect(drawnRows()).toEqual([question, `comment/${IDS.reply2}`, written]);
+    expect(levelOf(row(written))).toBe(levelOf(row(question)));
+    expect(row(written).getAttribute("data-tree-parent")).toBeNull();
+  });
+});

@@ -212,9 +212,9 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 
 func (s *Store) beginSearchIndexStep(ctx context.Context, index string) (tx pgx.Tx, lockTimeout time.Duration, err error) {
 	lockTimeout = cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
-	tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
-		"; " + StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)) +
-		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
+	tx, err = s.Pool.BeginSet(ctx, pgx.TxOptions{}, "set local application_name = "+QuoteLiteral(SearchIndexStepApplicationName)+
+		"; "+StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout))+
+		"; set local lock_timeout = "+strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10))
 	if err != nil {
 		return nil, lockTimeout, fmt.Errorf("begin a step of %s: %w", index, err)
 	}
@@ -229,12 +229,16 @@ func (s *Store) beginSearchIndexStep(ctx context.Context, index string) (tx pgx.
 	return tx, lockTimeout, nil
 }
 
-// SearchItemsUnwrittenDue is the number of notes that make a write-out due, and the most that
-// Store.SearchItemsUnwritten counts.
-const SearchItemsUnwrittenDue = 200
+// SearchItemsUnwrittenDue is the number of notes that make a write-out due where searches read the
+// notes, and SearchItemsUnwrittenKept the number where none does, which only bounds the table.
+// Store.SearchItemsUnwritten counts no further than SearchItemsUnwrittenKept.
+const (
+	SearchItemsUnwrittenDue  = 200
+	SearchItemsUnwrittenKept = 5000
+)
 
 // SearchItemsUnwritten is the notes in search_items_unwritten that a write-out can clear now: their
-// number, at most SearchItemsUnwrittenDue. A note is left out while a transaction that is as old as
+// number, at most SearchItemsUnwrittenKept. A note is left out while a transaction that is as old as
 // its save is still open, so an open writer makes no write-out due that would clear nothing.
 //
 // Moved is where the sequence search_items_moved stands. A key fill moves it on for rows that it moved
@@ -258,7 +262,7 @@ var ErrNoSearchItemsUnwritten = errors.New("the database has no table search_ite
 
 // SearchItemsUnwritten reads the notes that WriteOutSearchIndexes can clear now.
 func (s *Store) SearchItemsUnwritten(ctx context.Context) (unwritten SearchItemsUnwritten, err error) {
-	if err := s.Pool.QueryRow(ctx, searchItemsUnwrittenQuery, SearchItemsUnwrittenDue).Scan(&unwritten.before, &unwritten.Rows, &unwritten.Moved); err != nil {
+	if err := s.Pool.QueryRow(ctx, searchItemsUnwrittenQuery, SearchItemsUnwrittenKept).Scan(&unwritten.before, &unwritten.Rows, &unwritten.Moved); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			return unwritten, ErrNoSearchItemsUnwritten
 		}

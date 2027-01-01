@@ -100,9 +100,12 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 }
 
 func (s *Service) postponeFullDocument(ctx context.Context, room string) {
-	if _, err := s.store.Pool.Exec(ctx, `
-		update doc_settlements_pending set tried_at = now() + make_interval(secs => $2) where artifact_id = $1
-	`, room, fullDocumentResumeWait.Seconds()); err != nil {
+	if err := pgx.BeginFunc(ctx, s.store.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			update doc_settlements_pending set tried_at = now() + make_interval(secs => $2) where artifact_id = $1
+		`, room, fullDocumentResumeWait.Seconds())
+		return err
+	}); err != nil {
 		s.log().Warn("dispatch: the next resumption tries a full document again, because its wait could not be stored", "room", room, "error", err)
 	}
 }

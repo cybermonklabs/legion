@@ -509,9 +509,9 @@ func TestStaleTaskReleaseLeavesTheReplacementProcessAlive(t *testing.T) {
 	before := read(slots[0])
 	oldExecution := readFoldExecutionEnd(t, st, before)
 	bound := old.launch
-	bound.ExecutionEndedAt = oldExecution
+	bound.ExecutionEndedAt, bound.Settled = oldExecution, true
 	if before.EndedAt != nil || oldExecution == nil || !reflect.DeepEqual(before, bound) {
-		t.Fatalf("need an observed old process end and a still-unreleased binding: old launch %+v, execution end %v", before, oldExecution)
+		t.Fatalf("need an observed old process end and a still-unreleased binding of the settled task: old launch %+v, execution end %v", before, oldExecution)
 	}
 	if err := replacement.running(); err != nil {
 		t.Fatalf("replacement was not running before old custody release: %v", err)

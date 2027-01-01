@@ -12,9 +12,12 @@ depends_on:
   daemon-supervision: build
   daemon-workflow: build
   dispatch-agent-conversations: build
+  dispatch-documents: build
+  dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
   dispatch-posts: build
+  dispatch-projects: build
   dispatch-web: build
   envoy: build
   envoy-ci-evidence: build

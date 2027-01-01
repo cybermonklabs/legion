@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An architect gets fewer notices that ask nothing of it, and each notice it no longer gets is a turn it no longer takes.
+  It is not told that a child was admitted, joined its tree, starts or runs again, that the gate its issue brought along has opened, or that the claim of a worker failed whose work no step waits for.
+  The daemon writes each of these to its log, and the issue's record and the daemon's state still show them.
+time: 2026-12-31T21:07:50Z
+custom:
+  Issue: INFRA-8609

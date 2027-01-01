@@ -85,7 +85,7 @@ func TestJoinedTaskOutsideAnEngineCannotAcquireKeys(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, submitter := range []engine.Submitter{e, engine.Alone(nil)} {
+			for _, submitter := range []engine.Submitter{e, engine.Alone()} {
 				var joined error
 				opened := false
 				err := row.run(context.Background(), func(ctx context.Context) error {
