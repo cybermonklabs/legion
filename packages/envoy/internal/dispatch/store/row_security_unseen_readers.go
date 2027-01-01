@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,38 +8,11 @@ import (
 	"strings"
 )
 
-// conversationParty starts the two parties that stand for the readers of an agent's conversation: the agent itself and
-// each reader of its project. A graph node names those whom its reader has to be allowed to see as "session:<id>", so
-// these have a name of their own.
-const conversationParty = "conversation:"
-
 func (t RowSecurityTable) unseenRecipientStep() string {
 	if !t.reachesUnseen {
 		return ""
 	}
 	return fmt.Sprintf("  if new.recipient_decided = '%s' then\n    select named.recipient_project, named.recipient_person into new.recipient_project, new.recipient_person from public.dispatch_recipient_keys((%s)::text, false) named;\n  end if;\n", RecipientUnseen, t.Recipient)
-}
-
-func (t RowSecurityTable) decidedRecipient(column string) string {
-	if !t.reachesUnseen {
-		return column
-	}
-	return fmt.Sprintf("case when t.recipient_decided is distinct from '%s' then %s end", RecipientUnseen, column)
-}
-
-func (t RowSecurityTable) unseenRecipientReaders() string {
-	if !t.reachesUnseen {
-		return ""
-	}
-	return fmt.Sprintf(" union all select unnest(array['%[1]ssession:' || substring(%[2]s from 9), coalesce('%[1]sproject:' || t.recipient_project, 'person:' || t.recipient_person)]) as person where t.recipient_decided = '%[3]s'", conversationParty, t.Recipient, RecipientUnseen)
-}
-
-func (t RowSecurityTable) threadReader(party string) string {
-	reader := party + " like 'person:%'"
-	if t.reachesUnseen {
-		reader = "(" + reader + " or " + party + " like '" + conversationParty + "%')"
-	}
-	return reader
 }
 
 // beforeUnseenReaders gives the classes of a stage in which a message to an agent that its writer may not see reaches the
