@@ -1260,6 +1260,12 @@ func operatorReleased() []string {
 		publish = append(publish, "$JS.API.STREAM.INFO.KV_"+b)
 	}
 	return append(publish,
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*",
+		"$KV.envoy_fanout.sign.*",
 		"envoy.catchup.v1.report.operator",
 		"envoy.catchup.v1.give_again.operator",
 		"envoy.catchup.v1.set_place.operator",
@@ -1334,7 +1340,6 @@ func operatorHeld() []string {
 		"notifications.envoy.mailbox.hold.barrier",
 		"notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.agentinput.cut",
-		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",
 	)
 }
@@ -1357,7 +1362,8 @@ func TestOperatorIsExactly(t *testing.T) {
 		}
 		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
 	}
-	require.Equal(t, natsgrant.Permissions{Publish: operatorPrepare(), Subscribe: inbox}, natsgrant.HeldClientsOperator())
+	heldClients := slices.DeleteFunc(operatorPrepare(), func(call string) bool { return call == "$KV.envoy_fanout.sign.*" })
+	require.Equal(t, natsgrant.Permissions{Publish: heldClients, Subscribe: inbox}, natsgrant.HeldClientsOperator())
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
 		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},
