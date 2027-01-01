@@ -95,6 +95,8 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	}{
 		{"left at its step 1 of implementer reviewer", leftInImplementing},
 		{"left at its step 2 of implementer reviewer", leftInReviewing},
+		{"left at its step 2 of implementer reviewer on a branch with no pull request", leftIssue{source: leftInReviewing.source,
+			task: leftInReviewing.task, steps: leftInReviewing.steps, place: leftInReviewing.place, noPull: true}},
 		{"held at testing", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
 			place: defaultStepsAtTesting.place, held: true}},
 		{"held at testing in its parent's tree", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task,
@@ -131,9 +133,8 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 				r.meet(tc.left.role())
 				r.resumedInItsSession(tc.left.role())
 				_, step := r.nextStep("the first resumed step of " + r.key)
-				if tc.left.role() == claim.RoleReviewer &&
-					(strings.Contains(step.text, "Assigned pull request:") || strings.Contains(step.text, "#0")) {
-					t.Fatalf("the review run of %s recorded no pull request, but its resumed brief names one: %q", r.key, step.text)
+				if tc.left.role() == claim.RoleReviewer {
+					r.namesTheRunsPull(step.text)
 				}
 			}
 			r.wentOnFromItsStep(by)
@@ -143,6 +144,34 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 				r.retriedOnTheFailedWorkersEdit(by, kept)
 			}
 		})
+	}
+}
+
+var assignedPull = regexp.MustCompile(`Assigned pull request: (\S+)#(-?\d+)\.`)
+
+func (r *leftIssueRig) namesTheRunsPull(brief string) {
+	r.t.Helper()
+	var repo string
+	var number int
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(pr_repo, ''), coalesce(pr_number, 0) from step_starts
+		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place).Scan(&repo, &number); err != nil {
+		r.t.Fatalf("read the pull request the upgrade gave the review run of %s: %v", r.key, err)
+	}
+	if number != r.number || number != 0 && !strings.EqualFold(repo, liveRepo) {
+		r.t.Fatalf("the upgrade gave the review run of %s the pull request %s#%d, want the open pull request of its branch, %s#%d "+
+			"(none when 0; 20261207052831_step_runs.up.sql:539)", r.key, repo, number, liveRepo, r.number)
+	}
+	var named []string
+	for _, m := range assignedPull.FindAllStringSubmatch(brief, -1) {
+		named = append(named, m[1]+"#"+m[2])
+	}
+	var want []string
+	if number != 0 {
+		want = []string{fmt.Sprintf("%s#%d", repo, number)}
+	}
+	if !slices.Equal(named, want) || strings.Contains(brief, "#0") {
+		r.t.Fatalf("the resumed brief of the review of %s names the pull requests %v, want %v, the one its upgraded run holds: %q",
+			r.key, named, want, brief)
 	}
 }
 

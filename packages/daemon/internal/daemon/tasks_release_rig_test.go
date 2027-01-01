@@ -55,6 +55,7 @@ type leftIssue struct {
 	leftUncounted     bool
 	readmitted        leftReadmission
 	testerNoCommit    bool
+	noPull            bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -238,17 +239,19 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	if left.place > 1 {
 		head = r.repo.Commit(t, branch, map[string]string{key + "-" + left.task + ".txt": "the work of task " + left.task + " of " + key + "\n"},
 			key+": the work of task "+left.task+" before the release")
-		var opened struct {
-			Number int `json:"number"`
-		}
-		r.hub(left.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": key + ": " + left.task,
-			"head": branch, "base": "main", "body": "Dispatch: " + key}, http.StatusCreated, &opened)
-		r.number = opened.Number
-		r.issues[len(r.issues)-1].number = opened.Number
-		exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		if !left.noPull {
+			var opened struct {
+				Number int `json:"number"`
+			}
+			r.hub(left.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": key + ": " + left.task,
+				"head": branch, "base": "main", "body": "Dispatch: " + key}, http.StatusCreated, &opened)
+			r.number = opened.Number
+			r.issues[len(r.issues)-1].number = opened.Number
+			exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
 			failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha)
 			values ($1, $2, $3, $4, $5, now() - interval '3 hours', '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '')`,
-			key, liveRepo, opened.Number, branch, head)
+				key, liveRepo, opened.Number, branch, head)
+		}
 	} else {
 		r.hub(left.task, http.MethodPost, "/repos/"+liveRepo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch,
 			"sha": r.repo.Head(t, "main")}, http.StatusCreated, nil)
@@ -406,9 +409,9 @@ func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
 // import wrote for that step's claim in its kept session (spec R20: "Running agents finish under their
 // original attempts"). Dispatch must hold that attempt under the brief's key and no attempt the import
 // did not carry over ("Migration does not rerun or readmit work"). A review left at its step takes
-// the walked implementation, at the head it handed off, as its attested input. The
-// release before recorded no pull request for that review's run (its entry names only the issue's
-// branch), so its brief is not held to name one. The step is the one the
+// the walked implementation, at the head it handed off, as its attested input. Its brief names the
+// pull request the upgrade gave its run, the open pull request of its branch, if any
+// (20261207052831_step_runs.up.sql:539; namesTheRunsPull). The step is the one the
 // carried attempt names as the release before's.
 func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	r.t.Helper()
