@@ -4462,6 +4462,8 @@ stand-in was refused too. An event on an owner's topic is held to the max payloa
 forward that hands over a copy the stream holds already (`bus.RequestOptions.LaterCopy`). The stand-in of
 a delivery stays one that each host reads: its body stands there empty and marked cut
 (`body_truncated`), and the first of its deliveries stays.
+The stand-in of a comment on an issue or a document names in `left_out` the comment's own parts that are missing beside its body, its anchor and its suggestion, and the read that answers the comment whole.
+A host that reads the body shows the card without `payload_omitted`, and `left_out` stays on it.
 The event's actor and the post's author stand in it without their `origin` (session title, host and directory), and with what else they hold.
 The frame rules read there the actor's project and the session it acts through, and a host shows on whose behalf it acted.
 Each name or list that it keeps whole is held to 32 KiB (`model.StandInWholeFieldBytes`): past that a name is cut, ending in `…`, and a list is left out.
@@ -4534,7 +4536,7 @@ A message with a check tied to its resolved session is the exception.
 It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
 An attempt names a session from an answer alone: the holder that the role service names, or else the holder that Dispatch had read.
-The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `too_large`.
+The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `key_taken`.
 So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
 Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
 A call that records nothing names nobody, since a session that an attempt names may answer it for good.
@@ -4570,7 +4572,7 @@ The answer decides:
 | Answer | What Dispatch does |
 | --- | --- |
 | `delivered`, `stored` | The send is settled. |
-| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
+| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. A first `too_large` ends nothing either: the message goes once more in its small form (below). |
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
 | `unavailable` | The send is tried again: a post on the relay's back-off, and an event's copy on the outbox's, counted under `role_service`, each until its limit. |
 | A post's send limit passes before its request starts | Nothing is sent. The post's window is decided again, counted under `send_window`, with the INFO line `dispatch outbox: event waits for its post's send window`, not as a wait for the role service. |
@@ -4582,7 +4584,8 @@ An `ended` answer keeps Envoy's own account of how the copy ended.
 
 Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
 The role sender measures each send before it leaves, with 8 KiB free for the origin header (`RoleSender.encode`), and answers `too_large` for one that does not fit, as the role service does for one that is too large for it.
-Nothing of that send was stored.
+No message of that send was stored.
+The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 

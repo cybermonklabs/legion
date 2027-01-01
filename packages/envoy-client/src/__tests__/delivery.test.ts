@@ -4293,6 +4293,22 @@ describe("a body an event carried only in part", () => {
     }
   );
 
+  test("a small copy of a suggestion says that its text is missing, before and after its body is read whole", () => {
+    const left_out = `suggestion; read the comment whole with GET /api/v1/comments/${targetedCommentID}`;
+    const { suggestion: _text, ...kept } = { ...targetedComment, suggestion: undefined };
+    const small = { ...kept, body: "", body_truncated: true, payload_omitted: true, left_out };
+    for (const payload of [
+      targetedCommentFrame(small),
+      JSON.stringify(JSON.parse(targetedCommentFrame(small)).event),
+    ]) {
+      for (const wholeBody of [undefined, { body: "Say this instead." }]) {
+        const raw = JSON.stringify(envelope({ source: "dispatch", payload }));
+        const shown = decode(renderInbound(raw, reader, undefined, wholeBody).content);
+        expect(shown).toMatchObject({ envoy: { dispatch: { payload: { left_out } } } });
+      }
+    }
+  });
+
   test("a delivery whose body rode whole carries neither", () => {
     const rendered = renderInbound(
       JSON.stringify(envelope({ source: "dispatch", payload: targetedCommentFrame() })),
