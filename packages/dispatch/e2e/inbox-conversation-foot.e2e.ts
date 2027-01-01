@@ -561,6 +561,13 @@ async function drawnReplies(card: Locator): Promise<DrawnReplies> {
     });
 }
 
+async function showEarlierReplies(card: Locator): Promise<void> {
+  await foot(card)
+    .getByRole("button", { name: /^Show \d+ earlier repl/ })
+    .click();
+  await expect(foot(card).getByRole("button", { name: "Show fewer replies" })).toBeVisible();
+}
+
 function scrollReplies(card: Locator, place: number): Promise<void> {
   return foot(card)
     .locator("[data-foot-replies]")
@@ -620,6 +627,14 @@ for (const config of [
       }
       await openFootConversation(foot(card));
       await twoFrames(page);
+      if (kind === "approval") {
+        const folded = await drawnReplies(card);
+        expect(folded.scrolled, "the conversation opens at its newest reply").toBe(0);
+        expect(folded.atTop).toBe("Reply 6");
+        await showEarlierReplies(card);
+        await scrollReplies(card, 0);
+        await twoFrames(page);
+      }
 
       const opened = await drawnReplies(card);
       expect(labelled(opened), "the replies stand newest first").toEqual([...LABELS].reverse());
@@ -700,6 +715,10 @@ for (const kind of ["approval", "thread"] as const) {
     const card = await openItem(page, WINDOWS[0] as Config, seeded);
     await openFootConversation(foot(card));
     await twoFrames(page);
+    if (kind === "approval") {
+      await showEarlierReplies(card);
+      await twoFrames(page);
+    }
     const opened = await drawnReplies(card);
     expect(labelled(opened), "Oldest first to begin with").toEqual(LABELS);
 
