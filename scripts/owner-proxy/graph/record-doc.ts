@@ -210,7 +210,10 @@ export async function appendRecordEntry(
   project: string,
   entry: GraphEntry
 ): Promise<RecordAppend> {
-  const canonical = parseGraphEntry(entry);
+  // The record is a Dispatch document a person can read, so it keeps the verdict and the act but not the
+  // judge's list of the pointers it rested on: that list would repeat the earlier answers its search found
+  // (INFRA-10544). A close act keeps the one source and quote it closes with.
+  const canonical = parseGraphEntry({ ...entry, evidence: [] });
   const wanted = JSON.stringify(canonical);
   const rendered = renderGraphEntry(canonical);
   const day = recordDay(entry.at);
