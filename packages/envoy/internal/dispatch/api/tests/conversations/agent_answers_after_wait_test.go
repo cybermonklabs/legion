@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -49,8 +50,10 @@ func waitedRequests(message string) []waitedRequest {
 	var requests []waitedRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		agent := version + "/agents/%s"
-		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords})
-		for turn, content := range map[string]string{"refused": vaultWords, "stopped": message, "unreadable": `"unreadable"`, "unanswered": `"timeout"`} {
+		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords},
+			waitedRequest{version + ": a page of history that gets no answer", http.MethodGet, agent + "/stream/history?before=unanswered", "", `"AGENT_HISTORY_NO_ANSWER"`})
+		for turn, content := range map[string]string{"refused": vaultWords, "stopped": message, "unreadable": `"unreadable"`, "unanswered": `"timeout"`,
+			"unheard": `"no_responder"`, "unsent": `"STREAM_UNAVAILABLE"`} {
 			requests = append(requests, waitedRequest{version + ": a stop, " + turn, http.MethodPost, agent + "/interrupts", turn, content})
 		}
 	}
@@ -69,6 +72,9 @@ func (rig *privacyRig) changeWhileTheAgentAnswers(t *testing.T, requests []waite
 	history := rig.source.history
 	rig.source.history = func(ctx context.Context, session, before string) (agentstream.Frame, error) {
 		wait()
+		if before == "unanswered" {
+			return nil, agentstream.ErrNoResponder
+		}
 		return history(ctx, session, before)
 	}
 	rig.source.interrupt = func(turn string) (agentstream.Frame, error) {
@@ -80,6 +86,10 @@ func (rig *privacyRig) changeWhileTheAgentAnswers(t *testing.T, requests []waite
 			return agentstream.Frame(`{}`), nil
 		case "unanswered":
 			return nil, agentstream.ErrNoAnswer
+		case "unheard":
+			return nil, agentstream.ErrNoResponder
+		case "unsent":
+			return nil, errors.New("the relay took no request")
 		}
 		return agentstream.Frame(fmt.Sprintf(`{"v":1,"outcome":"cannot_stop","reason":%q}`, vaultWords)), nil
 	}
@@ -184,8 +194,8 @@ func TestAfterAnAgentsAnswerTheChecksOfTheCallerAreRepeated(t *testing.T) {
 				if code, _ := testserver.RefusalOf(t, next); code != "RESTRICTED_MEMBER" {
 					t.Fatalf("UNKNOWN: after the change %s answers %d %s, want RESTRICTED_MEMBER", asked.what, next.Code, next.Body)
 				}
-				if code, _ := testserver.RefusalOf(t, answers[index]); answers[index].Code != next.Code || code != "RESTRICTED_MEMBER" {
-					t.Errorf("%s answers %d %s after the wait, want what the next request answers: %d %s", asked.what, answers[index].Code, answers[index].Body, next.Code, next.Body)
+				for _, difference := range apitest.AnswerDifferences(answers[index], next, strings.NewReplacer()) {
+					t.Errorf("%s, after the wait and by the next request: %s", asked.what, difference)
 				}
 			}
 		})

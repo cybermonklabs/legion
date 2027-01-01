@@ -154,7 +154,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, cause)
+		s.answerStop(ctx, w, r, sessionID, func() { writeAgentInterruptNoAnswer(w, r, noStopResponder, cause) })
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
@@ -165,7 +165,9 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		cause = "transport"
-		core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")
+		s.answerStop(ctx, w, r, sessionID, func() {
+			core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")
+		})
 		return
 	}
 	answer, valid := agentstream.ParseInterruptAnswer(frame)

@@ -399,16 +399,23 @@ func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
 // Every project is public as each of these sends begins, so its sender saw each session when it asked the first time.
 func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
 	t.Parallel()
-	for name, fails := range map[string]bool{"the session's project becomes private": false, "the sender cannot be read again": true} {
+	const private, restricted, unread = "the session's project becomes private", "the sender becomes a restricted member", "the sender cannot be read again"
+	for _, name := range []string{private, restricted, unread} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tracer := &brokenDatabase{}
 			var rig broadcastAccessRig
 			during := sync.OnceFunc(func() {
-				if fails {
-					tracer.broken.Store(true)
-				} else {
+				switch name {
+				case private:
 					testserver.MakeMessageProjectPrivate(t, rig.deps)
+				case restricted:
+					apitest.AccessWrite(t, rig.database, "restrict the sender", func(tx pgx.Tx) error {
+						_, err := access.SetMemberKind(t.Context(), tx, apitest.UnlistedPerson, model.MemberRestricted)
+						return err
+					})
+				case unread:
+					tracer.broken.Store(true)
 				}
 			})
 			rig = newBroadcastAccessRigOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), tracer), func(_ http.ResponseWriter, r *http.Request) bool {
@@ -417,13 +424,17 @@ func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
 				}
 				return false
 			})
+			testserver.SeedMember(t, rig.database, rig.deps, apitest.UnlistedPerson, "full", "")
 			key, keyOfMissing := uuid.NewString(), uuid.NewString()
 			answer := rig.send(t, "/api/v2", apitest.UnlistedPerson, key, "Anyone?", "vaulted")
 			tracer.broken.Store(false)
-			if fails && answer.Code < http.StatusInternalServerError {
+			switch {
+			case name == unread && answer.Code < http.StatusInternalServerError:
 				t.Errorf("the send answers %d %s, want an error", answer.Code, answer.Body)
+			case name == restricted && (answer.Code != http.StatusForbidden || !strings.Contains(answer.Body.String(), `"RESTRICTED_MEMBER"`)):
+				t.Errorf("the send answers %d %s, want 403 RESTRICTED_MEMBER", answer.Code, answer.Body)
 			}
-			if !fails {
+			if name != unread {
 				missing := rig.send(t, "/api/v2", apitest.UnlistedPerson, keyOfMissing, "Anyone?", "ghost")
 				for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer("ghost", "vaulted", keyOfMissing, key)) {
 					t.Errorf("the send %s", difference)
