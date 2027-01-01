@@ -12,6 +12,7 @@ import {
 } from "../../api/board-reads";
 import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
+import { cardsInPages, rowBelow } from "./board-lanes";
 import { issueStatuses, laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";
 
@@ -22,26 +23,42 @@ const COLUMN_CELLS = issueStatuses.map((status) => ({ status }));
 const LANE_CELLS = priorityLanes.flatMap((lane) =>
   issueStatuses.map((status) => ({ status, lane }))
 );
-const NO_CARDS: IssueSummary[] = [];
-
-export function cardsInPages(data: BoardPages | undefined): IssueSummary[] {
-  if (data === undefined) return NO_CARDS;
-  if (data.pages.length === 1) return data.pages[0]?.items ?? NO_CARDS;
-  const byKey = new Map<string, IssueSummary>();
-  for (const page of data.pages) {
-    for (const card of page.items ?? NO_CARDS) byKey.set(card.key, card);
-  }
-  return [...byKey.values()];
-}
 
 const addressSet = (scope: BoardReadScope): readonly BoardCellAddress[] =>
   scope.lanes ? LANE_CELLS : COLUMN_CELLS;
 
-export function cachedBoardCards(client: QueryClient, scope: BoardReadScope): IssueSummary[] {
-  return addressSet(scope).flatMap((cell) =>
-    cardsInPages(
+const belongsIn = ({ status, lane }: BoardCellAddress, card: IssueSummary) =>
+  card.status === status && (lane === undefined || issuePriority(card).level === lane);
+
+interface CellCards {
+  readonly cell: BoardCellAddress;
+  readonly cards: readonly IssueSummary[];
+}
+
+function cellCards(client: QueryClient, scope: BoardReadScope): CellCards[] {
+  return addressSet(scope).map((cell) => ({
+    cell,
+    cards: cardsInPages(
       client.getQueryData<BoardPages>(boardPageQuery(scope.project, scope.filters, cell).queryKey)
-    )
+    ),
+  }));
+}
+
+function cardHomes(cells: readonly CellCards[]): Map<string, string> {
+  const homes = new Map<string, string>();
+  for (const { cell, cards } of cells) {
+    for (const card of cards) {
+      if (belongsIn(cell, card) || !homes.has(card.key)) homes.set(card.key, boardCellId(cell));
+    }
+  }
+  return homes;
+}
+
+export function cachedBoardCards(client: QueryClient, scope: BoardReadScope): IssueSummary[] {
+  const cells = cellCards(client, scope);
+  const homes = cardHomes(cells);
+  return cells.flatMap(({ cell, cards }) =>
+    cards.filter(({ key }) => homes.get(key) === boardCellId(cell))
   );
 }
 
@@ -51,13 +68,8 @@ interface CellSnapshot {
   readonly error: Error | null;
 }
 
-interface LaneMove {
-  readonly card: IssueSummary;
-  readonly to: string;
-}
-
-function takeMovedCards(snapshot: Record<string, CellSnapshot>): LaneMove[] {
-  const moved: LaneMove[] = [];
+function rehomeLaneCards(snapshot: Record<string, CellSnapshot>): void {
+  const moved: { card: IssueSummary; to: string }[] = [];
   for (const cell of LANE_CELLS) {
     const from = boardCellId(cell);
     const window = snapshot[from];
@@ -83,22 +95,12 @@ function takeMovedCards(snapshot: Record<string, CellSnapshot>): LaneMove[] {
       };
     }
   }
-  return moved;
-}
-
-function placeMovedCards(snapshot: Record<string, CellSnapshot>, moved: readonly LaneMove[]): void {
   for (const { card, to } of moved) {
     const target = snapshot[to];
     if (target === undefined || target.cards.some(({ key }) => key === card.key)) continue;
-    const at = target.cards.findIndex(
-      (row) =>
-        row.rank > card.rank ||
-        (row.rank === card.rank &&
-          (row.created_at > card.created_at ||
-            (row.created_at === card.created_at && row.key > card.key)))
-    );
+    const below = rowBelow(target.cards, card);
     const cards = [...target.cards];
-    cards.splice(at < 0 ? cards.length : at, 0, card);
+    cards.splice(below === undefined ? cards.length : cards.indexOf(below), 0, card);
     snapshot[to] = {
       ...target,
       cards,
@@ -125,22 +127,13 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     page: hashKey(boardPageQuery(project, filters, cell).queryKey),
   }));
   const hashes = new Set(cells.flatMap(({ count, page }) => [count, page]));
-  const pageOf = new Map(cells.map(({ id, page }) => [id, page]));
-  const owesAnswer = ({ to }: LaneMove): boolean => {
-    const query = cache.get(pageOf.get(to) ?? "");
-    if (query?.isActive() !== true) return false;
-    const { fetchStatus, isInvalidated, status } = query.state;
-    return fetchStatus !== "idle" || isInvalidated || status === "error";
-  };
   let previous: BoardProjection | undefined;
-  let moved: readonly LaneMove[] = [];
-  let between: readonly LaneMove[] = [];
   const states = new Map<
     string,
     { readonly active: boolean; readonly data: unknown; readonly error: Error | null }
   >();
   const read = () => {
-    let changed = previous === undefined || !between.every(owesAnswer);
+    let changed = previous === undefined;
     let reading = false;
     for (const hash of hashes) {
       const query = cache.get(hash);
@@ -156,6 +149,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     }
     if (!changed && previous !== undefined && previous.reading === reading) return previous;
     const snapshot: Record<string, CellSnapshot> = {};
+    let total = 0;
     let awaiting = 0;
     let error: Error | null = null;
     let claimWarning: BoardClaimWarning | undefined;
@@ -168,17 +162,12 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       const size = latest?.total ?? counted?.total;
       claimWarning ??= page?.active ? latest?.claimWarning : counted?.claimWarning;
       const failure = (page?.active ? page.error : count?.error) ?? null;
+      total += size ?? 0;
       awaiting += Number(size === undefined && failure === null);
       error ??= failure;
       snapshot[cell.id] = { cards: cardsInPages(pages), count: size, error: failure };
     }
-    if (scope.lanes) {
-      const held = new Set(Object.values(snapshot).flatMap(({ cards }) => cards.map((c) => c.key)));
-      between = moved.filter((move) => !held.has(move.card.key) && owesAnswer(move));
-      moved = [...takeMovedCards(snapshot), ...between];
-      placeMovedCards(snapshot, moved);
-    }
-    const total = Object.values(snapshot).reduce((sum, { count }) => sum + (count ?? 0), 0);
+    if (scope.lanes) rehomeLaneCards(snapshot);
     previous = {
       snapshot,
       loading: awaiting > 0,
@@ -219,21 +208,9 @@ export function placeInBoardCache(
 ): MoveReceipt {
   const touched: BoardCellAddress[] = [];
   const restores: (() => void)[] = [];
-  const cells = addressSet(scope).map((cell) => ({
-    cell,
-    pagesKey: boardPageQuery(scope.project, scope.filters, cell).queryKey,
-    countKey: boardCountQuery(scope.project, scope.filters, cell).queryKey,
-  }));
-  const home = new Map<string, string>();
-  for (const { cell, pagesKey } of cells) {
-    for (const card of cardsInPages(client.getQueryData<BoardPages>(pagesKey))) {
-      home.set(card.key, boardCellId(cell));
-    }
-  }
+  const cells = cellCards(client, scope);
+  const home = cardHomes(cells);
   const prior = new Map(previous.map((issue) => [issue.key, issue]));
-  const inCell = (cell: BoardCellAddress, issue: IssueSummary) =>
-    issue.status === cell.status &&
-    (cell.lane === undefined || issuePriority(issue).level === cell.lane);
   const stays = (issue: IssueSummary) => {
     const was = prior.get(issue.key);
     return (
@@ -242,15 +219,23 @@ export function placeInBoardCache(
       issuePriority(was).level === issuePriority(issue).level
     );
   };
-  for (const { cell, pagesKey, countKey } of cells) {
+  const left = new Set(next.filter((issue) => !stays(issue)).map(({ key }) => key));
+  for (const { cell, cards } of cells) {
     const id = boardCellId(cell);
+    const pagesKey = boardPageQuery(scope.project, scope.filters, cell).queryKey;
+    const countKey = boardCountQuery(scope.project, scope.filters, cell).queryKey;
     const belongs = (issue: IssueSummary) => {
       const held = home.get(issue.key);
-      return held !== undefined && stays(issue) ? held === id : inCell(cell, issue);
+      return held !== undefined && stays(issue) ? held === id : belongsIn(cell, issue);
     };
     const before = previous.filter(belongs);
     const after = next.filter(belongs);
-    if (before.length === after.length && before.every((row, index) => row === after[index]))
+    const strays = cards.filter(({ key }) => home.get(key) !== id);
+    if (
+      before.length === after.length &&
+      before.every((row, index) => row === after[index]) &&
+      !strays.some(({ key }) => left.has(key))
+    )
       continue;
     touched.push(cell);
     const pages = client.getQueryData<BoardPages>(pagesKey);
@@ -263,7 +248,7 @@ export function placeInBoardCache(
         pages: pages.pages.map((page) => ({
           ...page,
           items: after.slice(page.offset, page.offset + page.limit),
-          total: page.total + change,
+          total: page.total + change - strays.length,
         })),
       });
       restores.push(() => {
