@@ -119,9 +119,9 @@ func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, value
 		p.trace(ctx, pgx.TraceQueryEndData{Err: err})
 		return nil, err
 	}
-	return refusingRows(&tracedRows{Rows: rows, conn: p.conn(), end: func(tag pgconn.CommandTag, err error) {
+	return &tracedRows{Rows: rows, conn: p.conn(), end: func(tag pgconn.CommandTag, err error) {
 		p.trace(ctx, pgx.TraceQueryEndData{CommandTag: tag, Err: err})
-	}}), nil
+	}}, nil
 }
 
 func (p *PlannedStatement) conn() *pgx.Conn { return p.tx.inner.Conn() }
