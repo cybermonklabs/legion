@@ -17,14 +17,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -168,7 +171,7 @@ func tokenReaderAs(t *testing.T, f *testserver.SightFixture, session, person str
 	token := name + ", " + uuid.NewString()
 	answer.Session, answer.Person, answer.Projects = session, person, []string{project}
 	f.Rig.Broker.Says(token, answer)
-	return eventReader{name: name, ownOnly: answer.ProjectScope == ciphertoken.ProjectScopeNamed, request: func(path string) *http.Request {
+	return eventReader{name: name, ownOnly: answer.ProjectScope == cipheroauth.ProjectScopeNamed, request: func(path string) *http.Request {
 		return caller.Presenting(t, http.MethodGet, path, token, nil)
 	}}
 }
@@ -787,13 +790,26 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 // TestTheLogShowsADirectConversationToWhoMayReadItsMessage plants direct posts between persons and agents of a hidden and a visible
 // project, posts that such an agent writes for a person, and an answer to each of those, all of them kept as a message and as a comment,
 // and for each the event of its creation and that of a delivery. Every reader gets from the log the events of the posts whose message its
-// own route gives them, and no other. Nobody gets the event of a post that has no node, or whose node names nobody. Controls: an
-// outsider, an agent on the visible project and the agent that most posts are addressed to may read some of the messages and not all, and
-// a member on the hidden project's list and an agent of theirs on it may read all of them.
+// own route gives them, and no other. Nobody gets the event of a post that has no node, or whose node names nobody. One answer stands
+// behind a hidden agent's post that answers a visible agent's conversation, and another behind a visible post that answers a hidden
+// agent's: an outsider reads the first and not the second. Controls: an outsider, an agent on the visible project and the agent that most
+// posts are addressed to may read some of the messages and not all, and a member on the hidden project's list and an agent of theirs on it
+// may read all of them.
+//
+// An open socket, which asks in the database role of requests, gives each reader the same events of each message, with one exception: row
+// security hides what a hidden agent wrote from the agent that it is addressed to, and the answers in a conversation that it began, so
+// that agent's socket gives none of those. The events
+// of a post that is kept as a comment are not compared there. No release writes such a post yet, and the row rules do not know it: an
+// event with no project, issue and document goes only to who sees every project, unless its type stands in store.ownerlessEventTypes. The
+// change that first writes such a post adds the comment types there, and takes the exception out here. Until then no socket gives one that
+// the log refuses.
 func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	t.Parallel()
 	const seen, other = "session-in-seen-0001", "session-in-seen-0002"
-	f := testserver.NewSightFixture(t)
+	var roles storetest.RequestRoles
+	f := testserver.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
+	apitest.SeedExec(t, f.Rig.Database, "record the project of the hidden agent", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
+		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, f.HiddenSession, f.Hidden.Key)
 	for _, session := range []string{seen, other} {
 		apitest.SeedExec(t, f.Rig.Database, "place "+session, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, f.Seen.Key)
 	}
@@ -810,6 +826,8 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 		{author: "session:" + other, target: "session:" + seen}, {author: "session:" + f.HiddenSession, target: "session:" + seen},
 		{author: "person:alice", target: "session:" + seen, by: f.HiddenSession}, {author: "person:alice", target: "session:" + seen, by: other},
 		{author: "person:alice", target: "session:" + seen, answers: 6}, {author: "person:alice", target: "session:" + seen, answers: 7},
+		{author: "person:alice", target: "session:" + seen, by: f.HiddenSession, answers: 2}, {author: "person:alice", target: "session:" + seen, answers: 10},
+		{author: "person:alice", target: "session:" + seen, answers: 8},
 	}
 	after := apitest.EventHead(t, f.Rig.Database)
 	var planted []plantedEvent
@@ -834,6 +852,20 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 		planted = append(planted, plantedEvent{kind: "comment.created", payload: map[string]any{"id": comment, "direct_session_id": seen, "body": "A note"}})
 	}
 	plantEvents(t, f, planted)
+	last := []plantedEvent{{name: "an event of the visible issue", issue: f.Seen.Issue, kind: "comment.created", payload: map[string]any{}}}
+	plantEvents(t, f, last)
+	server := httptest.NewServer(f.Rig.Handler)
+	testcleanup.Add(t, server.Close)
+	const addressed = 2
+	standsOnHidden := func(talk conversation) bool {
+		first := talk
+		for first.answers > 0 {
+			first = conversations[first.answers]
+		}
+		return slices.ContainsFunc([]conversation{talk, first}, func(post conversation) bool {
+			return post.by == f.HiddenSession || post.author == "session:"+f.HiddenSession
+		})
+	}
 	for index, reader := range []eventReader{
 		personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key), sessionReader(t, f, seen, f.Seen.Key),
 		personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key),
@@ -863,7 +895,60 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 		if all := index >= 3; readable == 0 || (readable == len(conversations)) != all {
 			t.Errorf("%s reads %d of %d messages, so the comparison proves nothing", reader.name, readable, len(conversations))
 		}
+		socket := openEventSocket(t, f, server, reader)
+		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
+		given := socket.through(t, last[0])
+		for at, event := range planted {
+			_, held := rows[event.id]
+			excused := strings.HasPrefix(event.kind, "comment.") || index == addressed && at < nobodys && standsOnHidden(conversations[at/4])
+			if given[event.id] != held && (given[event.id] || !excused) {
+				t.Errorf("%s gives event %d, a %s of post %d: %t, and the log gives it: %t", socket.reader, event.id, event.kind, at/4, given[event.id], held)
+			}
+		}
 	}
+	roles.Require(t, "with row security on", store.RequestRole)
+}
+
+// TestAnAgentWithoutThePersonScopeReadsNoConversationWithAnotherPersonsHiddenAgent has an agent write for its person to an agent of a
+// hidden project, once to one of that person and once to somebody else's. Its token names the person and lacks the person scope. The log
+// gives it the first message and not the second, and so does an open socket, which asks in the database role of requests. The row that
+// says whose agent the hidden one is, is hidden there too.
+func TestAnAgentWithoutThePersonScopeReadsNoConversationWithAnotherPersonsHiddenAgent(t *testing.T) {
+	t.Parallel()
+	const writer, own = "session-that-writes-01", "session-of-the-same-person"
+	var roles storetest.RequestRoles
+	f := testserver.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
+	for _, session := range []string{own, f.HiddenSession} {
+		apitest.SeedExec(t, f.Rig.Database, "place "+session+" on the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
+			on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, f.Hidden.Key)
+	}
+	for session, person := range map[string]string{writer: apitest.SightOutsider, own: apitest.SightOutsider, f.HiddenSession: apitest.SightControl} {
+		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
+	}
+	after := apitest.EventHead(t, f.Rig.Database)
+	var planted []plantedEvent
+	for _, target := range []string{own, f.HiddenSession} {
+		message := plantMessageBy(t, f, writer, "person:"+apitest.SightOutsider, "session:"+target)
+		planted = append(planted, plantedEvent{name: "a message to " + target, kind: "message.created",
+			payload: map[string]any{"id": message, "target": "session:" + target, "body": "A note"}})
+	}
+	plantEvents(t, f, planted)
+	last := []plantedEvent{{name: "an event of the visible issue", issue: f.Seen.Issue, kind: "comment.created", payload: map[string]any{}}}
+	plantEvents(t, f, last)
+	reader := tokenReaderAs(t, f, writer, apitest.SightOutsider, func(jkt string) ciphertoken.Introspection { return apitest.ConsentedToken(jkt, model.ScopeP0) }, f.Seen.Key)
+	_, rows := eventRows(t, f, fmt.Sprintf("/api/v1/events/log?after=%d", after), reader)
+	server := httptest.NewServer(f.Rig.Handler)
+	testcleanup.Add(t, server.Close)
+	socket := openEventSocket(t, f, server, reader)
+	testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
+	given := socket.through(t, last[0])
+	for at, event := range planted {
+		_, held := rows[event.id]
+		if want := at == 0; held != want || given[event.id] != want {
+			t.Errorf("%s: the log gives it: %t, and the socket gives it: %t, want %t from both", event.name, held, given[event.id], want)
+		}
+	}
+	roles.Require(t, "with row security on", store.RequestRole)
 }
 
 // TestAnEventGivesTheActorThatTheWorkflowAnswerGives has an agent whose actor names a hidden project take a visible child to todo, and

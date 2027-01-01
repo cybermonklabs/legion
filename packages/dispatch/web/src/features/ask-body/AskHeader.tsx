@@ -640,45 +640,47 @@ export function RecordAskHeader({
         </>
       )}
       {children}
-      <div className={`mt-2 flex items-start gap-x-2 text-xs ${lineTone}`} data-ask-record-row="">
-        <span
-          className={`min-w-0 [&>[data-ask-state-label]]:mr-2 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
-          {...firstScreen}
-        >
-          {framed ? null : (
-            <>
-              <AskStateLabel
-                look="pill"
-                palette={palette}
-                resolution={ask.resolution}
-                state={ask.state}
+      {framed && resolution === undefined ? null : (
+        <div className={`mt-2 flex items-start gap-x-2 text-xs ${lineTone}`} data-ask-record-row="">
+          <span
+            className={`min-w-0 [&>[data-ask-state-label]]:mr-2 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
+            {...firstScreen}
+          >
+            {framed ? null : (
+              <>
+                <AskStateLabel
+                  look="pill"
+                  palette={palette}
+                  resolution={ask.resolution}
+                  state={ask.state}
+                />
+                {asker === undefined ? null : (
+                  <>
+                    <AskAgent actor={ask.author} agentNames={agentNames} inline />
+                    {RECORD_DOT}
+                  </>
+                )}
+                {`${ASK_RECORD_WORDS.asked} `}
+                <Timestamp at={ask.created_at} />
+              </>
+            )}
+            {resolution === undefined ? (
+              <AnswerOutcome ask={ask} />
+            ) : (
+              <ResolvedOutcome
+                agentNames={agentNames}
+                ask={ask}
+                framed={framed}
+                renderText={renderText}
+                resolution={resolution}
               />
-              {asker === undefined ? null : (
-                <>
-                  <AskAgent actor={ask.author} agentNames={agentNames} inline />
-                  {RECORD_DOT}
-                </>
-              )}
-              {`${ASK_RECORD_WORDS.asked} `}
-              <Timestamp at={ask.created_at} />
-            </>
+            )}
+          </span>
+          {framed || copied === undefined ? null : (
+            <CopyRefButton className="shrink-0" copiedMark failureIn={failureIn} route={copied} />
           )}
-          {resolution === undefined ? (
-            <AnswerOutcome ask={ask} />
-          ) : (
-            <ResolvedOutcome
-              agentNames={agentNames}
-              ask={ask}
-              framed={framed}
-              renderText={renderText}
-              resolution={resolution}
-            />
-          )}
-        </span>
-        {framed || copied === undefined ? null : (
-          <CopyRefButton className="shrink-0" copiedMark failureIn={failureIn} route={copied} />
-        )}
-      </div>
+        </div>
+      )}
       {framed || copied === undefined ? null : (
         <CopyFailureLine className="mt-1" ref={setFailureIn} />
       )}

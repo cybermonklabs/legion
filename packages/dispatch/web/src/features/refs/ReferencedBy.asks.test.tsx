@@ -6,10 +6,11 @@ import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { removeReaderReads } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
+import { owedRefreshes, refreshQueries } from "../../api/query-refresh";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
+  ACCESS_CHANGE,
   CITATION,
   CREATED_AT,
   closeList,
@@ -25,12 +26,25 @@ import {
   newClient,
   notesBlock,
   openList,
+  PROJECT_ACCESS_CHANGE,
   pagesKey,
   panel,
   rows,
   rowWords,
   stubReads,
 } from "./referenced-by-list-fixture";
+
+const NEW_CHILD = {
+  actor: { id: "planner", kind: "session" },
+  created_at: CREATED_AT,
+  id: 16,
+  issue_key: "CORE-9",
+  notify: true,
+  payload: { changed: ["parent"], parent: "CORE-1" },
+  project: "CORE",
+  seq: 6,
+  type: "issue.updated",
+} as unknown as DispatchEvent;
 
 const EDIT_OF_FIRST_COMMENT = {
   actor: { id: "planner", kind: "session" },
@@ -364,5 +378,154 @@ for (const edited of [false, true]) {
     await waitFor(() => expect(control(DETAILS)).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     expect(rows()).toHaveLength(40);
+  });
+}
+
+const cardAt = (index: number) => rows()[index]?.closest("[data-reference-card]");
+
+for (const form of FORMS) {
+  test(`${form.name}: a change of the reader's access drops the rows at once, and the list draws the rows it then reads, with the focus on the same row`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const list = openList(form, reads);
+    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    await user.click(controlOf(form));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    const focused = cardAt(32)?.querySelector<HTMLElement>("a[href]");
+    act(() => focused?.focus());
+    expect(document.activeElement).toBe(focused ?? null);
+
+    const first = reads.hold(0);
+    reads.rows = comments(6, 45);
+    act(() => refreshQueries(list.client, eventRefreshTargets(ACCESS_CHANGE, "alice")));
+    expect(rows()).toHaveLength(0);
+    expect(within(panel()).getByText("Loading references…")).toBeDefined();
+    expect(control(form)).toBeNull();
+    expect(document.activeElement).toBe(panel());
+
+    await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(reads.offsets()).toEqual([0, 20, 0, 20]);
+    expect(rowWords()[0]).toContain("Comment 6");
+    expect(control(form)).toBeNull();
+    expect(cardAt(27)?.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.getAttribute("href")).toBe(focused?.getAttribute("href") ?? "");
+  });
+
+  test(`${form.name}: a press that waits while the reader's access changes moves the focus to the first row it draws, and to no row before it`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const list = openList(form, reads);
+    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    reads.hold(20);
+    await user.click(controlOf(form));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+
+    const landed: Element[] = [];
+    panel().addEventListener("focusin", ({ target }) => landed.push(target as Element));
+    act(() => refreshQueries(list.client, eventRefreshTargets(ACCESS_CHANGE, "alice")));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    await waitFor(() => expect(cardAt(20)?.contains(document.activeElement)).toBe(true));
+    expect(landed.filter((element) => element !== panel())).toEqual([
+      document.activeElement as Element,
+    ]);
+  });
+
+  test(`${form.name}: a change of the reader's access after a failed refresh drops the rows and the failure, and the list reads again`, async () => {
+    const reads = stubReads();
+    const list = openList(form, reads);
+    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    reads.page.mockRejectedValueOnce(new Error("the pages are down"));
+    act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 0]));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(rows()).toHaveLength(20);
+
+    const first = reads.hold(0);
+    reads.rows = comments(6, 45);
+    act(() => refreshQueries(list.client, eventRefreshTargets(ACCESS_CHANGE, "alice")));
+    expect(rows()).toHaveLength(0);
+    expect(within(panel()).getByText("Loading references…")).toBeDefined();
+    expect(within(panel()).queryByText("Referenced by unavailable.")).toBeNull();
+
+    await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(rowWords()[0]).toContain("Comment 6");
+    expect(reads.offsets()).toEqual([0, 0, 0]);
+  });
+
+  test(`${form.name}: a press that waits while the reader's access changes keeps its rows through a failed first page, and Retry reads up to them`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const list = openList(form, reads);
+    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+
+    reads.hold(20);
+    await user.click(controlOf(form));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+    const first = reads.hold(0);
+    act(() => refreshQueries(list.client, eventRefreshTargets(ACCESS_CHANGE, "alice")));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0]));
+    await act(async () => first.reject(new Error("the pages are down")));
+    await user.click(await within(panel()).findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(reads.offsets()).toEqual([0, 20, 0, 0, 20]);
+    expect(within(panel()).queryByText("Referenced by unavailable.")).toBeNull();
+  });
+}
+
+for (const form of FORMS) {
+  test.each([ACCESS_CHANGE, PROJECT_ACCESS_CHANGE])(
+    `${form.name}: a reader who gains a project by $type reaches every row of the list, in order`,
+    async (event) => {
+      const user = userEvent.setup();
+      const reads = stubReads(comments(6, 45));
+      const list = openList(form, reads);
+      await waitFor(() => expect(control(form)).not.toBeNull());
+      await waitFor(() => expect(list.client.isFetching()).toBe(0));
+      expect(rowWords()[0]).toBe("Comment 6");
+
+      reads.rows = LIST;
+      act(() => refreshQueries(list.client, eventRefreshTargets(event, "alice")));
+      await waitFor(() => expect(owedRefreshes(list.client) + list.client.isFetching()).toBe(0));
+      await waitFor(() => expect(rowWords()[0]).toBe("Comment 1"));
+      for (const drawn of [40, 45]) {
+        await user.click(controlOf(form));
+        await waitFor(() => expect(rows()).toHaveLength(drawn));
+        await waitFor(() => expect(list.client.isFetching()).toBe(0));
+      }
+      expect(rowWords()).toEqual(LIST.map((_row, at) => `Comment ${at + 1}`));
+      expect(control(form)).toBeNull();
+    }
+  );
+
+  test(`${form.name}: an issue becomes a child while a press's page is out and the list is closed, that page fails, and the list reads from its first page when it opens`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const list = openList(form, reads);
+    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    const second = reads.hold(20);
+    await user.click(controlOf(form));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+    list.close();
+
+    reads.rows = [notesBlock("b1"), ...LIST];
+    act(() => refreshQueries(list.client, eventRefreshTargets(NEW_CHILD, "alice")));
+    await act(async () => second.reject(new Error("the pages are down")));
+    await waitFor(() => expect(owedRefreshes(list.client) + list.client.isFetching()).toBe(0));
+    list.open();
+    await waitFor(() => expect(reads.offsets().slice(2, 3)).toEqual([0]));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    await waitFor(() => expect(rowWords()[0]).toBe("Block b1"));
   });
 }

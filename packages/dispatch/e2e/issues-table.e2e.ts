@@ -179,11 +179,11 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.getByRole("option", { name: /^frontend,/ }).click();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Backend unrelated", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 30", exact: true })).toBeVisible();
 
     const search = page.getByRole("searchbox", { name: "Search issues" });
     await search.fill("searchble work");
-    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 30", exact: true })).toBeVisible();
     await search.fill("searchble impossible");
     await expect(page.getByText("No issues match these filters.")).toBeVisible();
     await search.fill("searchble work");
@@ -893,7 +893,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const page = await context.newPage();
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto("/projects/CORE/issues?sort=title&size=250");
-    await expect(page.getByText("80 of 80 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 80", exact: true })).toBeVisible();
     const scroller = page.getByTestId("issues-table-scroll");
     const original = await scroller.elementHandle();
     await scroller.evaluate((element) => {
@@ -913,7 +913,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     if (!anchor?.key) throw new Error("No visible issue could be anchored after scrolling");
     expect(await scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
     await createIssue({ project: "CORE", title: "A newly inserted issue" });
-    await expect(page.getByText("81 of 81 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 81", exact: true })).toBeVisible();
     expect(await original?.evaluate((element) => element.isConnected)).toBe(true);
     expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     await expect
@@ -1097,7 +1097,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await chooseDisplay(page, "Group by", "status");
     await page.keyboard.press("Escape");
     await expect(headings).toHaveAccessibleName("Collapse Triage, 2 issues");
-    await expect(page.getByText("2 of 2 issues in 1 group", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 2", exact: true })).toBeVisible();
     await page.setViewportSize({ width: 900, height: 400 });
     await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
     const pager = await page.getByTestId("issues-table-pager").boundingBox();

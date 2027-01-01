@@ -244,39 +244,48 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 		send := callerSend{method: mount.method, target: "/api/v2/issues/" + issue.Key + "/workflow/import"}
 		switch mount.Name() {
 		case "PUT /api/v2/issues/{key}/workflow/import":
-			send.body = map[string]any{
-				"import_id": uuid.NewString(),
-				"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
-					"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}}},
-				"attempts": []map[string]any{{"id": uuid.NewString(), "task": "check", "team_run": uuid.NewString(), "current": true}},
-			}
+			send.body = taskImportBody()
 		case "PUT /api/v2/issues/{key}/workflow/import/continuation":
-			rig := testserver.TaskWorkflowRig{RouteTour: w.tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, w.tour, core.LegionProjectOfForTest(issue.Key), nil).As}
-			team, plan, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
-			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
-				"import_id": imported,
-				"plan": map[string]any{"id": plan, "source": "default", "generation": 1,
-					"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
-						{"id": "default", "role": "tester", "type": "testing", "merges": false}}},
-				"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
-			}), imported, plan, 1)
-			worker := rig.Worker(t, "session-0123456789abcdef")
-			const agent = "legion-leg-leg-1-tester"
-			run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue.Key+"/1/default/step/2/1"))
-			rig.WriteStep(t, issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue.Key))),
-				map[string]any{"role": "tester", "type": "testing", "agent": agent}))
-			launch := map[string]any{"number": 1, "session": worker.Token, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
-				"agent_key": agent, "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue.Key, "revision": apitest.TaskWorkflowHead}}
 			send.target += "/continuation"
-			send.body = map[string]any{"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": map[string]any{
-				"id": run.String(), "task": "default", "team_run": team, "current": true, "role": "tester", "type": "testing",
-				"legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart, "launches": []map[string]any{launch},
-			}}
+			send.body = taskImportContinuationBody(t, testserver.TaskWorkflowRig{RouteTour: w.tour, Issue: issue,
+				Daemon: testserver.OutageByItsDaemon(t, w.tour, core.LegionProjectOfForTest(issue.Key), nil).As})
 		default:
 			t.Fatalf("no workflow import fixture for %s", mount.Name())
 		}
 		return send
 	})
+}
+
+func taskImportBody() map[string]any {
+	return map[string]any{
+		"import_id": uuid.NewString(),
+		"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}}},
+		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "check", "team_run": uuid.NewString(), "current": true}},
+	}
+}
+
+func taskImportContinuationBody(t *testing.T, rig testserver.TaskWorkflowRig) map[string]any {
+	t.Helper()
+	team, plan, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": imported,
+		"plan": map[string]any{"id": plan, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
+				{"id": "default", "role": "tester", "type": "testing", "merges": false}}},
+		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
+	}), imported, plan, 1)
+	worker := rig.Worker(t, "session-0123456789abcdef")
+	const agent = "legion-leg-leg-1-tester"
+	run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(rig.Issue.Key+"/1/default/step/2/1"))
+	rig.WriteStep(t, rig.Issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key))),
+		map[string]any{"role": "tester", "type": "testing", "agent": agent}))
+	launch := map[string]any{"number": 1, "session": worker.Token, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
+		"agent_key": agent, "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + rig.Issue.Key, "revision": apitest.TaskWorkflowHead}}
+	return map[string]any{"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": map[string]any{
+		"id": run.String(), "task": "default", "team_run": team, "current": true, "role": "tester", "type": "testing",
+		"legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart, "launches": []map[string]any{launch},
+	}}
 }
 
 // Every build must sign with the same key: the server keeps the broker's answer for a token for 8

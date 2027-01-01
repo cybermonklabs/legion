@@ -55,8 +55,8 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 	return stored, true
 }
 
-func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string) ([]model.Event, error) {
-	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, issuekit.IssueEligibilityActor)
+func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string, writer model.Actor) ([]model.Event, error) {
+	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, issuekit.IssueEligibilityActor.After(writer))
 	return slices.DeleteFunc(notices, func(notice model.Event) bool {
 		return !slices.Contains(locked, *notice.IssueKey)
 	}), err
@@ -100,7 +100,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
-	issuekit.MarkDependencyWrite(ctx)
 	var project string
 	var writer core.IssueWriter
 	var holder core.TaskPlanHolder
@@ -251,7 +250,10 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 		var waitingOn []string
 		if taskForm {
-			waitingOn, err = issuekit.IssuesWaitingOn(ctx, tx, []string{key})
+			var merged []string
+			if merged, err = pullReads.issuesMergedThrough(ctx, tx); err == nil {
+				waitingOn, err = issuekit.IssuesWaitingOn(ctx, tx, append([]string{key}, merged...))
+			}
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -259,6 +261,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			for _, issue := range waitingOn {
 				owners = append(owners, store.IssueOwner(issue))
 			}
+			pullReads.locked = append([]string{key}, waitingOn...)
 		}
 		project, err = issues.LockedProjectOf(ctx, tx, key, owners...)
 		if err == nil {
@@ -272,7 +275,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			err = core.RequireTaskPlanVersion(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks))
 		}
 		if err == nil && taskForm {
-			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn)
+			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn, actor)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -496,17 +499,17 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	workerEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, nil, event.ID, cancelledWorkers)
+	workerEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, nil, legionkit.TaskWorkflowActor.After(actor), event.ID, cancelledWorkers)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	architectEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, &sent.issue, event.ID, obsoletePulls)
+	architectEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, &sent.issue, legionkit.TaskWorkflowActor.After(actor), event.ID, obsoletePulls)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	notices, err := s.queueRemovedPlanTaskNotices(ctx, tx, ledger, selected, waiting)
+	notices, err := s.queueRemovedPlanTaskNotices(ctx, tx, ledger, actor, selected, waiting)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -529,7 +532,7 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, committed...)
+	s.PublishAt(ctx, ledger.CommittedAt(), committed...)
 	routing.WriteJSON(w, http.StatusOK, record)
 }
 
@@ -644,7 +647,7 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	notices, err := s.queueRemovedPlanTaskNotices(ctx, tx, ledger, selected, waiting)
+	notices, err := s.queueRemovedPlanTaskNotices(ctx, tx, ledger, actor, selected, waiting)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -653,7 +656,7 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
+	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
 	routing.WriteJSON(w, http.StatusOK, record)
 }
 

@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the holder of the issue's claim or route still gets every reply, and a later comment of it in the thread rejoins " +
 			"it. {id} is any comment of the thread, its first or a reply. A session's own credential leaves for itself, and a " +
 			"credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one " +
-			"that now acts for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person " +
+			"that now acts for another person, and every Legion daemon's session, known or not (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person " +
 			"scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204, also for a " +
 			"session that never followed the thread, whose leave is recorded, and for one that has left it, which writes " +
 			"nothing. 404 COMMENT_NOT_FOUND, once the follower rule admits the caller, for an id no comment has, or a comment " +

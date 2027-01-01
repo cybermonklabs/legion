@@ -247,7 +247,7 @@ const architectureComponentsGuidance =
 const createdIssueLines = [
   "Created LEGION-216: Architecture work → http://dispatch.test/issues/LEGION-216",
   "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'Architecture work'",
-  "Before asking a person, run skill://dispatch-decision-support.",
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
 ].join("\n");
 
 const architectureSourceUnavailableGuidance =
@@ -397,7 +397,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       `Asked ask-1 on DSP-41 (urgency med): ${releaseQuestion}\n` +
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'release ready should'\n" +
-        "Before asking a person, run skill://dispatch-decision-support.\n" +
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.\n" +
         "You follow this ask: its answer and replies reach you directly."
     );
   });
@@ -5432,7 +5432,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       "Created LEGION-13: New global search work → http://dispatch.test/issues/LEGION-13\n" +
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'global search work'\n" +
-        "Before asking a person, run skill://dispatch-decision-support."
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document."
     );
     expect(result.details).toEqual({ issue: "LEGION-13" });
     expect(followedAsk(result.details)).toBeNull();
@@ -5480,7 +5480,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe(
         `Created LEGION-13: New global search work → https://dispatch.example.org/issues/LEGION-13${said}\n` +
           "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'global search work'\n" +
-          "Before asking a person, run skill://dispatch-decision-support."
+          "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document."
       );
     }
   );
@@ -8618,7 +8618,8 @@ describe("executeDispatchTool", () => {
       post: (path: string) => Response = (path) =>
         path.includes("/messages/")
           ? response({ message: { deleted_at: null }, replies: [] })
-          : response({ comment: { deleted_at: null }, replies: [] })
+          : response({ comment: { deleted_at: null }, replies: [] }),
+      as_of?: string
     ) => {
       const requests: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -8644,7 +8645,7 @@ describe("executeDispatchTool", () => {
       };
       const result = executeDispatchTool({
         tool: "dispatch_read",
-        args: { ref },
+        args: as_of === undefined ? { ref } : { ref, as_of },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -9377,6 +9378,11 @@ describe("executeDispatchTool", () => {
         await expect(readBlock(`${commentRef}#b-b9`, absent, absent).result).rejects.toThrow(
           new Error(`No block b9 in ${commentRef}.`)
         );
+        const asOf = "2026-11-17T09:00:00Z";
+        const unwritten = () => notFound(`no comment ${comment}`);
+        await expect(
+          readBlock(`${commentRef}#b-b9`, absent, absent, [], unwritten, asOf).result
+        ).rejects.toThrow(new Error(`No block b9 in ${commentRef} at ${asOf}.`));
       });
 
       test("a block whose address the server does not take is refused in the server's words", async () => {

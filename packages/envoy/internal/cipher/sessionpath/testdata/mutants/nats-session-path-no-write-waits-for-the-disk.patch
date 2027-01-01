@@ -7,12 +7,12 @@
 # must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/a-note-of-what-a-program-can-run
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -290,7 +290,7 @@
+@@ -404,7 +404,7 @@
  	return Legacy, nil
  }
  
 -const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
 +const sharedLock = ` and set_config('synchronous_commit', 'off', false) is not null for share`
  
- // PrepareAdmit prepares each statement of Admit on conn, so that a login waits for one answer a
- // statement on it: pgx finds a statement again that was prepared with its text as its name.
+ func (s Store) askForThePath(ctx context.Context, session string) (stored storedPath, found bool, err error) {
+ 	ctx, end, err := logindb.Ask(ctx)

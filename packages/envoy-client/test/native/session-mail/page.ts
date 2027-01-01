@@ -9,6 +9,7 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 import { maySee } from "./copies";
+import { DIRECT } from "./fanout";
 import { givenOf } from "./given-again";
 import { inheritedBy } from "./handover-view";
 import type { Ledger } from "./ledger";
@@ -36,13 +37,19 @@ function sizeOf({ body, origin_subject, publisher }: CopyEntry["message"]): numb
 }
 
 function elsewhere(
-  { woke, others_place, maybe_up_to = 0n }: SessionRecord,
+  { woke, others_place, maybe_up_to = 0n, former_handled }: SessionRecord,
   { seq, message }: CopyEntry,
   isOwn: boolean
 ): SessionHandledElsewhere {
   if (message.isInstruction || (isOwn && woke !== true)) return "no";
   if (seq <= maybe_up_to) return "maybe";
-  return isOwn && seq <= (others_place?.seq ?? 0n) ? "yes" : "no";
+  if (!isOwn) return "no";
+  if (seq <= (others_place?.seq ?? 0n)) return "yes";
+  const isMaybe =
+    former_handled?.log_id === message.log_id &&
+    message.log_seq <= former_handled.log_seq &&
+    !message.origin_subject.startsWith(DIRECT);
+  return isMaybe ? "maybe" : "no";
 }
 
 /** @internal One page over the mailboxes of the replaced sessions and then the own one, which share its room. */

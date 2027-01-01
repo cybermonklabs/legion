@@ -59,6 +59,8 @@ const (
 	RuleFlowControlExport      Rule = "flow-control-export"
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
 	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
+	RuleCatchupOperatorPublish Rule = "catchup-operator-publish"
+	RuleCatchupMoveEndPublish  Rule = "catchup-move-end-publish"
 	RuleCatchupLiveExport      Rule = "catchup-live-export"
 	RuleLeaseWatchCrossing     Rule = "lease-watch-crossing"
 	RuleFanoutCrossing         Rule = "fanout-crossing"
@@ -159,7 +161,7 @@ func CutWriters(step natslayout.Step) Grants {
 // and the two envoy lanes, which it can take), each bucket (its keys), each topology stream (its
 // subjects), the intake receiver's delivery stream (its subjects) and object store (its chunks and
 // metadata) and the control store (controlCaptures) that l places, and of no other stream l places,
-// the hold barrier, the mailboxes and catch-up's requests among them. At StepNative each store's captures are
+// the hold barrier, the roles' mailboxes and catch-up's requests among them. At StepNative each store's captures are
 // the ones that reviewed writes for it. The input also holds the writer sets each planned cut leaves at l's
 // step. It names no static user's kind, which the render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {

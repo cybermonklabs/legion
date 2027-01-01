@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An answered question's card in the Inbox, the Threads pane, the drawer and Done says its result in
+  one line, such as "You approved spec.md v2 and verification.md v1", with the question where it was
+  before the answer; the choices not taken fold under one control, and Change answer sits after the
+  time.
+time: 2027-01-01T15:37:47Z
+custom:
+  Issue: INFRA-6758

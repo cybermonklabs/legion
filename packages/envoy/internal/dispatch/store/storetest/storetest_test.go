@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -127,6 +128,47 @@ func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *te
 	if gotFirst, gotSecond := firstBuilds.Load(), secondBuilds.Load(); gotFirst != 1 || gotSecond != 1 {
 		t.Errorf("the two Builts' Builds ran %d and %d times; want 1 each", gotFirst, gotSecond)
 	}
+}
+
+func TestAFillMayReturnWhileItsStoreMakesAConnectionThatNoCallerWaitsFor(t *testing.T) {
+	t.Parallel()
+	OpenFilled(t, Filled{Key: "a connection in the making as the Fill returns", Fill: func(ctx context.Context, database *store.Store) error {
+		held, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		defer held.Release()
+		if _, err := held.Exec(ctx, `create function slow_login() returns event_trigger language plpgsql as 'begin perform pg_sleep(1); end'`); err != nil {
+			return err
+		}
+		if _, err := held.Exec(ctx, `create event trigger slow_login on login execute function slow_login()`); err != nil {
+			return err
+		}
+		asking, leave := context.WithCancel(ctx)
+		defer leave()
+		left := make(chan error, 1)
+		go func() {
+			connection, err := database.Pool.Acquire(asking)
+			if err == nil {
+				connection.Release()
+			}
+			left <- err
+		}()
+		testwait.Eventually(t, "the second connection's login to sleep", func() bool {
+			var sleeping bool
+			err = held.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep')`).Scan(&sleeping)
+			return err != nil || sleeping
+		})
+		if err != nil {
+			return err
+		}
+		leave()
+		if err := <-left; !errors.Is(err, context.Canceled) {
+			return fmt.Errorf("the caller that left got %v, want %w", err, context.Canceled)
+		}
+		_, err = held.Exec(ctx, `drop function slow_login() cascade`)
+		return err
+	}})
 }
 
 func randomName(t testing.TB, prefix string) string {

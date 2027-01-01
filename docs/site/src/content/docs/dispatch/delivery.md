@@ -126,7 +126,9 @@ agents get it only as any other reader does. A limited member gets a `user_state
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
-has no rule yet. An event that is left out does not make a replay incomplete.
+has no rule yet. An `issue.*` event tells a limited member in `changed` that the issue's priorities
+changed, and names none: its `advances` is empty and its `advances_revision` is 0. An event that is
+left out does not make a replay incomplete.
 
 No events view sends a `controller.feed` event, to any reader, live or in a replay: Dispatch sends
 each one only to the controller role of its project, and the event log (`GET /api/v1/events/log`,

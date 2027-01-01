@@ -68,8 +68,8 @@ func TestAWorkersTextForATaskByCommandNamesNoLegionOperation(t *testing.T) {
 		if len(named(today[name])) == 0 {
 			t.Errorf("today's %s holds none of %q, so this test could not see one", name, legionToolWords)
 		}
-		if name != "the Claude Code part" && !strings.Contains(text, "`dispatch start-task`") {
-			t.Errorf("%s for a task by command does not name `dispatch start-task`", name)
+		if name != "the Claude Code part" && !strings.Contains(text, "`dispatch task start`") {
+			t.Errorf("%s for a task by command does not name `dispatch task start`", name)
 		}
 		if prefixed := pluginsName.FindString(text); prefixed != "" {
 			t.Errorf("%s for a task by command names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
