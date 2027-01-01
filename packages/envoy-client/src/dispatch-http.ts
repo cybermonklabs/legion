@@ -273,6 +273,7 @@ type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceError
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
   readonly queryKey: string | undefined;
+  readonly input: string | undefined;
 };
 
 export type StatusChangeOfTree = StatusChangeInput &
@@ -289,6 +290,7 @@ export class DispatchServiceError extends Error {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly queryKey: string | undefined;
+  readonly input: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -312,6 +314,7 @@ export class DispatchServiceError extends Error {
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
     this.queryKey = details.queryKey;
+    this.input = details.input;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -509,7 +512,9 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+function asErrorShape(
+  value: unknown
+): DispatchServiceErrorShape & { readonly key?: unknown; readonly input?: unknown } {
   return typeof value === "object" && value !== null ? value : {};
 }
 
@@ -738,7 +743,11 @@ function asOfRefusalWords(
   filledThrough: string | null
 ): string | undefined {
   const said = `Dispatch said: ${refusal.message}`;
-  switch (refusal.code) {
+  const code =
+    refusal.code === "INVALID_INPUT" && refusal.input === "as_of"
+      ? DISPATCH_INVALID_AS_OF
+      : refusal.code;
+  switch (code) {
     case DISPATCH_AS_OF_NOT_SERVED:
       return `${route} gives no answer as of ${cut}: it holds no history, or it cannot read one of its parameters at a past time. ${said}`;
     case DISPATCH_INVALID_AS_OF:
@@ -1120,6 +1129,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
     queryKey: typeof shape.key === "string" ? shape.key : undefined,
+    input: typeof shape.input === "string" ? shape.input : undefined,
   };
 }
 

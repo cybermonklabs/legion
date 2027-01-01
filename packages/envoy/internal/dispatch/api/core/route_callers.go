@@ -373,7 +373,7 @@ func (s *Server) RefuseCaller(w http.ResponseWriter, r *http.Request, rule routi
 		facts.refuse(s, w, r, rule)
 		return
 	}
-	WriteError(w, r, CallerRuleRefusalCode(rule), facts.Message)
+	s.WriteHandlerError(w, r, SharedLayerRefusal(CalledRoute(r.Context()), Errorf(CallerRuleRefusalCode(rule), "%s", facts.Message)))
 }
 
 func refuseBearer(s *Server, w http.ResponseWriter, r *http.Request, rule routing.Caller) {

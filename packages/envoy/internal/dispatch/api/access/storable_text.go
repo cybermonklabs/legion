@@ -20,12 +20,10 @@ func UnstorableQuery(raw string) *apicode.Refused {
 	}
 	query, _ := url.ParseQuery(raw)
 	for _, name := range slices.Sorted(maps.Keys(query)) {
-		field := "query parameter " + nuljson.NulEscaped(name)
-		if refusal := core.UnstorableText(field, name); refusal != nil {
-			return refusal
-		}
-		for _, value := range query[name] {
-			if refusal := core.UnstorableText(field, value); refusal != nil {
+		shown := nuljson.NulEscaped(name)
+		for _, sent := range slices.Concat([]string{name}, query[name]) {
+			if refusal := core.UnstorableText("query parameter "+shown, sent); refusal != nil {
+				refusal.Input = shown
 				return refusal
 			}
 		}
@@ -38,7 +36,7 @@ func (s *Server) RefuseUnstorableParameters(pattern string, handler http.Handler
 	wildcards := core.PatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := UnstorableParameter(r, wildcards); refusal != nil {
-			s.WriteHandlerError(w, r, refusal)
+			s.WriteHandlerError(w, r, core.SharedLayerRefusal(core.CalledRoute(r.Context()), refusal))
 			return
 		}
 		handler(w, r)
@@ -49,6 +47,7 @@ func (s *Server) RefuseUnstorableParameters(pattern string, handler http.Handler
 func UnstorableParameter(r *http.Request, wildcards []string) *apicode.Refused {
 	for _, wildcard := range wildcards {
 		if refusal := core.UnstorableText("path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
+			refusal.Input = wildcard
 			return refusal
 		}
 	}

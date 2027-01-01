@@ -13,6 +13,7 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -135,6 +136,18 @@ var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadPressTimeForTest = func(s *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
 	return (&conversations.Server{Server: s.Server}).ReadPressTime(arg0, arg1)
+}
+
+// CodesWithCasesForTest is each code that the document names for route, with those of its cases.
+func CodesWithCasesForTest(route core.ApiRoute) []apicode.Code { return codesOf(route, operationCodes) }
+
+// SharedLayerCodesForTest is each code that a layer before route's handler can answer there.
+func SharedLayerCodesForTest(route core.ApiRoute) []apicode.Code {
+	return sharedLayerCodes(mountedPolicy(route), routeFactsOf(route))
+}
+
+var ServerReadV2QueryForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return usecases.Of(s.Server).ReadV2Query(decoder, handler)
 }
 
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {

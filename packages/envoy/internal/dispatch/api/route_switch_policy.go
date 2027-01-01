@@ -26,6 +26,7 @@ func codesOf(route core.ApiRoute, list func(core.Policy, RouteFacts) []apicode.C
 	if readsJSON(route.Body) {
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, route.BodyLimit.Code)
 	}
+	codes = atTheAddressCalled(codes, route.FollowsTheCases())
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}
@@ -42,7 +43,7 @@ func pastTimesOfCases(route core.ApiRoute) string {
 		if !answersAtACut(entry.Route) {
 			continue
 		}
-		text := core.AsOfDescription(entry.Route.Read, entry.Route.AbsentFields)
+		text := entry.Route.AsOfDescription()
 		if cases[text] == nil {
 			texts = append(texts, text)
 		}

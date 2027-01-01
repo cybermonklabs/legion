@@ -146,7 +146,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() || route.Read.AsOf == core.AsOfAnswersForAPI {
-			route.Description += core.AsOfDescription(route.Read, route.AbsentFields)
+			route.Description += route.AsOfDescription()
 		}
 		if requestkit.CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
 			route.Description += apiaccess.ControllerRuleText

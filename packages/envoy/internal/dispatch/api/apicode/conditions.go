@@ -348,17 +348,10 @@ var (
 
 //carry:part graph_conditions.go
 
-// The conditions of what a deployment configures.
-var (
-	//carry:part identity_conditions.go
-	//carry:part delivery_conditions.go
-	//carry:part asks_conditions.go
-	//carry:part documents_conditions.go
-	// TestModelUnserved is a request whose Dispatch-Test-Model header names a test model, on a
-	// Dispatch that runs without its test hooks or that lists no test model of that name
-	// (DISPATCH_TEST_MODELS).
-	TestModelUnserved = Condition{"test model not served"}
-)
+//carry:part identity_conditions.go
+//carry:part delivery_conditions.go
+//carry:part asks_conditions.go
+//carry:part documents_conditions.go
 
 //carry:part asks_conditions.go
 

@@ -1,0 +1,46 @@
+# The old routes of /api/v2 that stand at an address of routes/v2/final/, one to a line. The address
+# stays, so routes/v2/going/ does not name them, but the route there does not refuse in the codes of
+# the cases yet and has a file in routes/v2/refusalfaults/. The change that gives a route its final
+# form, also one that replaces the old form at the same address, deletes its file, with the line
+# "shared layers" in it, and its line here. No test can see that change where the old row's own
+# refusals all follow the cases already, so whoever makes it does this. A new route gets neither.
+DELETE /api/v2/artifacts/{id}
+DELETE /api/v2/comments/{id}
+DELETE /api/v2/issues/{key}/check-in
+GET /api/v2
+GET /api/v2/agents
+GET /api/v2/agents/{session_id}/answers
+GET /api/v2/agents/{session_id}/check-ins
+GET /api/v2/artifacts/{id}/versions
+GET /api/v2/asks
+GET /api/v2/asks/{id}/rewrite
+GET /api/v2/deploys
+GET /api/v2/events
+GET /api/v2/issues
+GET /api/v2/issues/{key}/tree
+GET /api/v2/me/inbox
+GET /api/v2/me/marks
+GET /api/v2/nodes
+GET /api/v2/priorities
+GET /api/v2/projects
+GET /api/v2/projects/{key}/architecture
+GET /api/v2/references
+GET /api/v2/snippets
+PATCH /api/v2/artifacts/{id}
+PATCH /api/v2/asks/{id}
+PATCH /api/v2/comments/{id}
+PATCH /api/v2/issues/{key}
+PATCH /api/v2/me/marks
+PATCH /api/v2/priorities/{id}
+PATCH /api/v2/projects/{key}
+POST /api/v2/artifacts/{id}/edits
+POST /api/v2/definitions
+POST /api/v2/deploys
+POST /api/v2/issues
+POST /api/v2/issues/{key}/check-in/reminders
+POST /api/v2/me/push-subscriptions
+POST /api/v2/priorities
+POST /api/v2/projects
+PUT /api/v2/asks/{id}/rewrite
+PUT /api/v2/issues/{key}/check-in
+PUT /api/v2/projects/{key}/access

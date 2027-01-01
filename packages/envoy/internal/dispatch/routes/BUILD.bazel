@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # keep
 filegroup(
     name = "v2_routes",
-    srcs = glob(["v2/**"]),
+    srcs = ["//packages/envoy/internal/dispatch/routes/v2:lists"],
     visibility = ["//packages/envoy/internal/dispatch/api/tests/routes:__pkg__"],
 )
 
@@ -28,7 +28,7 @@ go_library(
         "service_desc.go",
         "testhooks.go",
     ],
-    embedsrcs = glob(["v2/ended/**"]),  # keep
+    embedsrcs = ["//packages/envoy/internal/dispatch/routes/v2:ended"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
