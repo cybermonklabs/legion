@@ -13,7 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -143,7 +145,7 @@ func (rig *PrivateProjectRig) UnmarkKeptRefusals(t *testing.T, keys ...string) {
 	unmarked, err := rig.Database.Pool.Exec(t.Context(), `
 		update request_keys set headers = headers - $2::text[]
 		where idempotency_key = any($1) and headers ?& $2::text[]
-	`, keys, []string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
+	`, keys, []string{requestkit.StoredProblemRepresentationForTest, core.StoredOwnRefusalForTest})
 	if err != nil {
 		t.Fatalf("take this build's marks off the kept refusals: %v", err)
 	}
@@ -159,7 +161,7 @@ func (rig *PrivateProjectRig) KeepFullProblemRefusals(t *testing.T, answers map[
 			update request_keys set response = $2,
 				headers = (headers - $3::text) || '{"Content-Type":["application/problem+json"]}'::jsonb
 			where idempotency_key = $1 and headers ? $3::text
-		`, key, body, api.StoredProblemRepresentationForTest)
+		`, key, body, requestkit.StoredProblemRepresentationForTest)
 		if err != nil {
 			t.Fatalf("keep the full problem refusal: %v", err)
 		}

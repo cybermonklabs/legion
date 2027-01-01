@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -665,7 +666,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			matrixPersonClaim: matrixClaimPerson, matrixPersonRelease: matrixClaimPerson,
 			matrixSessionClaim: matrixClaimSession, matrixSessionRelease: matrixClaimSession,
 		} {
-			if err := core.WriteIssueClaimForTest(fill.ctx, tx, matrixIssue(number), &holder); err != nil {
+			if err := issuekit.WriteIssueClaimForTest(fill.ctx, tx, matrixIssue(number), &holder); err != nil {
 				return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
 			}
 		}
@@ -690,7 +691,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			}
 		}
 		for number, url := range map[int]string{
-			matrixLinkedIssue:     core.ExternalURLForTest(matrixTwiceLinkedRepo, matrixTwiceLinkedNumber),
+			matrixLinkedIssue:     issuekit.ExternalURLForTest(matrixTwiceLinkedRepo, matrixTwiceLinkedNumber),
 			matrixLinkedPull:      "https://github.com/" + matrixTwiceLinkedRepo + "/pull/" + matrixTwiceLinkedNumber,
 			matrixLinkedElsewhere: "https://github.com/Acme/Matrix/pull/9",
 		} {

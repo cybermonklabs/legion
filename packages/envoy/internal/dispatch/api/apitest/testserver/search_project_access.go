@@ -40,9 +40,21 @@ type ProjectAccessFixture struct {
 	agents   map[string]*BrokerCaller
 }
 
-var projectAccessAgentProjects = map[string][]string{"agent": {"OPEN"}, "agent-wide": {"OPEN", "VAULT"}}
+type projectAccessAgent struct {
+	projects        []string
+	person, session string
+}
 
-func projectAccessAgentToken(login string) string { return "the-broker-token-of-alice-as-" + login }
+// An agent that names no person is alice's, and those that name no session share one, so each of them owns what another
+// of them searched.
+var projectAccessAgents = map[string]projectAccessAgent{
+	"agent":       {projects: []string{"OPEN"}},
+	"agent-wide":  {projects: []string{"OPEN", "VAULT"}},
+	"agent-apart": {projects: []string{"OPEN"}, session: "ses_b2b2b2b2b2b2"},
+	"bob-session": {projects: []string{"OPEN"}, person: "bob", session: "ses_c3c3c3c3c3c3"},
+}
+
+func projectAccessAgentToken(login string) string { return "the-broker-token-of-" + login }
 
 func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 	return SeedProjectAccessWithAnswerer(t, vault, nil)
@@ -65,10 +77,11 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	fixture := ProjectAccessFixture{Handler: handler, Database: database, Served: served, Embedder: embedder, answerer: answerer,
 		Items: map[string][]string{}, agents: map[string]*BrokerCaller{}}
-	for login, names := range projectAccessAgentProjects {
+	for login, agent := range projectAccessAgents {
 		caller := NewBrokerCaller(t)
 		token := apitest.PersonScopedTokenAnswer(caller.Jkt)
-		token.Projects = names
+		token.Projects = agent.projects
+		token.Person, token.Session = cmp.Or(agent.person, token.Person), cmp.Or(agent.session, token.Session)
 		rig.Broker.Says(projectAccessAgentToken(login), token)
 		fixture.agents[login] = caller
 	}
@@ -147,7 +160,8 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 // whose list names no project; "bob-agent" sends bob's personal token, whose list names no project;
 // "agent" sends a broker token of alice's agent whose list names OPEN alone
 // (ciphertoken.ProjectScopePerson), so it reads no VAULT item; "agent-wide" sends one whose list names
-// OPEN and VAULT; any other login signs in as that person.
+// OPEN and VAULT; "agent-apart" and "bob-session" send one as "agent" does, of alice's and of bob's agent, each in a
+// session of its own; any other login signs in as that person.
 func (f ProjectAccessFixture) Request(t *testing.T, method, target, login string, body any) *http.Request {
 	t.Helper()
 	if login == "token" {

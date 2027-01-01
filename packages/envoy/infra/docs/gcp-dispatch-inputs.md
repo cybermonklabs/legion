@@ -807,7 +807,7 @@ With two or more pods, one is active and the others are Ready standbys when:
   (`dispatchSpread`, `packages/envoy/infra/gcp/dispatch_kube.go`).
 
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
-  the lease, the hand-back marks, the delivery ledger and the renewal records, and from #17818 the standby marks (`natsgrant.ListenerState`).
+  the lease, the hand-back and standby marks, the delivery ledger and the renewal records (`natsgrant.ListenerState`).
   It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`), which no listener in this repository opens yet (`bus.LastSeenBucket`).
   The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
   the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
@@ -1199,6 +1199,9 @@ deadline counts the Job pod's start, the wait for a node, the image pull and the
 sidecar's start, before `envoy-dispatch migrate` runs, so the component refuses a value below 120,
 naming `migrateDeadlineSeconds`. It also refuses a value above 9,223,372,036, the longest wait
 Pulumi's engine reads as a duration, and the input without `migrateStep`, whose Job alone it bounds.
+A new value makes a new Job, so `envoy-dispatch migrate` runs again: Pulumi replaces the migrate Job
+on any change of it and never updates it in place, because Kubernetes refuses a change of a Job's
+pod template.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
 Dispatch applies and whose views it reads. It is an object of three required fields and an

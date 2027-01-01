@@ -136,6 +136,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.
   The replacement stays within the row's limits and the budget its runnable test had at the base.
+  A new test with one shard may instead take one shard of a listed test that keeps its row, runs at the comparison base and in the tree, and drops its `shard_count` in the same change.
+  The new test's row names that test in `from` and has its size and timeout and no higher deadline.
+  While the source stays above 60 seconds, `bazel/slow-tests.tsv` gives the new test the row `<label>`, `-`, `-`, `moved from <source>`; when the change cuts the source to 60 seconds or less, that row is an ordinary move.
+  Each shard that a test's `shard_count` drops goes to at most one new test.
   It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
