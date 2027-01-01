@@ -49,8 +49,8 @@ func markWriteRefusals() []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.MarkMemberForeign, Code: apicode.InvalidQuery},
 		apicode.Refusal{Condition: apicode.MarkStateInvalid, Code: apicode.InvalidState},
 		apicode.Refusal{Condition: apicode.SnoozeInvalid, Code: apicode.SnoozeInput},
-		apicode.Refusal{Condition: apicode.MarkStateMoved, Code: apicode.PreconditionFailed},
-		apicode.Refusal{Condition: apicode.MarkRevisionMissing, Code: apicode.PreconditionRequired},
+		apicode.Refusal{Condition: apicode.RevisionMoved, Code: apicode.PreconditionFailed},
+		apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired},
 		apicode.Refusal{Condition: apicode.MarkSessionUnread, Code: apicode.SessionScope},
 	)
 }
@@ -120,7 +120,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"message: dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
 	"dismissed false puts it back. A dismissed true without the version, the newest reply or the unread replies that its " +
-	"kind takes is refused PRECONDITION_REQUIRED, and the text names the field that is missing. " +
+	"kind takes is 428 PRECONDITION_REQUIRED, and the text names the field that is missing. " +
 	"ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field that only the marks of other kinds take is 400 INVALID_QUERY, which names it and those kinds, and a " +
 	"field that no kind takes is ignored. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
@@ -883,8 +883,8 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		if input.Version == nil {
 			code = apicode.PreconditionRequired
 		}
-		core.WriteError(w, r, code, "dismissed true takes version, the thread's version as GET "+
-			"/api/v2/me/threads answered it, a non-negative integer: a dismissal is written only while the thread still holds it")
+		core.WriteError(w, r, code, "a dismissal of a thread requires version, the thread's version as GET "+
+			"/api/v2/me/threads answered it, a non-negative integer: it is written only while the thread still holds it")
 		return nil, false
 	default:
 		dismissals.dismiss.threads = append(dismissals.dismiss.threads, id)
@@ -905,8 +905,8 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 }
 
 func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input messageMarkV2Input, dismissals *markDismissals) (markStep, bool) {
-	const takes = "dismissed true takes newest_reply and unread_replies, each a message id: the newest session reply " +
-		"the page drew in the thread and the replies it drew as unread"
+	const requires = "a dismissal of a direct conversation requires newest_reply and unread_replies, each a message id: " +
+		"the newest session reply the page drew in the thread and the replies it drew as unread"
 	switch {
 	case input.Dismissed == nil:
 		core.WriteError(w, r, apicode.InvalidState, "dismissed is required")
@@ -923,19 +923,19 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 		missing = append(missing, "unread_replies")
 	}
 	if len(missing) > 0 {
-		core.WriteError(w, r, apicode.PreconditionRequired, "missing "+strings.Join(missing, " and ")+": "+takes)
+		core.WriteError(w, r, apicode.PreconditionRequired, requires+"; missing "+strings.Join(missing, " and "))
 		return nil, false
 	}
 	newest, err := uuid.Parse(*input.NewestReply)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidState, takes)
+		core.WriteError(w, r, apicode.InvalidState, requires)
 		return nil, false
 	}
 	unread := make([]string, 0, len(*input.UnreadReplies))
 	for _, reply := range *input.UnreadReplies {
 		parsed, err := uuid.Parse(reply)
 		if err != nil {
-			core.WriteError(w, r, apicode.InvalidState, takes)
+			core.WriteError(w, r, apicode.InvalidState, requires)
 			return nil, false
 		}
 		unread = append(unread, parsed.String())

@@ -443,16 +443,17 @@ func TestADismissalNamesTheRevisionThatItLacks(t *testing.T) {
 		for _, member := range lacks.members {
 			delete(fields, member)
 		}
-		names := "missing " + strings.Join(lacks.members, " and ")
+		lacking := strings.Join(lacks.members, " and ")
+		says := []string{"a dismissal of a direct conversation requires newest_reply and unread_replies, ", "; missing " + lacking}
 		if lacks.kind == "thread" {
-			names = "takes version"
+			says = []string{"a dismissal of a thread requires version, "}
 		}
 		one := apitest.DispatchRequest(t, seed.Handler, http.MethodPatch, "/api/v2/me/marks/"+lacks.kind+"/"+ids[lacks.kind], fields, "alice")
 		item := maps.Clone(fields)
 		item["kind"], item["id"] = lacks.kind, ids[lacks.kind]
 		list := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": []any{map[string]any{"kind": "issue", "id": seed.FirstIssue, "pinned": true}, item}})
 		for route, response := range map[string]*httptest.ResponseRecorder{"one mark": one, "a list": list} {
-			apitest.ExpectRefusal(t, route+" without "+names, response, apicode.PreconditionRequired.Status(), "PRECONDITION_REQUIRED", names)
+			apitest.ExpectRefusal(t, route+" without "+lacking, response, http.StatusPreconditionRequired, "PRECONDITION_REQUIRED", says...)
 		}
 	}
 	if after := marks(); after != before {

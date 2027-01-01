@@ -159,8 +159,6 @@ var (
 var (
 	//carry:part documents_conditions.go
 	//carry:part posts_conditions.go
-	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
-	MarkStateMoved = Condition{"mark state moved"}
 	//carry:part posts_conditions.go
 	// TransactionPastBound is a write whose transaction was stopped at the bound of one server
 	// transaction before its COMMIT, waiting on a lock another writer held or on its own
