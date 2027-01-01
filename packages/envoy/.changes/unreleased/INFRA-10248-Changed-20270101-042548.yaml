@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Plan view of the issue page shows a timeline in place of the plan chart. Each task has a row with its state, the hours its steps used against its estimate, its agents and the day it is expected by. Its bars show each step of the work by role, a step that sent the work back, and the time when no step ran. An outlined bar shows the rest that is still expected, and arrows join a task to the tasks it needs.
+  A strip on top shows how many agents worked at once, by role. Pull requests and documents are marks that open them. "Zoom" and "Changed in the last" select the time that the chart shows, and the issue's due date is a flag. On a closed issue the timeline ends where the issue closed and forecasts nothing. In the rows, j, k, Home and End move between tasks and f reaches a task's links.
+time: 2027-01-01T04:25:48Z
+custom:
+  Issue: INFRA-10248
