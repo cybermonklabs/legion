@@ -1206,7 +1206,7 @@ func consumerCreateOnly(data []byte) bool {
 }
 
 func createByAction(msg *nats.Msg) bool {
-	rest, ok := apiRequestOf(msg.Subject)
+	rest, ok := strings.CutPrefix(msg.Subject, "$JS.API.")
 	if !ok || !consumerCreateOnly(msg.Data) {
 		return false
 	}
