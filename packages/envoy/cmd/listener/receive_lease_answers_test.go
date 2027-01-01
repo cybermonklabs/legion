@@ -289,17 +289,17 @@ func TestATermHandlesOnlyItsOwnMessages(t *testing.T) {
 				}
 				var handled atomic.Int32
 				receiver := &durableReceiver{durableReceiverOptions: durableReceiverOptions{
-					lease:  r.a.lease,
 					handle: func(context.Context, *natsgo.Msg) { handled.Add(1) },
 				}}
+				receiver.lease.Store(r.a.lease)
 				message := &natsgo.Msg{Data: []byte("queued")}
 				old := &receiveTerm{
 					queue:     make(chan *natsgo.Msg, 1),
 					closing:   make(chan struct{}),
 					handled:   make(chan struct{}),
 					unsettled: map[*natsgo.Msg]struct{}{message: {}},
-					leaseTerm: term,
 				}
+				old.leaseTerm.Store(term)
 				old.queue <- message
 				go old.handle(receiver)
 				testwait.Eventually(t, "the term to finish with its queue", func() bool { return old.unsettledCount() == 0 })

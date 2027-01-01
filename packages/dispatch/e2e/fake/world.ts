@@ -1,12 +1,7 @@
+import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
+
 import type { Result } from "../../web/src/api/paths";
-import type {
-  Actor,
-  Agent,
-  AgentPodRow,
-  AgentStateRow,
-  InboxRow,
-  IssueSummary,
-} from "../../web/src/api/types";
+import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "../../web/src/api/types";
 
 export interface Person {
   readonly login: string;
@@ -17,10 +12,18 @@ export interface Project {
   readonly name: string;
 }
 
+export interface IssueDocument {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface Issue {
   readonly key: string;
   readonly title: string;
   readonly project: string;
+  readonly status?: IssueStatus;
+  readonly spec?: IssueDocument;
+  readonly conversationNodes?: boolean;
 }
 
 export interface ThreadReply {
@@ -55,11 +58,11 @@ export interface World {
   readonly pods: readonly AgentPodRow[];
   readonly signedInAs: Person;
   readonly projects: readonly Project[];
-  readonly pinnedIssues: readonly IssueSummary[];
   readonly asksWaiting: number;
   readonly inbox: readonly InboxRow[];
   readonly credentialRequests: readonly CredentialRequest[];
   readonly threads: readonly AskThread[];
+  readonly issues: readonly Issue[];
   readonly at: string;
 }
 
@@ -81,13 +84,21 @@ export function world(given: WorldInput = {}): World {
     at: "2026-01-01T00:00:10.000Z",
     credentialRequests: [],
     inbox: [],
-    pinnedIssues: [],
+    issues: [],
     pods: [],
     projects: [],
     signedInAs: person(),
     threads: [],
     ...given,
   };
+}
+
+export function issuesOf(given: World): Issue[] {
+  const held = new Map<string, Issue>();
+  for (const issue of [...given.issues, ...given.threads.map((thread) => thread.issue)]) {
+    if (!held.has(issue.key)) held.set(issue.key, issue);
+  }
+  return [...held.values()];
 }
 
 type AgentSessionInput = Pick<AgentSession, "session_id" | "title"> & Partial<AgentSession>;

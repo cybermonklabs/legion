@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A client of the launcher sees who wrote a message also after a restart when the launcher could not read the
+  conversation, or could not write `writers.jsonl`, at the end of the message's turn. Before, such a message
+  came back without its writer.
+time: 2027-01-01T15:23:57Z
+custom:
+  Issue: INFRA-8609

@@ -73,13 +73,13 @@ type fakeVisibility struct {
 	asked   []Judgement
 }
 
-func (f *fakeVisibility) Judge(j Judgement) (Answer, []byte, error) {
+func (f *fakeVisibility) Judge(j Judgement) (Answer, Shown, error) {
 	f.asked = append(f.asked, j)
 	answer, set := f.answers[j.Session]
 	if !set {
-		return Whole, nil, nil
+		return Whole, Shown{}, nil
 	}
-	return answer, f.cut[j.Session], nil
+	return answer, Shown{Text: f.cut[j.Session]}, nil
 }
 
 type world struct {
@@ -189,6 +189,7 @@ type copyBodyText struct {
 	OriginSubject     string            `json:"origin_subject"`
 	OriginProject     string            `json:"origin_project"`
 	ProtectedProjects []string          `json:"protected_projects"`
+	SourceProjects    []string          `json:"source_projects"`
 	Body              string            `json:"body"`
 }
 

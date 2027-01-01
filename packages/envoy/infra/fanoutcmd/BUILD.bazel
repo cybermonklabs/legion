@@ -46,6 +46,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":fanoutcmd"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/signkey",
