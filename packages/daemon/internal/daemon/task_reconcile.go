@@ -431,7 +431,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			err = q.recoverTaskStopFromRead(ctx, snapshot, &scan)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
-			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
+			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot, false)
 			if errors.Is(err, errTaskRootAdmissionMoved) || errors.Is(err, intake.ErrTaskReopenNotAdmitted) {
 				return withReconcileErrors(nil)
 			}
@@ -1251,7 +1251,7 @@ func (q *taskIssueQueue) applyTaskCloseObservation(ctx context.Context, hint int
 		if f.Verdict != "fail" {
 			return nil
 		}
-		if err := q.catchUpTaskClosedPeriod(ctx, snapshot, hint.Revision-1); err != nil {
+		if err := q.catchUpTaskClosedPeriod(ctx, snapshot, hint.Revision-1, false); err != nil {
 			return err
 		}
 		retracted, err := intake.ReadTaskResultRetraction(ctx, q.work.dispatch.EventsPage, f, snapshot.Revision)
@@ -1366,7 +1366,7 @@ func (q *taskIssueQueue) applyTaskChildResult(ctx context.Context, snapshot disp
 	return err
 }
 
-func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64) error {
+func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64, byPerson bool) error {
 	issue, err := store.ReadOnly(ctx, q.work.pool, "read issue before its closed period", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, snapshot.Issue)
 	})
@@ -1379,7 +1379,7 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 		after = max(0, after-1)
 	}
 	facts, err := intake.ReadTaskClosedPeriod(ctx, q.work.dispatch.EventsPage, snapshot.Issue, after, through, closed)
-	if err != nil {
+	if err != nil && (!byPerson || !linkedRootPastLog(issue, err)) {
 		return err
 	}
 	for _, observed := range facts {
@@ -1536,7 +1536,7 @@ var errTaskRootHistoryMoved = errors.New("the root's record moved after its hist
 
 var errTaskStopOutdated = errors.New("the stop is older than the issue's current run")
 
-func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (*intake.TaskRootHistoryRead, bool, error) {
+func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot, byPerson bool) (*intake.TaskRootHistoryRead, bool, error) {
 	through := snapshot.Revision
 	issue, err := store.ReadOnly(ctx, q.work.pool, "read the root before recovering its reopen", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return record.NewStore().Issue(ctx, tx, snapshot.Issue)
@@ -1551,7 +1551,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 			return nil, false, nil
 		}
 		closed, err = intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
-		if err != nil {
+		if err != nil && (!byPerson || !linkedRootPastLog(issue, err)) {
 			return nil, false, err
 		}
 		if closed.Event == 0 {
@@ -2050,6 +2050,70 @@ func (q *taskIssueQueue) oweWaitingNotices(hint intake.IssueHint, waiting []inta
 	q.deferReplay(events, hint)
 }
 
+// A root with a parent recovers what it missed from its log alone.
+func linkedRootPastLog(root *record.Issue, err error) bool {
+	return errors.Is(err, intake.ErrTaskLogUnusable) && root.Parent != nil && claim.IsTreeRoot(root.Key, root.Tree)
+}
+
+// A stop ends the work of a root, and a person's todo ends each stop and reopens each close before it, so neither
+// needs to know what came before.
+func (q *taskIssueQueue) settlesWhatCameBefore(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
+	if hint.Event == 0 || readEvent == nil || !hint.Lifecycle {
+		return hint.Event != 0 && hint.Kind == intake.StopReachedEventType, nil
+	}
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+	return err == nil && (personsTodo(change, fact) || taskLifecycleStops(snapshot, change)), err
+}
+
+func (q *taskIssueQueue) linkedRootLogUnusable(ctx context.Context, key string, through int64) (bool, error) {
+	if q.work.records == nil {
+		return false, nil
+	}
+	root, err := q.readTaskIssue(ctx, "read the root before taking a session's stop", key)
+	if err != nil || root == nil || root.Parent == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false, err
+	}
+	return q.work.rootLogUnusable(ctx, *root, through)
+}
+
+// missedBehindGap reads what an issue missed behind the last event that its log cannot return. It finds nothing where
+// no such part of the log can be used.
+func missedBehindGap(ctx context.Context, read eventPageRead, key string, after, through int64, parentNotice intake.IssueHint) ([]intake.TaskMissedEvent, bool, error) {
+	from := after
+	for after < through {
+		start := after
+		page, err := read(ctx, key, after)
+		if err != nil {
+			if dispatch.Unreachable(err) || ctx.Err() != nil {
+				return nil, false, err
+			}
+			return nil, false, nil
+		}
+		for _, raw := range page.Events {
+			var event dispatch.Event
+			if err := json.Unmarshal(raw, &event); err != nil || event.Seq > through {
+				break
+			}
+			if event.Seq != after+1 {
+				from = event.Seq - 1
+			}
+			after = event.Seq
+		}
+		if after < through && (!page.More || after == start) {
+			return nil, false, nil
+		}
+	}
+	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, read, key, from, through, parentNotice)
+	if errors.Is(err, intake.ErrTaskLogUnusable) {
+		return nil, false, nil
+	}
+	return missed, parentChanged, err
+}
+
+func personsTodo(change intake.TaskIssueLifecycle, fact intake.DispatchIssue) bool {
+	return change.Resumed && fact.DispatchUser() != ""
+}
+
 // missedStopFrom says where recoverMissedTaskStop's read of the issue's log starts.
 type missedStopFrom int
 
@@ -2082,6 +2146,17 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		from = max(from, scan.through)
 	}
 	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through, scan.parentNotice)
+	if hint := scan.parentNotice; from < hint.Revision && linkedRootPastLog(local, err) {
+		settles, readErr := q.settlesWhatCameBefore(ctx, snapshot, hint, scan.readEvent)
+		if readErr != nil {
+			return readErr
+		}
+		if settles {
+			q.work.log.Warn("issue worker: an event is taken without what came before it, which the event log cannot return",
+				"issue", snapshot.Issue, "seq", hint.Revision, "recorded", local.LastDispatchSeq, "error", err)
+			missed, err = nil, nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -2226,7 +2301,7 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		if err := q.catchUpRootOwnWrite(ctx, snapshot, fact); err != nil {
 			return false, err
 		}
-		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot)
+		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot, personsTodo(change, fact))
 		if errors.Is(err, errTaskRootAdmissionMoved) || errors.Is(err, intake.ErrTaskReopenNotAdmitted) {
 			return false, nil
 		}
@@ -2378,7 +2453,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	}
 	if resume && (change.Reopened || recovered) {
 		if !recovered && snapshot.Parent == nil {
-			if err := q.catchUpTaskClosedPeriod(ctx, snapshot, hint.Revision-1); err != nil {
+			if err := q.catchUpTaskClosedPeriod(ctx, snapshot, hint.Revision-1, personsTodo(change, fact)); err != nil {
 				return false, err
 			}
 		}
@@ -2411,6 +2486,16 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	}
 	if stop {
 		if preparedStop == nil {
+			if record.SessionStop(change.Actor) {
+				hidden, err := q.linkedRootLogUnusable(ctx, hint.Issue, fact.Seq-1)
+				if err != nil {
+					return false, err
+				}
+				if hidden {
+					// The log may hide a person's stop, which no session's todo may clear.
+					change.Actor = record.StopActorDispatch
+				}
+			}
 			preparedStop, err = q.prepareTaskLifecycleStop(ctx, hint.Issue, change, fact, move)
 			if err != nil {
 				return false, err
@@ -2769,8 +2854,12 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		}
 	}()
 	scan.took, scan.stopped = false, false
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan, start); err != nil {
-		return false, err
+	missed := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan, start)
+	if missed != nil {
+		root, err := q.recordedForStop(ctx, snapshot.Issue)
+		if err != nil || root == nil || !snapshot.Open || !linkedRootPastLog(root, missed) {
+			return false, missed
+		}
 	}
 	if scan.stopped && snapshot.Open {
 		if err := q.applyReadAfterMissedStops(ctx, snapshot, fact); err != nil {
