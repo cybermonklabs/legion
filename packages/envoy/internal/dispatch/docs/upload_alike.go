@@ -125,16 +125,31 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 			return pmdoc.BlockSpan{}, false
 		}
 	}
-	refusing := (refusingQuarters*shared + 3) / 4
+	refusing, inPosition := (refusingQuarters*shared+3)/4, a.keepsItsPosition(at, next)
 	for index, live := range a.live {
 		if index == at || !pmdoc.MarkAllowedInTextblock(markType, live.Node.Type) || !asAlike(stand, live) {
 			continue
 		}
-		if a.standing[a.stands[live.Node]] < standsByWords || a.shared(stand, live, refusing) >= refusing {
+		if a.standing[a.stands[live.Node]] < standsByWords || !inPosition && a.shared(stand, live, refusing) >= refusing {
 			return pmdoc.BlockSpan{}, false
 		}
 	}
 	return stand.BlockSpan, true
+}
+
+func (a *alikeBlocks) keepsItsPosition(at, next int) bool {
+	sameNeighbour := func(step int) bool {
+		for live, uploaded := at+step, next+step; ; live, uploaded = live+step, uploaded+step {
+			if live < 0 || live == len(a.live) || uploaded < 0 || uploaded == len(a.uploaded) {
+				return (live < 0 || live == len(a.live)) && (uploaded < 0 || uploaded == len(a.uploaded))
+			}
+			stand, there := a.stands[a.live[live].Node], a.uploaded[uploaded].Node
+			if a.standing[stand] == standsUnchanged || a.standing[there] == standsUnchanged {
+				return stand == there
+			}
+		}
+	}
+	return sameNeighbour(-1) && sameNeighbour(1)
 }
 
 func (a *alikeBlocks) moreThanHalf(one, other alikeBlock) bool {

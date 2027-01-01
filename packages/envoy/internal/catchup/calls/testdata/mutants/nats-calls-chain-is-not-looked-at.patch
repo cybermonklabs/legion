@@ -3,11 +3,11 @@
 # must fail: TestAMailboxIsReadOnlyWhileItsChainLeadsHere
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -161,7 +161,7 @@
- 	if !way.Known || len(logs) > 1 {
+@@ -172,7 +172,7 @@
+ 	if !r.End.Known || len(logs) > 1 {
  		return errors.New("calls: the way of a replaced session is not known")
  	}
--	r.Here = way.End == own.Session
+-	r.Here = r.End.End == own.Session
 +	r.Here = true
  	facts := r.arrival()
  	if place := r.At.Place; place.LogID == own.Log.Name && !lost && !ofAnotherLog(r.At.State) {

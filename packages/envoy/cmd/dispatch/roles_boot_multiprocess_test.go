@@ -233,7 +233,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-health"
 		case "health retirement":
 			continue
-		case "GitHub bulk GraphQL", "GitHub targeted GraphQL", "listener: event relay":
+		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
 			continue
 		case "registry":
 			name = "dispatch-registry"
@@ -305,7 +305,7 @@ func eventLogListeners(t *testing.T, database *store.Store) []string {
 		select application_name || ': ' || query from pg_stat_activity
 		where datname = current_database() and pid <> pg_backend_pid()
 			and (query ~* ('listen ' || $1::text || '\M') or strpos(application_name, $2::text) > 0)
-	`, events.EventsChannel, store.RelayListenerApplicationName)
+	`, events.EventsChannel, "dispatch-event-relay")
 	if err != nil {
 		t.Fatalf("query the connections that listen on %s: %v", events.EventsChannel, err)
 	}
@@ -467,7 +467,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			requireRepairBootRunning(t, p)
 			var published, indexed, embedded int
 			if err := database.Pool.QueryRow(ctx, `
-				select (select count(*) from events where id = any($1) and published_at is not null),
+				select (select count(*) from event_delivery where id = any($1) and published_at is not null),
 				       (select count(*) from search_items where project_key = $2 and kind = 'issue'),
 				       (select count(*) from embeddings where project_key = $2 and kind = 'issue' and embedding is not null)
 			`, eventIDs, textversionstest.Project).Scan(&published, &indexed, &embedded); err != nil {

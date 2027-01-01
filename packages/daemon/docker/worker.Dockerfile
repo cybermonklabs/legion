@@ -1241,7 +1241,8 @@ COPY --from=codex /out/codex /opt/legion/codex
 # Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
 # and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
 # Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
-# At launch, the selected role's staged skills are linked to the host's discovery directory.
+# At launch, the selected role's staged skills are linked to the host's discovery directory, and for
+# Claude Code its task agents beside them.
 # This has no dependency on pi-legion extensions, only its bundled community packages.
 USER root
 RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
@@ -1274,6 +1275,8 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
           --community-root "superpowers=$sp" \
           --community-root "compound-engineering=$ce"; \
       done; \
+      cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
+      test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \
     done; \
     echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion
