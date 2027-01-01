@@ -74,6 +74,51 @@ ran_in unset /tmp
 tmpdir_run 0 empty TMPDIR= 0
 ran_in empty /tmp
 
+real_rm=$(type -P rm)
+refused_removals() {
+  mkdir -p "$scratch/rm-bin"
+  printf '%s' "$1" > "$scratch/removals-to-refuse"
+  cat > "$scratch/rm-bin/rm" <<EOF
+#!/usr/bin/env bash
+left=\$(cat "$scratch/removals-to-refuse")
+if [ "\$left" -gt 0 ]; then
+  printf '%s' "\$((left - 1))" > "$scratch/removals-to-refuse"
+  echo "rm: cannot remove '\${!#}': Directory not empty" >&2
+  exit 1
+fi
+exec "$real_rm" "\$@"
+EOF
+  chmod +x "$scratch/rm-bin/rm"
+}
+still_held() {
+  local seen
+  seen=$(cat "$scratch/$1.seen")
+  if [ ! -d "$seen" ] || [ "$(grep -cF "$seen" "$scratch/$1.log")" != 1 ] || ! grep -F "$seen" "$scratch/$1.log" | grep -qF -- "$2"; then
+    printf '%s: the runner did not say in one line that %s is left and holds "%s":\n' "$1" "$seen" "$2" >&2
+    cat "$scratch/$1.log" >&2
+    exit 1
+  fi
+  "$real_rm" -rf -- "$seen"
+}
+search_path=$PATH
+refused_removals 2
+PATH=$scratch/rm-bin:$PATH
+tmpdir_run 0 removed-late "TMPDIR=$root" 0
+ran_in removed-late "$root"
+kept removed-late
+if grep -F 'could not remove' "$scratch/removed-late.log"; then
+  echo 'removed-late: the runner removed the directory and still said that it could not' >&2
+  exit 1
+fi
+refused_removals 1000
+tmpdir_run 0 never-removed "TMPDIR=$root" 0
+still_held never-removed 'it holds: '
+refused_removals 1000
+tmpdir_run 7 never-removed-failure "TMPDIR=$root" 7 leave
+still_held never-removed-failure probe-leftover
+kept never-removed
+PATH=$search_path
+
 refused relative client-tmp
 kept relative
 refused absent "$roots/absent"
