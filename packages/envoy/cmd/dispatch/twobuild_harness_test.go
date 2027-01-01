@@ -227,13 +227,19 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
-			endHoldsLeftByAStoppedServer(t, db)
+			for _, hold := range endLiveHolds(t, db) {
+				if step.binary.earlier {
+					t.Logf("the stopped earlier build %s left a live hold, which ends here: %s", commit, hold)
+				} else {
+					t.Errorf("the stopped build %s left a live hold: %s; want none, so that the next server can take it at once", commit, hold)
+				}
+			}
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
 	}
 }
 
-func endHoldsLeftByAStoppedServer(t *testing.T, db *store.Store) { //nolint:unused,nolintlint // used by the twobuild rows
+func endLiveHolds(t *testing.T, db *store.Store) []string { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	rows, err := db.Pool.Query(testwait.Context(t), `
 		update duty_holds held set expires_at = now()
@@ -241,15 +247,13 @@ func endHoldsLeftByAStoppedServer(t *testing.T, db *store.Store) { //nolint:unus
 		where held.name = live.name
 		returning live.name || ', with ' || live.remaining || ' left'`)
 	if err != nil {
-		t.Fatalf("end the holds that a stopped server left: %v", err)
+		t.Fatalf("end the live holds: %v", err)
 	}
-	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the holds that a stopped server left: %v", err)
+		t.Fatalf("read the live holds that ended: %v", err)
 	}
-	for _, hold := range left {
-		t.Logf("ended a live hold that a stopped server left: %s", hold)
-	}
+	return ended
 }
 
 func declareClickHouseDurable(t *testing.T, natsURL string) { //nolint:unused,nolintlint // used by the twobuild rows
