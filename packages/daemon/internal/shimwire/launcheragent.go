@@ -109,8 +109,9 @@ type LauncherAgent struct {
 // the generation ends, and one that a newer generation keeps does not. Where the database cannot be
 // reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told. Before
 // the first save of a start, a conversation that the start did not restore from its saved row counts
-// as unsaved even when the agent wrote nothing; one that it restored counts as unsaved only once its
-// file's length differs from the saved row's, or its time of change from the one the restore read.
+// as unsaved even when the agent wrote nothing. For one that it restored, a readable transcript with
+// the saved row's length and the time of change that the restore read does not by itself count as
+// unsaved.
 type LauncherUnsaved struct {
 	Since time.Time `json:"since"`
 	Error string    `json:"error"`
