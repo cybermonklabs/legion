@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type gapReason string
@@ -49,8 +50,8 @@ func RouteMountedAt(routes []core.ApiRoute, method, pattern string) *core.ApiRou
 
 func CliBindingSteps(routes []core.ApiRoute, command string, arguments goingtools.Arguments) ([]PlannedStep, []CapabilityGapAnswer, bool) {
 	type binding struct {
-		route           *core.ApiRoute
-		core.CliBinding `dispatch:"private"`
+		route              *core.ApiRoute
+		routing.CLIBinding `dispatch:"private"`
 	}
 	var held []binding
 	for index := range routes {
@@ -60,7 +61,7 @@ func CliBindingSteps(routes []core.ApiRoute, command string, arguments goingtool
 		}
 		for _, declared := range route.CLI {
 			if declared.Path == command {
-				held = append(held, binding{route: route, CliBinding: declared})
+				held = append(held, binding{route: route, CLIBinding: declared})
 			}
 		}
 	}
@@ -98,14 +99,14 @@ func CliBindingSteps(routes []core.ApiRoute, command string, arguments goingtool
 		return nil, []CapabilityGapAnswer{NoDeclarationGap(command, command+" is a read, which no step of a capability check judges")}, true
 	}
 	path, values, query, body := taken.route.Pattern, core.StepPath{}, url.Values{}, goingtools.Arguments{}
-	place := func(input core.CLIInput, value json.RawMessage) {
+	place := func(input routing.CLIInput, value json.RawMessage) {
 		switch input.In {
-		case PartPath:
+		case routing.PartPath:
 			values[input.Name] = printedArgument(value)
 			path = strings.ReplaceAll(path, "{"+input.Name+"}", url.PathEscape(values[input.Name]))
-		case core.PartQuery:
+		case routing.PartQuery:
 			query.Set(input.Name, printedArgument(value))
-		case core.PartBody:
+		case routing.PartBody:
 			body[input.Name] = value
 		}
 	}
@@ -129,7 +130,7 @@ func CliBindingSteps(routes []core.ApiRoute, command string, arguments goingtool
 			gaps = append(gaps, InputNotDeclaredGap(name))
 		}
 	}
-	for _, wildcard := range core.PatternWildcards(taken.route.Pattern) {
+	for _, wildcard := range routing.PatternWildcards(taken.route.Pattern) {
 		if _, filled := values[wildcard]; !filled {
 			return nil, append(gaps, RouteNotChosenGap(command+" takes "+taken.route.Method+" "+taken.route.Pattern+", and no argument fills {"+wildcard+"}")), true
 		}
@@ -138,7 +139,7 @@ func CliBindingSteps(routes []core.ApiRoute, command string, arguments goingtool
 		path += "?" + query.Encode()
 	}
 	var encoded []byte
-	if taken.route.Body.Kind != BodyNone {
+	if taken.route.Body.Kind != routing.BodyNone {
 		encoded = body.JSON()
 	}
 	return []PlannedStep{{Route: taken.route, Path: path, Values: values, Body: encoded}}, gaps, true

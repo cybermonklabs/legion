@@ -118,6 +118,8 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
+const RankRevisionQuery = `select revision from delivery_rank_project_revisions where project_key = $1`
+
 func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
 	if len(orders.projects) == 0 {
 		return nil
@@ -128,7 +130,7 @@ func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 				values ($1, 0) on conflict do nothing`, project); err != nil {
 				return err
 			}
-			if err := store.ExecLockWait(ctx, tx, `select revision from delivery_rank_project_revisions where project_key = $1 for update`, project); err != nil {
+			if err := store.ExecLockWait(ctx, tx, RankRevisionQuery+` for update`, project); err != nil {
 				return err
 			}
 			after, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
@@ -142,11 +144,9 @@ func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 			if _, err := tx.Exec(ctx, `select delivery_rank_advance_project($1)`, project); err != nil {
 				return fmt.Errorf("advance the delivery-rank revision of %s: %w", project, err)
 			}
-			var revision int64
-			if err := tx.QueryRow(ctx, `select revision from delivery_rank_project_revisions where project_key = $1`, project).Scan(&revision); err != nil {
+			if err := tx.QueryRow(ctx, RankRevisionQuery, project).Scan(&after.Revision); err != nil {
 				return fmt.Errorf("read the delivery-rank revision of %s: %w", project, err)
 			}
-			after.Revision = revision
 			event, err := s.RankOrderEvent(ctx, tx, project, actor, after)
 			if err != nil {
 				return err
