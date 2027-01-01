@@ -100,17 +100,12 @@ func (p *PlannedStatement) plan(ctx context.Context, text string) error {
 // and every argument, as for a statement that pgx sends. Once the transaction ended, it answers
 // pgx.ErrTxClosed.
 func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, values ...any) (pgx.Rows, error) {
-	if _, err := p.tx.Exec(ctx, "select "+boundedBy, pgx.QueryExecModeCacheStatement, milliseconds(bound)); err != nil {
+	if _, err := p.conn().Exec(ctx, "select "+boundedBy, pgx.QueryExecModeCacheStatement, milliseconds(bound)); err != nil {
 		return nil, err
 	}
 	for at, number := range p.open {
 		p.args[number-1] = values[at]
 	}
-	sent, err := p.tx.record(ctx, p.sql, p.args)
-	if err != nil {
-		return nil, err
-	}
-	defer sent()
 	if p.tracer != nil {
 		ctx = p.tracer.TraceQueryStart(ctx, p.conn(), pgx.TraceQueryStartData{SQL: p.sql, Args: p.args})
 	}
