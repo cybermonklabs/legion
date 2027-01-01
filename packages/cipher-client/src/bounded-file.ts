@@ -36,7 +36,7 @@ export function fileReadReason(error: unknown): string {
 
 export function fileReadCause(error: unknown): ErrorOptions | undefined {
   return error instanceof NotARegularFileError || error instanceof FileTooLargeError
-    ? { cause: error }
+    ? undefined
     : undefined;
 }
 
