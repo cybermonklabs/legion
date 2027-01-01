@@ -260,15 +260,17 @@ work='def last_report($r): [.attempts[]? | select(.definition.role == $r and .re
 def ran($seen; $roles): . as $flow | reduce $roles[] as $r ({};
   ([$flow.attempts[]? | select(.definition.role == $r) | .launches[]?.session // empty | $seen.sessions[.].program // empty] + ($seen.homes[$r] // []) | unique) as $on |
   if $on == [] then . else .[$r] = $on end);
-def first_line: .definition.text // "" | split("\n") | map(select(test("\\S")))[0];
-def gives($task): .given != null and $task != null and (.given | contains($task));
+def flat: [scan("\\S+")] | join(" ");
+def text: .definition.text // "" | flat;
+def gives($texts): (.given // "" | flat) as $given |
+  [$texts[] as $text | $given | index($text) | select(. != null) | {at: ., long: -($text | length), $text}] | min_by([.at, .long]).text;
 def work($seen; $roles; $with; $verbs): . as $flow | reduce $roles[] as $r ({};
-  ($flow | last_report($r)) as $a | $seen.sessions[$a.report.session // ""] as $agent | ($a | first_line) as $task |
-  ([$flow.attempts[]? | first_line | select(. != null and . != $task)] | unique) as $others |
-  ([$agent.lines[]?] | (map(gives($task)) | rindex(true)) as $from | if $from == null then null else .[$from + 1:] end) as $after |
-  ($after // [] | (map(. as $line | any($others[]; . as $other | $line | gives($other))) | index(true)) as $to | .[:$to]) as $own |
+  ($flow | last_report($r)) as $a | $seen.sessions[$a.report.session // ""] as $agent | ($a | text) as $task |
+  ([$flow.attempts[]? | text | select(. != "")] | unique) as $texts |
+  ([$agent.lines[]? | .task = gives($texts)] | (map(.task == $task) | rindex(true)) as $from | if $from == null then null else .[$from + 1:] end) as $after |
+  ($after // [] | (map(.task != null) | index(true)) as $to | .[:$to]) as $own |
   .[$r] = {status: $a.report.status,
-    given: (if $agent and $task then $after != null else null end),
+    given: (if $agent and $task != "" then $after != null else null end),
     command: (if $agent then [{done: true, runs: [$own[].runs[]?]}] | commands($with; $verbs) else null end)});
 def saw($homes): reduce ($homes | to_entries[]) as {$key, $value} (.;
   .homes[$key] = ((.homes[$key] // []) + [$value.program] | unique)
@@ -527,6 +529,12 @@ a command|envoy session list --json|{"name": "Bash", "rawInput": {"command": "en
 a command that Codex wraps|envoy session list|{"name": "exec_command", "rawInput": {"command": "/bin/bash -lc 'envoy session list'"}}
 a command of a tool without a name|envoy session list|{"rawInput": {"command": "envoy session list"}}
 a path, assignments and more commands|envoy session list|{"name": "Bash", "rawInput": {"command": "cd /x && A=b env C=d timeout 5 /opt/legion/bin/envoy session list; true"}}
+the last command behind another|envoy session list|{"name": "Bash", "rawInput": {"command": "true; test -f /x && envoy session list"}}
+a command behind another, and more commands||{"name": "Bash", "rawInput": {"command": "false && envoy session list; true"}}
+a command behind another, and a next line||{"name": "Bash", "rawInput": {"command": "false && envoy session list\ntrue"}}
+a command behind another in a group, and more commands||{"name": "Bash", "rawInput": {"command": "false && (envoy session list); true"}}
+a command behind another in a substitution||{"name": "Bash", "rawInput": {"command": "echo $(false && envoy session list)"}}
+a command after an exit||{"name": "Bash", "rawInput": {"command": "exit 0; envoy session list"}}
 a command in a substitution|envoy session list|{"name": "Bash", "rawInput": {"command": "x=\"$(envoy session list)\""}}
 a text that names the command||{"name": "Bash", "rawInput": {"command": "echo envoy session list"}}
 a text in quotes||{"name": "Bash", "rawInput": {"command": "echo 'x; envoy session list'"}}
@@ -540,6 +548,8 @@ a command after an if|envoy session list|{"name": "Bash", "rawInput": {"command"
 a loop||{"name": "Bash", "rawInput": {"command": "for x in 1; do envoy session list; done"}}
 a case||{"name": "Bash", "rawInput": {"command": "case x in y) envoy session list;; esac"}}
 a function||{"name": "Bash", "rawInput": {"command": "f() { envoy session list; }; true"}}
+a function in a subshell||{"name": "Bash", "rawInput": {"command": "f() (envoy session list); true"}}
+a command after a function in a subshell|envoy session list|{"name": "Bash", "rawInput": {"command": "f() (true); envoy session list"}}
 a command after a function|envoy session list|{"name": "Bash", "rawInput": {"command": "f() { true; }; envoy session list"}}
 a command whose failure is allowed||{"name": "Bash", "rawInput": {"command": "envoy session list \u007c\u007c true"}}
 a command that runs after a failure||{"name": "Bash", "rawInput": {"command": "true \u007c\u007c envoy session list"}}
@@ -599,9 +609,9 @@ EOF
   }
 
   test_work() {
-    local flow='{"attempts": [{"definition": {"role": "tester", "text": "\nCheck the line.\nAll of it."}, "launches": [{"session": "s1"}, {"session": "s2"}],
-      "report": {"session": "s2", "status": "applied"}}, {"definition": {"role": "tester", "text": "Later."}, "launches": []}]}' seen
-    seen=$(jq -c "$commands$work"'saw({tester: {program: "a", session: "s2", lines: [{n: 3, given: "Work. Check the line."}, {n: 4, runs: ["dispatch read"]}]}})
+    local flow='{"attempts": [{"definition": {"role": "tester", "text": "\nCheck the line.\n  All of it."}, "launches": [{"session": "s1"}, {"session": "s2"}],
+      "report": {"session": "s2", "status": "applied"}}, {"definition": {"role": "tester", "text": "Check the line.\nBut later."}, "launches": []}, {"definition": {"role": "merger", "text": "Check the line.\nAll of it. Merge."}}]}' seen
+    seen=$(jq -c "$commands$work"'saw({tester: {program: "a", session: "s2", lines: [{n: 3, given: "Work.\n\nCheck the line.\nAll of it.\n\nCheck the line. But later."}, {n: 4, runs: ["dispatch read"]}]}})
       | saw({tester: {program: "a", session: "s2", lines: [{n: 4, runs: ["dispatch read"]}, {n: 5, runs: ["dispatch report --body x"]}]}})
       | saw({other: {program: "b", session: "s1", lines: [{n: 1, given: "No."}]}})' <<<'{"homes": {}, "sessions": {}}')
     of_role() {
@@ -609,8 +619,12 @@ EOF
     }
     of_role 'the report of an agent' . . '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
     of_role 'a report before the task' '.sessions.s2.lines[2].n = 2 | .sessions.s2.lines |= sort_by(.n)' . '[{"tester":["a","b"]},{"status":"applied","given":true,"command":""}]'
-    of_role 'a report of the next task' '.sessions.s2.lines[2] = {n: 5, given: "Later."} | .sessions.s2.lines += [{n: 6, runs: ["dispatch report --body y"]}]' . \
+    of_role 'a report of the next task, with the same first line' '.sessions.s2.lines[2] = {n: 5, given: "Check the line.\nBut later."} | .sessions.s2.lines += [{n: 6, runs: ["dispatch report --body y"]}]' . \
       '[{"tester":["a","b"]},{"status":"applied","given":true,"command":""}]'
+    of_role 'a report after the task of another, with the same first line' '.sessions.s2.lines[0].given = "Check the line.\nBut later."' . \
+      '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
+    of_role 'a report after a task that begins with the same text' '.sessions.s2.lines[0].given = "Check the line.\nAll of it. Merge."' . \
+      '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
     of_role 'the report of another agent of the role' . '.attempts[0].report.session = "s1"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
     of_role 'the report of an agent that nobody saw' . '.attempts[0].report.session = "s3"' '[{"tester":["a","b"]},{"status":"applied","given":null,"command":null}]'
     of_role 'a task without a report' . 'del(.attempts[0].report)' '[{"tester":["a","b"]},{"status":null,"given":null,"command":null}]'
@@ -632,6 +646,32 @@ EOF
     of_target 'settings of production' '(.set.dispatch, .daemon.dispatch_url) = "https://dispatch.example.com"' 'STAGING_RUN_DISPATCH_URL is no address of staging: https://dispatch.example.com'
     of_target 'another target' '.set.mode = "scratch"' 'STAGING_RUN_TARGET is scratch, and this script works on staging only'
     of_target 'another repository' '.set.repository = "acme/x"' 'STAGING_RUN_REPOSITORY is not the test repository of staging: acme/x'
+  }
+
+  test_has_file() {
+    local held what path wanted
+    while IFS='|' read -r what path wanted; do
+      held=$(
+        reference='[{"name": "agents.files"}]' config='{"agents.files": {"a": "'$path'"}}' program=a file='{"b":[1,2]}'
+        setting() { echo agents.files; }
+        daemon() {
+          case $2 in
+            /same) echo 'b: [1, 2]' ;;
+            /other) echo 'b: [1]' ;;
+            /broken) echo 'b: [1' ;;
+            *) return 1 ;;
+          esac
+        }
+        has_file 2>/dev/null
+      ) || held=failed
+      gives "$what" . "\"$held\"" "\"$wanted\""
+    done <<'EOF'
+the same file of a program|/same|true
+another file of the program|/other|false
+a file that is no YAML|/broken|false
+a file that nobody can read|/none|false
+a program without a file||false
+EOF
   }
 
   test_finish() {
@@ -678,6 +718,7 @@ EOF
   test_refusals
   test_work
   test_target
+  test_has_file
   test_finish
   gives 'the kinds of the requests' "kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
     '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
@@ -1119,10 +1160,11 @@ program_file() {
   [ -n "${AGENT_ROLES_FILE:-}" ] || lack "AGENT_ROLES_FILE is not set" || return 1
   file=$(daemon cat "$AGENT_ROLES_FILE" </dev/null | bun -e 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))') || lack "the daemon cannot read $AGENT_ROLES_FILE"
 }
-installed_file() {
-  local path
+has_file() {
+  local path text
   path=$(jq -r --arg files "$(setting program)" --arg program "$program" '.[$files][$program] // "" | strings' <<<"$config")
-  { [ -n "$path" ] && daemon cat "$path" </dev/null | bun -e 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))'; } || echo null
+  text=$([ -n "$path" ] && daemon cat "$path" </dev/null | bun -e 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))') || text=null
+  jq --argjson file "$file" '. == $file' <<<"$text"
 }
 drive_missing_capability() {
   local file entry less entries='.capabilities | if type == "array" then map(tostring) else keys end'
@@ -1143,7 +1185,7 @@ drive_fourth_program() {
   local file session word=word-$RANDOM$RANDOM rows
   program_file || return 0
   keep .file "$(jq -nc --argjson with "$(with_role implementer with | takes "$file")" --argjson without "$(with_role implementer without | takes)" \
-    --argjson installed "$(installed_file | jq --argjson file "$file" '. == $file')" '$ARGS.named')"
+    --argjson installed "$(has_file)" '$ARGS.named')"
   jq -e '.file | .with.takes and .installed' "$at/evidence.json" >/dev/null || return 0
   begin talk || return 0
   keep .ours "$(in_pod "$pod" sh -c 'n=$(find /opt/legion -type f | wc -l); grep -rlF -- "$1" /opt/legion 2>/dev/null; echo "$n"' sh "$program" | jq -Rsc 'rtrimstr("\n") | split("\n") | {looked: (.[-1] | tonumber), found: .[:-1]}')"

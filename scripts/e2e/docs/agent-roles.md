@@ -20,7 +20,9 @@ A role that the launcher does not run has no such socket, and the script says so
 The client also tells which commands an agent ran.
 It reads the text of each shell call that ended without an error, and counts the commands in it.
 A command in a text, in a comment or in a tool of a plugin does not count.
-A command in an `if`, a loop, a `case` or a function, beside `||`, after `!` or in the background does not count either, because the text does not show that it ran or that it succeeded.
+A command in an `if`, a loop, a `case` or a function, beside `||`, after `!`, after an `exit` or in the background does not count either, because the text does not show that it ran or that it succeeded.
+A command after `&&` counts only when its list is the last one of the call, because the call's success shows then that it ran.
+In a longer script it counts only behind `cd`, `export`, `set`, `true` or `:`, which the script takes to succeed.
 In a list with `;` or a pipe the text does not show whether an earlier command failed, so the script also judges the effect of each operation where the daemon, Dispatch or another agent recorded it.
 
 [`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
@@ -46,7 +48,7 @@ When a command gets another name, change it there.
 
 |Case|What the script does|What it judges|
 |---|---|---|
-|`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program. The agent whose session sent the report of a task has the task's text in its conversation, and ran `dispatch report` after that text and before the text of its next task. The pull request is merged, each operation has its effect, and the agent used the command for it|
+|`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program. The agent whose session sent the report of a task has the task's whole text in its conversation, and ran `dispatch report` after that text and before the text of any other task. The pull request is merged, each operation has its effect, and the agent used the command for it|
 |`envoy`|It asks the implementer to find the architect, to write to it, to take a role, to read its inbox and to follow a topic. The architect writes to the role and to the topic|The other agent's conversation has the message, and the implementer has those to its role and its topic|
 |`questions`|It has the agent start a subagent, compacts it, and tries to turn the plan mode on|No model request before the compaction, after it or of the subagent has the question tool, the agent asked in Dispatch, and the launcher refuses the plan mode with the answer that is for that alone|
 |`same-conversation`|It tells the agent a word, stops it and starts it again, and has the controller compact it|The conversation is the same, and the agent gives the word each time without a tool|
