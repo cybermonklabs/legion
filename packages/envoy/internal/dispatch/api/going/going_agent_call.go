@@ -42,10 +42,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		defer cancel()
 	}
 	answer, refusal := a.callWith(calling, request, try)
-	if scope := missing.Load(); scope != nil {
-		reason := goingGrantScopeMissing + ":" + *scope
-		return agentwire.CallAnswer{}, apirefusal.AgentError(apicode.AgentGrantEnded, GoingGrantEnded{Reason: reason}.Error(), reason)
-	}
+	_ = missing
 	if try.final && refusal != nil && passingRefusal(refusal) {
 		return a.keepFailed(ctx, request, try, refusal)
 	}
