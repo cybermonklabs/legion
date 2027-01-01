@@ -264,18 +264,6 @@ It exits 2 for a flag that it cannot use.
 
 ## Writer hold recovery
 
-Each set of hub servers has a hold of its own: today's, and that of the servers that
-`BROKER_NATIVE_NATS_URLS` names. The second has the routes under `/v1/nats-hold/native`, the tables
-`nats_hold_native`, `nats_hold_native_log`, `nats_hold_native_records` and
-`nats_hold_native_record_deletes`, and the name `native` in the operator's client
-(`holdrecord.Config.Set`). Its signatures cover that name, so neither set takes a row or a record of the
-other. What this chapter says holds for each set by itself, with its own routes and tables.
-
-Write the first row of each set, `released`, with `Bootstrap` before you switch on its read:
-`BROKER_NATS_HOLD_READ` for today's, `BROKER_NATIVE_NATS_HOLD_READ` for the new one. No command calls
-`Bootstrap` for the new servers yet, so leave their switch off until one does. After a restore of
-the database, set the hold again for each set that had one.
-
 ### Restoring a lost hold row
 
 The route stores a restored row only at one above the highest gen
@@ -386,9 +374,7 @@ entry put back from another history, or an older version of this hold's journal 
 `bad_transition` naming the hold of a latest `held` entry that has no done record. The hand repair,
 by an admin of the database that holds the hold's rows, starts by reading the named hold's rows (`select * from nats_hold_records
 where hold_id = '<hold>'` and `select * from nats_hold_log where hold_id = '<hold>' order by gen`),
-then by cause. For a hold of the new servers, each statement names `nats_hold_native_records` and
-`nats_hold_native_log` instead: a gen or a hold id says nothing of its set, so the statements below
-would delete today's rows.
+then by cause:
 
 - A done record no hold of the operator's wrote: delete it by name (`delete from nats_hold_records
   where hold_id = '<hold>' and kind = 'done'`), then send the restore again.
@@ -425,9 +411,9 @@ verify-only. Verify-only is the operator's practice, not a rule the broker enfor
 takes any write a listed key signs. So a rotation goes in this order:
 
 1. Add the new public key to `BROKER_NATS_HOLD_SIGNING_KEYS` beside the old one, and roll it out to
-   the broker and to every command that verifies the hold's rows. The one list holds for both sets.
+   the broker and to every command that verifies the hold's rows.
 2. Sign with the new key alone, and destroy the old private key: the operator's commands hold only
-   the newest private key. Then, in a routine rotation, run one hold of each set under the new key, which
+   the newest private key. Then, in a routine rotation, run one hold under the new key, which
    re-signs the hold row, and within it re-sign the cutover row of the family `session` with
    `PutCutover` at the state it holds, so the first read in step 3 lists neither and step 4 deletes
    neither. The broker takes no other family, so a cutover row of another one stays signed by the
@@ -443,11 +429,7 @@ takes any write a listed key signs. So a rotation goes in this order:
    union all select 'nats_hold_log', gen::text from nats_hold_log where split_part(sig, '.', 1) in ('<old>', sig)
    union all select 'nats_hold_records', hold_id || ' ' || kind || ' ' || key from nats_hold_records where split_part(sig, '.', 1) in ('<old>', sig)
    union all select 'nats_hold_record_deletes', hold_id || ' ' || kind || ' ' || key from nats_hold_record_deletes where split_part(sig, '.', 1) in ('<old>', sig)
-   union all select 'nats_cutover', family from nats_cutover where split_part(sig, '.', 1) in ('<old>', sig)
-   union all select 'nats_hold_native', gen::text from nats_hold_native where split_part(sig, '.', 1) in ('<old>', sig)
-   union all select 'nats_hold_native_log', gen::text from nats_hold_native_log where split_part(sig, '.', 1) in ('<old>', sig)
-   union all select 'nats_hold_native_records', hold_id || ' ' || kind || ' ' || key from nats_hold_native_records where split_part(sig, '.', 1) in ('<old>', sig)
-   union all select 'nats_hold_native_record_deletes', hold_id || ' ' || kind || ' ' || key from nats_hold_native_record_deletes where split_part(sig, '.', 1) in ('<old>', sig);
+   union all select 'nats_cutover', family from nats_cutover where split_part(sig, '.', 1) in ('<old>', sig);
    ```
 
    Then read which records-only copies it signed, with `<copies>` the directory the copies are
@@ -470,9 +452,7 @@ takes any write a listed key signs. So a rotation goes in this order:
    and for each log entry it lists, first the journal of that entry's hold, since the journal names
    the entry (one the new key wrote last, of a hold that began under the old key, still names rows
    the old key signed, and the restore reads a journal naming rows its log does not hold as
-   unknown). A row that the read lists under a table `nats_hold_native…` is deleted from that table,
-   and the journal of such a log entry from `nats_hold_native_records`, by the same statements with
-   those names:
+   unknown):
 
    ```sql
    delete from nats_hold where gen = <gen>;

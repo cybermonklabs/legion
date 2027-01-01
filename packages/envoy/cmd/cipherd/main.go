@@ -270,8 +270,8 @@ func main() {
 		fatal(err)
 		defer pathPool.Close()
 	}
-	if cfg.NATS.Enabled() && (cfg.NATS.HoldRead || cfg.NATS.NativeHoldRead) {
-		holdPool, err = login.OpenPool("the hold read", holdPoolSize(cfg.NATS), preparesAHoldRead(cfg.NATS, login.Schema))
+	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
+		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 		fatal(err)
 		defer holdPool.Close()
 	}
@@ -281,7 +281,7 @@ func main() {
 		defer endsPool.Close()
 	}
 	fatal(login.start(ctx))
-	holdFloor, nativeHoldFloor := &signedrecord.Floor{}, &signedrecord.Floor{}
+	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
 	// production/agent-secrets/); with gcp-secret-manager,
@@ -537,7 +537,7 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor, nativeHoldFloor),
+		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
 		NATSEnds:     endRoutes(cfg.NATS, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
@@ -631,7 +631,7 @@ func main() {
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			deps.Hold = holdView(natshold.Store{Pool: holdPool, Schema: login.Schema}, cfg.NATS, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		var cut *connectionCut
 		if cfg.NATS.ServerNames != nil {
@@ -643,16 +643,12 @@ func main() {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
+		deps.LetsIn = cfg.NATS.PathsLetIn
 		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
 		fatal(err)
 		callout.today.Store(service)
 		if cfg.NATS.NativeURLs != nil {
-			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps, func(metrics *natscallout.Metrics) *natscallout.HoldView {
-				if !cfg.NATS.NativeHoldRead {
-					return nil
-				}
-				return holdView(natshold.Store{Pool: holdPool, Schema: login.Schema, Set: signedrecord.Native}, cfg.NATS, nativeHoldFloor, metrics)
-			}))
+			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps))
 		}
 		go func() {
 			level, err := service.Answering(ctx)

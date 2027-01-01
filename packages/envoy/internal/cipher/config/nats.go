@@ -138,6 +138,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	pathsLetIn, err := loadNATSPathsLetIn(getenv)
+	if err != nil {
+		return NATSCallout{}, err
+	}
 	serverNames, err := parseNATSServerNames(getenv(NATSServerNamesVariable), services)
 	if err != nil {
 		return NATSCallout{}, err
@@ -156,6 +160,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		ServerNames:      serverNames,
 		ServiceTokenFile: tokenFile,
 		SessionPaths:     sessionPaths,
+		PathsLetIn:       pathsLetIn,
 	}
 	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
 		return NATSCallout{}, err
@@ -174,6 +179,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	if err := refuseNativeLetInNowhere(settings); err != nil {
+		return NATSCallout{}, err
 	}
 	list := func(raw string) []string {
 		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
@@ -224,20 +232,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	return settings, nil
 }
 
-// NativeNATSHoldReadVariable says whether the auth service looks for a stop of the new servers. It has a switch
-// of its own, since the first row of that stop is written after today's.
-const NativeNATSHoldReadVariable = "BROKER_NATIVE_NATS_HOLD_READ"
-
 func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	var err error
 	if settings.HoldRead, err = natsSwitch(getenv, "BROKER_NATS_HOLD_READ"); err != nil {
 		return err
-	}
-	if settings.NativeHoldRead, err = natsSwitch(getenv, NativeNATSHoldReadVariable); err != nil {
-		return err
-	}
-	if settings.NativeHoldRead && settings.NativeURLs == nil {
-		return fmt.Errorf("%s is true, and %s is unset: the auth service answers no new servers, so there is no stop of theirs to read", NativeNATSHoldReadVariable, NativeNATSURLsVariable)
 	}
 	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {
 		return err

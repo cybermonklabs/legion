@@ -57,7 +57,7 @@ type Metrics struct {
 	decisions   *metrics.Counter
 	seconds     *metrics.Histogram
 	drops       *metrics.Counter
-	holdUnknown *setGauge
+	holdUnknown *metrics.Gauge
 	level       *setGauge
 	refused     *setGauge
 	reads       *metrics.Counter
@@ -65,12 +65,11 @@ type Metrics struct {
 }
 
 // On is the same series for the servers that hub names, each with the label hub beside its own. The answer
-// times and the reads of the databases stay one series for every set.
+// times, the reads of the databases and the reading of the writer hold stay one series for every set.
 func (m *Metrics) On(hub string) *Metrics {
 	on := *m
 	on.set = [][2]string{{"hub", hub}}
 	on.login(LoginState{Level: noLevel})
-	on.holdReading(false)
 	return &on
 }
 
@@ -116,7 +115,7 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 				"unopened (not sealed to the service's curve key), not_a_request (no authorization request JWT), pending_limit "+
 				"(dropped by the NATS client on arrival, past the subscription's pending limits, but for the time in which the "+
 				"service leaves a queue) and too_large (over the limit on one request)."),
-		holdUnknown: newSetGauge(registry, "broker_nats_callout_hold_unknown",
+		holdUnknown: registry.NewGauge("broker_nats_callout_hold_unknown",
 			"1 while the auth service's last reading of the NATS writer hold's row was unknown (no row, a row that does not verify, "+
 				"a gen below the one already read, a phase outside the three, or a failed read), when every client but the operator "+
 				"and the connection-cut login is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
@@ -132,7 +131,6 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),
 	}
 	m.login(LoginState{Level: noLevel})
-	m.holdReading(false)
 	for _, of := range readResults {
 		for _, result := range of.results {
 			m.reads.Declare(readLabels(of.read, result)...)
@@ -200,7 +198,7 @@ func (m *Metrics) holdReading(unknown bool) {
 	if unknown {
 		value = 1
 	}
-	m.holdUnknown.set(m.set, value)
+	m.holdUnknown.Set(value)
 }
 
 func (m *Metrics) record(kind string, refused *Refusal, took time.Duration) {

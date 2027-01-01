@@ -183,7 +183,6 @@ const (
 	labelUnsealed          = "unsealed"
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
-	labelHeld              = "held"
 	labelUserJWTInvalid    = "user_jwt_invalid"
 	labelLayoutUnknown     = "layout_unknown"
 	labelOperatorNotHeld   = "operator_user_not_held"
@@ -349,18 +348,9 @@ const operatorLife = 10 * time.Minute
 
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 
-// heldReason is the refusal of every client but the operator and the connection-cut login, which has
-// its own (connectionCutHeldReason), while the hold row holds held; its label in the decision counter
-// is labelHeld.
-const heldReason = "held: the NATS writer hold is set, and admits only its operator"
-
 func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision, error) {
-	phase, err := deps.Hold.phase(ctx)
-	switch {
-	case err != nil:
+	if _, err := deps.Hold.phase(ctx); err != nil {
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
-	case phase == natsgrant.OperatorPhaseHeld:
-		return Decision{}, refuse(labelHeld, heldReason)
 	}
 	decision.Grant = deps.answered(decision.Grant)
 	return decision, nil
@@ -374,7 +364,7 @@ func (d Deps) answered(grant natsgrant.Permissions) natsgrant.Permissions {
 }
 
 func operatorNotHeldReason(user string) string {
-	return "operator_user_not_held: the user " + user + " gets in while the NATS writer hold is held, where its server's layout step places it, and outside a hold only as the operator of a store account on a server at the step native"
+	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held, where its server's layout step places it"
 }
 
 func operatorDecision(entry config.NATSService, user string, layout natslayout.Layout, phase natsgrant.OperatorPhase) (decision Decision, admitted bool, err error) {
@@ -405,10 +395,10 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 		switch {
 		case !declared, !held && layout.Step != natslayout.StepNative:
 			return Decision{}, false, nil
-		case held:
-			grant = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name))
+		case layout.Step == natslayout.StepNative:
+			grant = natsgrant.OperatorReleasedIn(store.JetStream.Streams)
 		default:
-			grant = natsgrant.OperatorReleasedIn(phase, store.JetStream.Streams)
+			grant = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name))
 		}
 		account = store.Name
 	}
@@ -455,12 +445,12 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // but those two makes or changes a stream, and only the operator's removes one, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
-// phase's (decideOperator), and natsgrant.Operator's of no phase while the hold row cannot be read.
-// Every other client it would admit is refused while the row holds held or cannot be read
-// (outsideTheHold), but for the connection-cut login, which is refused while the row reads held
-// and admitted while it cannot be read (decideConnectionCut). Each reads the row once, after the
-// credential verified, so a client refused for its credential costs the broker's Postgres nothing.
-// A session's answer is held to its deadline after each later step of its
+// phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
+// phase, and every other client it would admit is refused (outsideTheHold), but for the
+// connection-cut login, which is refused while that row reads held and admitted while it cannot
+// be read (decideConnectionCut). Each reads the row once, after the credential verified, so a
+// client refused for its credential costs the broker's
+// Postgres nothing. A session's answer is held to its deadline after each later step of its
 // decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
 // its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is

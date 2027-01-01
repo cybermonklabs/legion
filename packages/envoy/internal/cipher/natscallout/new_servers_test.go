@@ -104,37 +104,34 @@ func TestASessionsCallIsItsServicesAlone(t *testing.T) {
 	t.Parallel()
 	r := newPlacementRig(t, config.NATSServiceKinds()...)
 	r.deps.NeedsLayout, r.deps.StreamsOperatorMade = true, true
+	r.deps.Hold = nil
 	stood := map[string]bool{}
-	for _, phase := range operatorPhases {
-		r.setPhase(t, phase)
-		for _, occupant := range everyOccupant() {
-			_, user, refused := r.placed(t, occupant, nativeTag)
-			if refused != nil || user.Audience != "CLIENTS" {
+	for _, occupant := range everyOccupant() {
+		_, user, refused := r.placed(t, occupant, nativeTag)
+		if refused != nil || user.Audience != "CLIENTS" {
+			continue
+		}
+		stood[occupant.Kind] = true
+		for _, side := range []struct{ service, calls, answers string }{
+			{natsgrant.KindRoleService, "envoy.roles.v1.*.session.>", "_INBOX_envoy.session.*.*.roles.>"},
+			{natsgrant.KindCatchupAnswer, "envoy.catchup.v1.*.session.>", "_INBOX_envoy.session.*.*.catchup.>"},
+		} {
+			require.Empty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, side.calls), "%+v sends a session's call", occupant)
+			hears, answers := rightsOn(user.Sub.Allow, user.Sub.Deny, side.calls), rightsOn(user.Pub.Allow, user.Pub.Deny, side.answers)
+			if occupant.Kind == side.service {
+				require.NotEmpty(t, hears, "%+v hears no session's call", occupant)
+				require.NotEmpty(t, answers, "%+v answers no session", occupant)
 				continue
 			}
-			stood[occupant.Kind] = true
-			for _, side := range []struct{ service, calls, answers string }{
-				{natsgrant.KindRoleService, "envoy.roles.v1.*.session.>", "_INBOX_envoy.session.*.*.roles.>"},
-				{natsgrant.KindCatchupAnswer, "envoy.catchup.v1.*.session.>", "_INBOX_envoy.session.*.*.catchup.>"},
-			} {
-				require.Empty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, side.calls), "%+v sends a session's call under %s", occupant, phase)
-				hears, answers := rightsOn(user.Sub.Allow, user.Sub.Deny, side.calls), rightsOn(user.Pub.Allow, user.Pub.Deny, side.answers)
-				if occupant.Kind == side.service {
-					require.NotEmpty(t, hears, "%+v hears no session's call", occupant)
-					require.NotEmpty(t, answers, "%+v answers no session", occupant)
-					continue
-				}
-				require.Empty(t, hears, "%+v hears a session's call under %s", occupant, phase)
-				require.Empty(t, answers, "%+v sends to the address of a session's answer under %s", occupant, phase)
-			}
+			require.Empty(t, hears, "%+v hears a session's call", occupant)
+			require.Empty(t, answers, "%+v sends to the address of a session's answer", occupant)
 		}
 	}
 	require.Equal(t, map[string]bool{"role-service": true, "catchup-answer": true, "dispatch": true, "operator": true, "audit-read": true}, stood)
 }
 
-// TestTheOperatorInAStoresAccount holds the login of each store account on the new servers, outside a hold, to
-// a right that is written by hand: the state of its account's stores, and the delete of those that are the role
-// service's while the hold's row can be read.
+// TestTheOperatorInAStoresAccount holds the login of each store account on the new servers to a right that is
+// written by hand: the state of its account's stores, and the delete of those that are the role service's.
 func TestTheOperatorInAStoresAccount(t *testing.T) {
 	t.Parallel()
 	state := func(stream string) []string {
@@ -155,39 +152,28 @@ func TestTheOperatorInAStoresAccount(t *testing.T) {
 	} {
 		t.Run(row.user, func(t *testing.T) {
 			t.Parallel()
-			reads := []string{"$JS.API.INFO"}
+			want := []string{"$JS.API.INFO"}
 			for _, store := range row.stores {
-				reads = append(reads, state(store)...)
+				want = append(want, state(store)...)
 			}
-			readsAndDeletes := reads
 			for _, store := range row.deletes {
-				readsAndDeletes = append(readsAndDeletes, "$JS.API.STREAM.DELETE."+store)
+				want = append(want, "$JS.API.STREAM.DELETE."+store)
 			}
 			occupant := natslayout.Occupant{Kind: natsgrant.KindOperator, User: row.user}
 			r := newPlacementRig(t, config.NATSOperator)
-			for name, phase := range map[string]struct {
-				set  func()
-				want []string
-			}{
-				"released":          {func() { r.setPhase(t, natsgrant.OperatorPhaseReleased) }, readsAndDeletes},
-				"prepare":           {func() { r.setPhase(t, natsgrant.OperatorPhasePrepare) }, readsAndDeletes},
-				"no row to be read": {func() { r.hold.set(holdAnswer{}) }, reads},
-			} {
-				phase.set()
-				decision, user, refused := r.placed(t, occupant, nativeTag)
-				require.Nil(t, refused, name)
-				require.Equal(t, row.account, user.Audience, name)
-				grant := decision.Grant
-				if row.account == "MAILBOXES" {
-					grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool {
-						return slices.Contains(strings.Split(entry, "."), "ENVOY_ROLE_MAILBOXES")
-					})
-				}
-				require.ElementsMatch(t, phase.want, grant.Publish, name)
-				require.Equal(t, []string{"_INBOX_envoy._operator.>"}, grant.Subscribe, name)
+			r.deps.Hold = nil
+			decision, user, refused := r.placed(t, occupant, nativeTag)
+			require.Nil(t, refused)
+			require.Equal(t, row.account, user.Audience)
+			grant := decision.Grant
+			if row.account == "MAILBOXES" {
+				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool {
+					return slices.Contains(strings.Split(entry, "."), "ENVOY_ROLE_MAILBOXES")
+				})
 			}
+			require.ElementsMatch(t, want, grant.Publish)
+			require.Equal(t, []string{"_INBOX_envoy._operator.>"}, grant.Subscribe)
 			for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
-				r.setPhase(t, natsgrant.OperatorPhaseReleased)
 				r.refusedAs(t, "operator_user_not_held", occupant, tags...)
 			}
 		})

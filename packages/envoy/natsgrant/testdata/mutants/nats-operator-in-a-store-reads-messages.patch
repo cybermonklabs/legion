@@ -3,12 +3,12 @@
 # must fail: TestTheOperatorInAStoresAccount/operator-mailboxes
 --- a/packages/envoy/natsgrant/held_rows.go
 +++ b/packages/envoy/natsgrant/held_rows.go
-@@ -99,7 +99,7 @@
- func OperatorReleasedIn(phase OperatorPhase, streams []string) Permissions {
+@@ -97,7 +97,7 @@
+ func OperatorReleasedIn(streams []string) Permissions {
  	publish := []string{jsAPI + "INFO"}
  	for _, stream := range streams {
 -		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"CONSUMER.LIST."+stream, jsAPI+"CONSUMER.INFO."+stream+".*")
 +		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"CONSUMER.LIST."+stream, jsAPI+"CONSUMER.INFO."+stream+".*", jsAPI+"STREAM.MSG.GET."+stream)
- 	}
- 	if phase == OperatorPhaseReleased || phase == OperatorPhasePrepare {
- 		for _, stream := range streams {
+ 		if slices.Contains(RoleServiceStores(), stream) {
+ 			publish = append(publish, jsAPI+"STREAM.DELETE."+stream)
+ 		}

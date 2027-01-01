@@ -312,14 +312,11 @@ func TestNATSCalloutSettings(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name, todays, native, holdRead string
-		want, refusal                  []string
+		name, todays, native string
+		want, refusal        []string
 	}{
 		{name: "unset"},
 		{name: "another server on each list", native: " nats://hub-c:4222, hub-a:4223 ", want: []string{"nats://hub-c:4222", "hub-a:4223"}},
-		{name: "its switch", native: "nats://hub-c:4222", holdRead: "true", want: []string{"nats://hub-c:4222"}},
-		{name: "the switch without the servers", holdRead: "true", refusal: []string{"BROKER_NATIVE_NATS_HOLD_READ", "BROKER_NATIVE_NATS_URLS"}},
-		{name: "a switch that is neither true nor false", native: "nats://hub-c:4222", holdRead: "yes", refusal: []string{"BROKER_NATIVE_NATS_HOLD_READ"}},
 		{name: "none of todays", todays: "-", native: "nats://hub-c:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS", "BROKER_NATS_URLS"}},
 		{name: "one of todays", native: "nats://hub-c:4222, nats://hub-b:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 2", "BROKER_NATS_URLS"}},
 		{name: "one of todays without its scheme", native: "hub-b:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
@@ -334,11 +331,11 @@ func TestNATSCalloutSettings(t *testing.T) {
 					delete(e, name)
 				}
 			}
-			e["BROKER_NATIVE_NATS_URLS"], e["BROKER_NATIVE_NATS_HOLD_READ"] = row.native, row.holdRead
+			e["BROKER_NATIVE_NATS_URLS"] = row.native
 			cfg, err := Load(env(e))
 			if row.refusal == nil {
-				if err != nil || !slices.Equal(cfg.NATS.NativeURLs, row.want) || cfg.NATS.NativeHoldRead != (row.holdRead == "true") || cfg.NATS.HoldRead {
-					t.Fatalf("read the new servers %q and the switches %t and %t with the error %v, want %q", cfg.NATS.NativeURLs, cfg.NATS.HoldRead, cfg.NATS.NativeHoldRead, err, row.want)
+				if err != nil || !slices.Equal(cfg.NATS.NativeURLs, row.want) {
+					t.Fatalf("read the new servers %q with the error %v, want %q", cfg.NATS.NativeURLs, err, row.want)
 				}
 				return
 			}
