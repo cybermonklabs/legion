@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The listener's forward notices, `notifications.envoy.kept.forwarded.>`, are a family of
+  `natsgrant.ProtectedFamilies` that only the listeners and Dispatch write. At any login level, each
+  other login that the auth service signs in, or that a hub builds from `natsgrant`, is denied that
+  family, and login level 7 promises the deny. The levels before it are unchanged, and the image's
+  login-level label includes the new one. On a hub that holds the stream ENVOY_NOTIFICATIONS,
+  level 7 cannot be taken back to level 6, since the stream captures the forward notices.
+
+  A hub whose static users take this deny rolls its clustered pods once, or replaces its VM once
+  with NATS unavailable until the replacement starts. A user with `permissions` of its own takes
+  none. Where such a user may publish `notifications.>`, add the deny
+  `notifications.envoy.kept.forwarded.>` to its own rules. Until then `staticcensus` refuses the
+  hub's `auth.conf` and names the user.
+time: 2026-12-31T23:43:46Z
+custom:
+  Issue: INFRA-6630

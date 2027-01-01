@@ -6,6 +6,7 @@ import type {
 } from "@legion/proof-editor/transport";
 
 import { reconnectDelayMs } from "../../api/live-socket";
+import { webSocketParameters } from "../../api/request-context";
 import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
@@ -156,5 +157,11 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
     () => import("@legion/proof-editor/transport")
   );
   return (artifactId, callbacks) =>
-    createDocumentConnection({ artifactId, callbacks, reconnectDelayMs, url: wsUrl(artifactId) });
+    createDocumentConnection({
+      artifactId,
+      callbacks,
+      parameters: webSocketParameters(),
+      reconnectDelayMs,
+      url: wsUrl(artifactId),
+    });
 }

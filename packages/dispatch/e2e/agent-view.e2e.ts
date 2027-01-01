@@ -1390,7 +1390,11 @@ test("a session that has published nothing renders as empty, not as a conversati
   browser,
 }) => {
   const sessionID = "01a0e0c1-0000-7000-8000-00000000beef";
-  await setAgentStreamResponder(sessionID, true);
+  await publishAgentStreamFrame(
+    sessionID,
+    { earlier: null, frames: [], session_id: sessionID, v: 1 },
+    "replay"
+  );
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -1894,7 +1898,7 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
   await setLiveSessions([planner, phone]);
   await publishAgentStreamFrame(
     phone.session_id,
-    { frames: [], session_id: phone.session_id, v: 1 },
+    { earlier: null, frames: [], session_id: phone.session_id, v: 1 },
     "replay"
   );
   const context = await asUser(browser, "alice");

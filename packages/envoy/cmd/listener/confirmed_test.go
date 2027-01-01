@@ -528,7 +528,6 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		later  error
 		keep   error
 		status int
-		takes  bool
 		agent  bool
 		both   bool
 		noLead bool
@@ -543,8 +542,8 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		{name: "the next forward is refused", later: refused, status: http.StatusForbidden, both: true},
 		{name: "the bus refuses to keep the message", change: release, keep: bus.ErrSubjectNotDeployed, status: http.StatusServiceUnavailable},
 		{name: "the message is too large to keep", change: release, keep: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
-		{name: "the message is kept for the next holder", change: release, status: http.StatusAccepted, takes: true},
-		{name: "the message is handed to the role's daemon", fields: map[string]any{"source": "agent", "source_session": "ses_maybe_second"}, change: release, status: http.StatusOK, takes: true, agent: true},
+		{name: "nobody holds the role, so the message would be kept", change: release, status: http.StatusAccepted},
+		{name: "nobody holds the role, so its daemon would take the message", fields: map[string]any{"source": "agent", "source_session": "ses_maybe_second"}, change: release, status: http.StatusOK, agent: true},
 	} {
 		for _, earlier := range []struct {
 			name  string
@@ -612,7 +611,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 				}
 				var body listenerwire.APIError
 				_ = json.Unmarshal(answer.Body.Bytes(), &body)
-				if earlier.maybe && !exit.takes {
+				if earlier.maybe {
 					if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored || answer.Header().Get("Retry-After") != "1" {
 						t.Fatalf("the send answered %d %s (Retry-After %q), want 503 %s to be sent again under its key: its first forward may be stored",
 							answer.Code, answer.Body, answer.Header().Get("Retry-After"), listenerwire.CodeMaybeStored)

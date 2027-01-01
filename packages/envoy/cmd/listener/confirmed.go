@@ -685,6 +685,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		}
 		switch {
 		case err != nil:
+		case resolved.State == roles.Unclaimed && len(send.unsettled) > 0:
+			send.windowEnded()
+			return
 		case resolved.State == roles.Unclaimed || resolved.State == roles.Lapsed && (send.connectedOnly || send.older != nil && len(send.unsettled) == 0):
 			send.noHolder(resolved)
 			return
