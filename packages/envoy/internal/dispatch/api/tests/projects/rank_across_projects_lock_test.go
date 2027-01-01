@@ -4,6 +4,7 @@ package projects_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -189,7 +190,7 @@ func testCrossRankContention(t *testing.T) {
 				_, err := next.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "BB")
 				queued <- err
 			}()
-			nextPID := store.BackendPID(next)
+			nextPID := store.ConnForTest(next).PgConn().PID()
 			testwait.Eventually(t, "the next blocker to queue behind the held key", func() bool {
 				queued, err := storetest.QueuedBehind(context.Background(), holder, nextPID)
 				if err != nil {
@@ -293,7 +294,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 
 func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	trace := apitest.NewCrossRankTrace(func(s apitest.CrossRankStatement) bool {
-		return s.Request == "create under a parent" && len(s.Args) != 0 && s.Args[0] == advisorystore.DependencyTreeLockNamespace
+		return s.Request == "create under a parent" && strings.Contains(s.SQL, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
 	})
 	defer trace.Release()
 	r := testserver.NewCrossRankRig(t, trace)

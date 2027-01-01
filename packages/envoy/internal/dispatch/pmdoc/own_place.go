@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -1018,7 +1017,7 @@ func (t placeText) within(r Range) placeText {
 	return placeText{units: t.units[from:to], positions: t.positions[from:to]}
 }
 
-func (t placeText) String() string { return lineending.ToLF(string(utf16.Decode(t.units))) }
+func (t placeText) String() string { return lineending.ToLF(text.Decode16(t.units)) }
 
 func (t placeText) holdWordOutside(parts []markedPart) bool {
 	part := 0
