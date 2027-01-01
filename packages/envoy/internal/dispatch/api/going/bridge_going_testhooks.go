@@ -171,6 +171,8 @@ type GoingLineInputForTest = goingLineInput
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
+var GoingNamesSplitForTest = goingNamesSplit
+
 func GoingNodeRuleHolderForTest(v *goingNodeRule) string { return v.holder }
 
 func GoingNodeRuleOpenForTest(v *goingNodeRule) string { return v.open }
@@ -332,6 +334,10 @@ var ServerConfirmGoingApprovalForTest = func(s *core.Server, ctx context.Context
 var ServerGoingRowCheckRefusalForTest = func(s *core.Server, run, reason string, err error) *apirefusal.AgentRefusal {
 	return Of(s).goingRowCheckRefusal(run, reason, err)
 }
+
+var ServerNamesSeenByForTest = (*Server).namesSeenBy
+
+var ServerNamesSeenForTest = (*Server).namesSeen
 
 var ServerReadFirstLineForTest = (*Server).readFirstLine
 
