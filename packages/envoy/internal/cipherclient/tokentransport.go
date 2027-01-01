@@ -39,7 +39,7 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	presented := r.Clone(r.Context())
 	presented.Header.Set("Authorization", "DPoP "+token.AccessToken)
 	resp, err := t.signed.RoundTrip(presented)
-	if err == nil && refusedAsNotActive(resp) {
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
 		t.client.drop(r.Context(), token)
 		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
 		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
