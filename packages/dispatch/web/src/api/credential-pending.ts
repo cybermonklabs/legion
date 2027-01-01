@@ -1,3 +1,4 @@
+import type { CredentialPendingResponse, CredentialPendingRow } from "@legion/contracts";
 import {
   type Query,
   type QueryClient,
@@ -5,10 +6,8 @@ import {
   type UseQueryResult,
   useQuery,
 } from "@tanstack/react-query";
-
 import { api } from "./client";
 import { backgroundRead, readingAs } from "./read-purpose";
-import type { CredentialPendingResponse, CredentialPendingRow } from "./types";
 
 export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
 

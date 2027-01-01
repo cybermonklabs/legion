@@ -64,6 +64,7 @@ type RouteTour struct {
 	Keys                        atomic.Int32
 	commentIssue                apitest.TourIssue
 	RouteRequests               *apitest.RouteRequests
+	DocumentsDown               *atomic.Bool
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
 }
@@ -176,10 +177,13 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
+	documentsDown := &atomic.Bool{}
 	eventStore := NewSightEventStore(t)
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		Store:                    database,
-		DocsTestOptions:          apitest.DocsTestOptions{LeavesOwedSettlements: true},
+		Store: database,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true, Persistence: func(database *store.Store) docs.VersionedStore {
+			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
+		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -218,6 +222,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		RewriteModel:   stand,
 		Statements:     statements,
 		RouteRequests:  requests,
+		DocumentsDown:  documentsDown,
 		EventStore:     eventStore,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
@@ -448,7 +453,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 func OutageByItsDaemon(t *testing.T, tour *RouteTour, key string, body map[string]any) TourRequest {
 	t.Helper()
 	caller := NewBrokerCaller(t)
-	token := "a-tour-outage-daemon-token-" + key
+	token := "a-tour-outage-daemon-token-" + key + "-" + caller.Jkt
 	answer := LiveDaemonTokenOf(caller.Jkt, key)
 	tour.BrokerSays(token, answer)
 	return TourRequest{

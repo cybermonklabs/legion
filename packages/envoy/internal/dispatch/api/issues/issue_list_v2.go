@@ -1033,11 +1033,7 @@ func issueKeyedSummaryJoinsReading(progress, revisions string) string {
 	` + IssueMovedJoin
 }
 
-var issueProgressLateralV2 = `
-	left join lateral (
-		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c where c.parent_key = i.key and ` + issueSeenV2("$19")("c") + `
-	) progress on true`
+var issueProgressLateralV2 = issuekit.IssueProgressLateralOf(false, issuekit.IssueChildSeen("$19"))
 
 func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 	if f.Ancestor {

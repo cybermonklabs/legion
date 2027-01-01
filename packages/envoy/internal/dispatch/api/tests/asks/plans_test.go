@@ -175,13 +175,13 @@ func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 	rating := map[string]any{"rating": 3, "rating_reason": "The plan was late."}
 
 	step := apitest.PutRating(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.StepIdentity(daemon), rating))
-	apitest.ExpectRefusal(t, "a rating of a step", step, http.StatusBadRequest, contracts.StepInputCode, "rating")
+	apitest.RequireRefused(t, step, http.StatusBadRequest, contracts.StepInputCode, "rating")
 	merge := apitest.PutRating(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.RetroIdentity(daemon, 1), apitest.WithFields(rating, map[string]any{"kind": "merge"})))
-	apitest.ExpectRefusal(t, "a rating of a merge", merge, http.StatusBadRequest, contracts.StepInputCode, "rating")
+	apitest.RequireRefused(t, merge, http.StatusBadRequest, contracts.StepInputCode, "rating")
 	held := uuid.NewString()
 	apitest.PutStepOK(t, handler, issue, held, apitest.ImplementerStart(daemon))
 	asRetro := apitest.PutRating(t, handler, issue, held, apitest.WithFields(apitest.RetroIdentity(daemon, 1), rating))
-	apitest.ExpectRefusal(t, "a rating of a record held as a step", asRetro, http.StatusBadRequest, contracts.StepInputCode, "rating")
+	apitest.RequireRefused(t, asRetro, http.StatusBadRequest, contracts.StepInputCode, "rating")
 
 	unrated := uuid.NewString()
 	written := apitest.PutStepOK(t, handler, issue, unrated, apitest.WithFields(apitest.RetroIdentity(daemon, 1), apitest.WithFields(rating, map[string]any{"started_at": apitest.StepStart})))
@@ -231,16 +231,16 @@ func TestARatingWriteRefusesItsBadValues(t *testing.T) {
 		{"a reason of 2,001 code points", apitest.WithFields(retro, map[string]any{"rating": 3, "rating_reason": strings.Repeat("é", 2001)}), "rating_reason holds 2001 characters"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			apitest.ExpectRefusal(t, row.name, apitest.PutRating(t, handler, issue, uuid.NewString(), row.body), http.StatusBadRequest, contracts.StepInputCode, row.refusal)
+			apitest.RequireRefused(t, apitest.PutRating(t, handler, issue, uuid.NewString(), row.body), http.StatusBadRequest, contracts.StepInputCode, row.refusal)
 		})
 	}
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 0 {
 		t.Fatalf("the refused ratings left %d records, want none", len(steps))
 	}
 	fromAgent := apitest.PutRating(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.RetroIdentity(map[string]any{"kind": "session", "id": "ses_agent"}, 1), map[string]any{"rating_reason": "Why."}))
-	apitest.ExpectRefusal(t, "no rating from an agent's session", fromAgent, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+	apitest.RequireRefused(t, fromAgent, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
 	missing := apitest.PutRating(t, handler, "LEG-999", uuid.NewString(), noReason)
-	apitest.ExpectRefusal(t, "a rating with no reason of LEG-999", missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
+	apitest.RequireRefused(t, missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
 	if written := apitest.PutStepOK(t, handler, issue, uuid.NewString(), retro); written.Kind != "retro" || written.Rating != nil {
 		t.Fatalf("the step route answers %s for the retro's identity alone, want the retro with no rating", apitest.AsJSON(t, written))
 	}
@@ -258,7 +258,7 @@ func TestARatingReasonHoldingANulIsRefused(t *testing.T) {
 	id := uuid.NewString()
 
 	refused := apitest.PutRating(t, handler, issue, id, apitest.WithFields(retro, map[string]any{"rating": 3, "rating_reason": "The plan\x00 was late."}))
-	apitest.ExpectRefusal(t, "a reason holding a NUL", refused, http.StatusBadRequest, "NUL_CHARACTER",
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "NUL_CHARACTER",
 		"rating_reason holds a NUL character (U+0000) at character 9, which Dispatch cannot store")
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 0 {
 		t.Fatalf("the refused rating left %d records, want none", len(steps))
@@ -495,13 +495,15 @@ func TestTheReadOfPlansRefusesAnUnknownProjectAndABadWindow(t *testing.T) {
 	testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
 
 	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/NOPE/plans", nil, "alice")
-	apitest.ExpectRefusal(t, "the plans of NOPE", missing, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	apitest.RequireRefused(t, missing, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	for _, query := range []string{
 		"?since=yesterday", "?until=2026-13-01", "?since=2026-11-17T00:00:00Z&until=2026-11-16T00:00:00Z",
 		"?since=2026-11-17T00:00:00Z&until=2026-11-17T00:00:00Z",
 	} {
 		refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans"+query, nil, "alice")
-		apitest.ExpectRefusal(t, "the plans of LEG"+query, refused, http.StatusBadRequest, "INVALID_QUERY")
+		t.Run("the plans of LEG"+query, func(t *testing.T) {
+			apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_QUERY")
+		})
 	}
 	if read := apitest.ReadPlans(t, handler, "LEG", "?since=2026-11-01T00:00:00Z"); read.Issues == nil || len(read.Issues) != 0 {
 		t.Fatalf("the plans of a project with no finished issue are %s, want an empty list", apitest.AsJSON(t, read))
@@ -692,7 +694,7 @@ func TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues(t *testing.T) {
 		}
 	}
 	refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans?planned_or_rated=yes", nil, "alice")
-	apitest.ExpectRefusal(t, "the v2 plans of LEG with planned_or_rated=yes", refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
 }
 
 func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
@@ -702,7 +704,9 @@ func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
 
 	for _, limit := range []string{"0", "-1", strconv.Itoa(legion.ProjectPlansLimitMaxForTest + 1), "many", "2.5"} {
 		refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans?planned_or_rated=true&limit="+limit, nil, "alice")
-		apitest.ExpectRefusal(t, "the plans of LEG with limit "+limit, refused, http.StatusBadRequest, "INVALID_QUERY", "limit")
+		t.Run("the plans of LEG with limit "+limit, func(t *testing.T) {
+			apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_QUERY", "limit")
+		})
 	}
 	for _, limit := range []int{1, legion.ProjectPlansLimitMaxForTest} {
 		apitest.ReadPlans(t, handler, "LEG", "?planned_or_rated=true&limit="+strconv.Itoa(limit))
@@ -716,7 +720,9 @@ func TestTheReadOfPlansRefusesAPlannedOrRatedOtherThanTrueOrFalse(t *testing.T) 
 
 	for _, value := range []string{"yes", "1", "True"} {
 		refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans?planned_or_rated="+value, nil, "alice")
-		apitest.ExpectRefusal(t, "the plans of LEG with planned_or_rated="+value, refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
+		t.Run("the plans of LEG with planned_or_rated="+value, func(t *testing.T) {
+			apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
+		})
 	}
 	for _, value := range []string{"true", "false"} {
 		apitest.ReadPlans(t, handler, "LEG", "?planned_or_rated="+value)
@@ -802,14 +808,16 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := apitest.PutPlanRecord(t, handler, issues[0], uuid.NewString(), row.body)
-			apitest.ExpectRefusal(t, row.name, response, http.StatusBadRequest, contracts.PlanInputCode, row.field)
+			apitest.RequireRefused(t, response, http.StatusBadRequest, contracts.PlanInputCode, row.field)
 		})
 	}
 	over := strings.Repeat("r", 33)
 	for _, step := range []string{over, over + ":owner"} {
 		response := apitest.PutPlanRecord(t, handler, issues[0], uuid.NewString(),
 			apitest.WithFields(plan, map[string]any{"tasks": []map[string]any{{"id": "default", "steps": []string{"planner", step}}}}))
-		apitest.ExpectRefusal(t, "a step of "+step, response, http.StatusBadRequest, contracts.PlanInputCode, strconv.Quote(step), strconv.Quote(over))
+		t.Run("a step of "+step, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, contracts.PlanInputCode, strconv.Quote(step), strconv.Quote(over))
+		})
 	}
 	request := httptest.NewRequest(http.MethodPut, "/api/v1/issues/"+issues[0]+"/plans/"+uuid.NewString(),
 		bytes.NewReader([]byte(`{"actor":{"kind":"session","id":"legion-daemon:LEG"},"generation":1,"source":"default","tasks":"planner"}`)))
@@ -817,7 +825,7 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	apitest.ExpectRefusal(t, "a tasks that is no list", response, http.StatusBadRequest, "INVALID_JSON")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_JSON")
 	if apitest.HoldsPlan(t, handler, issues[0]) {
 		t.Fatalf("the refused plans left a plan of %s, want none", issues[0])
 	}
@@ -825,7 +833,7 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	id := uuid.NewString()
 	apitest.PutPlanRecordOK(t, handler, issues[0], id, plan)
 	other := apitest.PutPlanRecord(t, handler, issues[1], id, plan)
-	apitest.ExpectRefusal(t, "the plan id of "+issues[0]+" on "+issues[1], other, http.StatusConflict, contracts.PlanOtherIssueCode, issues[0], issues[1])
+	apitest.RequireRefused(t, other, http.StatusConflict, contracts.PlanOtherIssueCode, issues[0], issues[1])
 }
 
 // If this test fails because it is brittle, delete it.
