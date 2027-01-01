@@ -649,6 +649,7 @@ An unbound caller cannot refresh a hidden role claimant; a successful claim's an
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
 While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`, and so is one with a broker token that the session's own entry does not name; other registrations keep the store warning.
 That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, the session bucket's TTL (default two hours) after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
+While the store is unavailable, a registration whose token states a move of the session needs the session's entry to name its key, not only its person: without that it is answered 503 `known_record_unreadable` and changes nothing (`errMoveUnjudged`, `cmd/listener/mail_authorization.go`).
 A registration with a broker token that is refused for a topic is answered 403 there too, and changes nothing; where the session's entry does not name its caller, the answer is that 503, whatever the topic.
 Unsubscribe and session or interest deletion treat a hidden session as unknown and leave it unchanged.
 A broker caller's own-session mutations require registration continuity; the shared bearer keeps administration of visible sessions.

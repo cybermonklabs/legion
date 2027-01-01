@@ -755,8 +755,7 @@ func closeBody(response *http.Response) {
 // from that record as sessionOf reads it. It answers ErrRefilling (a *RefillingError) while the
 // listener refuses the list as refilling, or ErrUnavailable, a list whose probe of such a session
 // failed among them. A caller tests each row's State, never its membership of the list: a list
-// without the unresponsive rows reads every stalled session as ended, which is the whole of
-// dispatch://INFRA-392.
+// without the unresponsive rows reads every stalled session as ended.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	rows, err := c.listSessions(ctx, nil)
 	if err != nil {
