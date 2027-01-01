@@ -76,9 +76,18 @@ func (s *Server) listArtifactsOfProject(w http.ResponseWriter, r *http.Request) 
 func (s *Server) listArtifactsOfAgent(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentListedArtifactsQuery](r)
 	filters := artifactFilters{page: core.PageQuery{Limit: query.Limit}, slug: query.Slug}
-	if list, ok := s.agentArtifacts(w, r, filters); ok {
+	if list, ok := s.agentArtifacts(w, r, filters, agentNamed); ok {
 		s.answerArtifacts(w, r, list, filters)
 	}
+}
+
+func agentNamed(r *http.Request) (string, error) {
+	session, err := core.RequestSessionID(r)
+	if err != nil {
+		return "", core.InputErrorf("agent", apicode.InvalidInput,
+			"agent=%q is not a session id: one is not empty and holds no /, ?, #, whitespace, control character or <>\"'`[]|", r.PathValue("session_id"))
+	}
+	return session, nil
 }
 
 const namedArtifactsMax = 256
@@ -105,7 +114,7 @@ func (s *Server) listArtifactsNamed(w http.ResponseWriter, r *http.Request) {
 
 func namedArtifactIDs(named []string, limit int) ([]string, error) {
 	if slices.Contains(named, "") {
-		return nil, core.InputErrorf("ids", apicode.InvalidQuery, "ids holds an empty id: it takes the ids of artifacts, with a comma between two")
+		return nil, core.InputErrorf("ids", apicode.InvalidInput, "ids holds an empty id: it takes the ids of artifacts, with a comma between two")
 	}
 	if len(named) > namedArtifactsMax {
 		return nil, apiform.CountExceeded(apicode.CapExceeded, "ids", len(named), namedArtifactsMax)
@@ -117,7 +126,7 @@ func namedArtifactIDs(named []string, limit int) ([]string, error) {
 		}
 	}
 	if limit > 0 && len(ids) > limit {
-		return nil, core.InputErrorf("ids", apicode.InvalidQuery, "ids names %d artifacts and limit holds %d: name fewer, or send a larger limit where there is one", len(ids), limit)
+		return nil, apiform.CountExceeded(apicode.CapExceeded, "ids", len(ids), limit)
 	}
 	return ids, nil
 }

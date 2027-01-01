@@ -212,7 +212,8 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"issue=none&project=TEST&ids=" + world.guide, http.StatusBadRequest, "INVALID_QUERY", []string{"issue=none"}},
 		{"issue=", http.StatusBadRequest, "INVALID_QUERY", []string{"issue"}},
 		{"ids=", http.StatusBadRequest, "INVALID_QUERY", []string{"ids"}},
-		{"ids=" + world.guide + ",", http.StatusBadRequest, "INVALID_QUERY", []string{"empty id"}},
+		{"ids=" + world.guide + ",", http.StatusBadRequest, "INVALID_INPUT", []string{"empty id"}},
+		{"agent=a%2Fb", http.StatusBadRequest, "INVALID_INPUT", []string{"agent", "a/b"}},
 		{"ids=" + world.guide + "&slug=guide-md", http.StatusBadRequest, "INVALID_QUERY", []string{"slug", "ids"}},
 		{"agent=" + artifactsSession + "&include=text", http.StatusBadRequest, "INVALID_QUERY", []string{"include", "agent"}},
 		{"issue=" + world.issue + "&reference=plan.md", http.StatusBadRequest, "INVALID_QUERY", []string{"reference", "project"}},
@@ -223,8 +224,8 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"project=TEST&limit=-1", http.StatusBadRequest, "INVALID_LIMIT", nil},
 		{"issue=TEST-9999", http.StatusNotFound, "ISSUE_NOT_FOUND", nil},
 		{"project=NOSUCH", http.StatusNotFound, "PROJECT_NOT_FOUND", nil},
-		{ids(51), http.StatusBadRequest, "INVALID_QUERY", []string{"ids", "51", "50"}},
-		{ids(21) + "&include=text", http.StatusBadRequest, "INVALID_QUERY", []string{"ids", "21", "20"}},
+		{ids(51), http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "51", "50"}},
+		{ids(21) + "&include=text", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "21", "20"}},
 		{ids(257) + "&limit=0", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "256"}},
 	} {
 		answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, "/api/v2/artifacts?"+refused.query, nil, "alice")

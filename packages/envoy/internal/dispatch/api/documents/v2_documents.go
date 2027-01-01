@@ -154,12 +154,12 @@ func (filters artifactFilters) note(ctx context.Context) {
 func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentArtifactsV2Query](r)
 	filters := artifactFilters{page: query.PageQuery, slug: query.Slug}
-	if list, ok := s.agentArtifacts(w, r, filters); ok {
+	if list, ok := s.agentArtifacts(w, r, filters, core.RequestSessionID); ok {
 		s.AnswerArtifactList(w, r, list, filters.page, nil)
 	}
 }
 
-func (s *Server) agentArtifacts(w http.ResponseWriter, r *http.Request, filters artifactFilters) (ArtifactList, bool) {
+func (s *Server) agentArtifacts(w http.ResponseWriter, r *http.Request, filters artifactFilters, sessionOf func(*http.Request) (string, error)) (ArtifactList, bool) {
 	filters.note(r.Context())
 	if core.RefuseAtCut(w, r, refuseListWithoutSlugAtCut(r.Context(), filters.slug)) {
 		return ArtifactList{}, false
@@ -169,7 +169,7 @@ func (s *Server) agentArtifacts(w http.ResponseWriter, r *http.Request, filters 
 			return ArtifactList{}, false
 		}
 	}
-	session, err := core.RequestSessionID(r)
+	session, err := sessionOf(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return ArtifactList{}, false
