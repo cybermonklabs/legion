@@ -146,7 +146,7 @@ func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compac
 	expires = expires.UTC().Truncate(time.Microsecond)
 	login := enroll.TokenLogin{
 		Subject: account.Subject, Service: account.Service, Host: account.Host, PodUID: account.PodUID,
-		Issuer: issuer, Issued: account.IssuedAt, TokenExpires: account.Expiry,
+		Issuer: issuer, TokenExpires: account.Expiry,
 		Thumbprint: obj.Thumbprint, JWK: jwk, Expires: expires,
 	}
 	if account.PodUID != "" {

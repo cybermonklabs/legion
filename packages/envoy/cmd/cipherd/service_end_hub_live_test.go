@@ -22,11 +22,11 @@ func (s *pathStand) sessionOfPod(t *testing.T, name, pod string) (pathSession, s
 	return s.sessionBy(t, name, exchangeForm(mintPodToken(t, s.cluster, s.key, podAccount, exchangeAudience, pod), name))
 }
 
-func (s *cutStand) sessionOfFleet(t *testing.T, name string, issued time.Time) (pathSession, string) {
+func (s *cutStand) sessionOfFleet(t *testing.T, name string, issued, expires time.Time) (pathSession, string) {
 	t.Helper()
 	claims := s.google.Claims(poolFleetAccount, machineAudience)
 	claims["email"], claims["email_verified"] = poolFleetAccount, true
-	claims["iat"], claims["exp"] = issued.Unix(), issued.Add(time.Hour).Unix()
+	claims["iat"], claims["exp"] = issued.Unix(), expires.Unix()
 	return s.sessionBy(t, name, machineForm(s.google.Mint(t, s.googleKey, claims), name))
 }
 
@@ -77,7 +77,7 @@ func TestTheHubRefusesAnEndedOrigin(t *testing.T) {
 	})
 
 	t.Run("the-session-of-an-ended-account", func(t *testing.T) {
-		old, token := s.sessionOfFleet(t, "ses_ended_account", time.Now().Add(-time.Minute))
+		old, token := s.sessionOfFleet(t, "ses_ended_account", time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute))
 		conn := s.in(t, old, second, token)
 		ended := time.Now()
 		at, number := s.end(t, map[string]any{"account": "google:" + poolFleetAccount})
@@ -87,7 +87,8 @@ func TestTheHubRefusesAnEndedOrigin(t *testing.T) {
 		s.requireLogged(t, "session/"+old.name, "credential_retired,account_ended", "n2", number)
 		issued := at.Truncate(time.Second).Add(time.Second)
 		awaitTime(t, issued)
-		newer, newerToken := s.sessionOfFleet(t, "ses_newer_token", issued)
+		const skew = time.Minute
+		newer, newerToken := s.sessionOfFleet(t, "ses_newer_token", issued, issued.Add(time.Hour+skew))
 		s.in(t, newer, first, newerToken)
 	})
 

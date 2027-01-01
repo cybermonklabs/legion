@@ -1,7 +1,10 @@
 package enroll
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,25 +62,17 @@ func accountEnd() serviceends.End {
 	return serviceends.End{Kind: serviceends.KindAccount, Record: machineAccountEmail, Reason: "its token leaked", By: "operator@example.com"}
 }
 
-func (r endRig) endIn(ctx context.Context, end serviceends.End) (done Ended, err error) {
-	err = pgx.BeginTxFunc(ctx, r.svc.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (err error) {
-		done, err = r.svc.EndService(ctx, tx, end)
-		return err
-	})
-	return done, err
-}
-
 func (r endRig) end(t *testing.T, end serviceends.End) Ended {
 	t.Helper()
-	done, err := r.endIn(t.Context(), end)
+	done, err := r.svc.EndService(t.Context(), end)
 	require.NoError(t, err)
 	return done
 }
 
-func machineLoginOf(key loginKey, issued, expires time.Time) TokenLogin {
+func machineLoginOf(key loginKey, expires time.Time) TokenLogin {
 	return TokenLogin{
 		Subject: google.MachineSubject(google.Identity{Account: machineAccountEmail}, key.thumbprint), Service: machineFleet,
-		Host: "example-machine", Issued: issued, TokenExpires: expires, Expires: expires, Thumbprint: key.thumbprint, JWK: key.jwk,
+		Host: "example-machine", TokenExpires: expires, Expires: expires, Thumbprint: key.thumbprint, JWK: key.jwk,
 	}
 }
 
@@ -91,7 +87,7 @@ func (r endRig) issue(t *testing.T, login TokenLogin) Credential {
 
 func (r endRig) machine(t *testing.T) Credential {
 	t.Helper()
-	return r.issue(t, machineLoginOf(newLoginKey(t), time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute)))
+	return r.issue(t, machineLoginOf(newLoginKey(t), time.Now().Add(59*time.Minute)))
 }
 
 func (r endRig) session(t *testing.T, cred Credential, runtime string) Enrollment {
@@ -245,7 +241,7 @@ func rightWriters() []rightWriter {
 	return []rightWriter{
 		{name: "a machine's login", end: accountEnd(), table: "launcher_credentials", refusal: serviceends.ErrEnded, written: liveLogins, after: noLogin,
 			prepare: issue(func(t *testing.T, r endRig) TokenLogin {
-				return machineLoginOf(newLoginKey(t), time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute))
+				return machineLoginOf(newLoginKey(t), time.Now().Add(59*time.Minute))
 			})},
 		{name: "an enrollment of the runtime by another pod's launcher", end: podEnd(endingPod), table: "enrollments", refusal: serviceends.ErrEnded, written: liveRuntimes, after: noRuntime,
 			prepare: create(func(t *testing.T, r endRig) (Credential, Enrollment) {
@@ -317,20 +313,13 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 				}
 			})
 			awaitBehind(t, pool, holder, 1, "the write", wrote)
-			ending := beginOn(t, pool)
-			stored, ended := make(chan error, 1), make(chan error, 1)
+			ended := make(chan error, 1)
 			ctx := testwait.Context(t)
 			go func() {
-				_, err := serviceends.StoreEnd(ctx, ending, w.end)
-				stored <- err
-				if err == nil {
-					if _, err = r.svc.EndService(ctx, ending, w.end); err == nil {
-						err = ending.Commit(ctx)
-					}
-				}
+				_, err := r.svc.EndService(ctx, w.end)
 				ended <- err
 			}()
-			awaitBehind(t, pool, holder, 2, "the end", stored)
+			awaitBehind(t, pool, holder, 2, "the end", ended)
 			require.NoError(t, holder.Rollback(t.Context()))
 			require.NoError(t, testwait.Receive(t, "the write that came before the end", wrote))
 			require.NoError(t, testwait.Receive(t, "the end that came after the write", ended))
@@ -347,10 +336,9 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 				}
 			})
 			awaitBehind(t, pool, ending, 1, "the write", wrote)
-			_, err := r.svc.EndService(t.Context(), ending, w.end)
-			require.NoError(t, err, "the end waits for a row that the waiting write holds")
 			require.NoError(t, ending.Commit(t.Context()))
 			require.ErrorIs(t, testwait.Receive(t, "the write that waited for the end", wrote), w.refusal)
+			r.end(t, w.end)
 			require.Zero(t, r.count(t, w.written), "the refused write left something")
 		})
 	})
@@ -364,7 +352,7 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 		ctx := testwait.Context(t)
 		for _, uid := range []string{endingPod, "second-pod", endingPod} {
 			go func() {
-				_, err := r.endIn(ctx, podEnd(uid))
+				_, err := r.svc.EndService(ctx, podEnd(uid))
 				answers <- err
 			}()
 		}
@@ -373,6 +361,35 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 		}
 		require.Zero(t, r.count(t, liveRuntimes))
 		require.Zero(t, r.count(t, liveLogins))
+	})
+	t.Run("an end beside a loss that names its tokens", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		pool, ctx := r.svc.Store.Pool, testwait.Context(t)
+		logins := []Credential{r.machine(t), r.machine(t)}
+		slices.SortFunc(logins, func(a, b Credential) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+		for signature, login := range map[string]Credential{"token-2": logins[0], "token-1": logins[1]} {
+			r.storeToken(t, signature, oauthstore.Origin{Own: oauthstore.OwnPane}, login.ID.String())
+		}
+		_, err := pool.Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,person}', '"ada@example.com"')`)
+		require.NoError(t, err)
+		holder := beginOn(t, pool)
+		_, err = holder.Exec(ctx, `select from oauth_access_tokens where signature = 'token-1' for update`)
+		require.NoError(t, err)
+		lost, ended := make(chan error, 1), make(chan error, 1)
+		go func() {
+			lost <- r.tokens.EndLost(ctx, []wire.AccessLoss{{ID: uuid.NewString(), Person: "ada@example.com", Limited: true, RecordedAt: time.Now()}})
+		}()
+		awaitBehind(t, pool, holder, 1, "the loss", lost)
+		go func() {
+			_, err := r.svc.EndService(ctx, accountEnd())
+			ended <- err
+		}()
+		awaitBehind(t, pool, holder, 2, "the end", ended)
+		require.NoError(t, holder.Rollback(ctx))
+		require.NoError(t, testwait.Receive(t, "the loss", lost))
+		require.NoError(t, testwait.Receive(t, "the end beside the loss", ended))
+		require.Zero(t, r.count(t, `select count(*) from oauth_access_tokens where active`))
 	})
 }
 
@@ -434,7 +451,7 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.NoError(t, err)
 		ended := make(chan error, 1)
 		go func() {
-			_, err := r.endIn(ctx, accountEnd())
+			_, err := r.svc.EndService(ctx, accountEnd())
 			ended <- err
 		}()
 		pid := release.Conn().PgConn().PID()
@@ -451,24 +468,24 @@ func TestWhatAnEndEnds(t *testing.T) {
 		t.Parallel()
 		r := newEndRig(t)
 		now := time.Now()
-		issued, expires := now.Add(-time.Minute), now.Add(59*time.Minute)
+		expires := now.Add(59 * time.Minute)
 		box := newLoginKey(t)
-		lapsed := r.issue(t, machineLoginOf(newLoginKey(t), issued, expires))
+		lapsed := r.issue(t, machineLoginOf(newLoginKey(t), expires))
 		_, err := r.svc.Store.Pool.Exec(t.Context(), `update launcher_credentials set expires_at = now() - interval '1 second' where id = $1`, lapsed.ID)
 		require.NoError(t, err)
 		ending := map[string]Credential{
-			"a login":                  r.issue(t, machineLoginOf(box, issued, expires)),
-			"another machine's login":  r.issue(t, machineLoginOf(newLoginKey(t), issued, expires)),
+			"a login":                  r.issue(t, machineLoginOf(box, expires)),
+			"another machine's login":  r.issue(t, machineLoginOf(newLoginKey(t), expires)),
 			"a login that has run out": lapsed,
 		}
-		neighbour := machineLoginOf(newLoginKey(t), issued, expires)
+		neighbour := machineLoginOf(newLoginKey(t), expires)
 		neighbour.Subject = google.MachineSubject(google.Identity{Account: neighbourAccount}, neighbour.Thumbprint)
-		signIn := machineLoginOf(newLoginKey(t), issued, expires)
+		signIn := machineLoginOf(newLoginKey(t), expires)
 		signIn.Subject, signIn.Operator = google.PersonSubject("ada@example.com", machineAccountEmail, signIn.Thumbprint), "ada@example.com"
 		staying := map[string]Credential{
 			"an account whose address begins with the ended one's": r.issue(t, neighbour),
 			"a person who signed in on the machine":                r.issue(t, signIn),
-			"the account with a newer token":                       r.issue(t, machineLoginOf(newLoginKey(t), now, now.Add(time.Hour+5*time.Minute))),
+			"the account with a newer token":                       r.issue(t, machineLoginOf(newLoginKey(t), now.Add(time.Hour+5*time.Minute))),
 		}
 		for _, logins := range []map[string]Credential{ending, staying} {
 			for name, cred := range logins {
@@ -532,15 +549,50 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.Equal(t, 1, passwords(goingOn), "a session that goes on lost its airlock password")
 		_, err = r.svc.Renew(t.Context(), started.ID.String(), r.token(t, workerPodAccount, "started-pod"))
 		require.NoError(t, err, "a pod that the ended account started does not renew")
-		_, err = r.svc.IssueTokenLogin(t.Context(), machineLoginOf(newLoginKey(t), issued, now.Add(time.Hour)))
+		_, err = r.svc.IssueTokenLogin(t.Context(), machineLoginOf(newLoginKey(t), now.Add(time.Hour)))
 		require.ErrorIs(t, err, serviceends.ErrEnded, "a token from before the end logs a machine in")
+		var endedAt time.Time
+		require.NoError(t, r.svc.Store.Pool.QueryRow(t.Context(), `select ended_at from service_ends`).Scan(&endedAt))
+		_, err = r.svc.IssueTokenLogin(t.Context(), machineLoginOf(newLoginKey(t), endedAt.Add(endSkew/2+time.Hour)))
+		require.ErrorIs(t, err, serviceends.ErrEnded, "a token from within the skew after the end makes a login that nothing takes")
+		require.True(t, r.serves(t, r.issue(t, machineLoginOf(newLoginKey(t), endedAt.Add(endSkew+time.Second+time.Hour)))), "a token from after the skew logs no machine in")
 
-		newer := r.issue(t, machineLoginOf(box, time.Now().Add(time.Minute), time.Now().Add(time.Hour+5*time.Minute)))
+		newer := r.issue(t, machineLoginOf(box, time.Now().Add(time.Hour+5*time.Minute)))
 		again := r.session(t, newer, "box")
 		require.NotEqual(t, own.ID, again.ID, "the ended enrollment is live again")
 		require.Equal(t, again.ID, grantHolder(t, r.svc, approved), "the session has lost its approved secret")
 		require.Equal(t, 1, readCarryState(t, r.svc, again.ID).LiveGrants, "the session's approved secret was revoked")
 		require.Equal(t, r.session(t, newer, "dormant-box").ID, grantHolder(t, r.svc, kept), "the dormant session has lost its approved secret")
 		require.Zero(t, passwords(approved, kept), "an airlock password came back with the session")
+	})
+	t.Run("an account with many logins", func(t *testing.T) {
+		t.Parallel()
+		const ranOut, running, tokens = 2000, 250, 10_000
+		r := newEndRig(t)
+		pool, expires := r.svc.Store.Pool, time.Now().Add(59*time.Minute)
+		var first Credential
+		for i := range running {
+			first = r.issue(t, machineLoginOf(newLoginKey(t), expires))
+			r.session(t, first, fmt.Sprintf("box-%d", i))
+		}
+		var subjects, thumbprints []string
+		for range ranOut {
+			old := machineLoginOf(newLoginKey(t), expires)
+			subjects, thumbprints = append(subjects, old.Subject), append(thumbprints, old.Thumbprint)
+		}
+		_, err := pool.Exec(t.Context(), `insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, subject, expires_at)
+			select gen_random_uuid(), l.service, l.host, old.thumbprint, l.public_jwk, old.subject, now() - interval '1 day'
+				from launcher_credentials l cross join unnest($2::text[], $3::text[]) as old (subject, thumbprint) where l.id = $1`, first.ID, subjects, thumbprints)
+		require.NoError(t, err)
+		neighbour := machineLoginOf(newLoginKey(t), expires)
+		neighbour.Subject = google.MachineSubject(google.Identity{Account: neighbourAccount}, neighbour.Thumbprint)
+		r.storeToken(t, "another's token", oauthstore.Origin{Own: oauthstore.OwnPane}, r.issue(t, neighbour).ID.String())
+		_, err = pool.Exec(t.Context(), `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at, signer_key_id)
+			select signature || ' ' || n, request_id || ' ' || n, credential_id, request, expires_at, signer_key_id from oauth_access_tokens cross join generate_series(2, $1::int) n`, tokens)
+		require.NoError(t, err)
+
+		done := r.end(t, accountEnd())
+		require.Equal(t, []int{running, running}, []int{done.Logins, done.Enrollments})
+		require.Equal(t, tokens, r.count(t, `select count(*) from oauth_access_tokens where active`), "the end took a token of another account")
 	})
 }

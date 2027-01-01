@@ -4,8 +4,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
@@ -39,14 +37,10 @@ func TestOpenCallsOfAnEndedPodClose(t *testing.T) {
 	}
 	m.clock.Advance(revokedAfterRead)
 	stored := m.clock.Now()
-	if err := pgx.BeginTxFunc(t.Context(), m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		ended, err := service.EndService(t.Context(), tx, serviceends.End{Kind: serviceends.KindPod, Record: endingPod, Reason: "its token leaked", By: "operator@example.com"})
-		if err == nil && ended.Enrollments != 1 {
-			t.Errorf("the end of the pod ended %d enrollments, want 1", ended.Enrollments)
-		}
-		return err
-	}); err != nil {
+	if ended, err := service.EndService(t.Context(), serviceends.End{Kind: serviceends.KindPod, Record: endingPod, Reason: "its token leaked", By: "operator@example.com"}); err != nil {
 		t.Fatal(err)
+	} else if ended.Enrollments != 1 {
+		t.Errorf("the end of the pod ended %d enrollments, want 1", ended.Enrollments)
 	}
 	m.clock.Set(next)
 	allEnd(t, "at the watch's reading after the end of its pod", ending)
@@ -123,14 +117,10 @@ func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pgx.BeginTxFunc(t.Context(), m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		ended, err := service.EndService(t.Context(), tx, serviceends.End{Kind: serviceends.KindAccount, Record: account, Reason: "its token leaked", By: "operator@example.com"})
-		if err == nil && ended.Enrollments != 1 {
-			t.Errorf("the end of the account ended %d enrollments, want 1", ended.Enrollments)
-		}
-		return err
-	}); err != nil {
+	if ended, err := service.EndService(t.Context(), serviceends.End{Kind: serviceends.KindAccount, Record: account, Reason: "its token leaked", By: "operator@example.com"}); err != nil {
 		t.Fatal(err)
+	} else if ended.Enrollments != 1 {
+		t.Errorf("the end of the account ended %d enrollments, want 1", ended.Enrollments)
 	}
 
 	for _, session := range []struct {

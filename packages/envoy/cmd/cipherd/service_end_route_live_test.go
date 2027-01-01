@@ -37,7 +37,12 @@ func standsStill(t *testing.T, conn *pgx.Conn, ends string) (goOn func()) {
 
 func (s *pathStand) endPod(t *testing.T, pod string) (status int, answer map[string]any, took time.Duration) {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"pod_uid": pod, "reason": "example"})
+	return s.asksEnd(t, "pod_uid", pod)
+}
+
+func (s *pathStand) asksEnd(t *testing.T, field, record string) (status int, answer map[string]any, took time.Duration) {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{field: record, "reason": "example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +55,11 @@ func (s *pathStand) endPod(t *testing.T, pod string) (status int, answer map[str
 	asked := time.Now()
 	response, err := brokerHTTP.Do(request)
 	if err != nil {
-		t.Fatalf("the end of %s after %s: %v", pod, time.Since(asked), err)
+		t.Fatalf("the end of %s after %s: %v", record, time.Since(asked), err)
 	}
 	defer response.Body.Close()
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		t.Fatalf("the end of %s = %d: %v", pod, response.StatusCode, err)
+		t.Fatalf("the end of %s = %d: %v", record, response.StatusCode, err)
 	}
 	return response.StatusCode, answer, time.Since(asked)
 }
@@ -135,6 +140,37 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 			if got := stored(pod); got != [2]int{} {
 				t.Errorf("the end is stored %v times while %s could not be read, want none", got, side.ends)
 			}
+		}
+	})
+	t.Run("a-login-of-the-account-that-somebody-holds", func(t *testing.T) {
+		s := newCutStand(t)
+		_, token := s.sessionOfFleet(t, "ses_held_login", time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute))
+		active := func() bool {
+			return newPlainBroker(s.brokers[0].Addr).introspected(t, token, accountToken(t, s.cluster, s.key, apiAccount)).Active
+		}
+		if !active() {
+			t.Fatal("UNKNOWN: a route refuses the account's token before the end")
+		}
+		holder, err := connectTo(t, s.databaseURL).Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+		if held, err := holder.Exec(t.Context(), `select from launcher_credentials for update`); err != nil || held.RowsAffected() == 0 {
+			t.Fatalf("hold the account's login: %v, %v", held, err)
+		}
+		const told = "The hub refuses it already. The routes are not confirmed. Send the call again."
+		if status, answer, took := s.asksEnd(t, "account", "google:"+poolFleetAccount); status != http.StatusServiceUnavailable || answer["error"] != told || took >= cutBound {
+			t.Errorf("the end = %d %v after %s, want 503 %q within %s", status, answer, took, told, cutBound)
+		}
+		if active() {
+			t.Error("a route takes the account's token after the end, while somebody holds the account's login")
+		}
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if status, answer, _ := s.asksEnd(t, "account", "google:"+poolFleetAccount); status != http.StatusOK || answer["machine_logins_ended"] != 1.0 {
+			t.Errorf("the same end again = %d %v, want 200 with the one login that was left", status, answer)
 		}
 	})
 }

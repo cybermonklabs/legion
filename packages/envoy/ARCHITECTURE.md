@@ -5341,7 +5341,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
   Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
 
-- The broker's half takes with it, in its own transaction, what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
+- The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
+  The end commits first, alone, so neither a row that somebody holds nor a long list of logins and sessions takes it back.
+  The logins follow in a second transaction, which sends the same few statements for any number of them, since no index finds the access tokens of one login.
+  The enrollments follow in transactions of 100.
+  One call goes on with that for 2 seconds after the end has committed (`endingLimit`), since an open call through the airlock goes by its enrollment and closes up to 8 seconds after that has ended.
+  Where the time runs out or a transaction fails, the call answers 503, and the same call again ends what is left.
   A pod's enrollments end for ever, since the pod does.
   An account's sessions end as if their leases had run out, since the account goes on with newer tokens: the same session, enrolled again, gets back what it held.
   The airlock's passwords of its grants do not come back: the end deletes them, also those of a session that was dormant before, since a password opens its grant without any token.

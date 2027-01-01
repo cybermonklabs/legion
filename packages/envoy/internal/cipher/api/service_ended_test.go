@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -28,11 +27,7 @@ const (
 
 func (ts *testServer) endsPod(t *testing.T, pod string) {
 	t.Helper()
-	err := pgx.BeginTxFunc(testwait.Context(t), ts.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		_, err := ts.deps.Enroll.EndService(t.Context(), tx, serviceends.End{Kind: serviceends.KindPod, Record: pod, Reason: "its token leaked", By: holdOperatorAccount})
-		return err
-	})
-	if err != nil {
+	if _, err := ts.deps.Enroll.EndService(testwait.Context(t), serviceends.End{Kind: serviceends.KindPod, Record: pod, Reason: "its token leaked", By: holdOperatorAccount}); err != nil {
 		t.Fatal(err)
 	}
 }

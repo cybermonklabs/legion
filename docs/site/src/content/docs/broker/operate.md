@@ -520,11 +520,15 @@ as the bearer and its type in `X-Subject-Token-Type`. The number is the `generat
 `"released": 1`. A token that the pane already has lives on, for `BROKER_ACCESS_TOKEN_SECONDS` at most.
 
 **A 409 `cut_off` means that the end counts on the routes alone.** The broker cuts no connection, so the
-hub goes on letting the ended one in. Switch the cut on, as above, and send the call again.
+hub goes on letting the ended one in. Switch the cut on, as above, and send the call again, for an account
+only within two hours of its end.
 
 **A 503 `DATABASE_UNAVAILABLE` means: send the call again**, until it answers 200. Its text says what is
-not confirmed: the routes, the hub, or neither of the two. Before you end the last good pod of the broker,
-start another one: an ended one cuts nothing.
+not confirmed: the routes, the hub, or neither of the two. Where the routes are not confirmed, they can
+refuse the ended one already, while some of its machine logins and sessions still run: one call goes on
+ending them for 2 seconds, and the same call again ends those that are left. While one of the two
+databases cannot be read, no end is stored, and the text names neither the routes nor the hub. Before you
+end the last good pod of the broker, start another one: an ended one cuts nothing.
 
 **A refused caller** gets 403 `service_ended` from the routes, `invalid_grant` from the token endpoint
 and `service_ended` at the hub, which `broker_nats_callout_decisions_total` counts. An ended pod that
@@ -535,7 +539,7 @@ Where the ended one is Dispatch itself, its pages and routes for approvals, gran
 
 **After the end of an account**, its machines log in again with a newer token. A machine login with a
 token that was made in the first `BROKER_PROOF_SKEW_SECONDS` after the end is refused too, 60 seconds
-unless you set it otherwise. A connection that signs in at the hub in the first seconds after the end
+unless you set it otherwise, and so is a machine's trade of such a token at the token endpoint. A connection that signs in at the hub in the first seconds after the end
 can be cut once, and the same token gets in again at once.
 
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad
@@ -553,8 +557,10 @@ one until each has a new token, which takes most of an hour, so end the one pod.
   routes go on, and an ended pod or account stays out of them.
 
 **Ends from an earlier release.** A release whose answer has no `machine_logins_ended` stored an end for
-the hub alone. Once every copy runs a release that answers it, send each such end again. The machine
-logins that were made before that run out within an hour.
+the hub alone. Once every copy runs a release that answers it, send the end of each pod again, and that of
+an account only if it is at most two hours old. An account's end counts from the newest call, so a later
+one would end the sessions that its machines have enrolled since. It would also gain nothing: the tokens
+and machine logins from before the first end run out within an hour.
 
 **What stays, and what a restore must keep.** The ends of pods, accounts, credentials and
 bindings stay for ever, in the login's own tables. The ends of pods and accounts stand in the broker's
@@ -565,9 +571,10 @@ alone. While they stand in the broker's database, restore the backup beside it a
 tables alone from there. Do not roll the shared database back. Either way, follow
 [After a restore of the broker's database](#after-a-restore-of-the-brokers-database) before a broker
 process starts on it. After a restore of the login's own
-database, send each request again that ended a pod or an account since the backup: the log has them,
-`login: an operator's act was stored` with `act`, `pod_uid` or `account`, and `at`. The end of an account
-then counts from the new request, so each of its machines needs a token from after it.
+database, send each request again that ended a pod since the backup, and each that ended an account at most
+two hours ago: the log has them, `login: an operator's act was stored` with `act`, `pod_uid` or `account`,
+and `at`. The end of an account then counts from the new request, so each of its machines needs a token
+from after it.
 
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
@@ -6214,7 +6221,8 @@ So do this each time that you restore the broker's database:
 5. Run the statement below on the restored database. It ends every other right that the backup brought back.
 6. Store each sign-in that was made and revoked after the backup, as below.
 7. Start the broker.
-8. Send each end of a pod or an account since the backup again, with `POST /v1/nats/ends`, until each one has its 200.
+8. Send each end of a pod since the backup again, with `POST /v1/nats/ends`, and each end of an account that is at most two hours old, until each one has its 200.
+   The tokens from before an older end of an account have run out, and sent again it would end the sessions that its machines have enrolled since.
    The log has them: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
    An end that was answered with 503 or 409 has no such line, so whoever sent it sends it again.
 

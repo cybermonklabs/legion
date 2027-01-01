@@ -506,7 +506,7 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 	}
 	id, err := (&enroll.Service{Subjects: subjects, Skew: time.Minute}).IssueTokenLoginTx(ctx, tx, enroll.TokenLogin{
 		Subject: cred.Subject, Service: cred.Service, Host: cred.Host, Operator: cred.Operator,
-		Issued: cred.Issued, TokenExpires: cred.Expires, Thumbprint: cred.Thumbprint, JWK: cred.JWK, Expires: cred.Expires,
+		TokenExpires: cred.Expires, Thumbprint: cred.Thumbprint, JWK: cred.JWK, Expires: cred.Expires,
 	})
 	if enroll.KeyHeld(err) {
 		return "", fmt.Errorf("%w: %v", oauth.ErrMachineKeyTaken, err)

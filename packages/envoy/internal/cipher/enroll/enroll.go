@@ -217,7 +217,7 @@ type TokenLogin struct {
 	Subject, Service, Host, PodUID string
 	Operator                       string
 	Issuer                         string
-	Issued, TokenExpires           time.Time
+	TokenExpires                   time.Time
 	Thumbprint                     string
 	JWK                            json.RawMessage
 	Expires                        time.Time
@@ -237,9 +237,7 @@ func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.U
 }
 
 func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenLogin) (uuid.UUID, error) {
-	from := s.loginOrigin(&login.Subject, login.PodUID, time.Time{})
-	from.Issued = login.Issued
-	if err := serviceends.Admit(ctx, tx, from); err != nil {
+	if err := serviceends.Admit(ctx, tx, s.loginOrigin(&login.Subject, login.PodUID, login.Expires)); err != nil {
 		return uuid.Nil, err
 	}
 	var operator *string
@@ -1661,38 +1659,56 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor, reaso
 }
 
 func (s *Service) RetireCredential(ctx context.Context, id, actor string) error {
+	credential, err := uuid.Parse(id)
+	if err != nil {
+		return fmt.Errorf("read the id of the credential to retire: %w", err)
+	}
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := retireTx(ctx, tx, id, actor); err != nil {
+	if _, err := retireTx(ctx, tx, []uuid.UUID{credential}, actor); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func retireTx(ctx context.Context, tx pgx.Tx, id, actor string) (ended bool, err error) {
-	var host string
-	var service *string
-	var revoked, live bool
-	err = tx.QueryRow(ctx, `select host, service, revoked_at is not null, revoked_at is null and expires_at > now() from launcher_credentials
-		where id = $1 for no key update`, id).Scan(&host, &service, &revoked, &live)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrNoCredential
+// retireTx ends the logins of ids with their own tokens, and answers how many of them still ran. It sends the
+// same few statements for any number of them: no index finds a login's access tokens, so each statement for one
+// login alone would read the whole table.
+func retireTx(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, actor string) (ended int, err error) {
+	rows, err := tx.Query(ctx, `select id, revoked_at is not null from launcher_credentials where id = any($1) order by id for no key update`, ids)
+	if err != nil {
+		return 0, err
 	}
-	if err != nil || revoked {
-		return false, err
+	var id uuid.UUID
+	var revoked bool
+	var retiring []uuid.UUID
+	found, err := pgx.ForEachRow(rows, []any{&id, &revoked}, func() error {
+		if !revoked {
+			retiring = append(retiring, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil || !live {
-		return false, err
+	if int(found.RowsAffected()) < len(ids) {
+		return 0, ErrNoCredential
 	}
-	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
-		return false, err
+	if len(retiring) == 0 {
+		return 0, nil
 	}
-	_, err = tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,
-		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'host',$3::text,'service',$4::text)))`, actor, id, host, service)
-	return err == nil, err
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, retiring); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `with ended as (
+			update launcher_credentials set expires_at = now() where id = any($1) and expires_at > now() returning id, host, service)
+		insert into audit (kind, actor, detail)
+		select 'launcher_credential.retired', $2::text, jsonb_strip_nulls(jsonb_build_object('credential_id', id::text, 'host', host, 'service', service))
+			from ended order by id`, retiring, actor)
+	return int(tag.RowsAffected()), err
 }
 
 const ReuseActor = "broker:refresh-token-reuse"

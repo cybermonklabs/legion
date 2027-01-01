@@ -151,7 +151,6 @@ type MachineCredential struct {
 	Host       string
 	Thumbprint string
 	JWK        json.RawMessage
-	Issued     time.Time
 	Expires    time.Time
 }
 
@@ -1419,7 +1418,6 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		Host:       host,
 		Thumbprint: thumbprint,
 		JWK:        key,
-		Issued:     session.Origin.Platform().Issued,
 		Expires:    expires,
 	}
 	id, err := p.exchange.MachineCredentials(ctx, cred)
@@ -1430,7 +1428,7 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		if errors.Is(err, ErrMachineKeyBindsReadToken) {
 			return "", MachineCredential{}, refusedGrant(causeKeyBindsReadToken, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err))
 		}
-		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return "", MachineCredential{}, refusedByEnd(err)
 	}
 	decided.CredentialID = id
 	return id, cred, nil

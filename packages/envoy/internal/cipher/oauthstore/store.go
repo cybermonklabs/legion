@@ -21,6 +21,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"authelia.com/provider/oauth2/storage"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -1108,17 +1109,21 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	return int(tag.RowsAffected()), nil
 }
 
-// RetireCredentialTokens ends the credential's access tokens and leaves their rows to the sweep, since a
+// RetireCredentialTokens ends the access tokens of credentials and leaves their rows to the sweep, since a
 // later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
-// reused when it comes again, and revokes the login.
-func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
-	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
+// reused when it comes again, and revokes the login. Connections can stand on a credential that still runs or
+// that had an active token, so those are the ended rights.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentials []uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = any($1)`, credentials); err != nil {
+		return fmt.Errorf("delete the credentials' refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
-		return fmt.Errorf("end the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, `with ended as (`+EndTokensSQL(`credential_id = any($1)`)+` returning t.credential_id)
+		insert into ended_rights (kind, record, cause)
+		select 'credential', id::text, 'credential_retired' from launcher_credentials
+			where id = any($1) and (expires_at > now() or id in (select credential_id from ended)) order by id`, credentials); err != nil {
+		return fmt.Errorf("end the credentials' access tokens: %w", err)
 	}
-	return writeEndedCredential(ctx, tx, credentialID, "credential_retired")
+	return nil
 }
 
 const jtiRetentionMargin = time.Minute

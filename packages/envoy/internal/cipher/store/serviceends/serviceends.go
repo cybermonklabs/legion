@@ -135,12 +135,21 @@ func Admit(ctx context.Context, tx pgx.Tx, origins ...Origin) error {
 	return nil
 }
 
+// LockEnd takes the lock of an end in tx, as its first act: until tx ends, no right of its pod or account is
+// written.
+func LockEnd(ctx context.Context, tx pgx.Tx, kind, record string) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey(kind, record)); err != nil {
+		return fmt.Errorf("serviceends: lock the end of a %s: %w", kind, err)
+	}
+	return nil
+}
+
 // StoreEnd stores end in tx, once each right of its pod or account that is being written has been written or
 // given up, and answers the time from which it counts, by the database's clock. It is the first act of tx. A
 // pod keeps its first end and an account its last, each with its reason and its operator.
 func StoreEnd(ctx context.Context, tx pgx.Tx, end End) (at time.Time, err error) {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey(end.Kind, end.Record)); err != nil {
-		return time.Time{}, fmt.Errorf("serviceends: lock the end of a %s: %w", end.Kind, err)
+	if err := LockEnd(ctx, tx, end.Kind, end.Record); err != nil {
+		return time.Time{}, err
 	}
 	err = tx.QueryRow(ctx, `insert into service_ends as stored (kind, record, ended_at, reason, ended_by)
 		values ($1, $2, clock_timestamp(), $3, $4)

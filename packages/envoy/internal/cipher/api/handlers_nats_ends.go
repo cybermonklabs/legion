@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -92,14 +90,10 @@ func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, who ident
 	return caller{}, false
 }
 
-func (s *server) endAtTheBroker(ctx context.Context, end serviceends.End) (done enroll.Ended, err error) {
+func (s *server) endAtTheBroker(ctx context.Context, end serviceends.End) (enroll.Ended, error) {
 	ctx, cancel := s.clock.WithTimeout(ctx, endBrokerLimit)
 	defer cancel()
-	err = pgx.BeginTxFunc(ctx, s.deps.Enroll.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		done, err = s.deps.Enroll.EndService(ctx, tx, end)
-		return err
-	})
-	return done, err
+	return s.deps.Enroll.EndService(ctx, end)
 }
 
 var errCutOff = errors.New("this broker cuts no connection, so it stores no end for the hub")
@@ -124,7 +118,7 @@ func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, a
 		told = "The routes refuse it already. The hub is not confirmed. Send the call again."
 		slog.Warn("broker: an end is confirmed for the routes and not for the hub", append(line, "error", atLogin)...)
 		if errors.Is(atLogin, errCutOff) {
-			writeHoldRefusal(w, http.StatusConflict, "cut_off", "The routes refuse it already. The hub does not, since this broker cuts no connection: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES, then send the call again.", nil)
+			writeHoldRefusal(w, http.StatusConflict, "cut_off", "The routes refuse it already. The hub does not, since this broker cuts no connection: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES, then send the call again, for an account only within two hours.", nil)
 			return
 		}
 	case atLogin == nil:

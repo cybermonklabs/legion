@@ -67,12 +67,16 @@ func (p *Provider) admitTrade(ctx context.Context, subjectTokenType string, sess
 		}
 		origins = append(origins, acting.Platform())
 	}
-	err := p.store.Admit(ctx, origins...)
+	if err := p.store.Admit(ctx, origins...); err != nil {
+		return refusedByEnd(err)
+	}
+	return nil
+}
+
+// refusedByEnd is the answer to a trade that err kept from being stored: a refusal where that is an end.
+func refusedByEnd(err error) error {
 	if errors.Is(err, serviceends.ErrEnded) {
 		return refusedGrant(causeServiceEnded, oauth2.ErrInvalidGrant.WithHint(serviceEndedRefused).WithWrap(err).WithDebugError(err))
 	}
-	if err != nil {
-		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-	}
-	return nil
+	return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 }

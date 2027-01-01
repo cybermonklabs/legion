@@ -21,7 +21,6 @@ func (s *Service) MachineCredentials() oauth.MachineCredentials {
 			Service:      cred.Service,
 			Host:         cred.Host,
 			Operator:     cred.Operator,
-			Issued:       cred.Issued,
 			TokenExpires: cred.Expires,
 			Thumbprint:   cred.Thumbprint,
 			JWK:          cred.JWK,
