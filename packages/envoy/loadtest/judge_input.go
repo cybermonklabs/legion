@@ -286,6 +286,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		j.Writes, j.StatementsWindowS = stmts.Writes, stmts.WindowS
 	}
 	j.SearchSlots = searchSlotsOf(step, stmts, layout, ws, we)
+	j.SearchLists = searchListsOf(step, ws, we)
 	j.QueueCount = queueCountOf(stmts, unread[partPGStatements])
 	if j.MeaningGraphs == nil {
 		note, found, err := readStepFile[stepMeaningGraphsNote](filepath.Join(step, meaningGraphsNoteFile), "meaning graphs", "a meaning-graphs record", true)

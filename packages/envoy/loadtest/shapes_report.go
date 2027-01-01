@@ -858,6 +858,7 @@ type shapeRun struct {
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
 	NeighbourHours     *shapeNeighbourHours    `json:"neighbour_hours,omitempty"`
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
+	StartTables        []string                `json:"start_tables,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
 	ScheduleOver       []scheduleOverMinute    `json:"schedule_over,omitempty"`
@@ -1041,7 +1042,7 @@ const shapesDryRunRule = "a counted campaign's, which this dry run follows but f
 var shapeReadingPrefixes = []string{"db.", "search."}
 
 func isSearchLine(id string) bool {
-	if strings.HasPrefix(id, "family."+string(familySearch)+".") {
+	if id == measureSearchKindLists || strings.HasPrefix(id, "family."+string(familySearch)+".") {
 		return true
 	}
 	rest, ok := strings.CutPrefix(id, "route.")
@@ -1376,6 +1377,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		return run, price, where(err)
 	}
 	run.ConnectionMemory = readShapeConnectionMemory(arg.Dir)
+	run.StartTables = startTablesText(arg.Dir)
 	void := func(class, reason string) {
 		run.VoidReasons = append(run.VoidReasons, reason)
 		if run.VoidClass == "" || class == voidServerCPU {
@@ -1414,6 +1416,9 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	rep, _, err := readStepFile[report](filepath.Join(arg.Dir, reportFile), "report", "a judge report", false)
 	if err != nil {
 		return run, price, where(err)
+	}
+	if i := slices.IndexFunc(rep.Measures, func(m measure) bool { return m.ID == measureSearchKindLists }); i >= 0 {
+		run.StartTables = append(run.StartTables, rep.Measures[i].Reason)
 	}
 	run.IndexUpkeep = upkeepInHour(settings.IndexUpkeep, rep.Run.Window)
 	if run.neighbourCPU != nil {
@@ -3342,6 +3347,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	writeShapeDiskReads(&b, sum.Shapes)
 	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
+	writeShapeStartTables(&b, sum)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {

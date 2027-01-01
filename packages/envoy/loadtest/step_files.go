@@ -19,7 +19,7 @@ var stepFilesForLog = []string{
 	"prewarm.json", "prewarm-arm.json", "prewarm-end.json", shapePrewarmLogFile, "prewarm-rate.json", prewindowFile, processesWindowFile,
 	queueCountFile, "rank-*.json", "reconnects.json", relatedChecksFile, replayPreparedFile, rolloutFileName, routeAnswersFile, roundTripAfterFile, roundTripBeforeFile,
 	campaignMeasuredFile, searchPreparedPlanFile, searchRecordsFile, serverSpeedFile, shapeInstanceFile, shapeRecordFile, shapeRunRecordFile,
-	standInsFileName, "stand-ins-served-before.json", "stand-ins-served-end.json", standInsServedStartFile, summaryFileName, "swap-index.json", "verbs.json", webhooksFile,
+	standInsFileName, "stand-ins-served-before.json", "stand-ins-served-end.json", standInsServedStartFile, startTablesFile, summaryFileName, "swap-index.json", "verbs.json", webhooksFile,
 }
 
 type stepFilesHeld struct {

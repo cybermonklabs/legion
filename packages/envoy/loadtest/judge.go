@@ -117,6 +117,7 @@ type judgeInput struct {
 	RequestLinesUnread      string
 	SearchFound             *searchFoundReading
 	SearchSlots             *searchSlotReadings
+	SearchLists             *searchListsReading
 	DiskLimits              diskLimits
 	ProjectionBytes         int64
 	DiskType                string
@@ -259,6 +260,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected, in.Measured)...)
 	measures = append(measures, queueCountStatementMeasures(in.QueueCountStatements, in.StatementsPartial)...)
 	measures = append(measures, recountStatementMeasures(in.RecountStatements, in.StatementsPartial)...)
+	measures = append(measures, searchListMeasures(in.SearchLists)...)
 
 	if in.Restarts != nil {
 		measures = append(measures, in.Restarts.measure())
@@ -2361,6 +2363,7 @@ type judgeInputJSON struct {
 	RequestLinesUnread      string                   `json:"request_lines_unread,omitempty"`
 	SearchFound             *searchFoundReading      `json:"search_found,omitempty"`
 	SearchSlots             *searchSlotReadings      `json:"search_slots,omitempty"`
+	SearchLists             *searchListsReading      `json:"search_lists,omitempty"`
 	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
 	RecountStatements       *recountStatements       `json:"recount_statements,omitempty"`
@@ -2446,6 +2449,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		RequestLinesUnread:      j.RequestLinesUnread,
 		SearchFound:             j.SearchFound,
 		SearchSlots:             j.SearchSlots,
+		SearchLists:             j.SearchLists,
 		QueueCount:              j.QueueCount,
 		QueueCountStatements:    j.QueueCountStatements,
 		RecountStatements:       j.RecountStatements,
