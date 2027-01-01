@@ -50,6 +50,7 @@ func TestTheOwnerLockGateContractDrainBypassBreaksTheStagedOldBody(t *testing.T)
 	if !found {
 		t.Fatal("the contract migration has no SQL guard to bypass")
 	}
+	drops = strings.Replace(drops, "drop table public.owner_lock_legacy_mark;", "select 1;", 1)
 	private["migrations/20261229070052_owner_lock_gate_contract_drain_bypass_control.up.sql"] = &fstest.MapFile{Data: []byte(drops)}
 	delete(private, contract)
 	if err := database.migrate(ctx, private); err != nil {
