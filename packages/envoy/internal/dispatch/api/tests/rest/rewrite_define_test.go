@@ -703,15 +703,20 @@ func sideQuestionMessages(t *testing.T, rig *testserver.RewriteRig) int64 {
 // waitForStatementStartingBehind waits until a session of database whose statement starts with
 // prefix, its white space collapsed, waits on a lock that holder's backend holds
 // (pg_blocking_pids). storetest.WaitForStatementBehind matches a whole statement instead, which
-// the test cannot name here: the side question's insert is a literal in PrepareStoredMessage.
+// the test cannot name here: the side question's insert is a literal in PrepareStoredMessage. The
+// store refuses a transaction's Conn, so the holder's backend is read through the transaction.
 func waitForStatementStartingBehind(t *testing.T, database *store.Store, holder pgx.Tx, prefix string) {
 	t.Helper()
-	blocker, want := holder.Conn().PgConn().PID(), strings.Join(strings.Fields(prefix), " ")
+	var blocker int32
+	if err := holder.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&blocker); err != nil {
+		t.Fatalf("read the backend that holds the lock: %v", err)
+	}
+	want := strings.Join(strings.Fields(prefix), " ")
 	testwait.Until(t, fmt.Sprintf("a session whose statement starts %q to queue behind backend %d (the sessions queued behind it, last read)", want, blocker), func() ([]string, bool) {
 		rows, err := database.Pool.Query(context.Background(), `
 			select pid, coalesce(query, '') from pg_stat_activity
 			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))
-			order by pid`, int32(blocker))
+			order by pid`, blocker)
 		if err != nil {
 			t.Fatalf("read the sessions queued behind backend %d: %v", blocker, err)
 		}
