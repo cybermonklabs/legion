@@ -187,6 +187,9 @@ func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
 	list := func(tasks ...string) string {
 		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
 	}
+	notice := func(fields string) string {
+		return `{"type":"system","subtype":"task_notification",` + fields + `,"status":"completed","output_file":"/tmp/o","summary":"done","uuid":"u","session_id":"` + conversation + `"}`
+	}
 	claude, settings := prepare(t)
 	if claude.Busy() {
 		t.Fatal("the program is busy before Claude Code named a task")
@@ -194,7 +197,7 @@ func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
 	for _, step := range []struct {
 		message string
 		// busy is the program's state after the message, and jobs whether the message says that its jobs changed:
-		// each list that it reads does.
+		// each list that it reads does, and so does each notice of a task's end.
 		busy, jobs bool
 	}{
 		{list(command), true, true},
@@ -212,6 +215,9 @@ func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
 		{list(unclear), true, true},
 		{list(), false, true},
 		{list(command), true, true},
+		{list(), false, true},
+		{notice(`"task_id":"m1","ambient":true`), false, true},
+		{notice(`"task_id":"b1"`), true, true},
 	} {
 		signal := raw(claude, step.message)
 		if signal.Jobs != step.jobs {
