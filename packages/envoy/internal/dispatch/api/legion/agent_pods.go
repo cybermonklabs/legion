@@ -77,14 +77,16 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, unread := s.PodsOf(ctx, w, visibility, ids)
-	if ctx, _, err = s.ViewerAfterWait(ctx); err == nil {
-		visibility, err = s.RosterVisibilityAfterWait(ctx, ids, visibility)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	seen := func(id string) bool { return visibility.Seen[id] }
+	if slices.ContainsFunc(ids, seen) {
+		if ctx, _, err = s.ViewerAfterWait(ctx); err == nil {
+			visibility, err = s.RosterVisibilityAfterWait(ctx, ids, visibility)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	rows = slices.DeleteFunc(rows, func(row agentPodRow) bool { return !seen(row.SessionID) })
 	if err := unread; err != nil && slices.ContainsFunc(ids, seen) {
 		failed, message := "dispatch: cannot read the bound pods' series", podSeriesUnavailable
