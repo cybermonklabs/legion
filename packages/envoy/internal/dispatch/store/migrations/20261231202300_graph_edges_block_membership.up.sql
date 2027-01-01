@@ -82,7 +82,7 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   from document_blocks d join artifacts a on a.id = d.artifact_id
   where d.node_kind = 'block' and exists (
     select 1 from graph_nodes node
-    where node.kind = d.node_kind and node.id = d.node_address and node.state <> 'gone' and exists (select 1 from graph_tuples joined where joined.from_kind = node.kind and joined.from_id = node.id and joined.kind = 'in_document')
+    where node.kind = d.node_kind and node.id = d.node_address
     offset 0)
   union all
   select 'comment_block', b.node_id, 'part_of', 'comment', b.comment_id::text, b.created_at, null, null

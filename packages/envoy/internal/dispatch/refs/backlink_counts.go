@@ -484,7 +484,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	}
 	visible := VisibleKind(a.fromKind, a.fromID, backlinkSeen)
 	if a.named != "" {
-		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
+		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen) + ` end`
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
 	if a.tupleKind == "" {
@@ -622,7 +622,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// The document_blocks primary key (artifact_id, block_id). The row holds the block's
 		// membership of its document, also for a block that states no in_document.
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, alias: "d", toID: `a.ref_key`,
-			fromKind: "block", fromID: `d.node_id`, projected: `d.node_kind`, tupleKind: TupleInDocument, projectedIn: "document_blocks"},
+			fromKind: "block", fromID: `d.node_id`, named: `d.node_kind`},
 		// graph_tuples_as_of_in: a lens invoked on the document, its part_of at the document's
 		// ref_key, and no block's membership.
 		lensStandsOn,
