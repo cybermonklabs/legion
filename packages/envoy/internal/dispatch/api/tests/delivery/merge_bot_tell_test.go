@@ -135,6 +135,7 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"not_ready_after_retried_build_ref", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
 		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404},
 		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#2", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#2\n```", 405},
+		{"stale stack", mergebot.ModeStage, mergebot.LeftStaleStack, "", "Reason: this stacked pull request does not include its current lower layer.", "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buildPushes, createdOnPush int
@@ -185,6 +186,11 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 			}
 			if strings.Contains(body, "The merge bot is in stage mode:") != (tc.mode == mergebot.ModeStage) {
 				t.Errorf("wrong stage notice: %s", body)
+			}
+			// The repository may have no merge queue, so the notice says nothing of who lands pull
+			// requests in stage mode.
+			if tc.mode == mergebot.ModeStage && (strings.Contains(body, "merge queue") || !strings.Contains(body, "The merge bot is in stage mode: it merges nothing")) {
+				t.Errorf("stage notice names who lands pull requests, or not that the bot merges nothing: %s", body)
 			}
 			node, held, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, graphstore.KindComment, commentID)
 			if err != nil || !held || node.Visibility != graphstore.VisibilityProject {
