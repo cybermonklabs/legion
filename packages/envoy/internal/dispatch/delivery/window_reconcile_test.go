@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1916,4 +1917,110 @@ func holderWindowHead(state cirecord.State) cievents.Head {
 			CheckSuiteID: 1, Status: cievidence.RunStatus(run.Status), Conclusion: cievidence.Conclusion(run.Conclusion)})
 	}
 	return head
+}
+
+func TestWindowReconcileClearsCheckReasonsWithinTheObservation(t *testing.T) {
+	t.Parallel()
+	for _, reject := range []bool{false, true} {
+		name := "outer commit releases the cleanup savepoint"
+		if reject {
+			name = "cleanup failure keeps the observation"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			ci := &windowTestCI{present: true}
+			r, _ := newWindowTestReconcileWithoutRateLedger(t, ci)
+			seedWindowRepository(t, ctx, r.pool)
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			sent := new(storetest.SentStatements)
+			r.pool = storetest.SentStore(t, &store.Store{Pool: r.pool}, sent, storetest.SentStoreWithMaxConns(1)).Pool
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const number, head = 7, "head-7"
+			if err := r.readChecks(ctx, repo, number, head, &windowPassCost{}); err != nil {
+				t.Fatal(err)
+			}
+			// The deferred observation trigger only clears the reason for the observed head.
+			key := windowChecksSourceCauseKey("former-head", false)
+			if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+				set unread_causes = jsonb_build_object($3::text, 'the check was unread') where repo = $1 and number = $2`,
+				repo.full, number, key); err != nil {
+				t.Fatal(err)
+			}
+			if reject {
+				if _, err := r.pool.Exec(ctx, `alter table pull_request_window_facts
+					add constraint fixture_does_not_clear_checks check (unread_causes <> '{}'::jsonb) not valid`); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			start := sent.RoundTripCount()
+			ci.set(windowRecord(2, windowRecordRun{"ci-ok", 10, "failure"}), true, nil)
+			err = r.readChecks(ctx, repo, number, head, &windowPassCost{})
+			trips := sent.RoundTripsSince(start)
+			if reject {
+				if err == nil || !strings.Contains(err.Error(), "fixture_does_not_clear_checks") {
+					t.Fatalf("read checks returned %v, want the cleanup constraint error", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+
+			var causeKept bool
+			var failed []string
+			if err := r.pool.QueryRow(ctx, `select f.unread_causes ? $4, c.failed_checks
+				from pull_request_window_facts f join pull_request_event_window_checks c using (repo, number)
+				where f.repo = $1 and f.number = $2 and c.head_sha = $3`, repo.full, number, head, key).Scan(&causeKept, &failed); err != nil {
+				t.Fatal(err)
+			}
+			if causeKept != reject || !slices.Equal(failed, []string{"ci-ok"}) {
+				t.Fatalf("cleanup kept cause=%t and committed failed checks %v, want cause=%t and [ci-ok]", causeKept, failed, reject)
+			}
+			if blind := sent.Blind(); len(blind) != 0 {
+				t.Fatalf("wire observer missed %v", blind)
+			}
+			var operations []string
+			var cleanupFailed bool
+			var exchanges []int
+			for i, trip := range trips {
+				for _, statement := range trip.Statements {
+					sql := strings.TrimSpace(statement.SQL)
+					var operation string
+					switch {
+					case strings.HasPrefix(sql, "savepoint "):
+						operation = "savepoint"
+					case strings.HasPrefix(sql, "update pull_request_window_facts set unread_causes"):
+						operation = "cleanup"
+						cleanupFailed = statement.Failed && statement.Code == "23514"
+					case strings.HasPrefix(sql, "release "):
+						operation = "release"
+					case strings.HasPrefix(sql, "rollback to savepoint "):
+						operation = "rollback to savepoint"
+					case sql == "commit" && len(operations) != 0:
+						operation = "commit"
+					}
+					if operation != "" {
+						operations = append(operations, operation)
+						exchanges = append(exchanges, i)
+					}
+				}
+			}
+			want := []string{"savepoint", "cleanup", "commit"}
+			if reject {
+				want = []string{"savepoint", "cleanup", "rollback to savepoint", "commit"}
+			}
+			if !slices.Equal(operations, want) {
+				t.Fatalf("settlement cleanup completed wire operations %v in exchanges %v, want %v", operations, exchanges, want)
+			}
+			if cleanupFailed != reject {
+				t.Fatalf("cleanup statement failed with check violation=%t, want %t", cleanupFailed, reject)
+			}
+			t.Logf("settlement cleanup completed wire operations %v in exchanges %v", operations, exchanges)
+		})
+	}
 }
