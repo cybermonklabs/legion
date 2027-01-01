@@ -117,7 +117,7 @@ func cancelledPrompt(overdue journal.Overdue, calls []journal.Call, taskAgain bo
 
 func goOn(taskAgain bool) string {
 	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+		return "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
 	}
 	return "\n\nGo on with your work where it stopped."
 }
@@ -181,11 +181,11 @@ func refusedPrompt(request savedRequest) []acp.ContentBlock {
 	if shimwire.LostToACorrection(request.answer.Status, request.answer.Body) {
 		return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Dispatch refused a report that you saved, because it already holds another report of the same launch with other facts. The answer has the status %d: %s\n\n"+
 			"The refused report is in the file `%s`. Do not do the work again, and do not send this report again: Dispatch keeps the report that it holds. "+
-			"If that report has the facts that you meant, for example because it is your correction, run `dispatch start-task` and go on. "+
+			"If that report has the facts that you meant, for example because it is your correction, run `dispatch task start` and go on. "+
 			"If it does not, tell your architect which facts are right and end your turn.", request.answer.Status, request.answer.Body, request.path))}
 	}
 	return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("A report that you saved was refused. The answer has the status %d: %s\n\n"+
 		"The report is still in the file `%s`. Do not do the work again. "+
-		"Run `dispatch start-task`. When you may start, correct what the answer names, or write the report anew, and report again. "+
+		"Run `dispatch task start`. When you may start, correct what the answer names, or write the report anew, and report again. "+
 		"If you cannot, tell your architect why and end your turn.", request.answer.Status, request.answer.Body, request.path))}
 }
