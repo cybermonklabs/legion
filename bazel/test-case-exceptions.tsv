@@ -13078,18 +13078,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestAPassOfASessionWithNoRoleStandsAndNamesNoRole"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestAPassOfASessionWithNoRoleStandsAndNamesNoRole"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestAnArrivalIsReadFromTheParentsAsTheyWereAtEachMove"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestAnArrivalIsReadFromTheParentsAsTheyWereAtEachMove"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestCIReadBoundHasDeadline"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestCIReadBoundHasDeadline"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestCheckBlockIgnoresOnlyTheBranchesAttribute"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestCheckBlockIgnoresOnlyTheBranchesAttribute"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestCurrencyAndTheGateAgreeOnEveryResultState"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestCurrencyAndTheGateAgreeOnEveryResultState"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestParseSpecRoots"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestParseSpecRoots"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestResultLinesMarkDroppedWordRuns"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestResultLinesMarkDroppedWordRuns"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads"]]
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	go	["TestTheRefusalBodyHoldsAtMost500Findings"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestTheRefusalBodyHoldsAtMost500Findings"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestABearerMayReadTheSocket"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABearerMayReadTheSocket"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestABlockReferenceToADeletedCommentNamesTheDeletion"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABlockReferenceToADeletedCommentNamesTheDeletion"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABlockReplysDeleteEventNamesTheBlockItAnswersAndNoTextOfIt"]]
@@ -23297,7 +23285,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/testtmp:testtmp_test	go	["TestPlaceMakesItsDirectoryUnderTMPDIR"]	300	-
 //packages/envoy/internal/topology/realhub:realhub_test	go	["TestGoogleTopologyApplyOnARealHub"]	300	["//packages/envoy/internal/topology/realhub:realhub_test","go",["TestGoogleTopologyApplyAndReceiverOnARealHub"]]
 //packages/envoy/internal/topology/realhub:realhub_test	go	["TestTopologyCommandsOnARealHub"]	300	-
-//packages/envoy/listenerwire/native:native_test	go	["TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength"]	300	-
 //packages/envoy/listenerwire/native:native_test	go	["TestThePresenceBucketIsTenTimesTheLiveInstancesAtTheirMaximum"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestAKeeperEndsWhenItsConnectionCloses"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener"]	300	-
@@ -23323,7 +23310,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/natscred:natscred_test	go	["TestTheSessionKeeperSkipsTheFirstTokenAndReconnectsOnEachLater"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestTheStepDownCredentialSendsUserStepDownAndTheReadersToken"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser"]	300	-
-//packages/envoy/positions:positions_test	go	["TestEachWriteRefusesWhatNamesNoOneKeyBeforeAnyRequest"]	300	-
 //packages/envoy/presence:presence_test	go	["TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest"]	300	-
 //packages/pi-envoy:bun_test_stall	bun	["packages/pi-envoy/extensions/envoy.test.ts","against a real natsd and Envoy listener","a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once"]	120	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300	-
