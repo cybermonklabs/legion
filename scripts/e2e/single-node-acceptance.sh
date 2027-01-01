@@ -642,13 +642,15 @@ write_role_apps() {
 write_legion_config() {
 
   local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}") edits=()
+  local review_setting=
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   [ "${scenario:-}" != tree-stop ] || edits+=(-e "s/^admission_cap: 1\$/admission_cap: $tree_stop_cap/")
   if github_uses_airlock; then
     pane_env+=("GIT_SSL_CAINFO=$airlock_bundle")
   fi
-  if [ "${github_route:-}" = proxy ]; then
-    edits+=(-e "s/^  $project: {}\$/  $project: {review_on_github: comment}/")
+  if [ "${github_route:-}" = proxy ] && [ "${expect:-}" != refused ]; then
+    review_setting="  $project: {review_on_github: comment}"
+    edits+=(-e "s/^  $project: {}\$/$review_setting/")
   fi
   {
     scratch_legion_config | sed -e '' "${edits[@]}"
@@ -657,7 +659,7 @@ write_legion_config() {
   } >"$work/legion.yaml"
   [ "${scenario:-}" != tree-stop ] || grep -qx "admission_cap: $tree_stop_cap" "$work/legion.yaml" ||
     fail "legion.yaml holds no admission_cap: $tree_stop_cap, which P, C and Q need to run at once"
-  [ "${github_route:-}" != proxy ] || grep -qxF "  $project: {review_on_github: comment}" "$work/legion.yaml" ||
+  [ -z "$review_setting" ] || grep -qxF "$review_setting" "$work/legion.yaml" ||
     fail "legion.yaml gives $project no review_on_github: comment, which the proxy route's one App needs: GitHub refuses an App's approval of its own pull request"
 }
 
@@ -1401,6 +1403,10 @@ run_two_merges() {
       [[ $answer == *"tasks that merge"* ]] || fail "register_plan refused the plan for another reason than its merges: $answer"
       jq -e '(.tasks | type) == "array" and all(.tasks[]; .document == null)' \
         "$run_dir/snapshots/end/steps.json" >/dev/null || fail "no readable evidence that the refused plan stayed unselected"
+      jq -e '(.branches | type == "array" and length > 0) and .pulls == []' \
+        "$run_dir/snapshots/end/inventory.json" >/dev/null ||
+        fail "the refused plan has a pull request or the run's GitHub inventory is incomplete"
+      note "the rejected plan stayed unselected, and GitHub lists no pull requests for the run's branches"
       ;;
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"

@@ -270,6 +270,28 @@ ${rig}`,
   expect(implement.token_command).not.toContain("GITHUB_WRITE");
 });
 
+for (const [scenario, verdict, reviewSetting] of [
+  ["two-merges", "refused", {}],
+  ["two-merges", "two-merges", { review_on_github: "comment" }],
+  ["counter-control", "", { review_on_github: "comment" }],
+  ["relay-control", "", { review_on_github: "comment" }],
+  ["tree-stop", "", { review_on_github: "comment" }],
+] as const) {
+  test(`the proxy route writes the review setting for ${scenario}${verdict ? ` --expect ${verdict}` : ""}`, () => {
+    const run = bash(
+      `github_route=proxy implement_app_id=5341240 implement_app_secret=LEGION_IMPLEMENT_APP
+review_app_id= review_app_secret= github_apps_read=(implement) scenario=${scenario} expect='${verdict}'
+${rig}`,
+      { SINGLE_NODE_PROXY_TRANSPORT: "release" }
+    );
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    const config = Bun.YAML.parse(run.stdout) as Config;
+    expect(config.projects[project]).toEqual(reviewSetting);
+    expect(config.github_apps.one_app_for_both_roles).toBe(true);
+  });
+}
+
 test("on the broker route legion.yaml keeps two Apps through their broker secrets and no airlock setting", () => {
   const run =
     bash(`github_route=broker implement_app_id=5341240 implement_app_secret=LEGION_IMPLEMENT_APP
