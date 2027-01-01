@@ -103,6 +103,8 @@ export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
   readonly why: ReadReason;
   readonly moment: number;
   readonly isFirst?: true;
+  /** @internal It goes for the gaps of a full record while a sign-in is owed, so an ordinary page that answers it counts for nothing. */
+  readonly isBeforeSignIn?: true;
 }
 
 export interface ReceiptCall {
@@ -605,20 +607,29 @@ export function takePage(
   const ended = { ...giveUpRead(state, after), pages: state.pages + 1 };
   const through = page.through.get(state.session);
   const from = after.after.get(state.session);
-  const isFull = page.gaps_full === true;
   const isShort =
-    !isFull &&
-    page.retry_after_ms === undefined &&
-    through !== undefined &&
-    through.seq < (after.reach ?? 0n);
+    page.retry_after_ms === undefined && through !== undefined && through.seq < (after.reach ?? 0n);
   const goesOn = page.more || isShort;
   const isOfOther = after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id;
+  if (page.gaps_full && !isOfOther) {
+    const next = heldBack(renewGaps(ended, page), after, page, now, random);
+    return {
+      kind: "page",
+      state: { ...next, ...endReads(state), hasMore: true },
+      gaps: newGaps(next, page),
+      copies: [],
+      isPastGaps: false,
+    };
+  }
   const goesFurther = isFurtherElsewhere || (through !== undefined && through.seq > (from ?? -1n));
   const isNamed = through !== undefined || page.retry_after_ms !== undefined;
   if (isOfOther || (!goesFurther && (goesOn || !isNamed)))
     return { kind: "unreadable", state: ended, gaps: [], copies: [] };
   const isOther = state.store !== undefined && state.store !== page.mailbox_id;
-  const isLate = after.moment <= state.readsFrom || (isOther && after.isFirst === true);
+  const isLate =
+    after.isBeforeSignIn === true ||
+    after.moment <= state.readsFrom ||
+    (isOther && after.isFirst === true);
   if (isLate) {
     const isDoubted = !isOther && state.doubted.has(after.moment);
     const copies = isDoubted ? freshCopies(ended, page, keep) : [];
@@ -653,7 +664,7 @@ export function takePage(
   else if (page.through.size > 0) current = otherMailbox(ended, page.mailbox_id);
   if (current.store !== state.store) current = { ...current, storeFrom: after.moment };
   current = heldBack(renewGaps(current, page), after, page, now, random);
-  const hasMore = page.more || isFull || page.retry_after_ms !== undefined;
+  const hasMore = page.more || page.retry_after_ms !== undefined;
   if (through === undefined) {
     return {
       kind: "page",
@@ -983,7 +994,7 @@ export const isGapNew = ({ namedGaps }: Mailbox, gap: SessionGapId): boolean =>
 export const hasSavedGap = ({ savedGaps, confirmedGaps }: Mailbox, gap: SessionGapId): boolean =>
   isAmong(savedGaps, gap) || isAmong(confirmedGaps, gap);
 
-function confirmGaps(state: Mailbox, receipt: ReceiptCall): Mailbox {
+export function confirmGaps(state: Mailbox, receipt: ReceiptCall): Mailbox {
   const confirmed = receipt.gaps.filter(({ gap_id }) => receipt.named?.includes(gap_id) !== true);
   return {
     ...state,
