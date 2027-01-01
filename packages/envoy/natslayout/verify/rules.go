@@ -61,6 +61,18 @@ var rules = []func(*judge){
 	liveCrossing,
 	closedListCaptured,
 	closedListCrossed,
+	reviewedCrossing,
+	rightWithoutCrossing,
+	crossingWithoutRight,
+	exactCrossing,
+	serverCallAlias,
+	callerShared,
+	writesAndAnswers,
+	sessionServerCall,
+	sessionAnswer,
+	liveMailSender,
+	daemonAnswers,
+	auditReports,
 }
 
 var (
@@ -1048,6 +1060,10 @@ func beforeSession(step natslayout.Step) bool {
 }
 
 func catchupSessionImport(j *judge) {
+	if j.onNewServers() {
+		catchupSessionImportAtNative(j)
+		return
+	}
 	if !beforeSession(j.l.Step) {
 		return
 	}
