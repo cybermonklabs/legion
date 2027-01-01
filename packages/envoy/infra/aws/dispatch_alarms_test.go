@@ -3,6 +3,7 @@ package aws_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"runtime/debug"
@@ -86,6 +87,87 @@ func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The merge bot's standstill and untested-tree alarms page for each repository on its own: plan
+// t-landing-wait (6) has the standstill of one member page "through the same per-repository alert".
+// Each filter of their lines counts the line under the dimension Repository, which it reads from the
+// line's repo in either form, and each alarm is a Metrics Insights query grouped by that dimension, so
+// each repository is a contributor of the alarm and pages alone. A transformation with dimensions
+// takes no default value (CloudWatch Logs refuses both).
+func TestMergeBotAlarmsPageForEachRepository(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	const namespace = "Dispatch/dispatch"
+	lines := map[string]struct {
+		level   slog.Level
+		message string
+		args    []any
+	}{
+		"MergeBotStandstill":   {slog.LevelWarn, "dispatch: merge bot: landing stands still", []any{"repo", "acme/widgets", "reason", "no staging starts"}},
+		"MergeBotUntestedTree": {slog.LevelError, "dispatch: merge bot: a merge gave an untested tree", []any{"repo", "acme/widgets", "number", 2, "tree", "merged", "tested", "staged"}},
+	}
+	for metric, line := range lines {
+		filters := 0
+		for name, c := range children {
+			if c.Type != metricFilterType {
+				continue
+			}
+			transformation := c.Inputs["metricTransformation"].ObjectValue()
+			if transformation["name"].StringValue() != metric {
+				continue
+			}
+			filters++
+			pattern := c.Inputs["pattern"].StringValue()
+			dimensions := transformation["dimensions"]
+			require.True(t, dimensions.IsObject(), "%s counts %s under no dimension", name, metric)
+			token := dimensions.ObjectValue()["Repository"].StringValue()
+			require.True(t, !transformation["defaultValue"].HasValue() || transformation["defaultValue"].IsNull(), "%s has dimensions and a default value", name)
+			var out bytes.Buffer
+			handler := slog.Handler(slog.NewTextHandler(&out, nil))
+			want := "repo=acme/widgets"
+			if strings.HasPrefix(pattern, "{") {
+				handler, want = logging.NewCloudHandler(&out), "acme/widgets"
+			}
+			slog.New(handler).Log(t.Context(), line.level, line.message, line.args...)
+			event := strings.TrimSuffix(out.String(), "\n")
+			require.True(t, filterMatches(t, pattern, event), "%s does not count %s", name, event)
+			require.Equal(t, want, dimensionValue(t, pattern, token, event), "the Repository of %s from %s", name, event)
+		}
+		require.Equal(t, 2, filters, "the filters of %s", metric)
+	}
+	for alarm, metric := range map[string]string{"merge-bot-standstill": "MergeBotStandstill", "merge-bot-untested-tree": "MergeBotUntestedTree"} {
+		a, ok := children["dispatch-"+alarm]
+		require.True(t, ok, "aws:Dispatch registers %s", alarm)
+		queries := a.Inputs["metricQueries"]
+		require.True(t, queries.IsArray() && len(queries.ArrayValue()) == 1, "%s reads no Metrics Insights query: %v", alarm, a.Inputs)
+		query := queries.ArrayValue()[0].ObjectValue()
+		require.Equal(t, fmt.Sprintf(`SELECT SUM(%s) FROM SCHEMA("%s", Repository) GROUP BY Repository`, metric, namespace), query["expression"].StringValue())
+		require.True(t, query["returnData"].BoolValue(), "%s returns no data from its query", alarm)
+		require.Equal(t, 300.0, query["period"].NumberValue())
+	}
+}
+
+// dimensionValue is the value that CloudWatch Logs gives a dimension whose token is token, for event,
+// a line that pattern counts: a JSON selector's value, or the named field of a space-delimited pattern.
+func dimensionValue(t *testing.T, pattern, token, event string) string {
+	t.Helper()
+	if selector, ok := strings.CutPrefix(token, "$."); ok {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal([]byte(event), &fields))
+		value, _ := fields[selector].(string)
+		return value
+	}
+	name, ok := strings.CutPrefix(token, "$")
+	require.True(t, ok, "token %q names no field", token)
+	fields := delimitedFields(event)
+	for i, term := range strings.Split(pattern[1:len(pattern)-1], ",") {
+		if field, _, _ := strings.Cut(strings.TrimSpace(term), "="); field == name && i < len(fields) {
+			return fields[i]
+		}
+	}
+	t.Fatalf("%s names no field %s", pattern, name)
+	return ""
 }
 
 func filterMatches(t *testing.T, pattern, event string) bool {
