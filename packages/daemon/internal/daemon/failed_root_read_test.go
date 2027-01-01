@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -275,14 +276,17 @@ func TestAStopAfterAnEditOfTheLinkBehindAnEventThatDispatchCannotReturnEndsTheRo
 			how    string
 			step   rootStep
 			before string
+			waits  bool
 		}{
-			{linkUnderALiveTree, "by its event", editRoot, ""},
-			{linkUnderALiveTree, "by a listing", editRoot, ""},
-			{linkUnderALiveTree, "with a move in one event", rootStep{edits: true, status: "testing", session: "ses_other"}, ""},
-			{linkUnderALiveTree, "after another link, both read late", editRoot, idleParent},
-			{unlink, "by a listing", editRoot, ""},
+			{linkUnderALiveTree, "by its event", editRoot, "", false},
+			{linkUnderALiveTree, "by a listing", editRoot, "", false},
+			{linkUnderALiveTree, "with a move in one event", rootStep{edits: true, status: "testing", session: "ses_other"}, "", false},
+			{linkUnderALiveTree, "after another link, both read late", editRoot, idleParent, false},
+			{unlink, "by a listing", editRoot, "", false},
+			{unlink, "by a listing at todo", editRoot, "", true},
+			{rootEdit{name: "a title", field: "title", before: liveParent, after: liveParent}, "by a listing at todo", editRoot, "", true},
 		} {
-			listed := link.how == "by a listing"
+			listed := strings.HasPrefix(link.how, "by a listing")
 			for _, tc := range []struct {
 				name   string
 				stop   rootStep
@@ -305,7 +309,9 @@ func TestAStopAfterAnEditOfTheLinkBehindAnEventThatDispatchCannotReturnEndsTheRo
 						h.deliver(h.store(todoRoot))
 						h.admit()
 					}
-					h.deliver(h.store(begunBySome))
+					if !link.waits {
+						h.deliver(h.store(begunBySome))
+					}
 					lost := h.store(rootStep{})
 					var edits []intake.IssueHint
 					if link.before != "" {
@@ -334,13 +340,16 @@ func TestAStopAfterAnEditOfTheLinkBehindAnEventThatDispatchCannotReturnEndsTheRo
 					if got := h.issue(); got.StoppedBy != tc.by || h.slotted() || len(h.failing) > 0 {
 						t.Fatalf("after the stop the root fails %v, slotted %t, and is %+v, want it stopped by %s", h.failing, h.slotted(), got, tc.by)
 					}
-					if tc.by == liveParent && h.parentInRecord() == "" {
-						return
-					}
 
 					todo := h.store(todoRoot)
 					h.deliver(todo)
 					h.admit()
+					if tc.by == liveParent && h.parentInRecord() == "" {
+						if got := h.end(); got.Ends != "stopped" || got.StoppedBy != liveParent {
+							t.Errorf("after a person's todo the root ends at\n%+v\nwant it stopped: only the log shows that the todo came after the stop from above", got)
+						}
+						return
+					}
 					if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq != todo.Revision || got.Generation != generation+1 || h.parentInRecord() != link.after {
 						t.Errorf("after a person's todo the root has parent %q and is %+v, want it to run again with parent %q", h.parentInRecord(), got, link.after)
 					}
@@ -349,6 +358,81 @@ func TestAStopAfterAnEditOfTheLinkBehindAnEventThatDispatchCannotReturnEndsTheRo
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []bool{false, true} {
+		for _, tc := range []struct {
+			name      string
+			verifying bool
+			hidden    rootStep
+			steps     []rootStep
+			order     string
+			ends      string
+			restarts  bool
+		}{
+			{name: "a person's park, a session's park and its todo", hidden: rootStep{status: "icebox"}, steps: []rootStep{sessionPark, sessionTodo}, ends: "stopped"},
+			{name: "a person's park, a session's park and a person's todo", hidden: rootStep{status: "icebox"}, steps: []rootStep{sessionPark, todoRoot}, ends: "runs", restarts: true},
+			{name: "a close with proof, a person's park and a session's todo", hidden: provenClose, steps: []rootStep{parkRoot, sessionTodo}, ends: "stopped"},
+			{name: "a stop from above read after a person's later todo", steps: []rootStep{stopFromAbove, todoRoot}, order: "late", ends: "runs", restarts: true},
+			{name: "a stop from above read after a listing that shows a person's later todo", steps: []rootStep{stopFromAbove, todoRoot}, order: "late to a listing", ends: "runs", restarts: true},
+			{name: "a stop from above and a person's later todo by a listing", steps: []rootStep{stopFromAbove, todoRoot}, order: "listed at the last", ends: "runs", restarts: true},
+			{name: "a stop from above and the daemon's later todo that a person asked for by a listing", steps: []rootStep{stopFromAbove, askedTodo}, order: "listed at the last", ends: "runs"},
+			{name: "a stop from above and the controller's later todo by a listing", steps: []rootStep{stopFromAbove, controlTodo}, order: "listed at the last", ends: "stopped"},
+			{name: "a person's park, a session's park and an edit by a listing, and the session's todo", hidden: rootStep{status: "icebox"}, steps: []rootStep{sessionPark.withEdit(), editRoot, sessionTodo}, order: "listed until the last", ends: "stopped"},
+			{name: "a person's todo and a park", steps: []rootStep{todoRoot, parkRoot}, ends: "stopped"},
+			{name: "a person's todo and a stop from above", steps: []rootStep{todoRoot, stopFromAbove}, ends: "stopped"},
+			{name: "at verifying, a close with proof and a session's todo", verifying: true, hidden: provenClose, steps: []rootStep{sessionTodo}},
+			{name: "at verifying, a close with proof and a session's todo by a listing", verifying: true, hidden: provenClose, steps: []rootStep{sessionTodo}, order: "listed"},
+			{name: "at verifying, a close with proof and a person's todo", verifying: true, hidden: provenClose, steps: []rootStep{todoRoot}, ends: "runs"},
+			{name: "at verifying, a close with proof and a person's todo by a listing", verifying: true, hidden: provenClose, steps: []rootStep{todoRoot}, order: "listed", ends: "runs", restarts: true},
+		} {
+			if bound && tc.verifying {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, bound %t", tc.name, bound), func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, rootEdit{field: "title", before: liveParent, after: liveParent, bound: bound})
+				if tc.verifying {
+					h.exec(`update issues set phase = 'verifying' where key = $1`, xpRoot)
+				}
+				board := gapLogBoard{h.served, h.store(tc.hidden).Revision}
+				h.w.dispatch, h.queue.client = board, board
+				var late []intake.IssueHint
+				for i, step := range tc.steps {
+					hint := h.store(step)
+					order, last := tc.order, i == len(tc.steps)-1
+					switch {
+					case order == "listed until the last" && i == 0, order == "listed at the last" && !last:
+						continue
+					case order == "listed until the last" && !last, order == "listed at the last":
+						order = "listed"
+					case order == "late to a listing" && !last:
+						order = "late"
+					case order == "late to a listing":
+						order = "listed"
+					}
+					switch order {
+					case "late":
+						late = append([]intake.IssueHint{hint}, late...)
+					case "listed":
+						h.list(false)
+						h.admit()
+					default:
+						h.deliver(hint)
+						h.admit()
+					}
+				}
+				h.deliver(late...)
+				h.admit()
+				got, root := h.end(), h.issue()
+				if restarted := root.ReadmittedSeq > 0; tc.ends != "" && got.Ends != tc.ends || tc.restarts && !restarted || tc.ends != "runs" && restarted {
+					t.Errorf("the root ends at\n%+v\n%+v\nwant it %q and started again %t", got, root, tc.ends, tc.restarts)
+				}
+			})
 		}
 	}
 }
