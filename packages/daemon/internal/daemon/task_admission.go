@@ -213,6 +213,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			fact.TodoMoveSeq = todo.move
 			attributeListedChange(&fact, change)
+			fact.ListedTodoByPerson = change != nil && change.Seq == todo.move && change.Person() != ""
 		} else if recorded != nil && (unprovenTodoChild(*recorded, fact) || staleTodoChild(*recorded, fact)) {
 			todo, err := w.unprovenTodoMove(ctx, *recorded, fact)
 			if err != nil || todo.refused {
