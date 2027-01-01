@@ -973,7 +973,8 @@ test.describe("agents page", () => {
   });
 
   // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
-  test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body @webkit @phone", async ({
+  for (const round of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+  test(`round ${round} a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body `, async ({
     browser,
   }) => {
     await seedAgents();
@@ -1031,6 +1032,7 @@ test.describe("agents page", () => {
       await context.close();
     }
   });
+  }
 
   // SLOW(>=2s): the seed and the page's first load, then a send held open while the focus Safari's
   test("a pointer press of Send, as Safari makes it, gives the focus back to the field when the send lands @webkit", async ({
