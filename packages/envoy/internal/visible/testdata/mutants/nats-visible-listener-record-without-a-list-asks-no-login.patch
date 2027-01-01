@@ -3,7 +3,7 @@
 # must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/the_login_names_another_project_on_a_listener_that_reads_no_private_list
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -131,7 +131,7 @@
+@@ -124,7 +124,7 @@
  			return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
  		})
  	}
@@ -11,4 +11,4 @@
 +	if m.private == nil && !facts.PrivateRecord {
  		return framePasses()
  	}
- 	asks := facts.Asks
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
