@@ -188,8 +188,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		if entry.Kind != config.NATSOperator {
 			if grant, admitted := longestGrant(deps, entry); admitted {
 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, service, func(layout natslayout.Layout) (Decision, bool, error) {
-					decision := serviceDecision(entry, entry.User(), grant, layout)
-					return decision, !watchUnplaced(entry.Kind, decision), nil
+					return serviceDecision(entry, entry.User(), grant, layout), true, nil
 				}})
 			}
 			continue

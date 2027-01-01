@@ -318,7 +318,8 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			noCaller: "it takes a browser's policy reports from every caller, reading no credential",
 			probes:   []callerProbe{{method: http.MethodPost, path: cspReportsRoute, body: "{}"}},
 		},
-		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
+		"POST /api/v2/rum/forward":       {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
+		"POST /api/internal/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: "/api/internal/rum/forward", body: "{}"}}},
 		"POST " + sessionAssignmentsPath.Pattern(): {
 			noCaller: "it answers FEATURE_OFF while DISPATCH_WORKLOAD_ISSUERS names no issuer, as in this rig, and otherwise takes a session owner's own service-account token, which it verifies itself and no caller of Dispatch's resolves",
 			probes:   []callerProbe{{method: http.MethodPost, path: sessionAssignmentsPath.Pattern(), body: "{}"}},
@@ -389,7 +390,7 @@ func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 	if len(v1.Routes) == 0 || len(v2.Items) == 0 {
 		t.Fatalf("the indexes list %d routes of /api/v1 and %d of /api/v2, want both versions' tables", len(v1.Routes), len(v2.Items))
 	}
-	maps.Copy(table, internalCalls(t, rig.mux))
+	maps.Copy(table, internalRows(t, rig.mux))
 	return table
 }
 

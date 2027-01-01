@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -50,7 +51,8 @@ var sessionAssignmentsPath = routing.Mount(platformModule, routing.RouterMux, ht
 	"Registers where a workload session runs, from the owner that DISPATCH_WORKLOAD_ACCOUNTS names for its account. Answers 404 FEATURE_OFF where DISPATCH_WORKLOAD_ISSUERS names no issuer.")
 var sessionAssignmentsReleasePath = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/session-assignments/release",
 	"Releases workload sessions of the accounts the caller owns. Answers 404 FEATURE_OFF where DISPATCH_WORKLOAD_ISSUERS names no issuer.")
-var rumForwardRoute = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/v2/rum/forward", "Forwards a signed-in browser's RUM batch to the configured RUM intake.")
+var rumForwardRoute = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, rumForwardPath, api.RUMForward.Description)
+var internalRUMForwardRoute = routing.Mount(platformModule, routing.RouterMux, api.RUMForward.Method, api.RUMForward.Pattern, api.RUMForward.Description)
 var githubRESTPath = routing.Mount(githubModule, routing.RouterMux, "", "/api/github/rest/", "Proxies GitHub REST reads.")
 var dashboardPath = routing.Mount(platformModule, routing.RouterMux, "", "/", "Serves the dashboard shell and its assets.")
 var devSignInPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/_dev/signin", "Sets a session cookie without an issuer when local dev sign-in is enabled.")

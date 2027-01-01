@@ -26,6 +26,7 @@ var anonymousCensus = map[string]int{
 	"POST /api/session-assignments":         http.StatusNotFound,
 	"POST /api/session-assignments/release": http.StatusNotFound,
 	"POST /api/v2/rum/forward":              http.StatusUnauthorized,
+	"POST /api/internal/rum/forward":        http.StatusUnauthorized,
 	"GET /api/github/rest/":                 http.StatusUnauthorized,
 	"GET /":                                 http.StatusNotFound,
 	"GET /auth/_dev/signin":                 http.StatusNotFound,

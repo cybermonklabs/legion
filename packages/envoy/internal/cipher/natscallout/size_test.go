@@ -173,7 +173,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
 		for _, kind := range sizedKinds {
-			if kind != config.NATSOperator && (kind != config.NATSSessionWatch || step != natslayout.StepNone) {
+			if kind != config.NATSOperator {
 				subjects = append(subjects, answerSubject{kind: string(kind), step: step})
 			}
 		}
