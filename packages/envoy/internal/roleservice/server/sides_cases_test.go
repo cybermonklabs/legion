@@ -118,6 +118,7 @@ func (p *programs) eachActOnce(t *testing.T, holder *session, service bool) {
 	require.False(t, sent.Kept, "%s", body)
 	if service {
 		p.requireMail(t, mail, holder, item)
+		p.receivesOnce(t, holder, item.PayloadSummary)
 	} else {
 		require.Equal(t, sent.EventID, p.receivesOnce(t, holder, item.PayloadSummary).EventID)
 		count, _, err := mail.Pending()
@@ -313,11 +314,9 @@ func (p *programs) requireMail(t *testing.T, mail *nats.Subscription, holder *se
 	stored, err := mail.NextMsgWithContext(testwait.Context(t))
 	require.NoError(t, err)
 	require.Contains(t, string(stored.Data), item.PayloadSummary)
-	for {
-		if testwait.Receive(t, holder.identity+" to be sent the message of its role", holder.frames).item.PayloadSummary == item.PayloadSummary {
-			break
-		}
-	}
+	testwait.Eventually(t, "the listener to store the message for "+holder.identity, func() bool {
+		return len(p.stored(t, item.PayloadSummary, "."+holder.identity)) > 0
+	})
 	for _, message := range p.storedAfter(t, 0) {
 		if strings.Contains(string(message.Data), item.PayloadSummary) {
 			require.NotEmpty(t, message.Header.Get(bus.RoleCopyHeader), "a send to the role service is in the listener's lane %s", message.Subject)
