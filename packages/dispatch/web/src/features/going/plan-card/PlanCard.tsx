@@ -1148,13 +1148,19 @@ function PlanRowItem({
         </span>
       ) : null}
       {reversal === undefined && view.kept && row.state === "done" ? (
-        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+        <span
+          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+          data-plan-lasting=""
+        >
           Sent, not undone
         </span>
       ) : null}
       {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
       {reversal === "kept" ? (
-        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+        <span
+          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+          data-plan-lasting=""
+        >
           {row.class === "send" ? "Sent, not undone" : "Not undone"}
         </span>
       ) : null}
@@ -1246,7 +1252,11 @@ function PlanRowItem({
         </div>
         {newIssue || !reviewing || (chips.length === 0 && !warned) ? null : (
           <span className="flex min-w-0 flex-wrap items-center gap-1" data-plan-chips="">
-            {warned ? <span className={LASTING_CHIP}>Cannot be undone</span> : null}
+            {warned ? (
+              <span className={LASTING_CHIP} data-plan-lasting="">
+                Cannot be undone
+              </span>
+            ) : null}
             {chips.map((change) => (
               <Chip change={change} key={`${change.field}:${partsText(change.after)}`} />
             ))}
