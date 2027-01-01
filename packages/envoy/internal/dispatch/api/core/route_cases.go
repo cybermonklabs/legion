@@ -78,10 +78,15 @@ func caseBySent(none string, fields []string) CaseChoice {
 		case len(given) > 1:
 			return "", sent.Refuse(given[1], "a request names one of %s, and this one names %s", strings.Join(fields, ", "), strings.Join(given, " and "))
 		case none == "":
-			return "", sent.Refuse(fields[0], "a request names one of %s", strings.Join(fields, ", "))
+			return "", RefuseNoCase(sent, fields)
 		}
 		return none, nil
 	}}
+}
+
+// RefuseNoCase refuses a request that sends none of fields, one of which its case is named by.
+func RefuseNoCase(sent *CaseFields, fields []string) error {
+	return sent.Refuse(fields[0], "a request names one of %s", strings.Join(fields, ", "))
 }
 
 // CaseFields are the fields of a request that its route's choice of a case reads. A member of the

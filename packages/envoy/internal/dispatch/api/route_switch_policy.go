@@ -3,14 +3,13 @@ package api
 import (
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// codesOf are the codes of a route by one of the lists of codes, and for a route with cases those
-// of each entry and those by which the switch refuses a request that it has no case for.
 func codesOf(route core.ApiRoute, list func(core.Policy, RouteFacts) []apicode.Code) []apicode.Code {
 	if !route.HasCases() {
 		return list(mountedPolicy(route), routeFactsOf(route))
@@ -34,21 +33,19 @@ func codesOf(route core.ApiRoute, list func(core.Policy, RouteFacts) []apicode.C
 	return codes
 }
 
-// perCase are the extensions of an operation that its caller's rule and scope decide, so each case
-// of a route has its own.
 var perCase = []string{"x-auth", "x-write-scope", "x-oauth-scopes", "x-oauth-alternative", "x-authorities"}
 
-// caseExtensions describe a route with cases: x-cases holds what each case asks of its caller, and
-// the operation itself repeats what every case asks alike.
 func caseExtensions(route core.ApiRoute, extensions map[string]any) map[string]any {
 	cases := map[string]map[string]any{}
 	for _, entry := range route.Entries {
-		if entry.DryRun {
-			continue
-		}
 		stated := Extensions(mountedPolicy(entry.Route), routeFactsOf(entry.Route))
 		maps.DeleteFunc(stated, func(name string, _ any) bool { return !slices.Contains(perCase, name) })
-		cases[entry.Name] = stated
+		switch held, both := cases[entry.Name]; {
+		case !entry.DryRun:
+			cases[entry.Name] = stated
+		case !both || !reflect.DeepEqual(held, stated):
+			cases[entry.Name+" (dry_run)"] = stated
+		}
 	}
 	for _, name := range perCase {
 		delete(extensions, name)
