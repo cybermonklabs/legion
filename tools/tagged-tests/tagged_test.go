@@ -94,12 +94,14 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 	t.Parallel()
 	root := t.TempDir()
 	writeTaggedFile(t, filepath.Join(root, "pkg", "a_test.go"), "twobuild",
-		`import "testing"`,
+		`import ("os"; "testing")`,
 		"type helper struct{}",
 		"func (helper) Parallel() {}",
 		"func TestMain(m *testing.M) {}",
 		"func TestFirstStatement(t *testing.T) { t.Parallel() }",
 		"func TestAfterAnotherStatement(t *testing.T) { t.Helper(); t.Parallel() }",
+		`func TestReturnsFirstWhenLazy(t *testing.T) { if os.Getenv("DISPATCH_TEST_LAZY_TEMPLATES") == "1" { return }; t.Parallel() }`,
+		"func TestDeferred(t *testing.T) { defer t.Parallel() }",
 		"func TestInABranch(t *testing.T) { if true { t.Parallel() } }",
 		"func TestInAClosureOverT(t *testing.T) { func() { t.Parallel() }() }",
 		"func TestShadowedInAnIf(t *testing.T) { if t := (helper{}); true { t.Parallel() } }",
@@ -122,7 +124,7 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 	if err != nil {
 		t.Fatalf("SequentialTests failed: %v", err)
 	}
-	want := "TestAnotherValue TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestShadowedInAnIf TestUnnamed"
+	want := "TestAfterAnotherStatement TestAnotherValue TestDeferred TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestReturnsFirstWhenLazy TestShadowedInAnIf TestUnnamed"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("SequentialTests = %q, want %q", strings.Join(got, " "), want)
 	}

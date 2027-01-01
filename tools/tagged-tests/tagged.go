@@ -6,7 +6,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -142,50 +141,42 @@ func sequentialNames(path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	files := token.NewFileSet()
-	file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
-	config := types.Config{Error: func(error) {}}
-	_, _ = config.Check(file.Name.Name, files, []*ast.File{file}, info)
 	var sequential []string
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || !slices.Contains(names, fn.Name.Name) {
 			continue
 		}
-		if !callsParallel(fn, info) {
+		if !startsParallel(fn) {
 			sequential = append(sequential, fn.Name.Name)
 		}
 	}
 	return sequential, nil
 }
 
-func callsParallel(fn *ast.FuncDecl, info *types.Info) bool {
+func startsParallel(fn *ast.FuncDecl) bool {
 	param := testingT(fn.Type)
-	if param == nil || fn.Body == nil || info.Defs[param] == nil {
+	if param == nil || fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
-	for _, statement := range fn.Body.List {
-		expression, ok := statement.(*ast.ExprStmt)
-		if !ok {
-			continue
-		}
-		call, ok := expression.X.(*ast.CallExpr)
-		if !ok || len(call.Args) != 0 {
-			continue
-		}
-		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || selector.Sel.Name != "Parallel" {
-			continue
-		}
-		if receiver, ok := selector.X.(*ast.Ident); ok && info.Uses[receiver] == info.Defs[param] {
-			return true
-		}
+	expression, ok := fn.Body.List[0].(*ast.ExprStmt)
+	if !ok {
+		return false
 	}
-	return false
+	call, ok := expression.X.(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return false
+	}
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Parallel" {
+		return false
+	}
+	receiver, ok := selector.X.(*ast.Ident)
+	return ok && receiver.Name == param.Name
 }
 
 func testingT(fn *ast.FuncType) *ast.Ident {
