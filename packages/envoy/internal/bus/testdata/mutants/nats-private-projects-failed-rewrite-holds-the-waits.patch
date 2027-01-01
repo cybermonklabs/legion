@@ -1,0 +1,14 @@
+# nats-private-projects-failed-rewrite-holds-the-waits: a write of an entry as it stood that gets no answer keeps each wait for a private project going, though its key is written.
+# package: ./internal/dispatch/privateprojects/
+# must fail: TestARewriteWithoutAnAnswerHoldsUpNoWait
+--- a/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
++++ b/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
+@@ -187,7 +187,7 @@
+ 		delete(listed, key)
+ 	}
+ 	w.logKeys(result)
+-	if result.Marked && (err == nil || result.RewritesFailed) {
++	if result.Marked && err == nil {
+ 		w.tellListed(listed)
+ 	}
+ 	return result, err
