@@ -22,16 +22,12 @@ const (
 )
 
 func RunParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) error {
-	_, err := RunParentStatusRepairAtBootForAPI(ctx, deps)
-	return err
-}
-
-func RunParentStatusRepairAtBootForAPI(ctx context.Context, deps core.Deps) (*core.Server, error) {
 	if !deps.ParentStatusRule.On() {
-		return nil, nil
+		return nil
 	}
 	s := &Server{Server: &core.Server{Deps: deps}}
-	return s.Server, s.repairParentStatuses(context.WithValue(ctx, core.MountKey{}, &core.Mount{Version: core.ApiV1, Name: parentStatusRepairRoute}))
+	defer s.Detached.Close()
+	return s.repairParentStatuses(context.WithValue(ctx, core.MountKey{}, &core.Mount{Version: core.ApiV1, Name: parentStatusRepairRoute}))
 }
 
 type parentStatusRepair struct {

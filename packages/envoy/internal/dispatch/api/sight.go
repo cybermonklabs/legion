@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 
 	"net/http"
 	"slices"
@@ -44,6 +45,9 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 		next = s.readsWithItsListedProject(next)
 	}
 	held := (&apiaccess.Server{Server: s.Server}).RefuseOwnerlessComment(route, (&apiaccess.Server{Server: s.Server}).HoldToSightClass(route, next))
+	if route.Method+" "+route.Pattern == "DELETE /api/v2/artifacts/{id}" {
+		held = s.ownRemovalFirst(held, next)
+	}
 	if apiaccess.HoldsEveryCaller(route) {
 		return held
 	}
@@ -68,6 +72,59 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		held(w, r)
 	}
+}
+
+// The repeat of a removed document finds no row that the gate could hold it to. It gets its kept answer if its caller
+// removed the document under this key, and everybody else goes on to the gate. Since the key is read before the row, a
+// removed document, a hidden one and one that nobody made take the same statements.
+func (s *server) ownRemovalFirst(held, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, viewer, resolved, err := s.RequestViewerOf(r)
+		if err != nil {
+			s.WriteAuthenticationError(w, r, err)
+			return
+		}
+		if resolved && !access.SeesEveryRow(viewer) {
+			own, err := s.removedBefore(r)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if own {
+				next(w, r)
+				return
+			}
+		}
+		held(w, r)
+	}
+}
+
+// removedBefore reports whether this very caller removed what the path names, under the key that it sends. All tokens of a
+// person share the person's keys, so the login alone doesn't tell.
+func (s *server) removedBefore(r *http.Request) (bool, error) {
+	key, present, err := core.RequestKeyHeader(r)
+	caller, human, admitted := core.AdmittedCallerOf(r)
+	if !present || err != nil || !admitted {
+		return false, nil
+	}
+	login := core.RequestKeyLogin(caller, human)
+	invocation, err := parseInvocation(r)
+	if err != nil {
+		return false, nil
+	}
+	storageKey, found, err := s.resolveInvocationKey(r.Context(), login, invocation, key.Logical)
+	if err != nil || !found {
+		return false, err
+	}
+	held, found, err := s.readHeldRequestKey(r.Context(), login, storageKey)
+	if err != nil || !found || held.Expired || held.Method != r.Method || held.Path != r.URL.Path || !held.Succeeded() && !held.Committed {
+		return false, err
+	}
+	err = s.refuseOtherWriter(r, held)
+	if errors.Is(err, errKeptForAnother) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func sightReadsPathRow(sight core.SightClassForAPI) bool {

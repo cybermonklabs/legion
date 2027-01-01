@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +41,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -177,6 +177,11 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 
 		prepared.handler = handler
 		key.Echo(w)
+		if !s.Detached.Begin(1) {
+			s.RefuseKeyed(w, r, route, core.ErrShuttingDown, nil)
+			return
+		}
+		defer s.Detached.Done()
 		claim, answered := s.claimRequestKey(w, r, login, key.Logical, prepared.digest, mounted, route)
 		if answered {
 			return
@@ -185,8 +190,6 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			s.releaseRequestKey(r.Context(), claim)
 			return
 		}
-		s.Detached.Begin(1)
-		defer s.Detached.Done()
 		detached, stop := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
@@ -248,9 +251,9 @@ func (s *server) renewRequestKeyLease(run context.Context, claim core.RequestKey
 	if s.RequestKeyRenewal > 0 {
 		every = s.RequestKeyRenewal
 	}
-	stopped, finished := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(finished)
+	stopped := make(chan struct{})
+	var renewing duty.Work
+	renewing.Go(func() {
 		ticker := clock.NewTicker(s.Clock(), every, false)
 		defer ticker.Stop()
 		for {
@@ -267,10 +270,10 @@ func (s *server) renewRequestKeyLease(run context.Context, claim core.RequestKey
 				ticker.Next()
 			}
 		}
-	}()
+	})
 	return sync.OnceFunc(func() {
 		close(stopped)
-		<-finished
+		renewing.Wait()
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -277,24 +278,28 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 	})
 
-	t.Run("a rewrite's, whose read of its draft outlasts it", func(t *testing.T) {
-		t.Parallel()
-		held := apitest.NewHeldStatement(t, "then r.draft end, running")
-		s, id := rewriting(t, held)
-		if tag, err := api.ServerDepsForTest(s.served).Store.Pool.Exec(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid`, id); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("store the draft: %v, %v", tag, err)
-		}
-		signIn := endable(s)
-		held.Armed.Store(true)
-		sink, served := open(t, s, signIn, func() {})
-		testwait.Receive(t, "the stream's read of the draft", held.Reached)
-		signIn.ended.Store(true)
-		held.Let()
-		testwait.Receive(t, "the stream to end", served)
-		if sent := sink.Text(); sent != "" {
-			t.Errorf("the stream sent %q to a caller whose sign-in had ended, want nothing", sent)
-		}
-	})
+	for _, version := range []string{"v1", "v2"} {
+		t.Run("a rewrite's, whose read of its draft outlasts it "+version, func(t *testing.T) {
+			t.Parallel()
+			held := apitest.NewHeldStatement(t, "then r.draft end, running")
+			s, id := rewriting(t, held)
+			var started time.Time
+			if err := api.ServerDepsForTest(s.served).Store.Pool.QueryRow(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid returning started_at`, id).Scan(&started); err != nil {
+				t.Fatalf("store the draft: %v", err)
+			}
+			s.path = "/api/" + version + "/asks/" + id + "/rewrites/stream?at=" + url.QueryEscape(started.Format(time.RFC3339Nano))
+			signIn := endable(s)
+			held.Armed.Store(true)
+			sink, served := open(t, s, signIn, func() {})
+			testwait.Receive(t, "the stream's read of the draft", held.Reached)
+			signIn.ended.Store(true)
+			held.Let()
+			testwait.Receive(t, "the stream to end", served)
+			if sent := sink.Text(); sent != "" {
+				t.Errorf("the stream sent %q to a caller whose sign-in had ended, want nothing", sent)
+			}
+		})
+	}
 
 	stoppedDefine := func(t *testing.T, tracer pgx.QueryTracer) (stream, *testserver.RewriteRig, string) {
 		t.Helper()

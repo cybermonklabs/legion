@@ -18,7 +18,7 @@ func (s *server) takeBootMark() {
 		return
 	}
 	s.BootMark = make(chan struct{})
-	go func() {
+	if !s.ReadWork.Go(func() {
 		defer close(s.BootMark)
 		mark, err := s.Horizon().Mark(s.Lifetime)
 		if err != nil {
@@ -28,5 +28,7 @@ func (s *server) takeBootMark() {
 			return
 		}
 		s.EventMarks.SetBoot(mark)
-	}()
+	}) {
+		close(s.BootMark)
+	}
 }

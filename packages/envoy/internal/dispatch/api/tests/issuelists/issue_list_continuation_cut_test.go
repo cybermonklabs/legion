@@ -41,6 +41,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	apitest.SeedSession(t, database, "ses_continuation_live", "SEEN")
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database), EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(),

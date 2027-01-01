@@ -21,8 +21,6 @@ _MISSING_STORE_LINE = [
 ]
 
 # keep
-_LOSS_HTTP = ["TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds"]
-
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
@@ -783,6 +781,20 @@ listener_variant(
 
 # keep
 listener_variant(
+    name = "listener_test_loss_http",
+    gotags = ["envoy_observation_test"],
+    program = ":listener_observation_base",
+    visibility = ["//packages/envoy/internal/dispatch/access/losshttp:__pkg__"],
+    x_defs = {
+        "main.brokerTokenGiveUpBuild": "none",
+        "main.relayLifecycleBuild": "controlled",
+        "main.sendRequestBudgetBuild": "2h0m0s",
+        "main.storeRequestWaitBuild": "2h0m0s",
+    },
+)
+
+# keep
+listener_variant(
     name = "listener_test_event_lines",
     gotags = ["envoy_observation_test"],
     program = ":listener_observation_base",
@@ -1231,7 +1243,6 @@ go_test(
         "lock_held_loss_test.go",
         "log_text_test.go",
         "lookup_refusal_fields_test.go",
-        "loss_http_test.go",
         "lost_reply_cursor_test.go",
         "lost_reply_keep_test.go",
         "lost_reply_lists_test.go",
@@ -1608,6 +1619,7 @@ go_test(
         "served_series_test.go",
         "server_change_test.go",
         "session_consumer_clean_stop_test.go",
+        "session_consumer_copy_behind_hooks_test.go",
         "session_consumer_deployed_subjects_test.go",
         "session_consumer_filter_fence_hooks_test.go",
         "session_consumer_filter_fence_test.go",
@@ -1753,7 +1765,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _LOSS_HTTP + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1819,7 +1831,6 @@ go_test(
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/lossdispatchtest",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
@@ -2403,20 +2414,6 @@ go_test_part(
     ],
     services = [],
     shared = True,
-)
-
-# keep
-go_test_part(
-    name = "listener_loss_test",
-    size = "small",
-    timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_LOSS_HTTP),
-    ],
-    deadline = 60,
-    services = ["postgres_dispatch"],
 )
 
 # keep

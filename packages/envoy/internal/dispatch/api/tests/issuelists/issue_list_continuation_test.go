@@ -770,6 +770,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database)
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
 	rig := newContinuationRig(t, database, listenerURL)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
@@ -1153,6 +1154,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 		t.Fatalf("route the open issues: %v", err)
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
 	rig := newContinuationRig(t, database, listenerURL)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	keyStatements := keyStatementTexts(texts)
@@ -1382,6 +1384,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		t.Fatalf("pin every issue for %s: %v", corpus.Member, err)
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
 	rig := newContinuationRig(t, database, held.URL)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
@@ -1521,8 +1524,9 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	t.Run("a page asks which agents its reader sees only while a project is private", func(t *testing.T) {
 		target := fmt.Sprintf("/api/v2/projects/%s/issues?continuation=true&limit=%d&open=true", corpus.PublicProject, limit)
 		asked := func() int { return countMatching(rig.get(t, reader, target).statements, asksWhichAgentsAreSeen) }
-		if times := asked(); times != 1 {
-			t.Fatalf("while %s is private, GET %s asks %d times, want once", corpus.PrivateProject, target, times)
+		if times := asked(); times != 2 {
+			t.Fatalf("while %s is private, GET %s asks %d times, want once for the listener's agents, which hold routes and claims, and once for the page's authors",
+				corpus.PrivateProject, target, times)
 		}
 		apitest.SeedExec(t, database, "every project made public", `update projects set visibility = 'public' where visibility <> 'public'`)
 		if times := asked(); times != 0 {
@@ -2837,6 +2841,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 		t.Fatalf("route the open issues: %v", err)
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
 	rig := newContinuationRig(t, database, listenerURL)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
