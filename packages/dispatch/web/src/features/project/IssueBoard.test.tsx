@@ -3890,9 +3890,10 @@ describe("each Board column mounts one window of its cards", () => {
   beforeEach(() => {
     todoLeft = 304;
   });
-  afterEach(() => {
+  const takeBoardDown = () => {
     for (const restore of restores.splice(0)) restore();
-  });
+  };
+  afterEach(takeBoardDown);
 
   test("a column mounts the cards on the screen and a few beyond them, and other cards once the page scrolls", async () => {
     await openWindowedBoard();
@@ -3919,6 +3920,7 @@ describe("each Board column mounts one window of its cards", () => {
     expect(cardsOf("triage")).toEqual([]);
     board.setShowEdges(false);
     await waitFor(() => expect(cardsOf("triage")).toEqual(shown));
+    takeBoardDown();
   });
 
   test("a card that changes its height while it is outside the window is measured again before the reader comes back to it", async () => {
@@ -3947,6 +3949,7 @@ describe("each Board column mounts one window of its cards", () => {
     });
     expect(cardOf("CORE-1")).toBeNull();
     expect(spaceAbove()).toBe(`${before + 200}px`);
+    takeBoardDown();
   });
 
   test("a column far off the screen mounts no card and keeps its height, and mounts its window once it comes near", async () => {
@@ -3975,6 +3978,7 @@ describe("each Board column mounts one window of its cards", () => {
     await user.keyboard("k");
     expect(cardOf("CORE-2")).toHaveFocus();
     expect(cardOf("CORE-1"), "a card without the focus stays outside the window").toBeNull();
+    takeBoardDown();
   });
 
   test("a dragged card stays mounted while the page scrolls it far off the screen", async () => {
