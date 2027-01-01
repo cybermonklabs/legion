@@ -403,9 +403,10 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 // still starts the one fix there: the work's team holds its task, and no merger holds the work any
 // more. When the write adds a reviewer's task that attests the work and merges instead, the failure
 // goes to that checker, and no fix of the work starts. The second settlement starts no other fix.
-// In every row the workflow read names the producer's work as the work the removed merger merges
-// (merged_work) while its worker runs, so the daemon holds back its CI notice of the failure too:
-// no worker that can write to the pull request's branch hears of it before the merger stops.
+// In every row the workflow read names the producer's work as the work the removed merger holds
+// (held_work) while its worker runs, so the daemon holds back its CI notice of the failure too:
+// no worker that can write to the pull request's branch hears of it before the merger stops. After
+// the recorded end, the read names no work that the merger holds.
 //
 // The plan write stores its plan.recorded alone, since no fix starts there; it announces and counts
 // it once and names it in its answer (wantPlanEvents). The same plan again stores nothing more.
@@ -435,10 +436,21 @@ func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 				return m.Call(t, http.MethodPut, plan, m.Daemon, body)
 			})
 			m.requireNoFix(t, "while the removed merger's worker runs")
-			if merged := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).MergedWork; merged != m.work {
-				t.Fatalf("the workflow read names %q as the work the removed merger merges while its worker runs, want %s", merged, m.work)
+			heldWork := func() (string, bool) {
+				t.Helper()
+				held := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).HeldWork
+				if held == nil {
+					return "", false
+				}
+				return *held, true
+			}
+			if held, named := heldWork(); !named || held != m.work {
+				t.Fatalf("the workflow read names %q (present %t) as the work the removed merger holds while its worker runs, want %s", held, named, m.work)
 			}
 			m.recordMergerEnd(t, time.Now().UTC())
+			if held, named := heldWork(); !named || held != "" {
+				t.Fatalf("the workflow read names %q (present %t) as the work the removed merger holds after its recorded end, want a present, empty held_work", held, named)
+			}
 			if !tc.fix {
 				m.requireNoFix(t, "after the plan gave the work to its checker")
 				m.publish("no", "fail", "failure")

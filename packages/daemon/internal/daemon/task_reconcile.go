@@ -3214,13 +3214,12 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 }
 
 // taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
-// to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does. It holds only work that Dispatch
-// names as the work it merges (merged_work), or, from a Dispatch that names none, the work of a task its slot serves: a
-// merger that a plan names merges no work that Dispatch holds. It holds while its latest launch has a session and is
-// not retired, also after a release closed its task, and after the launch's end was recorded while its report can
-// still return the work. A merger whose pass stands, or whose task a plan cancelled, stops holding at that recorded
-// end, and a merger that returned the work holds nothing. A merger whose launch names another pull request decides
-// nothing for this one.
+// to a CI failure on it. A merger holds the failure while Dispatch names the work it holds (held_work, the answer of
+// Dispatch's one hold rule), that work is on this pull request (taskHeldWorkOnPull), and its latest launch has a
+// session, is not retired and is placed on this pull request. Dispatch decides when the hold ends: it lasts after a
+// release closed the merger's task, and it ends at a failing report, at the retirement, or at the recorded end of a
+// launch whose pass stands or whose task a plan cancelled. A merger for which Dispatch names no held work at all comes
+// from an older Dispatch, and holds as before held_work: while its current attempt has no report and its launch is live.
 func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
 		if len(attempt.Launches) == 0 {
@@ -3231,19 +3230,37 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.Work
 		case claim.RoleRetro:
 			return attempt.Report == nil && attempt.Current
 		case claim.RoleMerger:
-			if launch.Retired || launch.Session == "" || !taskPlacementOnPull(launch.Placement, pull) ||
-				attempt.Report != nil && attempt.Report.Verdict == "fail" {
+			if launch.Retired || launch.Session == "" || !taskPlacementOnPull(launch.Placement, pull) {
 				return false
 			}
-			slot := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == attempt.TaskKey })
-			if attempt.MergedWork == "" && (slot < 0 || snapshot.Tasks[slot].Serves == nil || *snapshot.Tasks[slot].Serves == "") {
-				return false
+			if attempt.HeldWork == nil {
+				return attempt.Current && attempt.Report == nil
 			}
-			ended := launch.EndedAt != nil || launch.ScopeEndedAt != nil
-			return !ended || attempt.Report == nil && (slot < 0 || !snapshot.Tasks[slot].Cancelled)
+			return *attempt.HeldWork != "" && taskHeldWorkOnPull(snapshot, *attempt.HeldWork, pull)
 		}
 		return false
 	})
+}
+
+// taskHeldWorkOnPull reports whether the work a merger holds is on pull, in taskSlotOnPull's order: the pull request
+// that the work's report names, else the one its latest launch is placed on, else the one its task is bound to. Work
+// that names none of them holds back no notice: a reference with no number would name every pull request of the issue.
+func taskHeldWorkOnPull(snapshot dispatch.WorkflowSnapshot, held string, pull dispatch.WorkflowPull) bool {
+	at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == held })
+	if at < 0 {
+		return false
+	}
+	work := snapshot.Attempts[at]
+	n := len(work.Launches)
+	switch {
+	case work.Report != nil && work.Report.PullRequest != nil && work.Report.PullRequest.Number != 0:
+		return taskNamesPull(work.Report.PullRequest.Repository, work.Report.PullRequest.Number, pull)
+	case n > 0 && work.Launches[n-1].Placement != nil && work.Launches[n-1].Placement.PullRequest != 0:
+		return taskNamesPull(work.Launches[n-1].Placement.Repository, work.Launches[n-1].Placement.PullRequest, pull)
+	case work.Definition.PullRequest != 0:
+		return taskNamesPull(work.Definition.Repository, work.Definition.PullRequest, pull)
+	}
+	return false
 }
 
 // taskCheckFailureRecipient chooses who hears of a CI failure at the pull request's head, among the tasks whose work

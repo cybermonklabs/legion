@@ -1024,13 +1024,15 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
+		// The report can end the merger's hold (HeldWork), so the hold is read before the decision.
+		held := taskReport.workflow.HeldWork(taskReport.attempt) != nil
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.Decision, taskReport.Serial, taskReport.Failed, taskReport.Tested); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
-		if taskReport.workflow.MergedWork(taskReport.attempt) != nil {
+		if held {
 			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
 			if err != nil {
 				return nil, legionkit.TaskWriteError(err)

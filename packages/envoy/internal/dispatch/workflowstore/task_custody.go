@@ -347,15 +347,20 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 }
 
 func (w *TaskWorkflow) attemptOrLater(id string, of []string) bool {
-	for a := w.Attempt(id); a != nil; {
-		if slices.Contains(of, a.ID) {
-			return true
-		}
-		previous := w.Attempt(a.Previous)
-		if previous == nil || previous.TaskKey != a.TaskKey {
+	a := w.Attempt(id)
+	if a == nil {
+		return false
+	}
+	if slices.Contains(of, a.ID) {
+		return true
+	}
+	for previous := range w.earlierAttempts(a) {
+		if previous.TaskKey != a.TaskKey {
 			return false
 		}
-		a = previous
+		if slices.Contains(of, previous.ID) {
+			return true
+		}
 	}
 	return false
 }

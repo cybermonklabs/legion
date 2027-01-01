@@ -46,7 +46,8 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 
 // MergedWork returns the work a merger attempt merges: a generated merger's input of the task it
 // serves (MergerSource), or the producer whose result binds a converted merger's pull request
-// (MergeProducer). It is nil for any other attempt.
+// (MergeProducer). It is nil for any other attempt. The rules of a merger's report and return use
+// it; the hold of work from a separate CI fix uses HeldWork.
 func (w *TaskWorkflow) MergedWork(merger *TaskAttempt) *TaskAttempt {
 	if source := w.MergerSource(merger); source != nil || merger == nil || !ConvertedMerger(merger) {
 		return source
@@ -67,7 +68,22 @@ func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *Ta
 	return source.Delivered || ConvertedMerger(merger) && w.UnanchoredLegacyPull(source) && w.pullHoldsReport(pull, source.Report)
 }
 
-// mergerHolds reports whether source's unmerged work is held from a separate CI fix. A generated
+// mergerHolds reports whether source's unmerged work is held from a separate CI fix: a merger
+// holds it now (HeldWork), or the work reaches main only through a checker that attests it and
+// merges it (checkerDelivers).
+func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
+	if w.checkerDelivers(source) {
+		return true
+	}
+	for i := range w.Attempts {
+		if held := w.HeldWork(&w.Attempts[i]); held != nil && held.ID == source.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// HeldWork returns the work that merger holds from a separate CI fix now, or nil. A generated
 // merger holds the work it merges from its launch until its worker has stopped: during merge a CI
 // failure starts no separate fix, and the merger reads it and returns the work itself (R7a, R13).
 // The hold outlasts the merger's task, because a release closes the task before it stops the
@@ -78,30 +94,25 @@ func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *Ta
 // of it can return the work any more, and the recorded end of its launch ends the hold too: the
 // daemon retires no such launch. A merger that returned the work holds nothing. A converted
 // merger holds the work of the producer whose result binds its pull request in the same way, also
-// after a plan stops that producer from merging by itself (pullProducer), since the merger's
-// worker still writes to that pull request's branch. Work that reaches main only through a checker
-// that attests it and merges it is held too (checkerDelivers).
-func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
-	if w.checkerDelivers(source) {
-		return true
+// after a plan stops that producer from merging by itself (mergerWork), since the merger's worker
+// still writes to that pull request's branch. This is the one hold rule: the settlement of a failed
+// check asks it (mergerHolds), a merger's report asks it before the report ends the hold, and the
+// workflow read publishes its answer for the daemon (held_work).
+func (w *TaskWorkflow) HeldWork(merger *TaskAttempt) *TaskAttempt {
+	launch := merger.LatestLaunch()
+	if launch == nil || launch.Session == "" || launch.Retired || merger.Report != nil && merger.Report.Verdict == "fail" {
+		return nil
 	}
-	for i := range w.Attempts {
-		merger := &w.Attempts[i]
-		launch := merger.LatestLaunch()
-		if launch == nil || launch.Session == "" || launch.Retired || merger.Report != nil && merger.Report.Verdict == "fail" {
-			continue
-		}
-		if slot := w.Slot(merger.TaskKey); (launch.EndedAt != nil || launch.ScopeEndedAt != nil) && (merger.Report != nil || slot != nil && slot.Cancelled) {
-			continue
-		}
-		if served := w.heldWork(merger); served != nil && served.ID == source.ID {
-			return true
-		}
+	if slot := w.Slot(merger.TaskKey); (launch.EndedAt != nil || launch.ScopeEndedAt != nil) && (merger.Report != nil || slot != nil && slot.Cancelled) {
+		return nil
 	}
-	return false
+	return w.mergerWork(merger)
 }
 
-func (w *TaskWorkflow) heldWork(merger *TaskAttempt) *TaskAttempt {
+// mergerWork returns the work that a merger attempt can hold: the work it merges (MergedWork), or
+// the producer whose result binds a converted merger's pull request, also after a plan stops that
+// producer from merging by itself (pullProducer), when the merger no longer merges it.
+func (w *TaskWorkflow) mergerWork(merger *TaskAttempt) *TaskAttempt {
 	if source := w.MergedWork(merger); source != nil || !ConvertedMerger(merger) {
 		return source
 	}
