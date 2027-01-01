@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -295,8 +296,9 @@ func TestAnAnchoredCreateDryRunRefusesAMissingQuoteAsTheCreateDoes(t *testing.T)
 	refusedAlike(t, "the dry run of a quote the spec lacks", rig.dryRun(t, body("words no spec holds")), created)
 }
 
-// A planned upload that no upload could match is refused before anything is planned: a header that
-// is not base64, one longer than 512 bytes or than the file, and a file that is no image.
+// A planned upload that no upload could match is refused before anything is planned, with the code
+// of the case of a value that its member does not take, 400 INVALID_INPUT: a header that is not
+// base64, one longer than 512 bytes or than the file, and a file that is no image.
 func TestADryRunRefusesAnUploadItCannotPlan(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "Uploads refused")
@@ -314,8 +316,40 @@ func TestADryRunRefusesAnUploadItCannotPlan(t *testing.T) {
 			t.Parallel()
 			requireNoContent(t, "the dry run of a picture it can plan", rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{plannedUpload("ridge.png")}}))
 			got := rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{row.upload}})
-			if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != apicode.InvalidArtifact.Name() {
-				t.Fatalf("the dry run answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.InvalidArtifact.Name())
+			if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != apicode.InvalidInput.Name() {
+				t.Fatalf("the dry run answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.InvalidInput.Name())
+			}
+		})
+	}
+}
+
+// A planned upload whose name the upload route refuses for what the name stands for, a document of
+// another kind or an issue's role document, is a value that the upload's name does not take: the dry
+// run answers it with the code of that case, 400 INVALID_INPUT, and a name past the bound of a new
+// artifact's name with the code of a value past its bound, 400 CAP_EXCEEDED. The upload route keeps
+// its own codes for each.
+func TestADryRunAnswersARefusedUploadNameWithTheCodeOfItsCase(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "Upload names of their cases")
+	testserver.UploadIssueDocument(t, rig.handler, rig.key, "Ridge notes", "# Ridge notes\n")
+	content := apitest.PngBytes("ridge.png")
+	for _, row := range []struct {
+		name, upload, dryRun string
+	}{
+		{"Ridge notes", apicode.ArtifactKindMismatch.Name(), apicode.InvalidInput.Name()},
+		{"plan.md", apicode.ArtifactRoleName.Name(), apicode.InvalidInput.Name()},
+		{strings.Repeat("r", core.MaxNewArtifactNameBytesForTest+1), apicode.InvalidArtifact.Name(), apicode.CapExceeded.Name()},
+	} {
+		t.Run(row.upload, func(t *testing.T) {
+			uploaded := apitest.MultipartRequest(t, rig.handler, "/api/v2/issues/"+rig.key+"/artifacts",
+				map[string]string{"name": row.name}, "ridge.png", "image/png", content, "alice")
+			if code, _ := testserver.RefusalOf(t, uploaded); uploaded.Code != http.StatusBadRequest || code != row.upload {
+				t.Fatalf("the upload answered %d %s, want 400 %s", uploaded.Code, uploaded.Body.String(), row.upload)
+			}
+			upload := map[string]any{"name": row.name, "size": len(content), "mime": "image/png", "header": base64.StdEncoding.EncodeToString(content)}
+			got := rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{upload}})
+			if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != row.dryRun {
+				t.Fatalf("the dry run answered %d %s, want 400 %s", got.Code, got.Body.String(), row.dryRun)
 			}
 		})
 	}

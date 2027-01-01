@@ -1,10 +1,7 @@
-ARTIFACT_KIND_MISMATCH upload of another kind than its artifact
-ARTIFACT_ROLE_NAME name of a role document
 ASK_BLOCK_TEXT ask block unrepresentable
 ASSIGNEE_NOT_ALLOWED assignee nobody signed in as
 DELETE_COUNT_NOT_READ delete count above the document's
 DOCUMENT_DELETED_SINCE_READ document deleted since its read
-INVALID_ARTIFACT upload invalid
 INVALID_ASK ask input invalid
 INVALID_MARKDOWN document's block pointer breaks a rule
 NODE_CHANGED words revision moved
