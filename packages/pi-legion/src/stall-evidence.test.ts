@@ -284,6 +284,25 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
 });
 
+test("boundedText does not split a surrogate pair at the cut boundary", () => {
+  const emoji = String.fromCodePoint(0x1f600);
+
+  const fallback = `${"a".repeat(9)}${emoji}rest`;
+  expect(fallback.length).toBe(15);
+  const cut = boundedText(fallback, 10);
+  expect(cut).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(cut.length).toBe(9);
+  expect(cut).toBe("a".repeat(9));
+
+  const longer = `${"a".repeat(9)}${emoji}${"x".repeat(40)}`;
+  expect(longer.length).toBe(51);
+  const withMarker = boundedText(longer, 34);
+  expect(withMarker).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(withMarker).toContain("characters in all");
+  expect(withMarker.length).toBeLessThanOrEqual(34);
+  expect(withMarker.startsWith("a".repeat(9))).toBe(true);
+});
+
 type RigAnswer =
   | Pick<PublishResult, "kept" | "keptUntil">
   | KeyTakenResult

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { characterStart, cutText, firstGrapheme, stepCharacters } from "./text-cut";
+import { characterStart, cutText, firstGrapheme, stepCharacters, tailStart } from "./text-cut";
 
 const cuts = [
   ["lone high surrogate at the cut", "ab\uD800cd", 3, "ab"],
@@ -38,6 +38,18 @@ test.each(boundaries)("characterStart: %s", (_label, text, at, expected) => {
   expect(characterStart(text, at)).toBe(expected);
 });
 
+const tails = [
+  ["inside a pair moves forward", "a\uD83D\uDE00c", 2, 3],
+  ["at a pair's start stays", "a\uD83D\uDE00c", 1, 1],
+  ["after a lone high surrogate stays", "a\uD800c", 2, 2],
+  ["at the start of the string stays", "\uD83D\uDE00c", 0, 0],
+  ["at the end of the string stays", "a\uD83D\uDE00", 3, 3],
+] as const;
+
+test.each(tails)("tailStart: %s", (_label, text, at, expected) => {
+  expect(tailStart(text, at)).toBe(expected);
+});
+
 const steps = [
   ["forward over a pair", "a\uD83D\uDE00c", 1, 1, 3],
   ["backward over a pair", "a\uD83D\uDE00c", 3, -1, 1],
@@ -61,4 +73,41 @@ const graphemeStarts = [
 
 test.each(graphemeStarts)("firstGrapheme: %s", (_label, text, expected) => {
   expect(firstGrapheme(text)).toBe(expected);
+});
+
+test("a tail cut with tailStart crosses a pair and stays within the requested count", () => {
+  const emoji = String.fromCodePoint(0x1f600);
+  const text = `${"a".repeat(65_536)}${emoji}${"b".repeat(1_023)}`;
+  const tailCount = 1_024;
+  const from = tailStart(text, text.length - tailCount);
+  const tail = text.slice(from);
+  expect(tail.length).toBeLessThanOrEqual(tailCount);
+  expect(tail).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(tail).toBe("b".repeat(1_023));
+});
+
+test("a tail cut with tailStart at an exact fit does not shorten the tail", () => {
+  const emoji = String.fromCodePoint(0x1f600);
+  const text = `${"a".repeat(65_536)}${emoji}${"b".repeat(1_024)}`;
+  const tailCount = 1_024;
+  const from = tailStart(text, text.length - tailCount);
+  const tail = text.slice(from);
+  expect(tail.length).toBe(tailCount);
+  expect(tail).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(tail).toBe("b".repeat(1_024));
+});
+
+test("tailStart and cutText both cut through pairs and the omitted count is known", () => {
+  const emoji = String.fromCodePoint(0x1f600);
+  const text = `${"a".repeat(10)}${emoji}${"b".repeat(5)}${emoji}${"c".repeat(10)}`;
+  const headMax = 11;
+  const tailMax = 11;
+  const head = cutText(text, headMax);
+  const from = tailStart(text, text.length - tailMax);
+  const tail = text.slice(from);
+  expect(head).toBe("a".repeat(10));
+  expect(tail).toBe("c".repeat(10));
+  expect(head).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(tail).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(text.length - head.length - tail.length).toBe(9);
 });
