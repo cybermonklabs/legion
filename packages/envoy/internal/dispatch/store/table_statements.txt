@@ -458,7 +458,7 @@ user_threads mark | how far a person read a thread that they wrote in or are nam
 word_questions event | each time that a person asked what words mean, with those words, so that a model that writes for the person knows them
 workflow_launch_task_texts text | the task text that an agent was given at a start | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_merge_inclusions observation | GitHub's answer whether a merge contains the commit that an agent reported
-workflow_nodes node | the runs of workflow steps, the plans that they ran from, and the attestations, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
+workflow_nodes node | the runs of workflow steps, the plans that they ran from, the attestations, and the milestones of an issue, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
 workflow_people_waits event | each declaration of an agent that an issue waits for a person's answer to one revision of a question, and the receipt of that answer
 workflow_plan_cancellation_answers event | the answer that a repeated cancellation of a plan gets again
 workflow_run_launch_seals judgement | that a start number of a run was given up before an agent started, so that no start takes it
@@ -485,6 +485,6 @@ workflow_task_readiness_repositories setting | the repositories for which Dispat
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt
 workflow_task_take_requests event | each request to take a task, and the grant that its repeat gets again | nearest request_keys: it forgets an answer after 24 hours unless the issue is in progress
 workflow_task_waits event | each statement of an agent about what it waits for and when it looks again, and when that wait ended
-workflow_tuples link | the links from a run or a plan to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
+workflow_tuples link | the links from a run, plan or milestone to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
 write_suggestions event | each similar item or earlier decision that Dispatch offered when somebody filed an issue or a question, and whether its author then acted on it
 writing_check_events event | each check of a text for plain writing, and how it ended

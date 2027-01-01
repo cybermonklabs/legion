@@ -89,6 +89,7 @@ go_library(
         "issue_visibility.go",
         "legion_issue.go",
         "list_answers.go",
+        "milestones.go",
         "new_issue_settings.go",
         "new_issue_settings_nohooks.go",
         "new_issue_settings_testhooks.go",

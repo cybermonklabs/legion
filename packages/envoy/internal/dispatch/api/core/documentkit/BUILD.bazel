@@ -27,6 +27,7 @@ go_library(
         "document_test_hooks.go",
         "document_text.go",
         "issue_parent.go",
+        "issue_plan_document.go",
         "plan_document_authority.go",
         "results.go",
         "results_as_of.go",

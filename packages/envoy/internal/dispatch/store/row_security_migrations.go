@@ -645,27 +645,24 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 }
 
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
-	classes = beforeCheckIns(classes)
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed" || kind == roleFailedEventType
-	}), withoutCheckInEvents(ownerlessEventTypes))
-	classes["events"] = events
-	return classes
+	return beforeCheckIns(classes, "node.changed", roleFailedEventType)
 }
 
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
-func beforeCheckIns(classes RowSecurityList) RowSecurityList {
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
-	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
-	classes["events"] = events
-	return classes
+func beforeCheckIns(classes RowSecurityList, other ...string) RowSecurityList {
+	return beforeEventTypes(classes, slices.Concat([]string{milestoneRecordType}, checkInEventTypes, other)...)
 }
 
-func withoutCheckInEvents(types []string) []string {
-	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
+func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList {
+	without := func(types []string) []string {
+		return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(kinds, kind) })
+	}
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(without(judgedEventTypes), without(ownerlessEventTypes))
+	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
+	classes["events"] = events
+	return classes
 }
 
 const checkInTableMigration = "20270101114856_check_ins"
@@ -702,7 +699,7 @@ func RowSecurityCheckInEventsSQL() (string, error) {
 		"--\n" +
 		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
 		"-- content stages made stay as they are.\n"
-	return eventsStampSQL(head, RowSecurityClasses)
+	return eventsStampSQL(head, beforeEventTypes(cloneRowSecurityClasses(RowSecurityClasses), milestoneRecordType))
 }
 
 // RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
@@ -710,6 +707,22 @@ func RowSecurityCheckInEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
 		"-- Run it only once no process serves a build that writes check-in events.\n"
 	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
+}
+
+const milestoneEventsMigration = "20270101162041_events_milestone_judged"
+
+// RowSecurityMilestoneEventsSQL renders the stamp that takes the project of a milestone record from the issue it names.
+func RowSecurityMilestoneEventsSQL() (string, error) {
+	const head = "-- " + milestoneEventsMigration + ".up.sql: a milestone record takes the project of the issue in its payload.\n" +
+		"-- This replaces the stamp function and takes no locks on tables.\n"
+	return eventsStampSQL(head, RowSecurityClasses)
+}
+
+// RowSecurityMilestoneEventsDownSQL restores the stamp installed by the check-in migration.
+func RowSecurityMilestoneEventsDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as " + checkInEventsMigration + ".up.sql made it.\n" +
+		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
+	return eventsStampSQL(head, beforeEventTypes(cloneRowSecurityClasses(RowSecurityClasses), milestoneRecordType))
 }
 
 func withRecordParent(parents from, types []string) from {

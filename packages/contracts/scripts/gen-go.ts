@@ -553,7 +553,7 @@ var ShortTopicNamespaces = []string{${SHORT_TOPIC_NAMESPACES.map((name) => JSON.
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
 
-// DispatchRecordTopicPrefix begins each issue's plan and step records.
+// DispatchRecordTopicPrefix begins each issue's record subjects.
 const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
 
 // PrivatePrefix begins a private project's physical subject wrapper.
@@ -1660,7 +1660,7 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return ${legacyDispatchIssueSubjectText}
 }
 
-// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// DispatchRecordSubject names a record of an issue (step.recorded, plan.recorded, milestone.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
 // no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's

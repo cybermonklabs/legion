@@ -123,6 +123,13 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
+    fields: exclusions(
+      ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
+      ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
+    ),
+  },
+  {
     match: routes([
       ["PUT", "/api/v1/issues/{key}/steps/{id}"],
       ["PUT", "/api/v1/issues/{key}/steps/{id}/experiment"],
@@ -275,7 +282,10 @@ const SCOPED_BODY = [
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
       ["disposition", "state or routing tags (received or superseded)"],
-      ["task_wait.end_reason", "state or routing tags (deadline, matched, interrupted or agent_ended)"]
+      [
+        "task_wait.end_reason",
+        "state or routing tags (deadline, matched, interrupted or agent_ended)",
+      ]
     ),
   },
   {

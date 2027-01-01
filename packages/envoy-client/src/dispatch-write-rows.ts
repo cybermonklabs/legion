@@ -248,6 +248,22 @@ const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
   })
 );
 
+const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
+  writeObject({
+    id: z.string(),
+    name: z.string(),
+    order: z.number().refine(Number.isInteger),
+    tasks: z.array(z.string()),
+    missing_tasks: z.array(z.string()),
+    done_at: z.string().nullable(),
+    due_date: z.string().nullable(),
+    due_date_by: InboundActorSchema.nullable(),
+    due_date_set_at: z.string().nullable(),
+    updated_at: z.string(),
+    updated_by: InboundActorSchema,
+  })
+);
+
 export const WRITE_ROWS = {
   issue: /* @__PURE__ */ lazySchema("WRITE_ROWS.issue", () =>
     writeObject({
@@ -279,6 +295,13 @@ export const WRITE_ROWS = {
   ),
   claimIssue: claimedIssue,
   releaseIssueClaim: claimedIssue,
+  putMilestone: /* @__PURE__ */ lazySchema("WRITE_ROWS.putMilestone", () =>
+    milestone.extend({
+      created: z.boolean(),
+      dropped_tasks: z.array(z.string()).optional(),
+    })
+  ),
+  removeMilestone: milestone,
   changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
     writeObject({
       changed: z

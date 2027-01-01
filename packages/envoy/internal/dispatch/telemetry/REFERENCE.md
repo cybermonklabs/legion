@@ -178,19 +178,19 @@ The table has no version column. Until a merge folds them, it can hold two rows 
 
 ### events.dispatch_records
 
-The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
+The workflow records of an issue (`step.recorded`, `plan.recorded`, `milestone.recorded`), one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_records_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `event_id` | `UInt64` | Dispatch's event id. |
-| `type` | `LowCardinality(String)` | `step.recorded` or `plan.recorded`. |
+| `type` | `LowCardinality(String)` | `step.recorded`, `plan.recorded` or `milestone.recorded`. |
 | `project` | `LowCardinality(String)` | The project key. |
-| `issue_key` | `String` | The issue the run is of. |
+| `issue_key` | `String` | The issue the record describes. |
 | `actor_kind` | `LowCardinality(String)` | Who wrote it. |
 | `actor_id` | `String` | The session id or the person's login. |
 | `issued_at` | `DateTime64(3, 'UTC')` | The event's time in Dispatch's log. |
-| `payload` | `String` | The step or the plan, JSON. |
+| `payload` | `String` | The step, plan or milestone change in JSON. |
 | `subject` | `String` | The subject it arrived on. |
 | `project_key` | `String` | The record's project, which the private rule reads. |
 | `owner` | `String` | As `events.dispatch_events`' `owner`. |

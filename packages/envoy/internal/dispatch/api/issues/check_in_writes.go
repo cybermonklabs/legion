@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -38,9 +39,14 @@ var (
 	issuePartNotAloneRefusal   = apicode.Refusal{Condition: apicode.IssuePartNotAlone, Code: apicode.InvalidBody}
 )
 
-func checkInPartRefusals() []apicode.Refusal {
+func issuePartRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		issuePartNotAloneRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal, checkInIDUnknownRefusal, checkInOtherSessionRefusal, checkInRemovedRefusal, checkInPausedRefusal, checkInNotDueRefusal,
+		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
+		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
+		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
+		legionkit.RunReportForbiddenRefusal,
+		legionkit.RunReportConflictRefusal,
 	}
 }
 
@@ -146,13 +152,15 @@ type issuePart struct {
 	caller        func(caller model.Actor, human bool) error
 	write         func(s *Server, w http.ResponseWriter, r *http.Request, raw json.RawMessage)
 	kept          func(s *Server, w http.ResponseWriter, r *http.Request, raw json.RawMessage, caller model.Actor, held core.HeldRequestKey) bool
+	judgeSuccess  func(s *Server, ctx context.Context, stored []byte) ([]byte, error)
 	hiddenAsFresh bool
 }
 
 var issueParts = []issuePart{
-	{member: "check_in", caller: checkInCaller, write: (*Server).patchCheckIn},
+	{member: "milestones", write: (*Server).patchMilestones, judgeSuccess: (*Server).keptMilestonesSeen},
+	{member: "check_in", caller: checkInCaller, write: (*Server).patchCheckIn, judgeSuccess: (*Server).keptCheckInSeen},
 	{member: "check_in_reminder", caller: checkInReminderCallerRefusal, write: (*Server).patchCheckInReminder,
-		kept: (*Server).keptCheckInReminder, hiddenAsFresh: true},
+		kept: (*Server).keptCheckInReminder, hiddenAsFresh: true, judgeSuccess: (*Server).keptCheckInSeen},
 }
 
 func (s *Server) keyedIssuePart(part issuePart, raw json.RawMessage) core.KeyedRoute {
@@ -162,9 +170,11 @@ func (s *Server) keyedIssuePart(part issuePart, raw json.RawMessage) core.KeyedR
 		if !ok {
 			return false
 		}
-		if err := part.caller(caller, human); err != nil {
-			s.WriteHandlerError(refused, r, err)
-			return false
+		if part.caller != nil {
+			if err := part.caller(caller, human); err != nil {
+				s.WriteHandlerError(refused, r, err)
+				return false
+			}
 		}
 		ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
 		if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
@@ -180,7 +190,7 @@ func (s *Server) keyedIssuePart(part issuePart, raw json.RawMessage) core.KeyedR
 		}
 		return part.kept == nil || part.kept(s, refused, r, raw, caller, held)
 	}}.JudgingKeptSuccess(func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-		judged, err := s.keptCheckInSeen(r.Context(), stored)
+		judged, err := part.judgeSuccess(s, r.Context(), stored)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return nil, false
@@ -257,6 +267,14 @@ func issuePartOf(r *http.Request) (issuePart, json.RawMessage, bool) {
 		return issuePart{}, nil, false
 	}
 	return issuePartIn(decoded.Members)
+}
+
+// RefuseIssuePartSiblings checks a part that has no additional caller rule before decoding its siblings.
+func RefuseIssuePartSiblings(members map[string]json.RawMessage) error {
+	if part, _, ok := issuePartIn(members); ok && part.caller == nil {
+		return issuePartAlone(members, part.member)
+	}
+	return nil
 }
 
 func issuePartAlone(members map[string]json.RawMessage, part string) error {

@@ -105,7 +105,12 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     ["v1", "v2"].map((version): TextRoute => [method, `/api/${version}${path}`, "none", fields])
   ),
   ["PATCH", "/api/v1/issues/{key}", "none", ISSUE_PATCH_TEXT],
-  ["PATCH", "/api/v2/issues/{key}", "none", [...ISSUE_PATCH_TEXT, "check_in.prompt"]],
+  [
+    "PATCH",
+    "/api/v2/issues/{key}",
+    "none",
+    [...ISSUE_PATCH_TEXT, "check_in.prompt", "milestones.map_key.name"],
+  ],
   ["POST", "/api/v1/artifacts/{id}/rebuild", "none", ["markdown"]],
   ["POST", "/api/v1/artifacts/{id}/versions/{number}/reviews", "none", ["reason"]],
   ["POST", "/api/v1/asks/{id}/answer", "none", ["text"]],

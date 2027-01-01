@@ -623,6 +623,9 @@ func (e *openAPIEmitter) resolveRawFields(routes []core.ApiRoute) error {
 			if row.Nullable {
 				schema = routing.NullableSchema(schema)
 			}
+			if row.MapValues {
+				schema = map[string]any{"type": "object", "additionalProperties": schema}
+			}
 			e.rawFragments[key] = schema
 		}
 	}

@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
-			"statement on the issue's documents unless include= names approval_gate. It carries " + issuekit.IssuePriorityFields +
+			"statement on the issue's documents unless include= names approval_gate or milestones. It carries " + issuekit.IssuePriorityFields +
 			". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it and that the caller can see, sorted, [] when none, and beside it " +
 			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
@@ -66,8 +66,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null; " + apiissues.CheckInMemberText +
 			" (check_in is also the member of the issue lists' include=check_in and of the answer of a PATCH of check_in or " +
-			"check_in_reminder); and " + apiissues.CheckInRemindersText + ". Each of the two reads check_ins only when " +
-			"include= names it. 404 ISSUE_NOT_FOUND for an issue " +
+			"check_in_reminder); " + apiissues.CheckInRemindersText + "; and milestones, the current milestones by " +
+			"order then id, [] when none. Each milestone keeps its ordered task keys and lists the ones that have " +
+			"left the selected plan in missing_tasks. Dispatch reads these members only when include= names them. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
 			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +
