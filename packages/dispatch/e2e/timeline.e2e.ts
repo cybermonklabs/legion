@@ -247,7 +247,9 @@ function facts(page: Page, key: string): Locator {
   return row(page, key)
     .locator(":scope > div")
     .first()
-    .locator(":scope > span.block.text-xs:not([data-timeline-hours])");
+    .locator(
+      ":scope > span.block.text-xs:not([data-timeline-hours], [data-timeline-waits], [data-timeline-links])"
+    );
 }
 
 function hours(page: Page, key: string): Locator {
@@ -397,12 +399,16 @@ test("the timeline reads hours against estimates, forecasts what is still expect
     await expect(hours(page, "t2")).toHaveText(TIMELINE_WORDS.expected("4h"));
     await expect(row(page, "t2").getByRole("img", { name: "Still expected, 4h" })).toHaveCount(1);
     await expect(facts(page, "t2")).toHaveText(TIMELINE_WORDS.by(day(9)));
+    await expect(row(page, "t2").locator("[data-timeline-waits]")).toHaveText(
+      TIMELINE_WORDS.waits_for("Draw the chart", 0)
+    );
+    await expect(row(page, "t1").locator("[data-timeline-waits]")).toHaveCount(0);
     await expect(hours(page, "t3")).toHaveText("5h of 2h expected");
     await expect(hours(page, "t3").locator("b.text-page-failed")).toHaveText("5h");
     await expect(row(page, "t3").locator("[aria-hidden=true] .bg-page-failed")).toHaveCount(1);
     await expect(hours(page, "t4")).toHaveText(TIMELINE_WORDS.no_estimate);
     await expect(row(page, "t4")).not.toContainText("by ");
-    await expect(facts(page, "t5")).toHaveText(TIMELINE_WORDS.no_date);
+    await expect(facts(page, "t5")).toHaveText(TIMELINE_WORDS.no_date_estimate("Write the notes"));
     await expect(row(page, "t5").getByRole("img", { name: /^Still expected/ })).toHaveCount(0);
     await expect(timeline(page).locator("[data-timeline-due]")).toHaveText(
       TIMELINE_WORDS.due(day(11))
@@ -437,7 +443,7 @@ test("a closed issue's timeline ends at its close and forecasts nothing", async 
     ]);
     await expect(timeline(page).getByRole("img", { name: /^Still expected/ })).toHaveCount(0);
     await expect(timeline(page).locator("[role=tree]")).not.toContainText("by ");
-    await expect(timeline(page)).not.toContainText(TIMELINE_WORDS.no_date);
+    await expect(timeline(page)).not.toContainText("no date");
     await expect(timeline(page).locator("[data-timeline-agents]")).toContainText(
       TIMELINE_WORDS.agents_most(1)
     );
@@ -676,6 +682,54 @@ test("on a phone each name stands above its bar and the page does not scroll sid
     for (const place of places) expect(place).toEqual({ name: true, width: expect.any(Number) });
     await expect(timeline(page).locator(`svg:has(path.${pageGanttLink})`)).toBeHidden();
     await assertPageFits(page);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and a run near now, and focuses each run at 390 and 320 px.
+test("on a phone at 390 and 320 px a run's name on focus stays whole inside its track @phone", async ({
+  browser,
+}) => {
+  const { key } = await seedWalk();
+  await run(key, "t2", "implement", -0.5, null, { session: "g-phone" });
+  const { context, page } = await readerOn(browser, "alice", PHONE);
+  try {
+    await openTimeline(page, key);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ height: PHONE.height, width });
+      const runs = timeline(page).locator("[data-timeline-run]");
+      const count = await runs.count();
+      expect(count, "the timeline draws no run").toBeGreaterThan(1);
+      for (let index = 0; index < count; index += 1) {
+        await runs.nth(index).focus();
+        const place = await runs.nth(index).evaluate((mark) => {
+          const name = mark.parentElement?.querySelector<HTMLElement>("[data-timeline-run-name]");
+          const track = mark.closest("[data-timeline-track]");
+          if (name === null || name === undefined || track === null) return null;
+          mark.scrollIntoView({ block: "center" });
+          const [own, box] = [name.getBoundingClientRect(), track.getBoundingClientRect()];
+          name.style.pointerEvents = "auto";
+          const corners = [
+            [own.left + 1, own.top + 1],
+            [own.right - 1, own.top + 1],
+            [own.left + 1, own.bottom - 1],
+            [own.right - 1, own.bottom - 1],
+          ].filter(([x, y]) => name.contains(document.elementFromPoint(x ?? 0, y ?? 0))).length;
+          name.style.pointerEvents = "";
+          return {
+            corners,
+            inside: own.width > 0 && own.left >= box.left - 0.5 && own.right <= box.right + 0.5,
+            said: name.textContent === mark.getAttribute("aria-label"),
+          };
+        });
+        expect(place, `run ${index + 1} at ${width} px`).toEqual({
+          corners: 4,
+          inside: true,
+          said: true,
+        });
+      }
+    }
   } finally {
     await context.close();
   }
