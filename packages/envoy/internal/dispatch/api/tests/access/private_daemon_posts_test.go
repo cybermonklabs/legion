@@ -11,7 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -76,13 +77,6 @@ func TestAPrivateProjectsDaemonPostsOnItsIssuesForAPersonWhoDoesNotSeeThem(t *te
 			}
 		}
 	}
-
-	check := rig.Send(t, own, http.MethodPost, "/api/v2/me/capability-checks",
-		map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": issue}, "policy": remark})
-	apitest.RequireTaken(t, own+" asks whether it may comment", check, http.StatusOK)
-	if verdict := apitest.DecodeBody[struct{ Decision string }](t, check).Decision; verdict != "allowed" {
-		t.Errorf("%s asks whether it may comment: %q, want allowed: %s", own, verdict, check.Body)
-	}
 }
 
 // The two lists that a project's daemon reads show it its private project and the project's events whoever its person is.
@@ -104,7 +98,7 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 	rig.MakePrivate(t)
 
 	named, creates := apitest.LiveNamedToken(rig.Caller.Jkt), testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project)
-	named.Projects, creates.Scope = []string{project}, ciphertoken.ScopeLegionStatus+" "+ciphertoken.ScopeIssueCreate
+	named.Projects, creates.Scope = []string{project}, cipheroauth.ScopeLegionStatus+" "+cipheroauth.ScopeIssueCreate
 	for _, reader := range []struct {
 		name, token string
 		answer      ciphertoken.Introspection

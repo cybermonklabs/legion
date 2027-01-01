@@ -16,7 +16,7 @@ import { expectTimeout } from "./expect-timeout";
 import { seedFillers, seedRefusedMove, seedRefusedMoves } from "./foot-floats";
 import { seedApprovalPlace } from "./inbox-pane-scroll";
 import type { BlockSeed } from "./reset";
-import type { ReviewSeed } from "./review-routes";
+import type { ReviewSeed } from "./review-kit";
 import { seedReviewRoutes } from "./review-seed";
 import { reviewSessions } from "./workspace";
 

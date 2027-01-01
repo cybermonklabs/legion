@@ -35,7 +35,7 @@ func TestATaskTextIsSavedWithItsLaunchAndReadByItsWorker(t *testing.T) {
 		t.Fatalf("a launch with no text answered %+v, want an empty object", none)
 	}
 	rig.Saved(t, "bind the worker without a text", rig.Bound.Token, nil)
-	requireTextRefusal(t, "read a launch that has no text", rig.Read(t, rig.Bound), apicode.TaskTextMissing)
+	requireTextRefusal(t, "read a launch that has no text", rig.AgentTask(t, rig.Bound.Token, rig.Bound), apicode.NoTaskReady)
 	if state := rig.Eligibility(t); !state.Eligible || state.TaskText == nil || *state.TaskText != (report.SavedTaskText{}) {
 		t.Fatalf("the daemon's check of a launch with no text answered %+v, want eligible and an empty text object", state)
 	}
@@ -51,24 +51,20 @@ func TestATaskTextIsSavedWithItsLaunchAndReadByItsWorker(t *testing.T) {
 		t.Fatalf("the repeat answered %+v, want the first answer %+v", repeated, first)
 	}
 
-	type answer struct {
-		Text   string    `json:"text"`
-		ReadAt time.Time `json:"read_at"`
-	}
-	opened := apitest.WantStatus(t, "the bound worker reads its text", rig.Read(t, rig.Bound), http.StatusOK)
-	got := apitest.DecodeBody[answer](t, opened)
+	opened := apitest.WantStatus(t, "the bound worker reads its text", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK)
+	got := apitest.DecodeBody[report.AgentTask](t, opened)
 	if got.Text != taskTextWork || got.ReadAt.Before(*first.BoundAt) {
 		t.Fatalf("the worker read %+v, want the exact saved text and the time of this read", got)
 	}
-	again := apitest.WantStatus(t, "the worker reads again after a lost answer", rig.Read(t, rig.Bound), http.StatusOK)
+	again := apitest.WantStatus(t, "the worker reads again after a lost answer", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK)
 	if again.Body.String() != opened.Body.String() {
 		t.Fatalf("the second read answered %s, want the first answer's bytes %s", again.Body.String(), opened.Body.String())
 	}
 
 	seen := rig.Eligibility(t)
-	if !seen.Eligible || seen.TaskText == nil || seen.TaskText.Text != "" || seen.TaskText.BoundAt == nil || !seen.TaskText.BoundAt.Equal(*first.BoundAt) ||
+	if !seen.Eligible || seen.TaskText == nil || seen.TaskText.Text != taskTextWork || seen.TaskText.BoundAt == nil || !seen.TaskText.BoundAt.Equal(*first.BoundAt) ||
 		seen.TaskText.ReadAt == nil || !seen.TaskText.ReadAt.Equal(got.ReadAt) {
-		t.Fatalf("the daemon's check answered %+v, want the two times and no text", seen.TaskText)
+		t.Fatalf("the daemon's check answered %+v, want the saved text and both times", seen.TaskText)
 	}
 	recovered := rig.Saved(t, "a restarted daemon confirms without a text", rig.Bound.Token, nil)
 	if recovered.Text != taskTextWork || !recovered.BoundAt.Equal(*first.BoundAt) || recovered.ReadAt == nil || !recovered.ReadAt.Equal(got.ReadAt) {
@@ -101,7 +97,7 @@ func TestASavedTaskTextStandsAgainstAnotherTextAndAPlanEdit(t *testing.T) {
 	}
 	requireSaved("send the text of the edited plan", map[string]any{"text": "Build something else.", "plan_id": edited})
 	requireSaved("send the first text again after the edit", map[string]any{"text": taskTextWork, "plan_id": plan})
-	read := apitest.DecodeBody[report.SavedTaskText](t, apitest.WantStatus(t, "read after the plan edit", rig.Read(t, rig.Bound), http.StatusOK))
+	read := apitest.DecodeBody[report.AgentTask](t, apitest.WantStatus(t, "read after the plan edit", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK))
 	if read.Text != taskTextWork {
 		t.Fatalf("the worker read %q, want the saved text", read.Text)
 	}
@@ -158,7 +154,7 @@ func TestTwoTextsAtOnceSaveOne(t *testing.T) {
 	if len(texts) != 1 || rig.SavedRows(t) != 1 {
 		t.Fatalf("confirmations at once answered %v and left %d rows, want one text for all", texts, rig.SavedRows(t))
 	}
-	read := apitest.DecodeBody[report.SavedTaskText](t, apitest.WantStatus(t, "read the text that stands", rig.Read(t, rig.Bound), http.StatusOK))
+	read := apitest.DecodeBody[report.AgentTask](t, apitest.WantStatus(t, "read the text that stands", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK))
 	if !texts[read.Text] {
 		t.Fatalf("the worker read %q, and the daemon was told %v", read.Text, texts)
 	}
@@ -172,72 +168,46 @@ func TestATaskTextLongerThanTheUsualRequestLimitIsSaved(t *testing.T) {
 		t.Fatal("premise: the text fits the usual limit")
 	}
 	rig.Saved(t, "save a long text", rig.Bound.Token, map[string]any{"text": long, "plan_id": rig.PlanID(t)})
-	read := apitest.DecodeBody[report.SavedTaskText](t, apitest.WantStatus(t, "read the long text", rig.Read(t, rig.Bound), http.StatusOK))
+	read := apitest.DecodeBody[report.AgentTask](t, apitest.WantStatus(t, "read the long text", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK))
 	if read.Text != long {
 		t.Fatalf("the worker read %d bytes, want the exact %d", len(read.Text), len(long))
 	}
 }
 
-func TestOnlyTheBoundWorkerReadsItsTaskText(t *testing.T) {
+func TestOnlyTheExecutingDaemonGetsTaskTextOnTheLaunchRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskTextRig(t)
-	rig.Saved(t, "save the text before a session is bound", "", map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)})
-	requireTextRefusal(t, "no session is bound yet", rig.Read(t, rig.Bound), apicode.RunReportForbidden)
-	rig.Saved(t, "bind the worker", rig.Bound.Token, nil)
-	for what, caller := range map[string]testserver.TourCaller{
-		"another worker of the project": rig.Worker(t, "session-another-worker"),
-		"the daemon":                    rig.Daemon,
-		"a person":                      testserver.TourPerson("alice"),
+	rig.Saved(t, "save the text", rig.Bound.Token, map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)})
+	path := "/runs/" + rig.Attempt + "/launches/1?task=work"
+	for _, tc := range []struct {
+		name, binding string
+		caller        testserver.TourCaller
+	}{
+		{"a person with the proof", rig.Binding, testserver.TourPerson("alice")},
+		{"a different worker with the proof", rig.Binding, rig.Worker(t, "session-another-worker")},
+		{"the daemon with a different binding", uuid.NewString(), rig.Daemon},
 	} {
-		requireTextRefusal(t, what, rig.Read(t, caller), apicode.RunReportForbidden)
+		request := rig.RequestFor(t, http.MethodGet, path, tc.caller, nil)
+		request.Header.Set("X-Dispatch-Task-Session", rig.Bound.Token)
+		request.Header.Set("X-Dispatch-Task-Team", rig.Team)
+		request.Header.Set("X-Dispatch-Task-Binding", tc.binding)
+		requireTextRefusal(t, tc.name, rig.Serve(request), apicode.RunReportForbidden)
 	}
-	if state := rig.Eligibility(t); state.TaskText.ReadAt != nil {
-		t.Fatalf("a refused read was recorded at %s", state.TaskText.ReadAt)
+	worker := apitest.DecodeBody[report.TaskLaunchEligibility](t, apitest.WantStatus(t,
+		"the bound worker checks its launch", rig.Call(t, http.MethodGet, path, rig.Bound, nil), http.StatusOK))
+	if worker.TaskText == nil || worker.TaskText.Text != "" || worker.TaskText.BoundAt == nil || worker.TaskText.ReadAt != nil {
+		t.Fatalf("the worker's launch read answered %+v, want only the bound time", worker.TaskText)
 	}
-	apitest.WantStatus(t, "the bound worker", rig.Read(t, rig.Bound), http.StatusOK)
-}
-
-func TestALaunchThatMayNotWorkGivesNoTaskText(t *testing.T) {
-	t.Parallel()
-	for name, end := range map[string]func(t *testing.T, rig testserver.TaskTextRig){
-		"stopped": func(t *testing.T, rig testserver.TaskTextRig) {
-			apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "backlog")
-			apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "todo")
-		},
-		"closed": func(t *testing.T, rig testserver.TaskTextRig) {
-			apitest.WantStatus(t, "close the task", rig.Call(t, http.MethodPost, "/tasks/work/release/close", rig.Daemon,
-				map[string]string{"team_run": rig.Team, "attempt": rig.Attempt}), http.StatusOK)
-		},
-		"cancelled by a plan edit": func(t *testing.T, rig testserver.TaskTextRig) {
-			rig.SetPlan(t, map[string]any{"id": "other", "role": "implementer"})
-		},
-		"retired": func(t *testing.T, rig testserver.TaskTextRig) {
-			apitest.WantStatus(t, "retire the launch", rig.Call(t, http.MethodDelete, "/runs/"+rig.Attempt+"/launches/1?cancel=true", rig.Daemon, nil), http.StatusOK)
-		},
-		"reported": func(t *testing.T, rig testserver.TaskTextRig) {
-			apitest.WantStatus(t, "report the work", rig.Submit(t, rig.Attempt, rig.Binding, rig.Bound,
-				report.Facts{Summary: "Done", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewTaskTextRig(t)
-			rig.Saved(t, "save the text", rig.Bound.Token, map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)})
-			end(t, rig)
-			requireTextRefusal(t, "read after the launch lost its right to work", rig.Read(t, rig.Bound), apicode.RunReportConflict)
-			var read *time.Time
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select read_at from workflow_launch_task_texts where issue_key = $1`, rig.Issue.Key).Scan(&read); err != nil || read != nil {
-				t.Fatalf("a refused read was recorded at %v (%v)", read, err)
-			}
-		})
+	daemon := rig.Eligibility(t)
+	if daemon.TaskText == nil || daemon.TaskText.Text != taskTextWork || daemon.TaskText.ReadAt != nil {
+		t.Fatalf("the daemon's launch read answered %+v, want the saved text without marking it read", daemon.TaskText)
 	}
 }
 
-// TestARejectedInputHoldsTheTaskText gives a task its text, and then a review rejects the work that
-// the task needs. The task's launch is still the current one, but it may not start: its worker
-// still hears of changes, and its text is refused.
-func TestARejectedInputHoldsTheTaskText(t *testing.T) {
-	t.Parallel()
+// newRejectedInputRig gives a task its text, and then a review rejects the work that the task needs.
+// The task's launch is still the current one, but it may not start.
+func newRejectedInputRig(t *testing.T) testserver.TaskTextRig {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"},
 		map[string]any{"id": "after", "role": "reviewer", "needs": []string{"work"}},
@@ -254,8 +224,7 @@ func TestARejectedInputHoldsTheTaskText(t *testing.T) {
 	apitest.WantStatus(t, "the review rejects the work", rig.Submit(t, review, reviewBinding, reviewer,
 		report.Facts{Summary: "Needs a fix", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
 	rig.RequireLaunchReady(t, after.Attempt, false)
-	apitest.WantStatus(t, "the worker still hears about its launch", rig.Call(t, http.MethodGet, "/runs/"+after.Attempt+"/launches/1?task=after", after.Bound, nil), http.StatusOK)
-	requireTextRefusal(t, "a launch that is not ready", after.Read(t, after.Bound), apicode.RunReportConflict)
+	return after
 }
 
 // TestAConfirmationKeepsTheAnswerThatTodaysDaemonReads drives the requests of a daemon that knows

@@ -1,0 +1,4 @@
+INVALID_POINTER pointer outside the rule of its kind
+NODE_GONE written node or its parent gone
+NOT_FOUND reference node missing
+POINTER_INPUT pointer input invalid

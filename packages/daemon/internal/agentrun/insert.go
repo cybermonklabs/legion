@@ -17,20 +17,21 @@ import (
 )
 
 type item struct {
-	id     string
-	jobs   []journal.Held
-	blocks []acp.ContentBlock
-	untold func() []acp.ContentBlock
-	quiet  bool
-	told   bool
-	asked  string
-	sought bool
-	soon   bool
-	absent int
-	tried  *turn
-	idle   int
-	passed *turn
-	held   bool
+	id        string
+	jobs      []journal.Held
+	blocks    []acp.ContentBlock
+	untold    func() []acp.ContentBlock
+	quiet     bool
+	cancelled bool
+	told      bool
+	asked     string
+	sought    bool
+	soon      bool
+	absent    int
+	tried     *turn
+	idle      int
+	passed    *turn
+	held      bool
 	// read is set when a turn that the model completed came after the text of the item went into the
 	// conversation.
 	read bool
@@ -75,7 +76,17 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	return append(items, lostItem(lost, r.hasTask())...)
+	taskAgain := len(lost) > 0 && r.hasTask()
+	r.anew = r.anew || taskAgain
+	items = append(items, lostItem(lost, taskAgain)...)
+	if last, _ := r.journal.LastEnd(); len(lost) == 0 && last.Question != "" && r.unasked(last.Question) {
+		r.anew = true
+		if last.About.Attempt != "" {
+			r.waitsFor(last.About)
+		}
+		items = append(items, &item{id: last.Question, blocks: []acp.ContentBlock{acp.TextBlock(openPrompt + goOn(true))}})
+	}
+	return items
 }
 
 func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
@@ -120,7 +131,7 @@ func (r *runner) hold(jobs ...journal.Held) {
 }
 
 func (r *runner) add(job Job) {
-	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.personStopped() ||
+	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.stoppedFromOutside(job.ID) ||
 		slices.ContainsFunc(r.items, func(it *item) bool { return it.names(job.ID) }) {
 		return
 	}
@@ -189,22 +200,57 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-func (r *runner) personStopped() bool {
+func (r *runner) stoppedFromOutside(job string) bool {
+	if slices.ContainsFunc(r.cancelled, func(held journal.Held) bool { return held.ID == job }) {
+		return true
+	}
 	if r.turn != nil {
-		return r.turn.stopped
+		return r.turn.stopped || r.turn.overdue != nil
 	}
 	last, _ := r.journal.LastEnd()
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-func (r *runner) before(t *turn) []acp.ContentBlock {
+func (r *runner) addCancelled() {
+	for _, waiting := range r.journal.Cancelled() {
+		if !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == waiting.Message }) {
+			r.items = append(r.items, &item{id: waiting.Message, blocks: cancelledMessage(waiting), cancelled: true})
+		}
+	}
+}
+
+func (r *runner) unsaid(it *item) bool {
+	t := r.unshown[it.id]
+	return it.cancelled && !it.sought && r.journal.Message(it.id).State != journal.MessageStarted && (t == nil || len(t.took) == 0)
+}
+
+func (r *runner) cancelledWaits() bool {
+	_, failing := r.journal.Retry()
+	return !r.journal.Halted() && slices.ContainsFunc(r.items, func(it *item) bool {
+		return r.unsaid(it) && (!failing || len(r.journal.Message(it.id).Sent) == 0)
+	})
+}
+
+func (r *runner) unheard() []*item {
+	r.mu.Lock()
+	notes := slices.DeleteFunc(slices.Clone(r.items), func(it *item) bool {
+		return !it.quiet || it.tried == nil || it.tried.answered()
+	})
+	r.mu.Unlock()
+	return slices.DeleteFunc(notes, func(it *item) bool {
+		_, shown, _ := r.shows(it.id, it.tried.conversation, []string{it.tried.id})
+		return shown
+	})
+}
+
+func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
 	}
 	var quiet []*item
 	var lines []string
 	for _, it := range r.items {
-		if it.quiet && !it.sought {
+		if it.quiet && (it.tried == nil || slices.Contains(unheard, it)) {
 			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
@@ -214,6 +260,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 	t.notes = quiet
 	for _, it := range quiet {
+		it.tried = t
 		r.given(it, t, t.id, true)
 	}
 	return note
@@ -256,14 +303,15 @@ func (r *runner) nextItem() func() {
 				it.asked = last.Turn
 				return func() { r.startFor(it) }
 			}
-		case it.sought, t != nil && t.message == it.id:
+		case it.sought, t != nil && t.message == it.id, t == nil && it.cancelled:
 		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
 		case it.held:
 		case r.starts():
 			return func() { r.startFor(it) }
-		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
+		case r.asksLater(it): // The verdict on the turn that runs takes the place of this question.
+		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped && t.overdue == nil:
 			session := r.session
 			return func() { r.steer(it, t, session) }
 		}
@@ -284,7 +332,8 @@ func (r *runner) startFor(it *item) {
 	r.mu.Lock()
 	var err error
 	switch {
-	case len(blocks) == 0:
+	case !slices.Contains(r.items, it): // A later turn took a waiting question back.
+	case len(blocks) == 0, r.asksLater(it) && r.reported():
 		r.went(it)
 	case it.told:
 	case r.starts():

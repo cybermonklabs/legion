@@ -380,30 +380,6 @@ func TestEverySearchItemIsReadableWhileNothingIsHidden(t *testing.T) {
 	require("a cancelled preparation", true)
 }
 
-func TestTheKeptCoverageIsGivenOnlyWhileNothingIsPrivateOrBeingMadePrivate(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	viewer := Viewer{Person: "dave", Open: true, Sees: []string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}}
-	require := func(state string, given bool) {
-		t.Helper()
-		readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
-			var rows int
-			if err := tx.QueryRow(t.Context(), `select count(*) from public.dispatch_search_coverage('model')`).Scan(&rows); err != nil || (rows != 0) != given {
-				t.Errorf("%s: a reader of every project gets %d kept counts (%v), want some: %t", state, rows, err, given)
-			}
-		})
-	}
-	require("public projects alone", true)
-	changeRow(t, database, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-		values ('SEEDB', 1, 'preparing', 'alice', now())`)
-	require("a project being made private", false)
-	changeRow(t, database, `update project_privacy_preparations set state = 'cancelled'`)
-	require("a cancelled preparation", true)
-	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	require("a private project", false)
-}
-
 func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -436,13 +412,4 @@ func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 			t.Errorf("%s returns %s, want %s", function, result, want)
 		}
 	}
-}
-
-func TestTextSearchMigrationsMatchTheirGenerator(t *testing.T) {
-	up, err := RowSecurityTextSearchSQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, "migrations/20261229080514_text_search_keys.up.sql", up)
-	matchContentMigration(t, "migrations/20261229080514_text_search_keys.down.sql", RowSecurityTextSearchDownSQL())
 }

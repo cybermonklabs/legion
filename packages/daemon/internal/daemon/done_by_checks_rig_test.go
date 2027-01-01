@@ -335,7 +335,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 		t.Fatalf("no tester of %s registered before its result", r.key)
 	}
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check, "role": "tester",
+		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check,
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
 		"negative_control": "a widget built broken fails go test ./internal/widgets/",
 	})

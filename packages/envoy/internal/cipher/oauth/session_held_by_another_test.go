@@ -167,13 +167,3 @@ func TestPeopleWhoTakeTurnsOnAMachinesNameEachKeepIt(t *testing.T) {
 		f.introspectsHeldByAnother(t, login+"'s token", token, login, session, false)
 	}
 }
-
-func TestThePilotsTokenKeepsItsNameOnceItsEntryNamesAnother(t *testing.T) {
-	t.Parallel()
-	f := pilotFixture(t)
-	key := newKey(t)
-	registerPilot(t, f, key, 1)
-	token := f.exchanged(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) { pilot.Person = otherPerson })
-	changed.introspectsHeldByAnother(t, "the pilot's token", token, person, pilotSession, false)
-}

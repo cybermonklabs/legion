@@ -26,11 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-var (
-	ifMatchMissingRefusal   = apicode.Refusal{Condition: apicode.IfMatchMissing, Code: apicode.PreconditionRequired}
-	commentBodyMovedRefusal = apicode.Refusal{Condition: apicode.CommentBodyMoved, Code: apicode.PreconditionFailed}
-)
-
 type commentBodyV2 struct {
 	ID       string                   `json:"id"`
 	Body     string                   `json:"body"`
@@ -148,7 +143,7 @@ func (s *Server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	match, named := ifMatchOf(r)
 	if !named {
 		core.WriteError(w, r, apicode.PreconditionRequired,
-			"If-Match is required: name the ETag GET /api/v2/comments/{id}/body answered for the body this edit was made over (* names no body)")
+			"an edit of a comment's body requires If-Match: name the ETag GET /api/v2/comments/{id}/body answered for the body the edit was made over (* names no body)")
 		return
 	}
 	input := core.V2Body[commentBodyInput](r)

@@ -1,6 +1,11 @@
+import type {
+  Artifact,
+  ArtifactWithTrees,
+  DocumentRole,
+  Issue,
+  IssueDetails,
+} from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-
-import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
 
 export function primarySpec(
   issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id"> | undefined

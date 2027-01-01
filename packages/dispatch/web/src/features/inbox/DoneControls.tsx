@@ -1,3 +1,4 @@
+import type { MyAnswerRow, MyAnswerToken } from "@legion/contracts";
 import { Button, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
@@ -9,15 +10,14 @@ import {
   useMemo,
   useRef,
 } from "react";
-
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
-import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
+import { doubtedNote } from "../writes/keyed-write";
 import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import { type AgreePress, agreeWrite } from "./agree-write";
@@ -173,7 +173,16 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
       ) : null}
       {refused ? (
         <div className="basis-full">
-          <QueryError message={refusedNote("change the Agree mark", write.error)} />
+          <QueryError
+            message={
+              doubtedNote(
+                write.error,
+                "the Agree mark",
+                "saved",
+                "Pressing it again sends a new mark."
+              ) ?? refusedNote("change the Agree mark", write.error)
+            }
+          />
         </div>
       ) : null}
     </>

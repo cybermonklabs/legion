@@ -12,7 +12,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -180,28 +179,9 @@ func (r *expiryRig) endRelay(t *testing.T) {
 
 func endRelayUnserved(t *testing.T, rig *expiryRig, _ relayRead) {
 	t.Helper()
-	serve := rig.closeRecords(t)
+	serve := closeRecords(t, rig.deps.known)
 	rig.endRelay(t)
 	serve()
-}
-
-// closeRecords has the listener's known-session store serve nothing until serve is called.
-func (r *expiryRig) closeRecords(t *testing.T) (serve func()) {
-	t.Helper()
-	release := make(chan struct{})
-	complete := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(complete)
-	replaceWatcher(t, r.deps.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
-		return heldScanKV{KeyValue: kv, release: release}
-	})
-	if r.deps.known.Opened() {
-		t.Fatal("UNKNOWN: the known-session store serves before its first read has completed")
-	}
-	return func() {
-		t.Helper()
-		complete()
-		testwait.Eventually(t, "the known-session store to serve again", r.deps.known.Opened)
-	}
 }
 
 func withheldUnsaved(t *testing.T) (*privateRig, *expiryRig, *sessionStandIn, uint64) {
@@ -1229,7 +1209,7 @@ func shownUnserved(t *testing.T) (next *expiryRig, shown *sessionStandIn, frames
 	next = rig.nextListener(t)
 	next.relays.nakDelay = 20 * time.Millisecond
 	next.comeBack(t, expiryReturn{resume: &rig.resume})
-	serve = next.closeRecords(t)
+	serve = closeRecords(t, next.deps.known)
 	shown = next.attach(t, answerReceived)
 	testwait.Eventually(t, "the session's mail to go out, or its relay to hold it back", func() bool {
 		for len(shown.frames) > 0 {
@@ -1312,7 +1292,7 @@ func TestAnAnswerThatCameWhileTheRecordsWereNotOpenIsWrittenOnceTheyAre(t *testi
 	next.comeBack(t, expiryReturn{resume: &rig.resume})
 	shown, frames := next.attachAgain(t, mail)
 	next.requireOwed(t, "with the message shown again", mail)
-	serve := next.closeRecords(t)
+	serve := closeRecords(t, next.deps.known)
 	shown.reply(frames[0], bus.RelayReplyDone)
 	awaitAcked(t, next.consumers, next.sessionID, mail)
 	shown.close()
@@ -1441,17 +1421,9 @@ func TestTheAnswersOfASessionThatRunsHereNoMoreAreLetGo(t *testing.T) {
 func TestAMissingRecordBucketLetsNoAnswerGo(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	missing, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, url), session.WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(missing.StopWatch)
-	if !missing.BucketMissing() {
-		t.Fatal("UNKNOWN: the store did not find its bucket missing")
-	}
 	const streamID, answered = "stream", uint64(3)
 	relays := &sessionRelays{doneRangesBound: 1}
-	relays.cfg.known = missing
+	relays.cfg.known = recordsWithNoBucket(t, url)
 	settled := seqRanges{{first: answered, last: answered}}
 	record := &relayRecord{sessionID: expirySession, done: map[string]*settledRanges{
 		streamID: {answered: slices.Clone(settled), taken: slices.Clone(settled)},

@@ -6,8 +6,8 @@
 @@ -42,7 +42,11 @@
  		return answer, err
  	}
- 	if asks != noPath {
-+		hub, _, _ := p.introspect(ctx, token, p.paths.Hub, func(error) {})
+ 	if asks == storedPath || asks == servedPath {
++		hub, _, _ := p.introspect(ctx, token, p.paths.Hub, func(error) {}, hubSignIn)
 +		held := answer.Held
 +		answer.Held = held && hub.Active
  		answer = p.withStoredPath(ctx, answer, asks, asked)

@@ -120,7 +120,7 @@ As the operator the login names, open Dispatch's **Machine logins** page
 "Approving lets `<host>` start agent sessions as you." Approve only if the code is the one your
 terminal shows. A machine login can only be selected by its code: no link approves one, and only
 the person the login names may approve a person's machine. Once you approve it, the machine is
-listed under **Machine logins** on the same page, where you can
+listed under **Live logins** on the same page, where you can
 [revoke its login](/legion/broker/guides/revoke-a-session/#end-a-machines-login); from your own
 shell on a logged-in machine, `agent-secrets machine list` lists your own machines' logins among
 them.

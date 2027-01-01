@@ -44,8 +44,8 @@ func newClusteredHubRoute(args *ClusteredHubRouteAuthorizationArgs, namespace st
 	}
 	stage := slices.Index(clusteredHubRouteStageNames[:], args.Stage)
 	if stage < 0 {
-		return nil, core.InputErrorf("routeAuthorization.stage", "routeAuthorization.stage %q must be one of %s, in that order, one apply each: "+
-			"env gives the pods the credential, routes presents it, and authorization requires it", args.Stage, strings.Join(clusteredHubRouteStageNames[:], ", "))
+		return nil, core.InputErrorf("routeAuthorization.stage", "routeAuthorization.stage %q must be one of %s: env gives the pods the credential, routes presents it, and authorization requires it. "+
+			"A running hub takes them in that order, one apply each, and a new hub with accounts starts with authorization", args.Stage, strings.Join(clusteredHubRouteStageNames[:], ", "))
 	}
 	return &clusteredHubRoute{secretName: args.SecretName, secretKey: args.SecretKey, stage: clusteredHubRouteStage(stage)}, nil
 }

@@ -4,17 +4,18 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight:       core.SightFilteredForAPI,
+		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:       routing.SightFiltered,
 		OwnerRules:  gitHubSnippetOwnerRules(),
 		Read:        gitHubSnippetReadClass,
 		Description: gitHubSnippetReadText + "Both API versions send Cache-Control: private, no-store. " + gitHubSnippetAnswerText,
 		Handler:     (&Server{Server: s}).getRepositorySnippet,
-		Resource:    "snippet", Kind: core.KindSingletonForAPI,
+		Resource:    "snippet", Kind: routing.KindSingleton,
 		Query:    gitHubSnippetQuery{},
 		Shape:    gitHubSnippetShape(),
 		Refusals: gitHubSnippetRefusals(),

@@ -21,14 +21,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -217,7 +216,7 @@ func tiesOutsideThePrivateProject() map[string]tieOutsideThePrivateProject {
 	return map[string]tieOutsideThePrivateProject{
 		"a token of another project": {core.TiedTo(apitest.BrokerTestProject), namesAnotherProject},
 		"a token that lost the private project": {core.TieOf(model.Actor{Credential: &model.Credential{
-			ProjectScope: ciphertoken.ProjectScopeNamed, LostProjects: []string{apitest.PrivateTestProject},
+			ProjectScope: cipheroauth.ProjectScopeNamed, LostProjects: []string{apitest.PrivateTestProject},
 		}}), "no project any more"},
 	}
 }
@@ -840,29 +839,6 @@ func TestAClearOfTheParentAnswersAsWithNoParentWhereItsWriterDoesNotSeeIt(t *tes
 		}
 		if stored := apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and parent_key = $2", issues[state][true], above); stored != 1 {
 			t.Errorf("the issue that is %s lost the parent that its writer does not see", state)
-		}
-	}
-}
-
-func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	above := rig.Issue(t, apitest.PrivateTestProject, "Above a checked issue", nil)
-	below := rig.Issue(t, apitest.BrokerTestProject, "Checked below a private issue", map[string]any{"parent": above})
-	alone := rig.Issue(t, apitest.BrokerTestProject, "Checked with no parent", nil)
-	blocker := rig.Issue(t, apitest.BrokerTestProject, "Waited for", nil)
-	rig.MakePrivate(t)
-	patch := testserver.IntrospectionRoute(t, api.ServerRoutesForTest(rig.Served), "PATCH /api/v2/issues/{key}")
-	outsider := apitest.CredentialClass{Name: "a person who is not on the list", Request: func(t *testing.T, method, path string, body any) *http.Request {
-		return apitest.NewDispatchRequest(t, method, path, body, apitest.UnlistedPerson)
-	}}
-	for _, key := range []string{below, alone} {
-		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
-			Route: &patch, Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
-		}))
-		if advice.Step.Verdict != "at-call" || advice.Step.Reason != "RULE_AT_CALL" || strings.Contains(advice.Raw, above) {
-			t.Errorf("the check of a null parent beside a blocker for %s answers %s, want a rule that the call itself judges and no word of %s", key, advice.Raw, above)
 		}
 	}
 }

@@ -31,10 +31,10 @@
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
 // figures are production's own, per issue Legion worked: they are sized so that the admission page
-// of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
+// of the project at --scale 1 is at least production INFRA's (legionPlan.page).
 //
-// The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
-// store.WithNoStatementTimeout, which sends that startup parameter in place of the role's
+// The seed opens every connection with statement_timeout=0: openSeedStore puts that setting in the
+// configuration of its store, so each connection sends it at its start in place of the role's
 // default, and every pool the store opens copies it. The role that migrates
 // the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
 // a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
@@ -74,7 +74,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -98,7 +98,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as legion-envoy-v88.0.0 or a later release migrated it")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	answered := flags.Int("answered-questions", 0, "with --answered-in-largest, how many answered questions the default corpus holds in all; more than it answers by itself")
 	answeredInLargest := flags.Int("answered-in-largest", 0, "with --answered-questions, how many of them are in the largest project")
@@ -202,10 +202,10 @@ type Options struct {
 // data set it is building, and then builds the search indexes and drops the retired indexes as a
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
-// need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
-// migration it runs that function's own statements alone, since the rest can refuse an older schema.
+// this tool, and that release's schema may hold none of the indexes this release builds
+// (TestSeedWithoutMigratingBuildsNoSearchIndex). That schema must be the one of
+// legion-envoy-v88.0.0 or a later release: v88.0.0 is the first that holds each table, column and
+// function that this release's writers need.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -216,11 +216,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	var opts []store.OpenOption
-	if options.ApplicationName != nil {
-		opts = append(opts, store.WithApplicationName(*options.ApplicationName))
-	}
-	database, err := openSeedStore(ctx, options.DatabaseURL, opts...)
+	database, err := openSeedStore(ctx, options.DatabaseURL, options.ApplicationName)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -239,90 +235,14 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	if held, err := schemaCarriesTable(ctx, database, "embedding_queue"); err != nil {
+	if held, err := schemaCarriesTable(ctx, database, "event_delivery_state"); err != nil {
 		return err
 	} else if !held {
-		return errors.New("the database has no table embedding_queue, in which the seed writes each text that waits for its vector; " +
-			"migrate it to legion-envoy-v65.6.0 or later, or seed it without --no-migrate")
+		return errors.New("the database has no table event_delivery_state, in which the seed writes when each event was published; " +
+			"migrate it to legion-envoy-v88.0.0 or later, or seed it without --no-migrate")
 	}
-	return withLaterObjects(ctx, database, func() error {
-		_, err := seed(ctx, database, options.Sizes, out)
-		return err
-	})
-}
-
-type laterObject struct {
-	kind, name, arguments string
-	migration             int
-}
-
-var laterObjects = []laterObject{
-	{"view", "public.document_block_history", "", 20261228084004},
-	{"view", "public.document_block_text_store", "", 20261229010500},
-	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
-	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
-}
-
-func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
-	if o.kind == "view" {
-		return schemaCarriesTable(ctx, database, o.name)
-	}
-	var held bool
-	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
-		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
-	}
-	return held, nil
-}
-
-func (o laterObject) statements() (string, error) {
-	text, err := store.MigrationText(o.migration)
-	if err != nil || o.kind == "view" {
-		return text, err
-	}
-	var own []string
-	for _, statement := range pgmigrate.Statements(text) {
-		if strings.HasPrefix(statement, "create function "+o.name+"(") || strings.HasPrefix(statement, "revoke execute on function "+o.name+"(") {
-			own = append(own, statement)
-		}
-	}
-	if len(own) != 2 {
-		return "", fmt.Errorf("migration %d makes %s and takes it from PUBLIC in %d statements, want 2", o.migration, o.name, len(own))
-	}
-	return strings.Join(own, ";\n"), nil
-}
-
-func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	var made []laterObject
-	defer func() {
-		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		for _, object := range made {
-			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
-			}
-		}
-	}()
-	for _, object := range laterObjects {
-		held, err := object.held(ctx, database)
-		if err != nil {
-			return err
-		}
-		if held {
-			continue
-		}
-		statements, err := object.statements()
-		if err != nil {
-			return err
-		}
-		if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-			_, err := conn.Exec(ctx, statements)
-			return err
-		}); err != nil {
-			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
-		}
-		made = append(made, object)
-	}
-	return fill()
+	_, err = seed(ctx, database, options.Sizes, out)
+	return err
 }
 
 func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {
@@ -363,8 +283,27 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 
 var seedTables = []string{"projects", "issues"}
 
-func openSeedStore(ctx context.Context, databaseURL string, opts ...store.OpenOption) (*store.Store, error) {
-	return store.Open(ctx, databaseURL, append(opts, store.WithNoStatementTimeout())...)
+func openSeedStore(ctx context.Context, databaseURL string, applicationName *string) (*store.Store, error) {
+	config, err := seedConfig(databaseURL, applicationName)
+	if err != nil {
+		return nil, err
+	}
+	return store.OpenConfig(ctx, config)
+}
+
+// seedConfig is what the store reads in databaseURL, with no statement timeout and with applicationName where one is
+// given. It sets them on the configuration and leaves the URL alone: pgx reads some URLs in another way than net/url.
+func seedConfig(databaseURL string, applicationName *string) (*pgxpool.Config, error) {
+	config, err := store.ReadConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	params := config.ConnConfig.RuntimeParams
+	if applicationName != nil {
+		pgdsn.SetRuntimeParam(params, "application_name", *applicationName)
+	}
+	pgdsn.SetRuntimeParam(params, "statement_timeout", "0")
+	return config, nil
 }
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {

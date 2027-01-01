@@ -32,7 +32,6 @@ type searchPage struct {
 	leads      int
 	reordered  bool
 	keysAlone  bool
-	start      int
 }
 
 func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) {
@@ -126,6 +125,7 @@ func (p SearchParameters) keysAloneReadable(ctx context.Context, q store.Queryer
 	if !p.rerank || len(projects) == 0 {
 		return false, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var readable bool
 	err := q.QueryRow(ctx, searchKeysAloneReadableSQL, projects, access.VisibilityArgument(p.Viewer)).Scan(&readable)
 	return readable, err
@@ -134,7 +134,7 @@ func (p SearchParameters) keysAloneReadable(ctx context.Context, q store.Queryer
 func (p *searchPage) cut(params SearchParameters) {
 	start := min(params.Offset, len(p.Results))
 	end := min(params.Offset+params.Limit, len(p.Results))
-	p.Results, p.start = p.Results[start:end], start
+	p.Results = p.Results[start:end]
 	p.showRerankPassages(start)
 }
 

@@ -471,7 +471,7 @@ export function storeCalls() {
         const now = wallNow()
         if (open === 0) {
           last = now
-          jest.advanceTimersByTime(ms)
+          if (ms > 0) jest.advanceTimersByTime(ms)
           return
         }
         const gone = Math.floor(now - last)

@@ -120,7 +120,7 @@ func TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 		{got.Record, 5, true, "maybe"}, {got.Record, 11, true, "maybe"}, {got.Record, 12, true, "no"},
 		{neverReplaced, 7, true, "no"}, {record, 7, true, "yes"}, {record, 7, false, "no"},
 	} {
-		if word := HandledElsewhere(tc.record, tc.seq, tc.own, false); word != tc.want {
+		if word := HandledElsewhere(tc.record, Position{Seq: tc.seq}, tc.own, false, func() bool { return false }); word != tc.want {
 			t.Fatalf("copy %d, own %v, others at %d: %q, want %q", tc.seq, tc.own, tc.record.OthersPlace.Seq, word, tc.want)
 		}
 	}
@@ -145,7 +145,7 @@ func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 	if !got.Write || !reflect.DeepEqual(got.Record, want) {
 		t.Fatalf("got %+v, want only the gap and the uncertain number beside %+v", got, record)
 	}
-	if word := HandledElsewhere(got.Record, 11, false, false); word != "maybe" {
+	if word := HandledElsewhere(got.Record, Position{Seq: 11}, false, false, func() bool { return false }); word != "maybe" {
 		t.Fatalf("a copy that others may have handled after the backup is %q", word)
 	}
 	facts.RecordsRestored, facts.Newest = false, 40
@@ -273,5 +273,69 @@ func TestALateCopyLeavesByTheRuleOfAQuestion(t *testing.T) {
 				t.Fatalf("got %v, want %v and the input as it was", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestACopyComesLateOnlyForANumberThatWasToldAsMissing(t *testing.T) {
+	t.Parallel()
+	record := MailboxNumbers{
+		Place: Position{Seq: 6}, OthersPlace: Position{Seq: 8}, NotedLost: []NumberRange{{From: 4, To: 5}, {From: 7, To: 9}},
+		MustAsk: []CopyQuestion{{3, 2}, {4, 1}, {5, 2}, {6, 2}, {7, 2}, {8, 1}, {9, 2}},
+	}
+	for _, tc := range []struct {
+		name     string
+		replaced bool
+		now      int64
+		want     []uint64
+	}{
+		{"up_to_the_own_place", false, mailKeptMS, []uint64{4, 5}},
+		{"up_to_the_place_of_those_who_read_on", true, mailKeptMS, []uint64{4, 5, 7, 8}},
+		{"younger_than_72_hours", true, mailKeptMS + 1, []uint64{5, 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := record.MayComeLate(tc.replaced, tc.now); !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestALateCopyIsDatedAfterEachOneThatTheRecordNames(t *testing.T) {
+	t.Parallel()
+	at := func(seq uint64) Position { return Position{Seq: seq, LogID: "log", LogSeq: 10 * seq} }
+	asked := []CopyQuestion{{4, 1}, {5, 1}, {7, 1}}
+	for _, tc := range []struct {
+		name   string
+		record MailboxNumbers
+		now    int64
+		dates  []int64
+	}{
+		{"by_the_clock", MailboxNumbers{}, 100, []int64{100, 101}},
+		{"after_a_late_copy", MailboxNumbers{Late: []LateCopy{{at(2), 200}, {at(3), 150}}}, 100, []int64{201, 202}},
+		{"after_a_showing", MailboxNumbers{GivenAgain: &ReplayStretch{GivenAt: 300}, Late: []LateCopy{{at(2), 200}}}, 100, []int64{301, 302}},
+		{"after_a_showing_that_has_ended", MailboxNumbers{LastEndedGivenAt: 400, GivenAgain: &ReplayStretch{GivenAt: 300}}, 100, []int64{401, 402}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.record.MustAsk = asked
+			before := slices.Clone(tc.record.Late)
+			got := NoteLate(tc.record, []Position{at(4), at(7)}, tc.now)
+			want := append(slices.Clone(before), LateCopy{at(4), tc.dates[0]}, LateCopy{at(7), tc.dates[1]})
+			if !slices.Equal(got.Late, want) || !slices.Equal(got.MustAsk, []CopyQuestion{{5, 1}}) {
+				t.Fatalf("got %v and %v, want %v and the number 5", got.Late, got.MustAsk, want)
+			}
+			if !slices.Equal(asked, []CopyQuestion{{4, 1}, {5, 1}, {7, 1}}) || !slices.Equal(tc.record.Late, before) {
+				t.Fatal("the record that came in has changed")
+			}
+		})
+	}
+
+	full := MailboxNumbers{Late: make([]LateCopy, lateMax-1), MustAsk: asked}
+	got := NoteLate(full, []Position{at(4), at(7)}, 100)
+	if len(got.Late) != lateMax || !slices.Equal(got.MustAsk, []CopyQuestion{{5, 1}, {7, 1}}) {
+		t.Fatalf("a full record has %d late copies and asks for %v", len(got.Late), got.MustAsk)
+	}
+	got = NoteLate(got, []Position{at(7)}, 100)
+	if len(got.Late) != lateMax || !slices.Equal(got.MustAsk, []CopyQuestion{{5, 1}, {7, 1}}) {
+		t.Fatalf("a full record has taken a copy more, and asks for %v", got.MustAsk)
 	}
 }

@@ -504,7 +504,6 @@ export async function implementHandoff(
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
   await agentPost(`/api/v2/issues/${encodeURIComponent(issue)}/results`, {
     check: "k1",
-    role: "implementer",
     verdict: "pass",
     commit,
     surface: "cli",

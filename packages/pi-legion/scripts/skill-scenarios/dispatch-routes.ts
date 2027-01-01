@@ -83,7 +83,6 @@ const BOTH_API_TEXT_FIELDS = [
     "/issues/{key}/constraints",
     ["measurement", "reference", "standard", "taken_where", "value"],
   ],
-  ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
   ["POST", "/issues/{key}/nodes/{id}/findings", ["text"]],
   ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id", "cancellations.[].reason"]],
   ["POST", "/issues/{key}/result-carries", ["reason"]],
@@ -94,7 +93,6 @@ const BOTH_API_TEXT_FIELDS = [
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
   ["POST", "/me/agent-tokens", ["name"]],
   ["POST", "/me/push-subscriptions", ["device_label"]],
-  ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
 ] as const;
@@ -125,6 +123,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["PUT", "/api/v2/asks/{id}/rewrite", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
   ["PUT", "/api/v2/issues/{key}/check-in", "none", ["prompt"]],
+  ["POST", "/api/v2/issues/{key}/lenses", "none", ["findings.[]", "verdict"]],
   [
     "PUT",
     "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
@@ -132,6 +131,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     ["attester_block_id", "task_block_id"],
   ],
   ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
+  ["POST", "/api/v2/priorities", "none", ["description", "title"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],

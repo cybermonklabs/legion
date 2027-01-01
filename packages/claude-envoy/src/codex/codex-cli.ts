@@ -6,7 +6,7 @@ import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
 import { cutText, tailStart } from "@legion/contracts/text-cut"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { REPEAT_LINES } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
 import { readKeptTextSync } from "../kept-file"
 import {
@@ -539,7 +539,10 @@ export interface SpilledEndingAt {
   readonly file: string
 }
 
-const REPEAT_LINE = `\n${MAY_BE_A_REPEAT}`
+const REPEAT_ENDINGS = REPEAT_LINES.map((line) => `\n${line}`)
+
+const repeatEnding = (text: string, end: number = text.length): string =>
+  REPEAT_ENDINGS.find((ending) => text.endsWith(ending, end)) ?? ""
 
 export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   const lineBreak = text.lastIndexOf("\n")
@@ -556,15 +559,15 @@ export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   return {
     bytes: Number(text.slice(digits, digitsEnd)),
     file: text.slice(file, fileEnd),
-    start: text.endsWith(REPEAT_LINE, end) ? end - REPEAT_LINE.length : end,
+    start: end - repeatEnding(text, end).length,
   }
 }
 
 export function saysRepeat(text: string): boolean {
   const spilled = readSpilledEnding(text)
   return spilled === undefined
-    ? text.endsWith(REPEAT_LINE)
-    : text.startsWith(REPEAT_LINE, spilled.start)
+    ? repeatEnding(text) !== ""
+    : REPEAT_ENDINGS.some((ending) => text.startsWith(ending, spilled.start))
 }
 
 export function readSpilledText(
@@ -594,9 +597,8 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   } finally {
     closeSync(fd)
   }
-  const repeat = text.endsWith(REPEAT_LINE) ? REPEAT_LINE : ""
   const ending = spilledEnding(Buffer.byteLength(text), file)
-  return `${cutText(text, QUEUE_HEAD_CHARS)}${repeat}${ending}`
+  return `${cutText(text, QUEUE_HEAD_CHARS)}${repeatEnding(text)}${ending}`
 }
 
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000
@@ -735,9 +737,11 @@ export async function askSideQuestion(
       } else answered.resolve(answers.join("\n\n"))
     }
   }
-  const settings = managed
-    ? ["--strict-config", "--config", 'default_permissions="legion_side"']
-    : []
+  const settings = [
+    "--config",
+    "tools.experimental_request_user_input.enabled=false",
+    ...(managed ? ["--strict-config", "--config", 'default_permissions="legion_side"'] : []),
+  ]
   const server = startAppServer(command, "claude-envoy-btw", { settings, heard })
   const timer = setTimeout(
     () => answered.reject(new Error(`the side question had no answer after ${timeoutMs} ms`)),

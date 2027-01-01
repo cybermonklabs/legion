@@ -25,12 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEagerBuilt, which makes both upgraded-from-main templates, and the shared prefix
-// they copy, before the tests.
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEagerBuilt(m, upgradedFromMain8684184eTemplate, upgradedFromMain8e961bebTemplate))
+	os.Exit(storetest.Main(m))
 }
 
 // fingerprints is the fingerprint list a process holding setting (DISPATCH_SIGNING_KEY's form)
@@ -616,6 +614,24 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	processestest.AgeHeartbeat(t, database, registration.ID, time.Hour)
 
 	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a registered process aged past the live window")
+}
+
+func TestDeregisterWaitsForItsPoolNoLongerThanItsContext(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegisterHolding(t, database, "c1", "K0", clocktest.New(time.Now()))
+	held, err := registration.pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("hold a connection of the registry's pool: %v", err)
+	}
+	t.Cleanup(held.Release)
+	ended, end := context.WithCancel(context.Background())
+	end()
+	deregistered := make(chan error, 1)
+	go func() { deregistered <- registration.Deregister(ended) }()
+	if err := testwait.Receive(t, "Deregister to return with a connection of its pool still held", deregistered); !errors.Is(err, context.Canceled) {
+		t.Errorf("Deregister on a context that had ended returned %v, want that context's error", err)
+	}
 }
 
 // Deregister deletes the row and the process's registration rows, its row in
@@ -1848,7 +1864,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	shape(instance.GoingRunShape + 1)
 }
 
-func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
+func TestTheProcessRegistryPreservesBarrierStorageWithoutWritingACutoff(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	var since time.Time
@@ -1856,7 +1872,7 @@ func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	registration, err := Register(t.Context(), database.Pool, Instance{
-		Commit: "print", SigningKeys: []string{"shared-test-key"}, MergeableReadSince: since,
+		Commit: "readiness-sweep", SigningKeys: []string{"shared-test-key"},
 		Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {
@@ -1876,7 +1892,7 @@ func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
 			t.Fatalf("barrier rows=%d cutoff=%v; want present=%t cutoff=%v", count, got, want, since)
 		}
 	}
-	requireBarrier(true)
+	requireBarrier(false)
 	if _, err := database.Pool.Exec(t.Context(), `delete from server_process_mergeable_barriers where instance = $1`, registration.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1885,6 +1901,10 @@ func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
 	}
 	if refusal, err := registration.renew(t.Context()); refusal != nil || err != nil {
 		t.Fatalf("re-admission: refusal=%v error=%v", refusal, err)
+	}
+	requireBarrier(false)
+	if _, err := database.Pool.Exec(t.Context(), `insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, registration.ID, since); err != nil {
+		t.Fatal(err)
 	}
 	requireBarrier(true)
 	if err := registration.Deregister(t.Context()); err != nil {

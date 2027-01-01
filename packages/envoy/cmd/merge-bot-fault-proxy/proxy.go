@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/hopheader"
+	"github.com/sjawhar/envoy/internal/cipher/tunnelconn"
 )
 
 const githubAPIHost = "api.github.com"
@@ -33,6 +34,8 @@ const githubAPIHost = "api.github.com"
 const dialTimeout = 30 * time.Second
 
 const freshFirst = 10 * time.Second
+
+const defaultTunnelIdle = 5 * time.Minute
 
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
@@ -45,6 +48,7 @@ type config struct {
 	dialUpstream  dialFunc
 	clock         clock.Clock
 	log           *slog.Logger
+	tunnelIdle    time.Duration
 }
 
 type proxy struct {
@@ -52,7 +56,7 @@ type proxy struct {
 	ca       *authority
 	switches *switchboard
 	inner    *http.Server
-	innerLn  *chanListener
+	innerLn  *tunnelconn.Listener
 	tunnels  sync.Map
 
 	mu      sync.Mutex
@@ -118,7 +122,10 @@ func newProxy(cfg config, ca *authority, switches *switchboard) *proxy {
 	if cfg.log == nil {
 		cfg.log = slog.New(slog.DiscardHandler)
 	}
-	p := &proxy{cfg: cfg, ca: ca, switches: switches, innerLn: newChanListener(), spliced: map[*splice]struct{}{}}
+	if cfg.tunnelIdle == 0 {
+		cfg.tunnelIdle = defaultTunnelIdle
+	}
+	p := &proxy{cfg: cfg, ca: ca, switches: switches, innerLn: tunnelconn.NewListener(), spliced: map[*splice]struct{}{}}
 	p.inner = &http.Server{
 		Handler:           http.HandlerFunc(p.serveIntercepted),
 		ReadHeaderTimeout: time.Minute,
@@ -366,7 +373,7 @@ func (p *proxy) intercept(client net.Conn, t *tunnel, first net.Conn) {
 		},
 	})
 	p.tunnels.Store(net.Conn(decrypted), t)
-	if !p.innerLn.hand(decrypted) {
+	if !p.innerLn.Hand(decrypted) {
 		p.tunnels.Delete(net.Conn(decrypted))
 		_ = decrypted.Close()
 		t.close()
@@ -592,7 +599,7 @@ func writeResponse(w http.ResponseWriter, resp *http.Response) {
 		h.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	if _, err := io.Copy(flushingWriter{w: w, flush: http.NewResponseController(w)}, resp.Body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 	for name, values := range resp.Trailer {
@@ -602,6 +609,19 @@ func writeResponse(w http.ResponseWriter, resp *http.Response) {
 			h[http.TrailerPrefix+name] = values
 		}
 	}
+}
+
+type flushingWriter struct {
+	w     io.Writer
+	flush *http.ResponseController
+}
+
+func (f flushingWriter) Write(b []byte) (int, error) {
+	n, err := f.w.Write(b)
+	if err == nil {
+		_ = f.flush.Flush()
+	}
+	return n, err
 }
 
 const notMergeableBody = `{"message":"Pull Request is not mergeable","documentation_url":"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}`
@@ -637,7 +657,9 @@ func closeWrite(c net.Conn) bool {
 	return ok && closer.CloseWrite() == nil
 }
 
-func (p *proxy) splice(client, upstream net.Conn) {
+func (p *proxy) splice(rawClient, rawUpstream net.Conn) {
+	client := tunnelconn.Idle(rawClient, p.cfg.tunnelIdle, p.cfg.clock)
+	upstream := tunnelconn.Idle(rawUpstream, p.cfg.tunnelIdle, p.cfg.clock)
 	s := &splice{client: client, upstream: upstream, p: p}
 	p.mu.Lock()
 	if p.closed {
@@ -649,54 +671,19 @@ func (p *proxy) splice(client, upstream net.Conn) {
 	p.spliced[s] = struct{}{}
 	p.mu.Unlock()
 	var wg sync.WaitGroup
-	pipe := func(dst, src net.Conn) {
+	pipe := func(dst, src, rawDst net.Conn) {
 		defer wg.Done()
-		if _, err := io.Copy(dst, src); err != nil || !closeWrite(dst) {
+		if _, err := io.Copy(dst, src); err != nil || !closeWrite(rawDst) {
 			s.end()
 		}
 	}
 	wg.Add(2)
-	go pipe(upstream, client)
-	go pipe(client, upstream)
+	go pipe(upstream, client, rawUpstream)
+	go pipe(client, upstream, rawClient)
 	go func() {
 		wg.Wait()
 		s.end()
 	}()
-}
-
-type chanListener struct {
-	ch     chan net.Conn
-	closed chan struct{}
-	once   sync.Once
-}
-
-func newChanListener() *chanListener {
-	return &chanListener{ch: make(chan net.Conn), closed: make(chan struct{})}
-}
-
-func (l *chanListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.ch:
-		return c, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *chanListener) Close() error {
-	l.once.Do(func() { close(l.closed) })
-	return nil
-}
-
-func (l *chanListener) Addr() net.Addr { return &net.TCPAddr{} }
-
-func (l *chanListener) hand(c net.Conn) bool {
-	select {
-	case l.ch <- c:
-		return true
-	case <-l.closed:
-		return false
-	}
 }
 
 type prefixConn struct {

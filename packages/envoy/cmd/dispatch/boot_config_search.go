@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 
@@ -16,16 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type searchBootConfig struct {
-	SearchHedgeAfter         time.Duration
 	MeaningVectorArms        bool
 	MeaningSlots             int
 	SearchAddedIssues        bool
 	FileSearch               store.FileSearch
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
+	SearchLiveMean           bool
+	SearchPagesWarmBytes     int64
 	MeaningVectorsFillPacing duty.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
@@ -33,20 +34,10 @@ type searchBootConfig struct {
 	Reranker                 core.SearchReranking
 }
 
-func collectBootSearchHedge(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	var err error
-	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
-	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
-	return boot
-}
-
 func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
 	boot.MeaningVectorArms, err = settingOn(env, "DISPATCH_MEANING_VECTOR_ARMS")
 	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
-	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
-		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
-	}
 	slots, _, err := integerSetting(env, meaningSlotsSetting)
 	problems.invalid(meaningSlotsSetting, err)
 	boot.MeaningSlots = int(slots)
@@ -64,6 +55,10 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid(searchKeywordListSetting, err)
 	boot.SearchOneListRestricted, err = searchOneKeywordList(env, searchKeywordListRestrictedSetting)
 	problems.invalid(searchKeywordListRestrictedSetting, err)
+	boot.SearchLiveMean, err = searchLiveMean(env)
+	problems.invalid(searchKeywordMeanSetting, err)
+	boot.SearchPagesWarmBytes, _, err = integerSetting(env, searchPagesWarmBytesSetting)
+	problems.invalid(searchPagesWarmBytesSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
@@ -74,18 +69,6 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 func collectBootSearchReranker(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.Reranker = collectReranker(env, problems)
 	return boot
-}
-
-func searchHedgeAfter(env settingValues) (time.Duration, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 || value >= searchkit.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, searchkit.SearchStatementBound)
-	}
-	return value, nil
 }
 
 func fileSearch(env settingValues) (store.FileSearch, error) {
@@ -168,8 +151,8 @@ func parseGraphBuildMemory(raw string) (int64, error) {
 	if parts == nil {
 		return 0, fmt.Errorf("the build memory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", raw)
 	}
-	number, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || number > maxMaintenanceWorkMemKB/graphBuildMemoryUnitsKB[parts[2]] {
+	number, read := text.Digits(parts[1])
+	if !read || number > maxMaintenanceWorkMemKB/graphBuildMemoryUnitsKB[parts[2]] {
 		return 0, fmt.Errorf("the build memory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", raw, int64(maxMaintenanceWorkMemKB))
 	}
 	return number * graphBuildMemoryUnitsKB[parts[2]] << 10, nil

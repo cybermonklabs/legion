@@ -33,10 +33,6 @@ type RelatedExclusionFieldsForTest struct {
 	IssueKey   string
 }
 
-var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
-
-const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
-
 type SearchBM25ReadFieldsForTest struct {
 	Matched *int64
 }
@@ -56,10 +52,6 @@ type SearchStatementsFieldsForTest struct {
 	MeaningScoped string
 }
 
-const SearchStepSecondConnForTest = SearchStepSecondConn
-
-const SearchStepWordsReadForTest = SearchStepWordsRead
-
 type SearchStepClockFieldsForTest struct {
 	Name    string
 	Started time.Time
@@ -71,8 +63,6 @@ type ServerSearchStateFieldsForTest struct {
 	SearchCutKeywordBudget time.Duration
 	SearchFallbackBudget   time.Duration
 }
-
-const ServiceLoginPrefixForTest = ServiceLoginPrefix
 
 func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
 
@@ -194,8 +184,6 @@ type MeaningItemSeenForTest = MeaningItemSeen
 type MeaningRoleForTest = MeaningRole
 
 type MeaningSettingForTest = MeaningSetting
-
-var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

@@ -48,6 +48,7 @@ export interface LayoutColumns extends StoredColumns {
   readonly trailing?: number;
   readonly fits?: Readonly<Partial<Record<string, ColumnFit>>>;
   readonly yields?: Readonly<Partial<Record<string, number>>>;
+  readonly phoneLead?: readonly string[];
 }
 
 export interface TableLayoutModel {
@@ -139,6 +140,13 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
   const [sizing, setSizing] = useState<ColumnSizingState>(saved.sizing);
   const [order, setOrder] = useState<ColumnOrderState>(saved.order);
   const [visibility, setVisibility] = useState<VisibilityState>(saved.visibility);
+  const [heldKey, setHeldKey] = useState(layoutKey);
+  if (heldKey !== layoutKey) {
+    setHeldKey(layoutKey);
+    setSizing(saved.sizing);
+    setOrder(saved.order);
+    setVisibility(saved.visibility);
+  }
   const [boxWidth, setBoxWidth] = useState(1000);
   const [boxEdge, setBoxEdge] = useState(0);
   const [boxHeight, setBoxHeight] = useState(400);
@@ -458,13 +466,25 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     };
   }, [box, columns.fits, fit, keepFit]);
 
+  const { ids, phoneLead } = columns;
+  const ledOrder = useMemo(
+    () =>
+      phoneLead === undefined || !responsive.compact
+        ? order
+        : [
+            ...phoneLead,
+            ...(order.length > 0 ? order : ids).filter((id) => !phoneLead.includes(id)),
+          ],
+    [ids, order, phoneLead, responsive.compact]
+  );
+
   return {
     attachAbove,
     attachBox,
     boxHeight,
     boxWidth,
     fitHeight,
-    order,
+    order: ledOrder,
     pagerRef,
     responsive,
     scrollRef,

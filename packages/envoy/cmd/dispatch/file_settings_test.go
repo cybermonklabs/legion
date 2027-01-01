@@ -174,6 +174,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			},
 		},
+		"DISPATCH_MERGE_BOT_BUILD_TESTER_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_MERGE_BOT_NEW_STAGING_TESTER": "build"}, o))
+			},
+			outOfMode:  signInEnvironment,
+			alwaysRead: true,
+		},
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": {
 			inMode: func(o map[string]string) map[string]string {
 				return signInEnvironment(withOverrides(clickHouseSettings, o))

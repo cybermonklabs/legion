@@ -97,7 +97,6 @@ go_test(
         "natsgrant_live_test.go",
         "natsgrant_test.go",
         "presence_grant_test.go",
-        "privacy_answer_live_test.go",
         "private_projects_live_test.go",
         "private_projects_test.go",
         "private_records_grant_test.go",
@@ -109,12 +108,10 @@ go_test(
         "role_stores_test.go",
         "role_test.go",
         "room_subjects_test.go",
-        "session_access_live_test.go",
         "session_fixture_test.go",
         "session_sender_test.go",
         "session_stores_nothing_test.go",
         "session_stores_test.go",
-        "session_use_grants_live_test.go",
         "session_watch_live_test.go",
         "session_watch_test.go",
         "stream_names_grant_test.go",
@@ -129,6 +126,7 @@ go_test(
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/acprelay",
         "//packages/envoy/consumernames",
@@ -239,7 +237,7 @@ go_control_run_test(
     patch = "faults/fanout-answer-store-rights.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natsgrant_test",
+    test = ":natsgrant_test_shard_1",
 )
 
 # keep

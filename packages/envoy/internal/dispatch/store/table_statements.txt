@@ -164,7 +164,7 @@ document_edit_notices delivery | the notice, still to be sent, that a person cha
 document_indexed_versions duty | every version of a document whose blocks the block index has recorded
 document_scope_questions duty | the questions of a document that its comments and asks were last linked against | nearest document_block_versions: a save locks that row first, so it would wait for the worker
 document_search view | the words of a document's newest version, in the form of the first word search | from artifact_versions
-document_version_totals view | how many elements, nodes and table cells the newest text of a document makes that was read back as the document | from artifact_versions, doc_updates | nearest artifact_versions: a version's row never changes, and this one moves along where a comment's mark changes the document and leaves its text
+document_version_totals view | how many elements, nodes and table cells the newest text of a document makes that was read back as the document | from artifact_versions, doc_updates | nearest artifact_versions: the update that a version's row names never changes, and the one that this row names moves along where a comment's mark changes the document and leaves its text
 dpop_proofs event | the signed proofs that were used once and may not be used again
 duty_holds duty | which process does a piece of work that only one may do, and until when
 duty_lease_generations duty | a number for each piece of work that only one process may do, which rises with each new holder, so that an old holder's write is refused
@@ -260,6 +260,7 @@ meaning_vectors_repeat_queue duty | the documents and comments for which it has 
 meaning_vectors_residency observation | which parts of the meaning search the database has in memory
 meaning_vectors_residency_epochs observation | the start of the database server to which the readings in meaning_vectors_residency belong
 meaning_vectors_stale_sweep duty | how far the deletion of meaning numbers that an older build left is | until that deletion is done in every database, then INFRA-10507 deletes it
+merge_bot_build_journal event | each step of a merge bot test on the build service: its jobs, their end, refusals and the result | nearest merge_bot_staging_pushes: it has one row for each push, and one push starts several jobs with many steps
 merge_bot_groups judgement | each group of pull requests that the merge bot put together to test, and why it left others out
 merge_bot_judgements duty | the merge bot's place in judging each repository, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_marks duty | the merge bot's place in each of its kinds of work on a repository
@@ -279,6 +280,7 @@ merge_bot_staging_left event | each pull request that left a test commit, or tha
 merge_bot_staging_prefixes view | the first pull requests of each test commit, to find one that begins alike | from merge_bot_stagings | until its values are compared with merge_bot_stagings, then INFRA-10022 deletes it
 merge_bot_staging_pushes event | each push of a test commit to GitHub
 merge_bot_stagings event | each commit that the merge bot built from a group to test it, and how the test ended
+merge_bot_target_report_chunks observation | the parts of the report that the build service sends on the tests of a test commit | nearest merge_bot_build_journal: it keeps only the digest of the accepted report, not its content
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
 merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
@@ -385,12 +387,13 @@ request_invocations event | each run of a command that named itself, so that its
 request_key_steps duty | the status changes that one request with a repeat key has already made, so that a later try goes on from them
 request_keys event | each request that carried a repeat key, and the answer that a repeat gets
 route_roster observation | the listener's last answer about which sessions are live
-route_roster_session_projects view | the projects of the sessions in the listener's last answer | from route_roster
+route_roster_session_projects view | the projects of the sessions in an earlier answer of the listener; nothing reads or writes it | from route_roster | until no running release reads it, then INFRA-10021 deletes it
 row_security_switch setting | since when the rules on each row judge what a request may see | nearest key_fill_control: it steers the filling of the keys, and this says whether the rules ask for them
 schema_migrations event | the migrations that ran on this database
 search_coverage_counts view | how many items of each kind there are, with and without meaning numbers, by the first count | from embeddings, search_coverage_issues, artifact_versions, check_results, handoffs, components | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_counts
 search_coverage_deltas duty | the changes that the first count of items with meaning numbers has not added yet | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_marks
 search_coverage_issues view | whether an issue's texts have meaning numbers, by the first count | from issues, artifacts, artifact_versions, embeddings, embedding_issue_sources | until every reader uses search_upkeep_issues, then INFRA-7301 deletes it | into search_upkeep_issues
+search_item_lengths view | how many items of each kind the word search has and how many words their texts have together, counted about once a minute, for ranking by length | from search_items, search_items_bm25_terms | nearest search_word_projects: it counts items by project with each write and holds no lengths
 search_items view | the text by which each item is found by its words | from issues, comments, asks, messages, artifacts, artifact_versions, file_text, document_search
 search_items_bm25_terms view | how often each word stands in a long item, and how long that text is, for ranking | from search_items
 search_items_bm25_terms_fill duty | how far the first filling of the words for ranking is | until that filling is done in every database, then INFRA-10507 deletes it

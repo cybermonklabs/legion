@@ -181,6 +181,10 @@
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
     },
+    "./check-in-timer": {
+      "types": "./src/check-in-timer.ts",
+      "bun": "./src/check-in-timer.ts"
+    },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
       "bun": "./test/daemon-state.ts"

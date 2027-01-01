@@ -28,7 +28,7 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	attempts := 0
 	var dropped bool
 	var rewritten error
-	writer.store.casHook = func(string) {
+	writer.store.testHooks.casHook = func(string) {
 		attempts++
 		once.Do(func() {
 			fake.Advance(verifyTimeout)
@@ -55,7 +55,7 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	if marked != nil {
 		t.Fatalf("mark verified: %v", marked)
 	}
-	writer.store.casHook = nil
+	writer.store.testHooks.casHook = nil
 	if attempts < 2 {
 		t.Fatalf("the answer was written in %d attempts; the test needs its first to lose", attempts)
 	}
@@ -87,7 +87,7 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 		t.Fatalf("record: %v", err)
 	}
 	attempts := 0
-	writer.store.casHook = func(string) {
+	writer.store.testHooks.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
 			if _, err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
@@ -102,7 +102,7 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 			recordRunsCheck("lint", 11, "completed", "success", "2026-11-22T00:07:30Z"),
 		})
 	})
-	writer.store.casHook = nil
+	writer.store.testHooks.casHook = nil
 	if err != nil || attempts < 2 {
 		t.Fatalf("RecordRuns = %v in %d attempts; want it written after losing its first compare-and-swap", err, attempts)
 	}

@@ -25,9 +25,6 @@ var olderUpkeepWork = []olderWork{
 	{"the fold", func(ctx context.Context, database *store.Store) error {
 		return CountsDeps{Store: database}.fold(ctx)
 	}},
-	{"the recount", func(ctx context.Context, database *store.Store) error {
-		return CountsDeps{Store: database}.recount(ctx)
-	}},
 	{"the coverage report", func(ctx context.Context, database *store.Store) error {
 		_, err := Coverage(ctx, database, configuredIdentity)
 		return err
@@ -55,7 +52,6 @@ func commitRemoval(t *testing.T, removal pgx.Tx) {
 	t.Helper()
 	mustExec(t, removal, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
 	mustExec(t, removal, kepttriggers.DropSQL)
-	mustExec(t, removal, `drop table if exists embedding_issue_sources`)
 	if err := removal.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the removal: %v", err)
 	}

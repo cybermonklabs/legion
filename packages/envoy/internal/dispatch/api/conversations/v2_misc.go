@@ -17,6 +17,7 @@ import (
 )
 
 type sessionAnswersV2Query struct {
+	core.AsOfQuery  `dispatch:"private"`
 	core.PageQuery  `dispatch:"private"`
 	From            *time.Time `query:"from"`
 	To              *time.Time `query:"to"`
@@ -46,10 +47,10 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[sessionAnswersV2Query](r)
-	now := time.Now().UTC()
+	now, atCut := s.answersTime(r.Context())
 	from := now.Add(-sessionAnswersWindow)
 	if query.From != nil {
-		if from, err = sessionAnswersStart("from", *query.From, now); err != nil {
+		if from, err = sessionAnswersStart("from", *query.From, now, atCut); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -61,14 +62,15 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.recordAnswersRead(w, r, session, hidden) {
 		return
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	items := []model.SessionAnswer{}
-	if !hidden {
-		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes); err != nil {
+	if !hidden && !from.After(now) {
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -83,7 +85,12 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, Page: core.Page[displaymodel.SessionAnswerWithTrees]{
 		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
 	}}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	trees := texttrees.Wanted(r)
+	if err := s.sessionAnswersAtTheCut(r.Context(), answer.Items, trees); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader := s.ReadDisplayTrees(r.Context(), trees)
 	shapeSessionAnswers(reader, answer.Items)
 	reader.Resolve()
 	routing.WriteJSON(w, http.StatusOK, answer)

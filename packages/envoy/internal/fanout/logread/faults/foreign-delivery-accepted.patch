@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/logread/reader.go b/packages/envoy/internal/fanout/logread/reader.go
+--- a/packages/envoy/internal/fanout/logread/reader.go
++++ b/packages/envoy/internal/fanout/logread/reader.go
+@@ -52,7 +52,7 @@
+ 		r.dropped.Add(1)
+ 		return route.Message{}, false, nil
+ 	}
+-	if meta.Sequence.Stream < r.next || meta.Sequence.Consumer <= r.deliverySeq {
++	if !r.durable && (meta.Sequence.Stream < r.next || meta.Sequence.Consumer <= r.deliverySeq) {
+ 		r.dropped.Add(1)
+ 		if r.durable {
+ 			return route.Message{}, false, ErrSetBack

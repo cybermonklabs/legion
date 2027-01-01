@@ -112,7 +112,7 @@ func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, invocati
 func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	for _, route := range routes {
-		codes = append(codes, operationCodes(mountedPolicy(route), routeFactsOf(route))...)
+		codes = append(codes, codesOf(route, operationCodes)...)
 	}
 	for _, mount := range internalMounts() {
 		codes = append(codes, mount.Refusals...)
@@ -126,7 +126,7 @@ func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi3
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
 		}
-		item := openapi31.PathItem{}
+		item := spec.PathsEns().MapOfPathItemValues[mount.Pattern]
 		if err := item.SetOperation(strings.ToLower(mount.Method), operation); err != nil {
 			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
 		}
@@ -153,7 +153,7 @@ func internalOpenAPIInfo() openapi31.Info {
 func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	if version == core.ApiV2 {
-		codes = apicode.All()
+		codes = slices.DeleteFunc(apicode.All(), apicode.Code.OnlyInternal)
 	}
 	emitter, spec, err := emitOpenAPIDocument(version, routes, openAPIInfo(version), codes)
 	if err != nil {
@@ -182,8 +182,8 @@ func openAPIInfo(version core.ApiVersion) openapi31.Info {
 				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID) and a " +
 				"server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
-				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
-				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
+				"/api/v1 shape, so their reads list no x-refusal-codes and their writes WRITE_CONFLICT alone, a " +
+				"query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
 				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
 				"Go struct answers declares each member it can hold and, unless its type writes its own " +
 				"JSON (such as AskApproval), no other.")
