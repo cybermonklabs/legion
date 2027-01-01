@@ -973,6 +973,7 @@ bun_test(
         "web/scripts/census/git.ts",
         "web/scripts/census/groups/shims.ts",
         "web/scripts/tree-files.ts",
+        _CONTRIBUTIONS_PRELOAD,
     ],
     script = "test:harness",
 )
@@ -1009,6 +1010,7 @@ bun_test(
         "web/scripts/check-modules.ts",
         "web/scripts/moves.ts",
         "web/scripts/tree-files.ts",
+        _CONTRIBUTIONS_PRELOAD,
     ] + glob(["web/scripts/ratchets/**"]),
     script = "test:harness",
 )
