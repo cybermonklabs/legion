@@ -13,7 +13,8 @@ import (
 
 const searchRecordsFile = "search-records.csv"
 
-var searchRecordsColumns = []string{"searched_at", "source", "shape", "status", "http_status", "fallback_reason", "total_us", "embed_us", "steps"}
+var searchRecordsColumns = []string{"searched_at", "source", "shape", "status", "http_status", "fallback_reason", "total_us", "embed_us", "steps",
+	"keyword_read", "as_of", "member_kind", "named_project"}
 
 type pgWritesReading struct {
 	inserted, updated, deleted, walBytes, statementsWALBytes, checkpointsTimed, checkpointsRequested int64
@@ -44,7 +45,11 @@ func (d *pgxStatsDB) searchRecords(ctx context.Context, from, to time.Time, row 
 	rows, err := d.conn.Query(ctx, `select searched_at, source, shape, status, coalesce(http_status::text, ''), coalesce(fallback_reason, ''), total_us,
 	coalesce(embed_us::text, ''), (select coalesce(string_agg(concat_ws(' ', s->>'name', s->>'us', s->>'outcome',
 		'asked=' || (s->'helpers'->>'asked'), 'opened=' || (s->'helpers'->>'opened')), ';' order by n), '')
-		from jsonb_array_elements(steps) with ordinality e(s, n))
+		from jsonb_array_elements(steps) with ordinality e(s, n)),
+	(select coalesce(string_agg(concat_ws(' ', s->>'outcome', s->>'path'), ';' order by n), '')
+		from jsonb_array_elements(steps) with ordinality e(s, n) where s->>'name' = 'bm25_read'),
+	coalesce(filters->>'as_of', ''), coalesce((select member_kind from people where caller_kind = 'user' and email = caller_id), ''),
+	(filters ? 'projects')::text
 from search_records where searched_at >= $1 and searched_at < $2 order by searched_at, id`, from, to)
 	if err != nil {
 		return err
@@ -54,7 +59,7 @@ from search_records where searched_at >= $1 and searched_at < $2 order by search
 		var at time.Time
 		var total int64
 		r := make([]string, len(searchRecordsColumns))
-		if err := rows.Scan(&at, &r[1], &r[2], &r[3], &r[4], &r[5], &total, &r[7], &r[8]); err != nil {
+		if err := rows.Scan(&at, &r[1], &r[2], &r[3], &r[4], &r[5], &total, &r[7], &r[8], &r[9], &r[10], &r[11], &r[12]); err != nil {
 			return err
 		}
 		r[0], r[6] = at.UTC().Format(time.RFC3339Nano), strconv.FormatInt(total, 10)

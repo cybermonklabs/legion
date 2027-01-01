@@ -86,6 +86,7 @@ type slotSearch struct {
 	at            time.Time
 	source, shape string
 	steps         []slotStep
+	list          searchListSort
 }
 
 func (s slotSearch) step(name string) *slotStep {
@@ -207,7 +208,8 @@ func readSlotSearches(step string) (searches []slotSearch, unread int, err error
 			unread++
 			continue
 		}
-		searches = append(searches, slotSearch{at: at, source: column(record, "source"), shape: column(record, "shape"), steps: steps})
+		searches = append(searches, slotSearch{at: at, source: column(record, "source"), shape: column(record, "shape"), steps: steps,
+			list: searchListSortOf(column(record, "keyword_read"), column(record, "as_of"), column(record, "member_kind"), column(record, "named_project"))})
 	}
 }
 

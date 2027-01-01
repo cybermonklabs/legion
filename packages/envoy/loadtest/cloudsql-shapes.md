@@ -10,6 +10,10 @@ Headroom steps increase the session multiple and keep the registered multiple un
 Each replay creates a new shared roster, while the driver and probes retain the real listener.
 The record states how many sessions Dispatch sees and how many are registered, so the result does not claim bus or listener capacity at the enlarged count.
 prepare.json records each step of the copy with its time, whether each `--before-multiply-sql` blocks writes, the copy's settings (a hash of `SHOW ALL`) and extensions, and the largest meaning graph's build time.
+`prepare --scope-questions-sql FILE` (named in a campaign's `-prepare-args` file) runs the SQL that gives each document its row in `document_scope_questions`, after the multiply and its search fill and before the copy's first server starts; prepare.json's `scope_questions` holds the file's SHA-256, its times and its own counts of documents, then, once that server's builds are done, the table's rows and how many documents have one.
+A file that fails ends `prepare` before the copy is ready; one that leaves documents without a row does not.
+`prepare` also waits, at most 30 minutes, until the copy's `search_items_unwritten` is empty, and refuses a copy on which it is not.
+`loadgen restore` empties that table of the rows that came with a dump or a seed: they carry the source server's transaction numbers, so the copy's worker might never clear them, and the restore builds the keyword indexes after their rows.
 shape.json records the same settings and the measured warm-up, which lasts at least 30 minutes on every shape.
 The warm-up ends at the first minute whose last 10 minutes' mean disk reads are under 5% of the highest minute since load began, and whose mean CPU is within 5 percentage points of the preceding 10 minutes.
 The campaign reads `database/disk/read_ops_count` with `ALIGN_SUM` and `database/cpu/utilization` with `ALIGN_MEAN`, in Cloud Monitoring's full minutes.
@@ -133,6 +137,16 @@ It also times 1,000 calls of `SELECT 1`, one after another on one open connectio
 Both readings leave the opening of the connection out and go the way that the servers' connections go, through the Auth Proxy where the run has one, from the driving pod while it sends no load.
 The campaign's result posts each reading's median, p95 and number of calls, and says of a median above 1 ms that it must be looked at before the run's response times count, since every statement of a server waits for that round trip.
 It voids nothing, and a reading that fails is named and ends nothing.
+A server build that lists `DISPATCH_SEARCH_KEYWORD_LIST` among its settings gets it at `one`, unless `--dispatch-env` gives another value, and its search worker starts before its other servers.
+Neither those servers nor the load start while `search_items_unwritten` holds more than 500 rows: after 30 minutes the run ends with the table named (`loadgen start-tables`).
+It ends at once where `search_items` holds rows while the fill of their stored words is not done or `search_items_bm25`, the index over every kind, is missing, since the server would then read a keyword list for each kind and say nothing.
+`prepare` also stops at a finished copy with a long text that has no stored words.
+In such a run *search-records.csv* tells which list each search read, and `search.kind_lists_without_reason` counts those that read the lists of each kind: one is no pass.
+A search of a past time reads neither, and a restricted member who names no project has the lists of each kind by rule: the line gives both with their share, as it gives the searches that read no keywords.
+A session of a restricted member counts as without a reason, since its record does not name the member.
+Before the worker starts, here and in `prepare`, a table that came from another text of its migration than `legion-envoy-v79.6.0`'s, or that holds another server's rows, ends the run too.
+*start-tables.json* holds the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
+For a build without that setting, and at another value than `one`, nothing waits; for a database without a table the file says so. The campaign's result and the shapes report post these lines.
 Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).
 `loadgen run` and `neighbour-drive` end that warm-up at the file that the campaign, or a person for a run without one, touches (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.
