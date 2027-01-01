@@ -779,9 +779,6 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 				}
 			default:
 			}
-			if refusal := refusals.ofAsked(); refusal != nil {
-				return none, refusal
-			}
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 		}
 		switch {
