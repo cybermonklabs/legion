@@ -7,7 +7,7 @@ export const ASK_CARD_WORDS = Object.freeze({
   copy_id: "ID",
   copy_id_what: "session ID",
   copy_title: "title",
-  copy_title_what: "session title",
+  copy_title_what: "agent title",
   copy_tmux_what: "tmux target",
   unsent_after_answer:
     "Your answer was recorded with the words you sent. The words you changed after that were not sent. Your text is here to copy.",
@@ -20,7 +20,7 @@ export const ASK_LINE_WORDS = Object.freeze({
   asked: "asked",
   asked_by: "Asked by",
   decision: "Decision",
-  kind: "question",
+  kind: "ask",
   malformed: "Malformed",
   state: Object.freeze({
     answered: "Answered",

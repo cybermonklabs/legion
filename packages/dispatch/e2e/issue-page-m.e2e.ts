@@ -5643,7 +5643,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       const { session_title: askerTitle, tmux: askerTmux } = factsAsker.actor.origin;
       const handles = [
         `Copy session ID ${factsAsker.actor.id}`,
-        `Copy session title ${askerTitle}`,
+        `Copy agent title ${askerTitle}`,
         `Copy tmux target ${askerTmux}`,
       ];
       for (const name of handles) {
@@ -5728,7 +5728,7 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
           (refuse) => document.documentElement.toggleAttribute("data-refuse-copies", refuse),
           says === "Copy failed"
         );
-        for (const copy of ["Copy session ID ", "Copy session title ", "Copy tmux target "]) {
+        for (const copy of ["Copy session ID ", "Copy agent title ", "Copy tmux target "]) {
           const button = facts.getByRole("button", { name: new RegExp(`^${copy}`) });
           const part = button.locator("..");
           await button.click();

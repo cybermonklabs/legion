@@ -1357,7 +1357,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
 
     const handles = [
       "Copy session ID planner-session-0001",
-      "Copy session title Planner",
+      "Copy agent title Planner",
       "Copy tmux target legion:4",
     ];
     const drawnHandles = () =>

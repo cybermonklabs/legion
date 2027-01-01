@@ -98,6 +98,7 @@ import {
   bandLabel,
   countsOf,
   drawnIds,
+  inboxFieldName,
   lastActivity,
   seedEveryField,
   sortedIds,
@@ -209,7 +210,7 @@ test("k-bar: the phone Inbox puts its switch, its Filter and View rows and Mark 
   await expect(options.getByText("3", { exact: true })).toBeVisible();
   const filter = await openFilterPanel(page);
   for (const [name, value] of [
-    ["Filter by priority", "PriorityP0"],
+    ["Filter by priority level", "Priority levelP0"],
     ["Filter by urgency", "UrgencyHigh"],
     ["Filter by type", "TypeQuestion"],
   ] as const) {
@@ -725,9 +726,10 @@ async function expectInboxFacetCounts(
   const panel = await openFilterPanel(page, main);
   for (const field of Object.keys(INBOX_FIELD_OPTIONS) as (keyof typeof INBOX_FIELD_OPTIONS)[]) {
     if (field === applied) continue;
-    const trigger = panel.getByRole("button", { name: `Filter by ${field}` });
+    const fieldName = inboxFieldName(field);
+    const trigger = panel.getByRole("button", { name: `Filter by ${fieldName}` });
     await trigger.click();
-    const label = field[0]?.toUpperCase() + field.slice(1);
+    const label = fieldName[0]?.toUpperCase() + fieldName.slice(1);
     const options = page.getByRole("listbox", { name: `${label} options` }).getByRole("option");
     const counts = countsOf(narrowed, field);
     for (const value of INBOX_FIELD_OPTIONS[field]) {
@@ -2113,7 +2115,7 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   const peek = drawer(page);
   const listed = peek.locator("[data-inbox-row]");
   const fieldRow = (field: string) =>
-    page.getByRole("button", { exact: true, name: `Filter by ${field}` });
+    page.getByRole("button", { exact: true, name: `Filter by ${inboxFieldName(field)}` });
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2212,7 +2214,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
     await openFilterPanel(page, peek);
     await expect(fieldRow(field), `the ${field} field's row`).toHaveText(chip.replace(": ", ""));
     await fieldRow(field).click();
-    await page.getByRole("button", { exact: true, name: `Clear ${field}` }).click();
+    await page.getByRole("button", { exact: true, name: `Clear ${inboxFieldName(field)}` }).click();
     await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   }
@@ -2231,7 +2233,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
     await typeTrigger.click();
     await expect(page.getByRole("listbox", { name: "Type options" })).toHaveCount(0);
     await fieldRow("priority").click();
-    await page.getByRole("button", { exact: true, name: "Clear priority" }).click();
+    await page.getByRole("button", { exact: true, name: "Clear priority level" }).click();
     await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   });

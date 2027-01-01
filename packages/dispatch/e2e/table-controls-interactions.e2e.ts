@@ -154,7 +154,7 @@ test("the Inbox makes every active filter reachable in the overflow or Filter pa
     const panel = await openFilterPanel(page, main);
     for (const [name, value] of [
       ["Filter by type", "TypeQuestion, Approval"],
-      ["Filter by priority", "PriorityP0, P1, P2"],
+      ["Filter by priority level", "Priority levelP0, P1, P2"],
       ["Filter by urgency", /^Urgency(?!Any$)./],
       ["Filter by project", /^Project(?!Any$)./],
     ] as const) {

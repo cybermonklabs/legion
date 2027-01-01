@@ -498,7 +498,7 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
         await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
         const name = await boxOf(row.locator("[data-agent-toggle]"));
         const said = `at ${width} px, in the row of ${title}`;
-        for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+        for (const copy of [`Copy session ID ${id}`, `Copy agent title ${title}`]) {
           const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
           expect
             .soft(button.top, `${said}, "${copy}" is on a line under the name`)
@@ -550,7 +550,7 @@ test("the note of a copy in an agent row covers no words, on a phone, on a wide 
           says === "Copy failed"
         );
         for (const [id, title] of named) {
-          for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+          for (const copy of [`Copy session ID ${id}`, `Copy agent title ${title}`]) {
             const button = agentRow(page, id).getByRole("button", { exact: true, name: copy });
             const part = button.locator("..");
             await button.tap();
@@ -585,7 +585,7 @@ test("on a phone a refused copy leaves both copy buttons of an agent row whole a
     });
     const row = agentRow(page, TALKER);
     const id = row.getByRole("button", { exact: true, name: `Copy session ID ${TALKER}` });
-    const name = row.getByRole("button", { exact: true, name: `Copy session title ${title}` });
+    const name = row.getByRole("button", { exact: true, name: `Copy agent title ${title}` });
     const places = async () => {
       const [card, ...faces] = await Promise.all([row, id, name].map((part) => part.boundingBox()));
       if (!card || !faces[0] || !faces[1]) throw new Error("the row draws no copy buttons");

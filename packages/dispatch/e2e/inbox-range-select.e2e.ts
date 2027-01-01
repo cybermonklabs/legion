@@ -543,7 +543,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     await plantedAlert.dispose();
     await mark(page, at(3)).click();
     await openFilterPanel(page);
-    await page.getByRole("button", { name: "Filter by priority" }).click();
+    await page.getByRole("button", { name: "Filter by priority level" }).click();
     await page
       .getByRole("listbox", { name: "Priority level options" })
       .getByRole("option", { name: /^P3\b/ })

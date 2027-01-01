@@ -177,7 +177,7 @@ test("k-filter-keys: on the Inbox page and in its drawer Shift+F opens the Filte
   page,
 }) => {
   await seedAsksOverTwoProjects();
-  const field = page.getByRole("button", { name: "Filter by priority" });
+  const field = page.getByRole("button", { name: "Filter by priority level" });
 
   const rows = await openInboxPage(page, 4);
   await focusPage(page, "k-filter-keys: on the Inbox, the focus starts on the page");
@@ -261,7 +261,7 @@ test("k-filter-keys: beside the list Shift+F opens the Filter panel while the re
   await expect(paneScroller(page)).toBeFocused();
   const panel = await shiftFOpens(
     page,
-    page.getByRole("button", { name: "Filter by priority" }),
+    page.getByRole("button", { name: "Filter by priority level" }),
     "in the reading pane"
   );
   await escapeCloses(page, panel, paneScroller(page), "in the reading pane");
@@ -279,7 +279,7 @@ test("k-filter-keys: on the Inbox page, after a press elsewhere shuts the Filter
   await seedAsksOverTwoProjects();
   const rows = await openInboxPage(page, 4);
   await rows.nth(1).focus();
-  const field = page.getByRole("button", { name: "Filter by priority" });
+  const field = page.getByRole("button", { name: "Filter by priority level" });
   const panel = await shiftFOpens(page, field, "from a row");
   await page.keyboard.press("Enter");
   const list = listOf(field);
@@ -341,7 +341,7 @@ test("k-filter-keys: on the Inbox page an Escape held down in the Filter panel's
   await seedAsksOverTwoProjects();
   await openInboxPage(page, 4);
   await focusPage(page, "k-filter-keys: the focus starts on the page");
-  const field = page.getByRole("button", { name: "Filter by priority" });
+  const field = page.getByRole("button", { name: "Filter by priority level" });
   const panel = await shiftFOpens(page, field, "on the Inbox");
   await page.keyboard.press("Enter");
   const list = listOf(field);

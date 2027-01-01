@@ -104,9 +104,7 @@ export function dispatch_ask() {
             .describe("Zero-based occurrence of the quote.")
             .optional(),
         })
-        .describe(
-          "Select the document passage this ask concerns. Dispatch marks the quoted text."
-        )
+        .describe("Select the document passage this ask concerns. Dispatch marks the quoted text.")
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
     }),

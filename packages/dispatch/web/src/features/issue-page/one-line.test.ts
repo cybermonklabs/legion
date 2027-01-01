@@ -28,7 +28,7 @@ import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
 import { type LineNames, oneLineCut, referenceStandIns, useIssueNames } from "./one-line";
-import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
+import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 
 const widthOf = (text: string) => text.length * 7;
@@ -137,7 +137,9 @@ test("a plain line names each reference and drops a typed block's source line", 
     })
   );
   const line = references.named(references.standIn(text));
-  expect(line).toBe(`The page cites the whole issue, KEY-1 and ${NODE_TYPE_NAMES.document}.`);
+  expect(line).toBe(
+    `The page cites the whole issue, KEY-1 and ${NODE_REFERENCES_WORDS.kinds.artifact}.`
+  );
   for (const mark of [":::", "#b-", "dispatch://"]) {
     expect(line).not.toContain(mark);
   }

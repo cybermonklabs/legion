@@ -119,7 +119,7 @@ const LONG_QUESTION =
 
 test("an ask's citation reads the same from the page's batch, from its own read and in a link", async () => {
   const asker = { id: "planner", kind: "session" };
-  const citation = "CORE-1 · question by session:planner…";
+  const citation = "CORE-1 · ask by session:planner…";
   spies.push(
     spyOn(api, "getAsk").mockResolvedValue({
       answers: [],

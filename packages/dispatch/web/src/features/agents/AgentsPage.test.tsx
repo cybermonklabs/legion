@@ -685,7 +685,7 @@ test("Agents cards copy the session ID and title", async () => {
     await user.click(copyId);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("planner-session"));
     expect(await within(planner).findByText("Copied", { exact: true })).toBeTruthy();
-    await user.click(within(planner).getByRole("button", { name: "Copy session title Planner" }));
+    await user.click(within(planner).getByRole("button", { name: "Copy agent title Planner" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Planner"));
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });

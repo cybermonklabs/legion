@@ -296,13 +296,13 @@ test.each([
     "an edited question",
     { documents: [], edited: "e1", kind: "question" },
     { documents: [], edited: "e2", kind: "question" },
-    "Not sent: the question was edited just as you pressed. Press again to send.",
+    "Not sent: the ask was edited just as you pressed. Press again to send.",
   ],
   [
     "a rewritten question",
     { documents: [], edited: "e1", kind: "question" },
     { documents: [], edited: "rewritten", kind: "question" },
-    "Not sent: the question was edited just as you pressed. Press again to send.",
+    "Not sent: the ask was edited just as you pressed. Press again to send.",
   ],
   [
     "a request whose text alone was edited",
@@ -383,7 +383,7 @@ const LINES = {
   "no line": "",
   "the line that it appeared": "Not sent: this appeared just as you pressed. Press again.",
   "the line that it was edited":
-    "Not sent: the question was edited just as you pressed. Press again to send.",
+    "Not sent: the ask was edited just as you pressed. Press again to send.",
   "the line that names version 5": "Not sent: spec.md is now version 5. Press again to send.",
 } as const;
 

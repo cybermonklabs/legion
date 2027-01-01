@@ -402,7 +402,7 @@ export function AskReplyComposer({
   const heldPress = heldPressWords(useHeldPress(ask.id), {
     changes: false,
     documents: [],
-    kind: ask.kind === "approval" ? "request" : "question",
+    kind: ask.kind === "approval" ? "request" : "ask",
   });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const readWait = useReadWait();

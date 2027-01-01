@@ -10,7 +10,7 @@ import { expect, test } from "./test";
 import { withAlice } from "./users";
 
 const INBOX_FIELDS = [
-  "Filter by priority",
+  "Filter by priority level",
   "Filter by urgency",
   "Filter by type",
   "Filter by project",

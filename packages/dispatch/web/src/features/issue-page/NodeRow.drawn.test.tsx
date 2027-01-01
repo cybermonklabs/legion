@@ -79,6 +79,7 @@ import {
   GLYPH_NAMES,
   GLYPH_TOKENS,
   isReader,
+  NODE_REFERENCES_WORDS,
   NODE_TYPE_NAMES,
   type NodeType,
   PRESET_NAMES,
@@ -1117,7 +1118,11 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       </MemoryRouter>
     </QueryClientProvider>
   );
-  const pageWords = [PRESET_NAMES.spec, NODE_TYPE_NAMES.document, NODE_TYPE_NAMES.document];
+  const pageWords = [
+    PRESET_NAMES.spec,
+    NODE_REFERENCES_WORDS.kinds.artifact,
+    NODE_REFERENCES_WORDS.kinds.artifact,
+  ];
   const inWords = (reference: string) =>
     view.container.querySelector(`[data-node-words] a[data-row-reference="${reference}"]`)
       ?.textContent;
@@ -1235,10 +1240,10 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
       expect(
         fed.container.querySelector(`[data-node-words] a[data-row-reference="${spec}"]`)
           ?.textContent
-      ).toBe(NODE_TYPE_NAMES.document);
+      ).toBe(NODE_REFERENCES_WORDS.kinds.artifact);
       expect(
         [...fed.container.querySelectorAll("[data-chip-name]")].map((chip) => chip.textContent)
-      ).toEqual([NODE_TYPE_NAMES.document]);
+      ).toEqual([NODE_REFERENCES_WORDS.kinds.artifact]);
     });
   } finally {
     getReferenceTargets.mockRestore();
@@ -1272,11 +1277,11 @@ test("before the page's read answers, a chip names another issue's spec as a doc
               ?.textContent
         ),
         "a chip in place"
-      ).toEqual([NODE_TYPE_NAMES.document, PRESET_NAMES.spec]);
+      ).toEqual([NODE_REFERENCES_WORDS.kinds.artifact, PRESET_NAMES.spec]);
       expect(
         [...view.container.querySelectorAll("[data-chip-name]")].map((chip) => chip.textContent),
         "a tie's chip"
-      ).toEqual([NODE_TYPE_NAMES.document, PRESET_NAMES.spec]);
+      ).toEqual([NODE_REFERENCES_WORDS.kinds.artifact, PRESET_NAMES.spec]);
     });
   } finally {
     view.unmount();
@@ -1918,7 +1923,7 @@ test("a chip naming a deleted document draws the deleted line, not the word for 
     await waitFor(() =>
       expect(drawn()).toEqual([
         `Deleted by ${CONTROL_LABELS.unnamed_author}`,
-        NODE_TYPE_NAMES.document,
+        NODE_REFERENCES_WORDS.kinds.artifact,
       ])
     );
     const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];
@@ -2574,7 +2579,7 @@ test("a row whose reference takes its name after it is measured is measured agai
     try {
       await measureNearWords(near);
       const words = () => row.container.querySelector<HTMLElement>("[data-node-words]");
-      expect(words()?.textContent).toContain(`Read ${NODE_TYPE_NAMES.document} first.`);
+      expect(words()?.textContent).toContain(`Read ${NODE_REFERENCES_WORDS.kinds.artifact} first.`);
       expect(
         row.container.querySelector("[data-node-more]"),
         "the words were cut before the name came"

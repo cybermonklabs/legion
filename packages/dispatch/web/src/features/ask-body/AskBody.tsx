@@ -381,7 +381,7 @@ export function AskBody({
   const heldPressLine = heldPressWords(useHeldPress(displayedAsk.id), {
     changes: reasonRequired,
     documents: approvalDocuments(displayedAsk.approval),
-    kind: isApproval ? "request" : "question",
+    kind: isApproval ? "request" : "ask",
   });
   const inFoot = framed && holdsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);

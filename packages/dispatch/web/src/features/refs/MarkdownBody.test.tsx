@@ -1444,7 +1444,7 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   try {
     const link = await within(view.container).findByRole("link", { name: "CORE-1 · question" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
-    await waitFor(() => expect(link.textContent).toBe("CORE-1 · question by alice"));
+    await waitFor(() => expect(link.textContent).toBe("CORE-1 · ask by alice"));
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);
     expect(getAsk).toHaveBeenCalledWith("ask-1");
   } finally {
@@ -1700,7 +1700,7 @@ test("two references in one body each resolve their own inline link and title, r
 
   try {
     const askLink = await within(view.container).findByRole("link", {
-      name: "CORE-1 · question by alice",
+      name: "CORE-1 · ask by alice",
     });
     const documentLink = await within(view.container).findByRole("link", { name: "Runbook.md" });
     expect(askLink).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");

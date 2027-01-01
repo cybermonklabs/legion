@@ -153,7 +153,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       kind: "ask",
       opens: (address) => `/issues/${target}/asks/${address.split("/ask/")[1]}`,
       query: "[[warmed",
-      reads: `${target} · question by ${REFERENCE_AGENT_TITLE}`,
+      reads: `${target} · ask by ${REFERENCE_AGENT_TITLE}`,
       row: /^Should the cache be warmed first/,
       shape: new RegExp(`^dispatch://${target}/ask/[\\w-]+$`),
     },
@@ -163,7 +163,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       opens: (address) =>
         `/issues/${target}/asks/${address.slice(`dispatch://${target}/ask/`.length).split("#b-")[0]}#b-${blockOf(address)}`,
       query: "[[warmed",
-      reads: `${target} · question by ${REFERENCE_AGENT_TITLE}`,
+      reads: `${target} · ask by ${REFERENCE_AGENT_TITLE}`,
       row: /^Should the cache be warmed first\?/,
       shape: new RegExp(`^dispatch://${target}/ask/[\\w-]+#b-[\\w-]+$`),
     },

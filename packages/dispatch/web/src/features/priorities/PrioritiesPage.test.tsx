@@ -1003,7 +1003,7 @@ test("a closed row's excerpt names its references from the priorities read and r
   const row = await screen.findByRole("row", { name: "#1 Cites three" });
   expect(
     await within(row).findByText(
-      "The method is CORE-1 · question by alice, as CORE-1 · comment by alice says, after CORE-2."
+      "The method is CORE-1 · ask by alice, as CORE-1 · comment by alice says, after CORE-2."
     )
   ).toBeDefined();
   expect(reads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);

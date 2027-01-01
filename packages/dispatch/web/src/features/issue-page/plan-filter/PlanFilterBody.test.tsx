@@ -41,6 +41,7 @@ import {
   BLOCK_ATTRIBUTE_LABELS,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
+  NODE_REFERENCES_WORDS,
   NODE_TYPE_NAMES,
   type NodeType,
   nodeFactLabel,
@@ -995,7 +996,9 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
-    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
+    await waitFor(() =>
+      expect(rowWords()).toContain(`See ${NODE_REFERENCES_WORDS.kinds.artifact} first.`)
+    );
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));

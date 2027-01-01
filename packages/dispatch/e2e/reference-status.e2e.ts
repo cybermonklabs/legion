@@ -153,7 +153,7 @@ test("an issue reference draws the words written until its summary answers, then
     .toEqual(
       expect.arrayContaining([done, moving, idle].map(({ key }) => `/api/v1/issues/${key}/summary`))
     );
-  const asked = `${host.key} · question by ${REFERENCE_AGENT_TITLE}`;
+  const asked = `${host.key} · ask by ${REFERENCE_AGENT_TITLE}`;
   const commented = `${host.key} · comment by ${REFERENCE_AGENT_TITLE}`;
   await expect(body.getByRole("link", { exact: true, name: asked })).toHaveCount(1);
   for (const words of [done.key, written.address, written.page, WORDS]) {

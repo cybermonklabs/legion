@@ -592,7 +592,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
-    const kind = within(body).getByText("question", { exact: true });
+    const kind = within(body).getByText("ask", { exact: true });
     const end = kind.closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
     expect(end.parentElement?.contains(words)).toBe(true);
@@ -616,7 +616,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
     const body = within(bodyOf(block.container));
     await body.findByRole("radio", { name: "Ship" });
     expect(body.queryByText("Which release path?")).toBe(null);
-    expect(body.queryByText("question", { exact: true })).toBe(null);
+    expect(body.queryByText("ask", { exact: true })).toBe(null);
     expect(body.getByText("carol")).toBeTruthy();
     expect(bodyOf(block.container).querySelector("time")).not.toBe(null);
     expect(bodyOf(block.container).querySelector("[data-ask-bullet]")).toBe(null);
@@ -698,7 +698,7 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   const set = draw(<Body ask={openAsk({ urgency: "high" })} kindWords />);
   try {
     const body = bodyOf(set.container);
-    const kind = await within(body).findByText("question", { exact: true });
+    const kind = await within(body).findByText("ask", { exact: true });
     const high = within(body).getByText("High", { exact: true });
     expect(high.parentElement).toBe(kind.parentElement);
     expect(high.nextElementSibling?.nextElementSibling).toBe(kind);
@@ -708,7 +708,7 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   const unset = draw(<Body ask={openAsk({ urgency: "high" })} />);
   try {
     const body = bodyOf(unset.container);
-    await within(body).findByText("question", { exact: true });
+    await within(body).findByText("ask", { exact: true });
     expect(within(body).queryByText("High", { exact: true })).toBe(null);
   } finally {
     unset.unmount();
@@ -716,7 +716,7 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   const med = draw(<Body ask={openAsk({ urgency: "med" })} kindWords />);
   try {
     const body = bodyOf(med.container);
-    await within(body).findByText("question", { exact: true });
+    await within(body).findByText("ask", { exact: true });
     expect(within(body).queryByText("Medium", { exact: true })).toBe(null);
   } finally {
     med.unmount();

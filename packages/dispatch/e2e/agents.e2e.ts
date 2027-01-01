@@ -221,7 +221,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       .getByRole("button", { name: `Copy session ID ${planner.session_id}` })
       .click();
     await expect(plannerCard.getByText("Copied", { exact: true })).toBeVisible();
-    await plannerCard.getByRole("button", { name: "Copy session title Planner" }).click();
+    await plannerCard.getByRole("button", { name: "Copy agent title Planner" }).click();
     await expect.poll(copied).toEqual([planner.session_id, "Planner"]);
 
     const needsYou = plannerCard.getByRole("link", { name: "Asks waiting on you 1" });

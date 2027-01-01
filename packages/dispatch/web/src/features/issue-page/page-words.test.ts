@@ -126,7 +126,7 @@ test("every glyph token has an accessible name", () => {
   expect(GLYPH_NAMES["decision-waiting-review"]).toBe("Decision: waiting for review");
   expect(GLYPH_NAMES["decision-change-requested"]).toBe("Decision: change requested");
   expect(GLYPH_NAMES["ask-declined"]).toBe("Ask: declined");
-  expect(GLYPH_NAMES["decision-kept"]).toBe("Decision: kept");
+  expect(GLYPH_NAMES["decision-kept"]).toBe("Decision: agreed");
   expect(GLYPH_NAMES[GLYPH_TOKENS.statements.met]).toBe(VERIFICATION_WORDS.states.met);
   expect(GLYPH_NAMES[GLYPH_TOKENS.no_check]).toBe(GAP_WORDS.no_check);
   expect(GLYPH_NAMES["plan-task"]).toBe("plan task");

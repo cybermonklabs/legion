@@ -1472,7 +1472,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Write something first.",
       "More actions",
       "Copy session ID session-live-0001",
-      "Copy session title Implementer",
+      "Copy agent title Implementer",
       "Copy tmux target legion:3",
     ],
   ],

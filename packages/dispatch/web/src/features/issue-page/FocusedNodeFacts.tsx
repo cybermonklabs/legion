@@ -175,7 +175,7 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
         />
         {title === undefined || title === "" ? null : (
           <CopyWordsButton
-            label={`Copy session title ${title}`}
+            label={`Copy agent title ${title}`}
             marks={pageChrome}
             text={title}
             words={CONTROL_LABELS.session_title}

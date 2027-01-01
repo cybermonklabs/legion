@@ -59,7 +59,7 @@ interface Held<Value> {
 const FIELD_WORDS: Readonly<Record<IssueField, string>> = {
   assignee: "assignee",
   due_date: "due date",
-  priority: "priority",
+  priority: "priority level",
   repo: "repository",
 };
 

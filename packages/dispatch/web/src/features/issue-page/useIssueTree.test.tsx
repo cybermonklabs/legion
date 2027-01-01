@@ -30,7 +30,7 @@ import {
   useKnownReferences,
 } from "../refs/reference-names";
 import type { TreeNode } from "./issue-tree";
-import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
+import { NODE_REFERENCES_WORDS, NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { nodesInOrder } from "./tree-keys";
 import { useIssueTree } from "./useIssueTree";
@@ -828,7 +828,7 @@ test("a published name of an ask is its citation, never its question's markdown"
       },
       { wrapper }
     );
-    await waitFor(() => expect(view.result.current).toBe(`${KEY} · question by alice`));
+    await waitFor(() => expect(view.result.current).toBe(`${KEY} · ask by alice`));
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
@@ -1345,7 +1345,10 @@ test("another issue's spec a comment cites alone is read with its issue and publ
     expect(asked, "the names were read more than once").toHaveLength(1);
     expect(asked[0]).toContain(cited);
     expect(asked[0], "the names read was not asked for the spec's issue").toContain(other);
-    expect(view.result.current).toEqual({ line: NODE_TYPE_NAMES.document, name: title });
+    expect(view.result.current).toEqual({
+      line: NODE_REFERENCES_WORDS.kinds.artifact,
+      name: title,
+    });
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();

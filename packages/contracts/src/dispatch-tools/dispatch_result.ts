@@ -142,9 +142,7 @@ export function dispatch_result() {
         .optional(),
       screenshots: z
         .array(z.string())
-        .describe(
-          "dispatch:// references to pictures of this issue or of the check's issue."
-        )
+        .describe("dispatch:// references to pictures of this issue or of the check's issue.")
         .optional(),
       request_id: z
         .string()

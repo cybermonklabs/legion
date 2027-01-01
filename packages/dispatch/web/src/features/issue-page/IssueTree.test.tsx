@@ -125,6 +125,7 @@ import { KEY_REPORTS } from "./page-structure";
 import {
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
+  NODE_REFERENCES_WORDS,
   NODE_TYPE_NAMES,
   type NodeType,
   PRESET_ORDER,
@@ -8408,7 +8409,7 @@ test("a row of the outline waits on the page's read for a reference the page ask
   const rowWords = (id: string) => rowsFor(view.container, id)[0]?.textContent ?? "";
   try {
     await waitFor(() =>
-      expect(rowWords("comment-1")).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
+      expect(rowWords("comment-1")).toContain(`See ${NODE_REFERENCES_WORDS.kinds.artifact} first.`)
     );
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.publish(publishedNames(new Map([[address, name]])));

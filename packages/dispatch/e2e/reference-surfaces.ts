@@ -259,7 +259,7 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
       },
       Question: {
         address: `dispatch://${target.key}/ask/${targetAsk.id}`,
-        name: `${target.key} · question by ${REFERENCE_AGENT_TITLE}`,
+        name: `${target.key} · ask by ${REFERENCE_AGENT_TITLE}`,
         title: "Should the cache be warmed first?",
       },
     },

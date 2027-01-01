@@ -505,7 +505,7 @@ test.each(lateEndings)(
       await end(queryClient, patchIssue);
       const stoppedLine = screen.getByRole("alert");
       expect(stoppedLine.textContent).toBe(
-        stoppedWriteNote("what CORE-1 waits on", "saved", {
+        stoppedWriteNote("what CORE-1 needs", "saved", {
           anew: "Saving again sends what the box holds now as a new write.",
           stopped,
         })

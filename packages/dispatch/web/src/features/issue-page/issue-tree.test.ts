@@ -42,7 +42,7 @@ import {
   type TreeNode,
 } from "./issue-tree";
 import { useNodeLine } from "./node-line";
-import { NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES } from "./page-words";
+import { NODE_REFERENCES_WORDS, NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES } from "./page-words";
 import { filterSignals, presetView } from "./presets";
 import { nameOf, namesOf, nodeLineOf, projectedNames, publishingNames } from "./projection-fixture";
 import { knownIssueKeys, rowReferences, rowReferenceWords } from "./row-references";
@@ -1678,7 +1678,7 @@ test("a requirement whose source cites a document carries its chip, whatever wor
 
   const chips = nodeOf(root, blockNodeId(SPEC, "r-cites"))?.chips ?? [];
   expect(chips.map((chip) => ({ name: nameOf(chip), ref: chip.ref }))).toEqual([
-    { name: NODE_TYPE_NAMES.document, ref: cites },
+    { name: NODE_REFERENCES_WORDS.kinds.artifact, ref: cites },
   ]);
 });
 
@@ -1710,7 +1710,7 @@ test("a block whose text cites a document carries a chip that opens it", () => {
       ref: chip.ref,
     }));
   expect(chipsOf("r1")).toEqual([
-    { name: NODE_TYPE_NAMES.document, ref: `dispatch://${KEY}/artifact/notes-md` },
+    { name: NODE_REFERENCES_WORDS.kinds.artifact, ref: `dispatch://${KEY}/artifact/notes-md` },
   ]);
   expect(chipsOf("r2")).toEqual([
     { name: PRESET_NAMES.spec, ref: `dispatch://${KEY}/artifact/${SPEC}` },
@@ -1741,8 +1741,8 @@ test("a document chip names a part only where the issue read names that document
   });
 
   expect(nodeOf(root, "c1")?.chips.map((chip) => ({ name: nameOf(chip), ref: chip.ref }))).toEqual([
-    { name: NODE_TYPE_NAMES.document, ref: cited[0] },
-    { name: NODE_TYPE_NAMES.document, ref: cited[1] },
+    { name: NODE_REFERENCES_WORDS.kinds.artifact, ref: cited[0] },
+    { name: NODE_REFERENCES_WORDS.kinds.artifact, ref: cited[1] },
     { name: PRESET_NAMES.plan, ref: cited[2] },
   ]);
 });

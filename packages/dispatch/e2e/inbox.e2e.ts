@@ -131,12 +131,12 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     ).toEqual([
       `Copy reference ${reference}`,
       "Copy session ID e2e-session",
-      "Copy session title e2e-session-title",
+      "Copy agent title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
     await handles.getByRole("menuitem", { name: "Copy session ID e2e-session" }).click();
     await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
-    await handles.getByRole("menuitem", { name: "Copy session title e2e-session-title" }).click();
+    await handles.getByRole("menuitem", { name: "Copy agent title e2e-session-title" }).click();
     await handles.getByRole("menuitem", { name: "Copy tmux target dev:4.7" }).click();
     await handles.getByRole("menuitem", { name: `Copy reference ${reference}` }).click();
     await page.keyboard.press("Escape");

@@ -276,12 +276,7 @@ export function AskMoreMenu({
               Copy ID
             </CopyButton>
             {sessionAuthor.title === undefined ? null : (
-              <CopyButton
-                look="row"
-                role="menuitem"
-                value={sessionAuthor.title}
-                what="session title"
-              >
+              <CopyButton look="row" role="menuitem" value={sessionAuthor.title} what="agent title">
                 Copy title
               </CopyButton>
             )}

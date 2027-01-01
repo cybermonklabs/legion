@@ -15,7 +15,7 @@ export interface CitedPost {
 
 const CITATION_WORDS = Object.freeze({
   answer: "answer",
-  ask: "question",
+  ask: "ask",
   by: "by",
   comment: "comment",
   comment_block: "block of a comment",

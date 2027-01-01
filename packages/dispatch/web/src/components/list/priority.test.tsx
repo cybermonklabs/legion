@@ -691,7 +691,7 @@ test.each(lateEndings)(
       await userOnFakeClock().click(within(list).getByRole("option", { name: "P0" }));
       await end(queryClient, patchIssue);
       expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-        stoppedWriteNote("the priority of CORE-1", "saved", {
+        stoppedWriteNote("the priority level of CORE-1", "saved", {
           method: "PATCH",
           stopped,
         })

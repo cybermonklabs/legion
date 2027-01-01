@@ -55,7 +55,7 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
 
   await page.goto(`/issues/${issue.key}/conversation`);
   const turns = page.getByRole("list", { name: "Conversation turns" });
-  const link = turns.getByRole("link", { name: `${issue.key} · question by ${AGENT_TITLE}` });
+  const link = turns.getByRole("link", { name: `${issue.key} · ask by ${AGENT_TITLE}` });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("data-dispatch-ref", reference);
   await expect(link).toHaveAttribute(

@@ -741,7 +741,7 @@ function AgentRow({
             />
             {agent.title.trim() === "" ? null : (
               <CopyWordsButton
-                label={`Copy session title ${agent.title}`}
+                label={`Copy agent title ${agent.title}`}
                 text={agent.title}
                 words="title"
               />

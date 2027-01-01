@@ -216,7 +216,7 @@ test("a comment that writes an ask's id short reads as the ask's citation, opens
     const link = conversationTurn(page, "comment", comment.id).locator(
       `a[data-dispatch-ref="${world.items.ask.reference}"]`
     );
-    const citation = `${world.host.key} · question by ${REFERENCE_AGENT_TITLE}`;
+    const citation = `${world.host.key} · ask by ${REFERENCE_AGENT_TITLE}`;
     await expect(link).toHaveText(citation);
     await page.evaluate(() => {
       document.documentElement.dataset.e2eNoReload = "kept";

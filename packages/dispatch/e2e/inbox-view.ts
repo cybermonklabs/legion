@@ -324,11 +324,16 @@ export async function bandHeadings(within: Page | Locator): Promise<string[]> {
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
 }
 
+export function inboxFieldName(field: string): string {
+  return field === "priority" ? "priority level" : field;
+}
+
 export async function openField(page: Page, field: string): Promise<Locator> {
   const fields = await openFilterFields(page);
-  const trigger = fields.getByRole("button", { name: `Filter by ${field}` });
+  const name = inboxFieldName(field);
+  const trigger = fields.getByRole("button", { name: `Filter by ${name}` });
   await setExpanded(`the ${field} filter`, trigger, "open");
-  const label = field === "assignee" ? "Assignee" : field[0]?.toUpperCase() + field.slice(1);
+  const label = name[0]?.toUpperCase() + name.slice(1);
   const options = page.getByRole("listbox", { name: `${label} options` });
   await expect(options).toHaveCount(1);
   return options;

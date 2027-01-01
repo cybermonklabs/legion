@@ -227,7 +227,7 @@ test("a reply made only of two issues and an ask draws each inline and no card, 
   }
   const ask = `dispatch://${world.host.key}/ask/${question.id}`;
   const asker = (await getAsk(question.id)).ask.author;
-  const citation = `${world.host.key} · question by ${asker.origin?.session_title ?? asker.id}`;
+  const citation = `${world.host.key} · ask by ${asker.origin?.session_title ?? asker.id}`;
   const other = `dispatch://${world.other.key}`;
   const several = `${world.target.key} ${other} ${ask}`;
   const replies = await seedReplies(world, [

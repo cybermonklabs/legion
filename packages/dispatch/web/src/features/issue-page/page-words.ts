@@ -239,7 +239,7 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
    *  started: what the arrow between them in the warning colour shows. */
   started_before_end_of: "Started before the end of",
   steps: "Steps",
-  tasks: "Checklist",
+  tasks: "Tasks",
   /** Before the row a row waits on, whose end is not known, so its own end is not known either. */
   waits_on: DISPATCH_NAMES.needs,
 } as const);

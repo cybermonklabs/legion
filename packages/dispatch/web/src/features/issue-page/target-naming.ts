@@ -10,7 +10,13 @@ import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import type { IssueTreeReads, NodeChip } from "./issue-tree";
-import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page-words";
+import {
+  NODE_REFERENCES_WORDS,
+  NODE_TYPE_NAMES,
+  NODE_TYPES,
+  type NodeType,
+  PRESET_NAMES,
+} from "./page-words";
 import { blockNodeId, nodeIdOf, titleReading } from "./statement-rules";
 
 export const ACTOR: Pick<AgentText, "label"> = { label: actorLabelText };
@@ -213,10 +219,10 @@ export function documentReading(
 }
 
 function documentWord(issue: IssueDetails, document: Pick<Artifact, "id"> | undefined): string {
-  if (document === undefined) return NODE_TYPE_NAMES.document;
+  if (document === undefined) return NODE_REFERENCES_WORDS.kinds.artifact;
   if (document.id === primarySpec(issue)?.id) return PRESET_NAMES.spec;
   for (const role of ["plan", "verification"] as const) {
     if (document.id === roleDocument(issue, role)?.id) return PRESET_NAMES[role];
   }
-  return NODE_TYPE_NAMES.document;
+  return NODE_REFERENCES_WORDS.kinds.artifact;
 }

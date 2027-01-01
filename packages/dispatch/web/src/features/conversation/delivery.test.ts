@@ -192,7 +192,7 @@ test("the mode-change clause is offered only for a send that may have landed", (
 });
 
 test("a mention's Retry promises no single delivery, and warns of a second where one may have landed", () => {
-  const second = "the session can get it twice";
+  const second = "the agent can get it twice";
   for (const cause of [
     RECEIPT_TIMEOUT_CAUSE,
     STORE_UNCONFIRMED_CAUSE,
