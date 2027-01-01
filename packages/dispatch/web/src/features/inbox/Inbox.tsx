@@ -99,6 +99,7 @@ import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { useNotedPresses } from "../writes/second-press";
 import {
   isLive,
   ofKind,
@@ -120,6 +121,7 @@ import { askCardActions } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
+import { useBackToTheRow } from "./back-to-the-row";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
@@ -199,7 +201,6 @@ import {
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
-import { useNotedPresses } from "./second-press";
 import {
   type InboxSection,
   inAssigneeFilter,
@@ -1092,6 +1093,7 @@ function InboxBody({
     );
   }, []);
   const listRef = useRef<HTMLElement>(null);
+  useBackToTheRow(() => listRef.current, header.kind === "page");
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */

@@ -23,8 +23,9 @@ interface CommentSyntax {
   block: readonly (readonly [string, string])[];
   strings: readonly string[];
   // An HTML tag (`<` and a letter, `/` or `!`) runs to its `>`, past quoted attribute values.
-  // Biome reads a script element's content as JavaScript, a style element's as CSS, and a
-  // textarea's as text.
+  // As Biome 2.5 reads them, a script element's content is JavaScript when its type is absent
+  // or a JavaScript type, a style element's is CSS unless its lang is scss, and any other
+  // script, style or textarea content holds no comment.
   tags?: boolean;
 }
 const CSS_SYNTAX: CommentSyntax = { line: [], block: [["/*", "*/"]], strings: ['"', "'"] };
@@ -46,7 +47,13 @@ const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
   ],
 ];
 const TAG_START = /<[A-Za-z/!]/y;
-const RAW_TEXT_START = /<(script|style|textarea)(?=[\s/>])/iy;
+// HTML separates a tag name and attributes with ASCII whitespace only (tab, LF, FF, CR, space),
+// and Biome compares tag names and script types without case in ASCII only: these patterns take
+// the `i` flag without `u`, under which `ſ` does not match `s`.
+const RAW_TEXT_START = /<(script|style|textarea)(?=[\t\n\f\r />])/iy;
+const ATTRIBUTE =
+  /([^\t\n\f\r "'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'=<>`]+)))?/gu;
+const JAVASCRIPT_TYPE = /^(?:module|text\/javascript|application\/(?:java|ecma)script)$/i;
 const EXHAUSTIVE_DEPS = "lint/correctness/useExhaustiveDependencies";
 const COMMENT_DIRECTIVE = /^[^\S\r\n]*\*?[^\S\r\n]*(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gmu;
 
@@ -177,18 +184,20 @@ function textComments(syntax: CommentSyntax, text: string): { start: number; end
     if (syntax.tags && TAG_START.test(text)) {
       RAW_TEXT_START.lastIndex = at;
       const element = RAW_TEXT_START.exec(text)?.[1].toLowerCase();
+      const nameEnd = RAW_TEXT_START.lastIndex;
       at += 2;
       while (at < text.length && text[at] !== ">") {
         const quote = text[at];
         const close = quote === '"' || quote === "'" ? text.indexOf(quote, at + 1) : at;
         at = close === -1 ? text.length : close + 1;
       }
+      const tag = element === undefined ? "" : text.slice(nameEnd, at);
       at++;
       if (element !== undefined && at < text.length) {
-        const closeTag = new RegExp(`</${element}`, "giu");
+        const closeTag = new RegExp(`</${element}(?=[\\t\\n\\f\\r />])`, "gi");
         closeTag.lastIndex = at;
         const end = closeTag.exec(text)?.index ?? text.length;
-        for (const comment of embeddedComments(element, text.slice(at, end))) {
+        for (const comment of embeddedComments(element, tag, text.slice(at, end))) {
           comments.push({ start: at + comment.start, end: at + comment.end });
         }
         at = end;
@@ -201,9 +210,23 @@ function textComments(syntax: CommentSyntax, text: string): { start: number; end
 }
 
 // The comments of a script, style or textarea element's content, as the ranges of their bodies.
-function embeddedComments(element: string, text: string): { start: number; end: number }[] {
-  if (element === "textarea") return [];
-  if (element === "style") return textComments(CSS_SYNTAX, text);
+// `tag` is the opening tag's text after the element name. The first of repeated attributes counts.
+function embeddedComments(
+  element: string,
+  tag: string,
+  text: string
+): { start: number; end: number }[] {
+  const attributes = new Map<string, string | null>();
+  for (const [, name, ...values] of tag.matchAll(ATTRIBUTE)) {
+    const key = name.toLowerCase();
+    if (!attributes.has(key))
+      attributes.set(key, values.find((value) => value !== undefined) ?? null);
+  }
+  if (element === "style") {
+    return attributes.get("lang")?.toLowerCase() === "scss" ? [] : textComments(CSS_SYNTAX, text);
+  }
+  const type = attributes.get("type");
+  if (element !== "script" || (type != null && !JAVASCRIPT_TYPE.test(type))) return [];
   const source = ts.createSourceFile(
     "script.ts",
     text,

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-
+import type { DispatchEvent } from "@legion/contracts";
 import { eventRefreshTargets } from "./event-refresh";
-import type { DispatchEvent } from "./types";
 
 function commentEvent(type: string, onDocument: boolean): DispatchEvent {
   const event = {

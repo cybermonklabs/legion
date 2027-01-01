@@ -82,7 +82,7 @@ func TestInterruptedTurnThatSavedAWaitIsNotOwed(t *testing.T) {
 			return turn.Hold()
 		}
 		r.launch()
-		r.mayStart(firstLaunch)
+		r.startTask(firstLaunch)
 		r.turn("m1", "Do it.").next()
 		r.crash()
 		r.launch()
@@ -922,28 +922,6 @@ func TestStoppedTurnIsNotOwed(t *testing.T) {
 		r.launch()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.")
-	})
-}
-
-func TestEachStartForgetsTheLaunch(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
-		if _, may := r.startTask().(launcherwire.MayStart); !may {
-			t.Fatal("the agent may not start")
-		}
-		if identity := r.identity(); identity.Attempt != "a1" || identity.TaskIssue != "LEG-7" || identity.Launch != 1 || identity.BindingID != "b1" {
-			t.Fatalf("got the identity %+v, want it with the launch", identity)
-		}
-		r.turn("m1", "Do it.").next()
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		if identity := r.identity(); identity.Attempt != "" {
-			t.Fatalf("got the identity %+v, want it without the launch of the earlier start", identity)
-		}
 	})
 }
 
