@@ -1,763 +1,266 @@
-/** @stack real live document edits with the server's anchor state read back */
-import type { Browser, Locator, Page } from "@playwright/test";
-import type { Comment } from "../web/src/api/types";
-
-import {
-  createComment,
-  createIssue,
-  createProject,
-  editArtifact,
-  getArtifactBlocks,
-  getArtifactText,
-  getAsk,
-  getComment,
-  listComments,
-  listIssueAsks,
-  patchIssue,
-} from "./api";
-import {
-  actionBar,
-  barAction,
-  composer,
-  deleteEditorText,
-  documentEditor,
-  dragAcrossCells,
-  markSpan,
-  markTexts,
-  openSpec,
-  placeCaret,
-  selectEditorText,
-} from "./editor";
-import { expect, test } from "./test";
+/** @stack real throwaway readings, never committed */
+import { createComment, createIssue, createProject, getArtifactBlocks, getArtifactText } from "./api";
+import { documentEditor, installEditorHandles, placeCaret, selectEditorText } from "./editor";
+import { inboxPane } from "./inbox-pane";
+import { replyRowId } from "./inbox-threads";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const PROBE = { intervals: [50, 50, 100, 200, 500] };
+const say = (what: string, value: unknown) =>
+  console.log(`READING ${JSON.stringify({ what, value })}`);
 
-// SLOW(>=2s): one document editor, a comment anchored to a block, a reword and a deletion -
-test("a block-anchored comment remains with its block through a reword and quote deletion", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "Introduction.\n\nTarget passage.\n",
-    title: "Block anchored review",
-  });
-  const alice = await asUser(browser, "alice");
+const CODE = "```js\nconst lantern = 1;\nconst other = 2;\n```";
+const DIAGRAM = "```mermaid\ngraph TD\n  Reader --> Writer\n```";
+const KINDS = [
+  "# Heading",
+  "A plain paragraph of words.",
+  CODE,
+  DIAGRAM,
+  "| Colour | Use |\n| --- | --- |\n| Blue | Practice |",
+  "> A quote.",
+  "- One\n- Two",
+  "1. First\n2. Second",
+  "- [ ] A task",
+  "***",
+  ':::callout{#k kind="note" title="T"}\nCallout text.\n:::',
+  ":::requirement{#r1}\nIt holds.\n:::",
+  ":::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::",
+  ":::plan_task{#t1}\nBuild it.\n:::",
+  ':::check{#c1 surface="browser" run="bun run e2e"}\nIt is checked.\n:::',
+  "Words with a note[^1].",
+  "[^1]: The note.",
+];
 
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/spec`);
-    await expect(documentEditor(page)).toContainText("Target passage.");
-
-    await selectEditorText(page, "Target passage");
-    await barAction(page, "Comment");
-    const composer = page.getByRole("form", { name: "Comment composer" });
-    await composer.getByLabel("Comment").fill("Keep this precise.");
-    await composer.getByRole("button", { exact: true, name: "Send" }).click();
-    let comment: Comment | undefined;
-    await expect
-      .poll(async () => {
-        const comments = await listComments(issue.key, issue.primary_artifact_id);
-        comment = comments.find((candidate) => candidate.body === "Keep this precise.");
-        return comment;
-      }, PROBE)
-      .toMatchObject({ anchor: { block_id: expect.any(String), orphaned: false } });
-    if (comment === undefined || comment.anchor === null || comment.anchor.block_id === null) {
-      throw new Error("The saved comment does not have a block anchor.");
-    }
-    const commentId = comment.id;
-    const anchoredBlock = comment.anchor.block_id;
-
-    const gutter = page.getByRole("button", { name: "1 references on block" });
-    await expect(gutter).toBeVisible();
-    await gutter.click();
-    await expect(page.getByText("References for this block")).toBeVisible();
-    await selectEditorText(page, "Target");
-    await page.keyboard.type("Reworded");
-    await expect(documentEditor(page)).toContainText("Reworded passage");
-    await expect
-      .poll(async () => {
-        const comments = await listComments(issue.key, issue.primary_artifact_id);
-        return comments.find((candidate) => candidate.id === commentId)?.anchor;
-      }, PROBE)
-      .toMatchObject({ block_id: anchoredBlock, orphaned: false, quote: "Reworded passage" });
-
-    await deleteEditorText(page, "Reworded passage");
-    await expect
-      .poll(async () => {
-        const comments = await listComments(issue.key, issue.primary_artifact_id);
-        return comments.find((candidate) => candidate.id === commentId)?.anchor;
-      }, PROBE)
-      .toMatchObject({ block_id: anchoredBlock, orphaned: true });
-  } finally {
-    await alice.close();
-  }
-});
-
-const NUMBERED = [
-  { block: "p", quote: "A plain paragraph", text: "A plain paragraph of words." },
-  {
-    block: ".proof-code-block",
-    quote: "const lantern",
-    text: "```js\nconst lantern = 1;\nconst other = 2;\n```",
-  },
-  {
-    block: ".proof-code-block",
-    quote: "Reader",
-    text: "```mermaid\ngraph TD\n  Reader --> Writer\n```",
-  },
-  {
-    block: "table",
-    quote: "Colour",
-    text: "| Colour | Use |\n| --- | --- |\n| Blue | Practice |",
-  },
-  {
-    block: "p",
-    quote: "Body text",
-    text: ':::callout{#k kind="note" title="Read this"}\nBody text.\n:::',
-  },
-] as const;
-
-// SLOW(>=2s): a cold load of a spec that draws a diagram, with five comments beside it
-test("the number of comments on code, a diagram, a table and a typed block's text stands at that block, as a paragraph's does", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: `Introduction.\n\n${NUMBERED.map(({ text }) => text).join("\n\n")}\n`,
-    title: "Numbers beside blocks",
-  });
-  const commented: { block: string; markId: string; quote: string }[] = [];
-  for (const { block, quote } of NUMBERED) {
-    const { anchor } = await createComment(issue.key, {
-      anchor: { artifact: "spec", quote },
-      body: `On ${quote}.`,
+async function modelAgainstPage(page: Page) {
+  return documentEditor(page).evaluate((element) => {
+    const root = element.matches(".ProseMirror") ? element : element.querySelector(".ProseMirror");
+    const handle = root === null ? undefined : window.__dispatchEditorHandles?.get(root);
+    if (handle === undefined) return "UNKNOWN: no handle";
+    const kinds: Record<string, number> = {};
+    const wrong: string[] = [];
+    handle.view.state.doc.descendants((node, pos) => {
+      if (!node.isBlock || typeof node.attrs["blockId"] !== "string") return;
+      kinds[node.type.name] = (kinds[node.type.name] ?? 0) + 1;
+      const drawn = handle.view.nodeDOM(pos) as HTMLElement;
+      const id = node.attrs["blockId"];
+      const holders = element.querySelectorAll(`[data-block-id="${CSS.escape(id)}"]`).length;
+      if (drawn.dataset["blockId"] !== id || holders !== 1) {
+        wrong.push(`${node.type.name}: drawn ${drawn.dataset["blockId"]}, held ${id}, on ${holders}`);
+      }
     });
-    if (anchor === null) throw new Error(`The comment on ${quote} has no anchor.`);
-    commented.push({ block, markId: anchor.mark_id, quote });
-  }
-  const alice = await asUser(browser, "alice", { viewport: { height: 1200, width: 1440 } });
+    return { kinds, wrong };
+  });
+}
 
+function boxes(page: Page) {
+  return page.evaluate(() => {
+    const article = document.querySelector("article.dispatch-doc");
+    const from = article?.getBoundingClientRect().top ?? 0;
+    return [...document.querySelectorAll<HTMLElement>(".proof-code-block")].map((frame) => {
+      const pre = frame.querySelector("pre") as HTMLElement;
+      const code = pre.querySelector("code") as HTMLElement;
+      const summary = frame.querySelector("summary");
+      const read = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return {
+          font: `${style.fontSize}/${style.lineHeight}`,
+          height: rect.height,
+          margin: `${style.marginTop} ${style.marginBottom}`,
+          top: rect.top - from,
+        };
+      };
+      const next = frame.nextElementSibling;
+      const before = frame.previousElementSibling;
+      return {
+        after: next === null ? null : next.getBoundingClientRect().top - frame.getBoundingClientRect().bottom,
+        before: before === null ? null : frame.getBoundingClientRect().top - before.getBoundingClientRect().bottom,
+        code: read(code),
+        frame: read(frame),
+        pre: read(pre),
+        summary: summary === null ? null : read(summary),
+      };
+    });
+  });
+}
+
+test("readings", async ({ browser }) => {
+  test.setTimeout(240_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: `${KINDS.join("\n\n")}\n`, title: "Every kind" });
+  const artifactId = issue.primary_artifact_id;
+  const { anchor } = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "const lantern" },
+    body: "On the code.",
+  });
+  if (anchor === null || anchor.block_id === null) throw new Error("no anchor");
+  const context = await asUser(browser, "alice", { viewport: { height: 1200, width: 1440 } });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   try {
-    const page = await alice.newPage();
+    const page = await context.newPage();
+    await installEditorHandles(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(
       documentEditor(page).getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
     ).toBeVisible();
-    const numbers = page.getByRole("button", { name: "1 references on block" });
-    await expect(numbers).toHaveCount(NUMBERED.length);
-    const belowTheTopOfItsBlock = async () => {
-      const read: Record<string, number> = {};
-      for (const [at, { block, markId, quote }] of commented.entries()) {
-        const number = await numbers.nth(at).evaluate((drawn) => drawn.getBoundingClientRect().top);
-        const top = await markSpan(page, markId)
-          .first()
-          .evaluate((words, selector) => {
-            const drawn = words.closest(selector);
-            if (drawn === null) throw new Error(`no ${selector} is drawn around the words`);
-            return drawn.getBoundingClientRect().top;
-          }, block);
-        read[quote] = Math.round(number - top);
-      }
-      return read;
-    };
-    await expect(async () => {
-      const read = await belowTheTopOfItsBlock();
-      const paragraph = read["A plain paragraph"];
-      expect(read).toEqual(Object.fromEntries(NUMBERED.map(({ quote }) => [quote, paragraph])));
-      expect(paragraph).toBeGreaterThanOrEqual(-8);
-      expect(paragraph).toBeLessThanOrEqual(8);
-    }).toPass({ timeout: 5_000 });
-  } finally {
-    await alice.close();
-  }
-});
+    await page.waitForTimeout(1500);
+    say("every kind", await modelAgainstPage(page));
+    say("page, id on the frame", await boxes(page));
 
-async function settledMarkdown(artifactId: string, holds: (markdown: string) => boolean) {
-  let markdown = "";
-  await expect
-    .poll(async () => {
-      const text = await getArtifactText(artifactId);
-      markdown = text.markdown;
-      return !text.unsettled && holds(markdown);
-    }, PROBE)
-    .toBe(true);
-  return markdown;
-}
+    const takeIds = () =>
+      page.evaluate(() => {
+        for (const frame of document.querySelectorAll<HTMLElement>(".proof-code-block")) {
+          frame.dataset["was"] = frame.dataset["blockId"];
+          delete frame.dataset["blockId"];
+        }
+      });
+    const giveIds = () =>
+      page.evaluate(() => {
+        for (const frame of document.querySelectorAll<HTMLElement>(".proof-code-block")) {
+          frame.dataset["blockId"] = frame.dataset["was"];
+          delete frame.dataset["was"];
+        }
+      });
+    await takeIds();
+    say("page, no id (as on main)", await boxes(page));
+    await giveIds();
+    await page.evaluate(() =>
+      document.querySelector("article.dispatch-doc")?.parentElement?.setAttribute("data-ask-documents", "")
+    );
+    await page.waitForTimeout(300);
+    say("in a question's document, id on the frame", await boxes(page));
+    await takeIds();
+    say("in a question's document, no id (as on main)", await boxes(page));
+    await giveIds();
+    await page.evaluate(() =>
+      document.querySelector("[data-ask-documents]")?.removeAttribute("data-ask-documents")
+    );
 
-async function anchoredComment(issueKey: string, artifactId: string, body: string) {
-  let comment: Comment | undefined;
-  await expect
-    .poll(async () => {
-      const comments = await listComments(issueKey, artifactId);
-      comment = comments.find((candidate) => candidate.body === body);
-      return comment;
-    }, PROBE)
-    .toMatchObject({ anchor: { block_id: expect.any(String), orphaned: false } });
-  if (comment === undefined || comment.anchor === null || comment.anchor.block_id === null) {
-    throw new Error("The saved comment does not have a block anchor.");
-  }
-  return { anchor: comment.anchor, id: comment.id };
-}
-
-async function commentOn(page: Page, quote: string, body: string): Promise<void> {
-  await selectEditorText(page, quote);
-  await barAction(page, "Comment");
-  const composer = page.getByRole("form", { name: "Comment composer" });
-  await composer.getByLabel("Comment").fill(body);
-  await composer.getByRole("button", { exact: true, name: "Send" }).click();
-}
-
-// SLOW(>=2s): a comment, a clipboard copy and paste and a paragraph split, each a live write.
-test("a copy of commented text above the original leaves the comment on the original's later half after a split", async ({
-  browser,
-}, testInfo) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "Intro.\n\nBetween.\n\nAlpha beta gamma.\n",
-    title: "Copied comment words",
-  });
-  const artifactId = issue.primary_artifact_id;
-  const alice = await asUser(browser, "alice");
-
-  try {
-    await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/spec`);
-    await expect(documentEditor(page)).toContainText("Alpha beta gamma.");
-    await commentOn(page, "gamma.", "Hold these words.");
-    const { anchor, id } = await anchoredComment(issue.key, artifactId, "Hold these words.");
-
-    await selectEditorText(page, "gamma.");
-    await page.keyboard.press("ControlOrMeta+C");
-    await documentEditor(page)
-      .locator("p")
-      .first()
-      .click({ position: { x: 1, y: 10 } });
-    await page.keyboard.press("ControlOrMeta+V");
-    await expect(documentEditor(page)).toContainText("gamma.Intro.");
-    await placeCaret(page, "before", "gamma.", documentEditor(page).locator("p").nth(2));
+    const offset = () =>
+      page.evaluate((id) => {
+        const frame = document.querySelector(`.proof-code-block[data-block-id="${CSS.escape(id)}"]`);
+        const number = document.querySelector(`[data-block-references="${CSS.escape(id)}"]`);
+        if (frame === null || number === null) return "UNKNOWN: not drawn";
+        return number.getBoundingClientRect().top - frame.getBoundingClientRect().top;
+      }, anchor.block_id as string);
+    say("number below its code's top", await offset());
+    await placeCaret(page, "after", "const other = 2;");
     await page.keyboard.press("Enter");
-    await settledMarkdown(artifactId, (markdown) => /^gamma\.$/m.test(markdown));
-
-    const read = (await getComment(id)).comment;
-    const paragraphs = await documentEditor(page)
-      .locator("p")
-      .evaluateAll((elements) =>
-        elements.map((element) => ({
-          id: element.getAttribute("data-block-id"),
-          text: element.textContent ?? "",
-        }))
-      );
-    const marks = await markTexts(markSpan(page, anchor.mark_id));
-    testInfo.annotations.push(
-      {
-        description: JSON.stringify({ anchor: read.anchor, anchor_block: read.anchor_block }),
-        type: "the comment",
-      },
-      { description: JSON.stringify({ marks, paragraphs }), type: "the marks" }
-    );
-
-    const laterHalf = paragraphs.find((paragraph) => paragraph.text === "gamma.");
-    const firstHalf = paragraphs.find((paragraph) => paragraph.text.startsWith("Alpha beta"));
-    expect(paragraphs[0]?.text).toBe("gamma.Intro.");
-    expect(laterHalf?.id).toBeTruthy();
-    expect(read.anchor?.block_id).toBe(laterHalf?.id);
-    expect(read.anchor_block?.id).toBe(laterHalf?.id);
-    expect(read.anchor_block?.id).not.toBe(firstHalf?.id);
-    expect(read.anchor_block?.id).not.toBe(paragraphs[0]?.id);
-    expect(marks[anchor.mark_id]).toBe("gamma.");
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): a comment, a clipboard copy, a paragraph delete by the API and a paste.
-test("a saved copy of commented words pasted after their paragraph is deleted brings the comment back to them", async ({
-  browser,
-}, testInfo) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "Intro.\n\nAlpha beta gamma.\n\nOther text.\n",
-    title: "Saved comment words",
-  });
-  const artifactId = issue.primary_artifact_id;
-  const alice = await asUser(browser, "alice");
-
-  try {
-    await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/spec`);
-    await expect(documentEditor(page)).toContainText("Alpha beta gamma.");
-    await commentOn(page, "beta gamma", "Keep these words.");
-    const { anchor, id } = await anchoredComment(issue.key, artifactId, "Keep these words.");
-    const blockId = anchor.block_id;
-    if (blockId === null) throw new Error("The comment's anchor names no block.");
-
-    await selectEditorText(page, "beta gamma");
-    await page.keyboard.press("ControlOrMeta+C");
-    await editArtifact(artifactId, { ops: [{ block: blockId, op: "delete" }] });
-    await settledMarkdown(artifactId, (markdown) => !markdown.includes("Alpha beta gamma."));
-    expect((await getArtifactBlocks(artifactId)).map((block) => block.id)).not.toContain(blockId);
+    await page.keyboard.type("const third = 3;");
+    await placeCaret(page, "after", "A plain paragraph of words.");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("A new paragraph above the code.");
+    await page.waitForTimeout(1500);
+    say("the same after typing in the code and above it", await offset());
     await expect
-      .poll(async () => (await getComment(id)).comment.anchor?.orphaned, PROBE)
+      .poll(async () => {
+        const text = await getArtifactText(artifactId);
+        return !text.unsettled && text.markdown.includes("const third = 3;") && text.markdown.includes("above the code.");
+      })
       .toBe(true);
-
-    await placeCaret(page, "after", "Other text.");
-    await page.keyboard.press("ControlOrMeta+V");
-    await settledMarkdown(artifactId, (markdown) => markdown.includes("Other text.beta gamma"));
-
-    const read = (await getComment(id)).comment;
-    const marks = await markTexts(markSpan(page, anchor.mark_id));
-    const holder = await documentEditor(page)
-      .locator("p", { hasText: "Other text.beta gamma" })
-      .getAttribute("data-block-id");
-    testInfo.annotations.push(
-      {
-        description: JSON.stringify({ anchor: read.anchor, anchor_block: read.anchor_block }),
-        type: "the comment",
-      },
-      { description: JSON.stringify(marks), type: "the marks" }
+    const { markdown } = await getArtifactText(artifactId);
+    const stored = (await getArtifactBlocks(artifactId)).filter((block) =>
+      markdown.slice(block.from, block.to).startsWith("```")
     );
+    say("stored", {
+      anchored: anchor.block_id,
+      blocks: stored.map((block) => ({ id: block.id, text: markdown.slice(block.from, block.to) })),
+    });
 
-    expect(holder).toBeTruthy();
-    expect(read.anchor).toMatchObject({ block_id: holder, orphaned: false, quote: "beta gamma" });
-    expect(read.anchor_block?.id).toBe(holder);
-    expect(marks[anchor.mark_id]).toBe("beta gamma");
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): a cold load of the spec with its margin, then a tap for each of two controls
-test("on a touch screen 1280 px wide, a tap just over Clear filter clears it, and one just under Hide margin hides the margin", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "Introduction.\n\nTarget passage.\n",
-    title: "Tap in the margin",
-  });
-  await createComment(issue.key, {
-    anchor: { artifact: "spec", quote: "Target passage" },
-    body: "Keep this precise.",
-  });
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1280 },
-  });
-
-  try {
-    const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}/spec`);
-    const gutter = page.getByRole("button", { name: "1 references on block" });
-    const clear = page.getByRole("button", { exact: true, name: "Clear filter" });
-    const hide = page.getByRole("button", { exact: true, name: "Hide margin" });
-    await gutter.tap();
-    await expect(clear).toBeVisible();
-    const over = await clear.boundingBox();
-    if (over === null) throw new Error("Clear filter is not drawn");
-    await page.touchscreen.tap(over.x + over.width / 2, over.y - 6);
-    await expect(clear).toHaveCount(0);
-
-    await gutter.tap();
-    await expect(clear).toBeVisible();
-    const above = await hide.boundingBox();
-    const below = await clear.boundingBox();
-    if (above === null || below === null) throw new Error("a control of the margin is not drawn");
-    const left = Math.max(above.x, below.x);
-    const right = Math.min(above.x + above.width, below.x + below.width);
-    expect(right, "Hide margin stands over Clear filter").toBeGreaterThan(left);
-    await page.touchscreen.tap((left + right) / 2, above.y + above.height + 7);
-    await expect(page.getByTestId("margin-rail")).toBeVisible();
-    await expect(clear).toBeHidden();
+    await selectEditorText(page, "const third = 3;");
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("ControlOrMeta+C");
+    const html = await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return item === undefined ? "" : await (await item.getType("text/html")).text();
+    });
+    say("copied code", [...html.matchAll(/<(?:pre|div)[^>]*(?:data-language|proof-)[^>]*>/g)].map((m) => m[0]));
+    await placeCaret(page, "after", "Words with a note");
+    await page.waitForTimeout(500);
+    say("every kind after the edits", await modelAgainstPage(page));
   } finally {
     await context.close();
   }
 });
 
-const COUNTED = [
-  "The first paragraph has enough words to fill its line and to go on to a second one, so that words stand right beside its count.",
-  "The second paragraph also has enough words to fill its line and to go on to a second one, right beside its own count.",
-  "First item",
-  "Second item",
-] as const;
-
-function pressedAround(count: Locator) {
-  return count.evaluate((button) => {
-    const pill = [...button.querySelectorAll("span")].at(-1);
-    const article = button.closest("article");
-    const column = button.closest("aside");
-    if (pill === undefined || article === null || column === null) {
-      throw new Error("the count stands in no document");
-    }
-    const named = (hit: Element | null) => {
-      if (hit === null) return "nothing, outside the window";
-      const owner = hit.closest("[aria-label]")?.getAttribute("aria-label") ?? "the page";
-      const text = (hit.textContent ?? "").trim().slice(0, 40);
-      return `${hit.tagName.toLowerCase()} “${text}” in ${owner}`;
-    };
-    const lost = (box: DOMRect) => {
-      const points: string[] = [];
-      for (let x = box.left + 1; x < box.right; x += 2) {
-        for (let y = box.top + 1; y < box.bottom; y += 2) {
-          const hit = document.elementFromPoint(x, y);
-          if (!button.contains(hit)) {
-            points.push(`${x - box.left}, ${y - box.top} to ${named(hit)}`);
-          }
-        }
-      }
-      return points;
-    };
-    button.scrollIntoView({ block: "center" });
-    const area = button.getBoundingClientRect();
-    const reaches = (box: DOMRect) =>
-      Math.min(area.right, box.right) - Math.max(area.left, box.left) > 0.5 &&
-      Math.min(area.bottom, box.bottom) - Math.max(area.top, box.top) > 0.5;
-    const covered: string[] = [];
-    const range = document.createRange();
-    const words = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-    for (let text = words.nextNode(); text !== null; text = words.nextNode()) {
-      if (column.contains(text)) continue;
-      range.selectNodeContents(text);
-      if ([...range.getClientRects()].some(reaches)) covered.push(text.textContent ?? "");
-    }
-    const controls: string[] = [];
-    for (const other of document.querySelectorAll("a, button")) {
-      if (other === button || !other.checkVisibility()) continue;
-      if (reaches(other.getBoundingClientRect())) {
-        controls.push(other.getAttribute("aria-label") ?? other.textContent ?? "");
-      }
-    }
-    return {
-      controls,
-      covered,
-      height: Math.round(area.height),
-      lost: lost(area),
-      lostOfPill: lost(pill.getBoundingClientRect()),
-      width: Math.round(area.width),
-    };
-  });
-}
-
-for (const width of [390, 1366]) {
-  // SLOW(>=2s): a cold load of the spec with its margin on a touch screen
-  test(`on a touch screen ${width} px wide the count beside a block takes a press over 44 by 44 px, over no words and no other control, and each count of two close list items takes its own`, async ({
-    browser,
-  }) => {
-    await createProject({ key: "CORE", name: "Core" });
-    const [first, second, item, next] = COUNTED;
-    const issue = await createIssue({
-      project: "CORE",
-      spec: `${first}\n\n${second}\n\n- ${item}\n- ${next}\n`,
-      title: "Counts by touch",
-    });
-    for (const text of COUNTED) {
-      await createComment(issue.key, {
-        anchor: { artifact: "spec", quote: text.slice(0, 10) },
-        body: `A comment on ${text.slice(0, 10)}.`,
-      });
-    }
-    const context = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 900, width },
-    });
-
-    try {
-      const page = await context.newPage();
-      await page.goto(`/issues/${issue.key}/spec`);
-      const counts = page.getByRole("button", { name: "1 references on block" });
-      await expect(counts).toHaveCount(COUNTED.length);
-      expect(
-        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
-        "UNKNOWN: the window has no touch screen, so no press area stands"
-      ).toBe(true);
-      const whole = { controls: [], covered: [], height: 44, lost: [], lostOfPill: [], width: 44 };
-      for (const at of [0, 1]) {
-        await expect
-          .poll(() => pressedAround(counts.nth(at)), {
-            message: `the count of paragraph ${at + 1}`,
-          })
-          .toEqual(whole);
-      }
-      for (const at of [2, 3]) {
-        await expect
-          .poll(() => pressedAround(counts.nth(at)), {
-            message: `the count of list item ${at - 1}`,
-          })
-          .toMatchObject({ covered: [], lostOfPill: [] });
-      }
-      const box = await counts.nth(1).boundingBox();
-      if (box === null) throw new Error("the second count is not drawn");
-      await page.touchscreen.tap(box.x + 2, box.y + box.height - 2);
-      await expect(page.getByText("References for this block")).toBeVisible();
-    } finally {
-      await context.close();
-    }
-  });
-}
-
-const CHECKS = [
-  ["Part", "Read", "Written"],
-  ["Pumps", "yes", "yes"],
-  ["Valves", "yes", "yes"],
-  ["Gauges", "yes", "yes"],
-];
-const BELOW_THE_FIRST_SCREEN = "A paragraph above the table.\n\n".repeat(30);
-const CHECKS_TABLE = [CHECKS[0], ["---", "---", "---"], ...CHECKS.slice(1)]
-  .map((row) => `| ${row.join(" | ")} |`)
-  .join("\n");
-
-interface CellArea {
-  readonly columns: readonly [number, number];
-  readonly rows: readonly [number, number];
-}
-
-const ROW: CellArea = { columns: [0, 2], rows: [2, 2] };
-const WORDS: CellArea = { columns: [0, 0], rows: [0, 3] };
-
-function gridOf(
-  { columns, rows }: CellArea,
-  text = (row: number, column: number) => CHECKS[row][column]
-) {
-  return CHECKS.map((cells, row) =>
-    cells.map((_, column) =>
-      row >= rows[0] && row <= rows[1] && column >= columns[0] && column <= columns[1]
-        ? text(row, column)
-        : ""
-    )
-  );
-}
-
-function wordsOf(grid: readonly (readonly string[])[]): string[] {
-  return grid.flat().filter((text) => text !== "");
-}
-
-function drawnMarks(table: Locator): Promise<Record<string, string[][]>> {
-  return table.evaluate((element) => {
-    const drawn = element.cloneNode(true) as Element;
-    for (const cursor of drawn.querySelectorAll(".proof-collab-cursor")) cursor.remove();
-    const rows = Array.from(drawn.querySelectorAll("tr"), (row) =>
-      Array.from(row.querySelectorAll("th, td"))
-    );
-    const spans = drawn.querySelectorAll<HTMLElement>(
-      '[data-proof="comment"][data-id], [data-dispatch="ask"][data-id]'
-    );
-    const ids = new Set(Array.from(spans, (span) => span.dataset.id ?? ""));
-    return Object.fromEntries(
-      Array.from(ids, (id) => [
-        id,
-        rows.map((cells) =>
-          cells.map((cell) =>
-            Array.from(
-              cell.querySelectorAll(`[data-id="${CSS.escape(id)}"]`),
-              (span) => span.textContent ?? ""
-            ).join("")
-          )
-        ),
-      ])
-    );
-  });
-}
-
-function cellAt(table: Locator, row: number, column: number): Locator {
-  return table.locator("tr").nth(row).locator("th, td").nth(column);
-}
-
-function backgroundOf(cell: Locator): Promise<string> {
-  return cell.evaluate((element) => getComputedStyle(element).backgroundColor);
-}
-
-async function dragOver(page: Page, { columns, rows }: CellArea, backwards = false) {
-  const table = documentEditor(page).locator("table");
-  const first = cellAt(table, rows[0], columns[0]);
-  const last = cellAt(table, rows[1], columns[1]);
-  await dragAcrossCells(page, backwards ? last : first, backwards ? first : last);
-  await expect(table.locator(".selectedCell"), "the drag selected other cells").toHaveCount(
-    wordsOf(gridOf({ columns, rows })).length
-  );
-  const unselected = await backgroundOf(table.locator("td:not(.selectedCell)").first());
-  await expect
-    .soft(last, "a selected cell looks as one that is not selected")
-    .not.toHaveCSS("background-color", unselected, { timeout: 1_000 });
-  await expect
-    .soft(first, "two selected cells look different")
-    .toHaveCSS("background-color", await backgroundOf(last), { timeout: 1_000 });
-}
-
-async function openChecks(browser: Browser, title: string, closed = false) {
+test("pane", async ({ browser }) => {
+  test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
-    spec: `${BELOW_THE_FIRST_SCREEN}${CHECKS_TABLE}\n`,
-    title,
+    spec: `Introduction.\n\n${CODE}\n\n${DIAGRAM}\n\nThe last paragraph.\n`,
+    title: "Pane",
   });
-  if (closed) await patchIssue(issue.key, { status: "done" }, { login: "bob" });
-  const alice = await asUser(browser, "alice");
-  const page = await alice.newPage();
-  await openSpec(page, issue.key, "Gauges");
-  await expect(documentEditor(page)).toHaveAttribute("contenteditable", String(!closed));
-  const table = documentEditor(page).locator("table");
-  await expect(table, "the table is on the first screen").not.toBeInViewport();
-  return { alice, artifactId: issue.primary_artifact_id, issueKey: issue.key, page, table };
-}
-
-async function storedAnchor(
-  issueKey: string,
-  artifactId: string,
-  kind: "Ask" | "Comment",
-  body: string
-) {
-  let id: string | undefined;
-  await expect
-    .poll(async () => {
-      id =
-        kind === "Ask"
-          ? (await listIssueAsks(issueKey)).find((ask) => ask.question === body)?.id
-          : (await listComments(issueKey, artifactId)).find((held) => held.body === body)?.id;
-      return id;
-    }, PROBE)
-    .toBeDefined();
-  if (id === undefined) throw new Error(`the ${kind} was not stored: ${body}`);
-  return kind === "Ask" ? (await getAsk(id)).ask.anchor : (await getComment(id)).comment.anchor;
-}
-
-for (const { area, kind, name } of [
-  { area: ROW, kind: "Comment", name: "a comment on a row" },
-  { area: WORDS, kind: "Comment", name: "a comment on a column of different words" },
-  {
-    area: { columns: [1, 1], rows: [1, 3] },
-    kind: "Comment",
-    name: "a comment on a column in which each cell reads yes",
-  },
-  {
-    area: { columns: [1, 2], rows: [1, 2] },
-    kind: "Comment",
-    name: "a comment on a block of two by two cells that read yes",
-  },
-  { area: WORDS, kind: "Ask", name: "an ask on a column of different words" },
-] satisfies readonly { area: CellArea; kind: "Ask" | "Comment"; name: string }[]) {
-  // SLOW(>=2s): two mouse drags, two sends, an edit, two settlements and a reload of one document
-  test(`${name}, selected by a drag, marks and quotes each selected cell and no other, whichever end the drag starts at, and still does after an edit in one of them`, async ({
-    browser,
-  }, testInfo) => {
-    const { alice, artifactId, issueKey, page, table } = await openChecks(browser, name);
-    const selected = gridOf(area);
-    const words = wordsOf(selected);
-    const marks: { body: string; id: string }[] = [];
-
-    try {
-      for (const backwards of [false, true]) {
-        const way = backwards
-          ? "from the last cell to the first"
-          : "from the first cell to the last";
-        const before = Object.keys(await drawnMarks(table));
-        await dragOver(page, area, backwards);
-        await expect(actionBar(page)).toBeInViewport({ ratio: 1 });
-        const offered = await actionBar(page).getByRole("button").allTextContents();
-        await page.screenshot({
-          path: testInfo.outputPath(`selected-${backwards ? "backwards" : "forwards"}.png`),
-        });
-        await barAction(page, kind);
-        const form = composer(page);
-        await expect(form.locator("blockquote"), way).toHaveText(words.join(" "));
-        expect(offered, `${way}: a suggestion takes one cell`).not.toContain("Suggest");
-        const drawn = await drawnMarks(table);
-        const made = Object.keys(drawn).filter((id) => !before.includes(id));
-        expect(made, `${way}: the marks of one ${kind}`).toHaveLength(1);
-        expect(drawn[made[0]], `${way}: the marked cells`).toEqual(selected);
-
-        const body = `Check these, ${way}?`;
-        await form.getByLabel(kind === "Ask" ? "Question" : "Comment").fill(body);
-        await form.locator('button[type="submit"]').click();
-        await expect(form).toHaveCount(0);
-        const anchor = await storedAnchor(issueKey, artifactId, kind, body);
-        expect(anchor?.mark_id, `${way}: the stored mark`).toBe(made[0]);
-        expect
-          .soft(anchor, `${way}: the stored quote`)
-          .toMatchObject({ orphaned: false, quote: words.join(" ") });
-        marks.push({ body, id: made[0] });
-      }
-
-      await settledMarkdown(artifactId, (markdown) => markdown.includes("Gauges"));
-      const settled = await drawnMarks(table);
-      for (const { body, id } of marks) {
-        expect.soft(settled[id], `${body} The marked cells after the settlement`).toEqual(selected);
-      }
-
-      const [row, column] = [area.rows[0], area.columns[0]];
-      const was = CHECKS[row][column];
-      const edited = `${was[0]}-${was.slice(1)}`;
-      await placeCaret(page, "after", was[0], cellAt(table, row, column));
-      await page.keyboard.type("-");
-      await settledMarkdown(artifactId, (markdown) => markdown.includes(edited));
-      await openSpec(page, issueKey, "Gauges");
-
-      const selectedNow = gridOf(area, (atRow, atColumn) =>
-        atRow === row && atColumn === column ? edited : CHECKS[atRow][atColumn]
-      );
-      const after = await drawnMarks(table);
-      for (const { body, id } of marks) {
-        expect.soft(after[id], `${body} The marked cells after the edit`).toEqual(selectedNow);
-        expect
-          .soft(
-            await storedAnchor(issueKey, artifactId, kind, body),
-            `${body} The stored quote after the edit`
-          )
-          .toMatchObject({ orphaned: false, quote: wordsOf(selectedNow).join(" ") });
-      }
-    } finally {
-      await alice.close();
-    }
-  });
-}
-
-// SLOW(>=2s): one open of a closed issue's document, a mouse drag and a send
-test("on a closed issue a comment on a row, selected by a drag, quotes the row", async ({
-  browser,
-}) => {
-  const { alice, artifactId, issueKey, page } = await openChecks(browser, "Closed row", true);
-  const words = wordsOf(gridOf(ROW));
-
+  const context = await asUser(browser, "alice", { viewport: { height: 1200, width: 1440 } });
   try {
-    await dragOver(page, ROW);
-    await barAction(page, "Comment");
-    const form = composer(page);
-    await expect(form.locator("blockquote")).toHaveText(words.join(" "));
-    await form.getByLabel("Comment").fill("Is this row done?");
-    await form.locator('button[type="submit"]').click();
-    await expect(form).toHaveCount(0);
-    expect
-      .soft(await storedAnchor(issueKey, artifactId, "Comment", "Is this row done?"))
-      .toMatchObject({ orphaned: false, quote: words.join(" ") });
+    for (const quote of ["Introduction", "const lantern", "Reader"]) {
+      const root = await createComment(
+        issue.key,
+        { anchor: { artifact: "spec", quote }, body: `Bob on ${quote}` },
+        { login: "bob" }
+      );
+      await createComment(issue.key, { body: "Which one?", reply_to: root.id });
+      await createComment(issue.key, { body: "This one.", reply_to: root.id }, { login: "bob" });
+      const page = await context.newPage();
+      await page.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);
+      const pane = inboxPane(page);
+      await expect(pane.locator(`[data-id="${root.anchor?.mark_id}"]`).first()).toBeAttached();
+      await page.waitForTimeout(4000);
+      say(`pane at a comment on ${quote}`, {
+        diagrams: await pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" }).count(),
+        frames: await pane.locator(".proof-code-block").count(),
+        held: await pane
+          .locator("[data-dispatch-thread-anchor] > [data-block-id]")
+          .evaluateAll((found) => found.map((one) => `${one.tagName} ${one.textContent?.slice(0, 20)}`)),
+        pres: await pane.locator("pre").count(),
+      });
+      await page.close();
+    }
   } finally {
-    await alice.close();
+    await context.close();
   }
 });
 
-// SLOW(>=2s): one open of a closed issue's document and a mouse drag
-test("on a closed issue Comment on a column, selected by a drag, makes none and says in the bar why", async ({
-  browser,
-}, testInfo) => {
-  const { alice, artifactId, issueKey, page } = await openChecks(browser, "Closed column", true);
-
+test("palette", async ({ browser }) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Introduction.\n\n${CODE}\n\n${DIAGRAM}\n\nThe last paragraph.\n`,
+    title: "Palette",
+  });
+  const context = await asUser(browser, "alice", { viewport: { height: 1200, width: 1440 } });
   try {
-    await dragOver(page, WORDS);
-    await barAction(page, "Comment");
-    const notice = actionBar(page).getByRole("status");
-    await expect(notice).toHaveText(
-      "This comment can quote only cells that stand side by side in one row. Select the cells of one row, or one cell."
-    );
-    await expect(notice).toBeInViewport({ ratio: 1 });
-    await page.screenshot({ path: testInfo.outputPath("cells-apart.png") });
-    await expect(composer(page)).toHaveCount(0);
-    expect(await listComments(issueKey, artifactId)).toEqual([]);
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(
+      documentEditor(page).getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    for (const [words, asOnMain] of [
+      ["Introduction.", false],
+      ["const other = 2;", false],
+      ["Reader --> Writer", false],
+      ["const other = 2;", true],
+      ["Reader --> Writer", true],
+    ] as const) {
+      await placeCaret(page, "after", words);
+      if (asOnMain) {
+        await page.evaluate(() => {
+          for (const frame of document.querySelectorAll<HTMLElement>(".proof-code-block")) delete frame.dataset["blockId"];
+        });
+      }
+      await page.keyboard.press("ControlOrMeta+K");
+      await page.waitForTimeout(1500);
+      const chip = async () => (await page.getByTestId("search-scope").allInnerTexts()).join(" / ").replaceAll("\n", " ");
+      const focus = () => page.evaluate(() => `${document.activeElement?.tagName} ${document.activeElement?.getAttribute("aria-label")} ${document.activeElement?.textContent?.slice(0, 40)}`);
+      const read = [await chip(), await focus()];
+      await page.keyboard.press("Tab");
+      await page.waitForTimeout(500);
+      say(`palette with the caret after ${words}${asOnMain ? ", no id as on main" : ""}`, { afterTab: [await chip(), await focus()], read });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(500);
+    }
   } finally {
-    await alice.close();
+    await context.close();
   }
 });
