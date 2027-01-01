@@ -74,3 +74,57 @@ test("the Inbox of the shell scenario passes at both sizes through the real page
   expect(failures(taken)).toEqual([]);
   expect(taken.sizes.map(({ size }) => size.name)).toEqual(["desktop", "phone"]);
 }, 60_000);
+
+test("the project page marks pending text even when a fixture uses the same wording", async () => {
+  const page = await browser.newPage();
+  const projects = Promise.withResolvers<void>();
+  const issues = Promise.withResolvers<void>();
+  const projectLoading = "Loading project…";
+  const issuesLoading = "Loading issues…";
+  const words = [projectLoading, issuesLoading];
+  try {
+    await page.route(
+      (url) => url.pathname === "/api/v1/projects",
+      async (route) => {
+        await projects.promise;
+        await route.continue();
+      }
+    );
+    await page.route(
+      (url) => url.pathname === "/src/features/project/IssuesTable.tsx",
+      async (route) => {
+        await issues.promise;
+        await route.continue();
+      }
+    );
+    await page.route("**/auth/shot-test/loading-words", (route) => route.fulfill({ json: words }));
+    await page.goto(`${target.pageUrl}/projects/CORE/issues`, {
+      timeout: 10_000,
+      waitUntil: "commit",
+    });
+    const served = await page.evaluate(async () => {
+      const answer = await fetch("/auth/shot-test/loading-words");
+      return await answer.json();
+    });
+    expect(served).toEqual(words);
+
+    const pendingProject = page.getByText(projectLoading, { exact: true });
+    await pendingProject.waitFor({ timeout: 7_000 });
+    const projectRole = await pendingProject.getAttribute("role");
+    projects.resolve();
+
+    const pendingIssues = page.getByText(issuesLoading, { exact: true });
+    await pendingIssues.waitFor({ timeout: 7_000 });
+    const issuesRole = await pendingIssues.getAttribute("role");
+    issues.resolve();
+
+    await page.getByRole("heading", { name: "Core", exact: true }).waitFor({ timeout: 7_000 });
+    await pendingProject.waitFor({ state: "hidden", timeout: 7_000 });
+    await pendingIssues.waitFor({ state: "hidden", timeout: 7_000 });
+    expect({ projectRole, issuesRole }).toEqual({ projectRole: "status", issuesRole: "status" });
+  } finally {
+    projects.resolve();
+    issues.resolve();
+    await page.close();
+  }
+}, 30_000);
