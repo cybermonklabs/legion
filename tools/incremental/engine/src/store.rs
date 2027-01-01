@@ -36,8 +36,9 @@ fn engine() -> String {
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// The file of a store that each one open on it holds locked SHARED ([`hold_going`]).
-const GOING: &str = "going";
+/// The part of a store whose directory each store open on it holds locked SHARED ([`hold_going`]). No file of its own: a
+/// look at a store that an older engine made writes nothing new.
+const GOING: &str = "objects";
 /// The directories of a store but `layers` ([`Store::open`]).
 const PARTS: [&str; 7] = ["records", "objects", "views", "withdrawals", "scratch", "halves", "originals"];
 
@@ -522,8 +523,8 @@ pub struct Store {
     took_others: bool,
     /// The objects that no store here holds, but whose bytes the host checked it can bring ([`Store::promise`]).
     promised: HashSet<String>,
-    /// The file [`GOING`] of this store, locked SHARED for as long as the store is open ([`hold_going`]): a collection that
-    /// gets it EXCLUSIVE knows that no other store is open on the directory ([`Store::collect_alone_by`]).
+    /// The directory [`GOING`] of this store, locked SHARED for as long as the store is open ([`hold_going`]): a collection
+    /// that gets it EXCLUSIVE knows that no other store is open on the directory ([`Store::collect_alone_by`]).
     going: Option<fs::File>,
 }
 
@@ -2583,7 +2584,7 @@ impl Store {
         if going.try_lock().is_ok() {
             return true;
         }
-        let _ = going.lock_shared();
+        let _ = going.try_lock_shared();
         false
     }
 
@@ -2649,7 +2650,7 @@ impl Store {
             self.sweep_shared("objects", |name, written| !named.contains(name) && (alone || written < day))?;
         self.sweep_shared("scratch", |_, written| written < day)?;
         if alone && let Some(going) = &self.going {
-            let _ = going.lock_shared();
+            let _ = going.try_lock_shared();
         }
         Ok(Collected { records, objects, alone })
     }
@@ -3173,14 +3174,25 @@ impl Store {
     }
 }
 
-/// Opens the file [`GOING`] of the store at `dir` and locks it SHARED: each store that is open on the directory, a run's or
-/// a look's, holds it so, and a collection alone waits for none of them ([`Store::collect_alone_by`]). A run waits here while a
-/// collection holds it EXCLUSIVE, which is short. `None` where the file can not be made or the system gives no lock: such a
-/// store keeps no collection from being alone, and gets none alone itself.
+/// Opens the directory [`GOING`] of the store at `dir` and locks it SHARED: each store that is open on the directory, a run's
+/// or a look's, holds it so, and a collection alone waits for none of them ([`Store::collect_alone_by`]). A collection holds it
+/// EXCLUSIVE only while it takes its objects away; one that is stopped then holds up nobody for longer than
+/// [`WRITES_WITHIN`]: after that the store goes on without the lock, and a collection can then take an object of it that it
+/// names later, which costs one more run of that unit. `None` where the directory can not be opened or the system gives no
+/// lock: such a store keeps no collection from being alone, and gets none alone itself.
 fn hold_going(dir: &Path) -> Option<fs::File> {
-    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(GOING)).ok()?;
-    file.lock_shared().ok()?;
-    Some(file)
+    let going = fs::File::open(dir.join(GOING)).ok()?;
+    let began = Instant::now();
+    loop {
+        match going.try_lock_shared() {
+            Ok(()) => return Some(going),
+            Err(fs::TryLockError::WouldBlock) if began.elapsed() < WRITES_WITHIN => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(fs::TryLockError::WouldBlock) => return Some(going),
+            Err(fs::TryLockError::Error(_)) => return None,
+        }
+    }
 }
 
 /// When a file of `objects` or `scratch` was written, for its age: the later of its time of a modification and its time of a
