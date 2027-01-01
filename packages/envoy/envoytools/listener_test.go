@@ -590,12 +590,17 @@ func TestABroadcastThatLosesAnAnswerNamesEachOutcomeAndKeepsItsKeys(t *testing.T
 	}
 }
 
-type blocking struct{ started, ended chan struct{} }
+type blocking struct {
+	attempts       atomic.Int32
+	start, end     sync.Once
+	started, ended chan struct{}
+}
 
-func (b blocking) RoundTrip(req *http.Request) (*http.Response, error) {
-	close(b.started)
+func (b *blocking) RoundTrip(req *http.Request) (*http.Response, error) {
+	b.attempts.Add(1)
+	b.start.Do(func() { close(b.started) })
 	<-req.Context().Done()
-	close(b.ended)
+	b.end.Do(func() { close(b.ended) })
 	return nil, req.Context().Err()
 }
 
@@ -603,9 +608,26 @@ func TestACancelledCallStopsItsRequest(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	r.Env["ENVOY_TOKEN"] = "token-for-the-cancel-case"
 	config := r.Config()
-	transport := blocking{started: make(chan struct{}), ended: make(chan struct{})}
+	transport := &blocking{started: make(chan struct{}), ended: make(chan struct{})}
 	config.Transport = transport
-	session := connect(t, envoytools.Options{Config: config})
+	server, err := envoytools.NewServer(envoytools.Options{Config: config})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handled := make(chan struct{}, 1)
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if method == "tools/call" {
+				select {
+				case handled <- struct{}{}:
+				default:
+				}
+			}
+			return result, err
+		}
+	})
+	session := connectServer(t, server)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
@@ -620,11 +642,24 @@ func TestACancelledCallStopsItsRequest(t *testing.T) {
 	cancel()
 	select {
 	case <-transport.ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the listener request did not end within 5 s of the cancel")
+	case <-time.After(2 * time.Second):
+		t.Error("the listener request did not end within 2 s of the cancel; only the client's own bound of 5 s on an attempt would end it")
 	}
-	if err := <-done; err == nil {
-		t.Error("the cancelled call returned no error")
+	select {
+	case <-handled:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the cancelled call's handler did not return within 15 s: UNKNOWN")
+	}
+	if n := transport.attempts.Load(); n != 1 {
+		t.Errorf("the cancelled call made %d listener attempts; want the one the cancel stopped, and no attempt after it", n)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("the cancelled call returned no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the cancelled call did not return to the client within 5 s of its handler: UNKNOWN")
 	}
 	if trades := r.Broker.Sessions(); len(trades) != 0 {
 		t.Errorf("the cancel case traded a credential: %v", trades)
