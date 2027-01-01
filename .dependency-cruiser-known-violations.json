@@ -1297,18 +1297,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/proof-editor/src/block-pointers.ts",
-    "to": "packages/proof-editor/src/block-schema.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/proof-editor/src/block-schema.ts",
-    "to": "packages/proof-editor/src/block-pointers.ts",
-    "owner": "INFRA-7133"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/proof-editor/src/editing-session.ts",
     "to": "packages/proof-editor/src/pending-sync.ts",
     "owner": "INFRA-7133"
