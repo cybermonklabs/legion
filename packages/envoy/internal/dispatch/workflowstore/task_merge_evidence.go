@@ -528,10 +528,14 @@ func (w *TaskWorkflow) resultBindsPull(a *TaskAttempt, repo string, number int) 
 		return false
 	}
 	definition := w.resultMergeTask(a, selected)
-	if !definition.ProducesWork() && (definition.Merges == nil || !*definition.Merges) {
+	if !definition.canBindResultPull() {
 		return false
 	}
 	return w.SeparatelyMerges(definition) || a.Report.PullRequest != nil
+}
+
+func (task PlanTask) canBindResultPull() bool {
+	return task.ProducesWork() || task.Merges != nil && *task.Merges
 }
 
 func resultNamesPull(a *TaskAttempt, repo string, number int) bool {

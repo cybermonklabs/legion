@@ -298,19 +298,36 @@ func DuplicateTaskPullBindingReason(task, other, repository string, number int) 
 }
 
 // ValidateSavedTaskPullBindings checks whether a selection introduces two bindings to one pull request.
-func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previous, selected *Plan) error {
+func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previous, selected *Plan, prior *TaskWorkflow) error {
 	if len(selected.Tasks) < 2 {
 		return nil
 	}
 	continuesSelected := previous.TaskForm() && previous.ID == selected.ID && previous.Generation == selected.Generation
-	retainsDeclaration := func(task PlanTask) bool {
-		if !continuesSelected {
-			return false
-		}
+	previousDeclaration := func(task PlanTask) *PlanTask {
 		held := previous.TaskByKey(task.TaskKey())
-		return held != nil && held.PullRequest == task.PullRequest && strings.EqualFold(held.Repository, task.Repository)
+		if held == nil || held.TaskKey() != task.TaskKey() ||
+			!continuesSelected && (task.BlockID == "" || task.BlockID != held.BlockID) ||
+			held.PullRequest != task.PullRequest || !strings.EqualFold(held.Repository, task.Repository) {
+			return nil
+		}
+		return held
 	}
-	declared := make(map[ReportPullIdentity]PlanTask)
+	owns := func(task PlanTask, identity ReportPullIdentity) bool {
+		if prior != nil {
+			if attempt := prior.TaskResultAttempt(prior.Slot(task.TaskKey())); attempt != nil {
+				if attempt.Delivered && prior.savedResultPullIdentity(attempt) == identity {
+					return false
+				}
+				task = task.withRoleTypeFrom(attempt)
+			}
+		}
+		return task.canBindResultPull()
+	}
+	type declaration struct {
+		PlanTask
+		owner, retained, retainedOwner bool
+	}
+	declared := make(map[ReportPullIdentity][]declaration)
 	for _, task := range selected.Tasks {
 		if task.PullRequest == 0 {
 			continue
@@ -320,42 +337,42 @@ func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previou
 			return err
 		}
 		if identity.Known() {
-			if other, duplicate := declared[identity]; duplicate {
-				if retainsDeclaration(task) && retainsDeclaration(other) {
-					continue
+			held := previousDeclaration(task)
+			next := declaration{PlanTask: task, owner: owns(task, identity), retained: held != nil,
+				retainedOwner: held != nil && owns(*held, identity)}
+			for _, other := range declared[identity] {
+				if !next.retained || !other.retained ||
+					next.owner && other.owner && (!next.retainedOwner || !other.retainedOwner) {
+					return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, task.Repository, task.PullRequest))
 				}
-				return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, task.Repository, task.PullRequest))
 			}
-			declared[identity] = task
+			declared[identity] = append(declared[identity], next)
 		}
 	}
-	if len(declared) == 0 {
+	if len(declared) == 0 || prior == nil {
 		return nil
 	}
-	workflow, err := readTaskWorkflowFacts(ctx, q, selected.Issue)
-	if err != nil {
-		return err
-	}
-	prior := *workflow
-	prior.Plan = previous
+	workflow := *prior
+	workflow.Plan = selected
 	for _, task := range selected.Tasks {
-		attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
-		if attempt == nil || attempt.Report == nil {
+		attempt := prior.TaskResultAttempt(prior.Slot(task.TaskKey()))
+		if attempt == nil || attempt.Report == nil || attempt.Delivered {
 			continue
 		}
 		pull := ResultPullRequest(attempt)
 		if pull == nil || !workflow.resultBindsPull(attempt, pull.Repository, pull.Number) {
 			continue
 		}
-		identity := workflow.savedResultPullIdentity(attempt)
-		other, bound := declared[identity]
-		if !bound || other.TaskKey() == task.TaskKey() {
-			continue
+		identity := prior.savedResultPullIdentity(attempt)
+		for _, other := range declared[identity] {
+			if other.TaskKey() == task.TaskKey() || !other.owner {
+				continue
+			}
+			if other.retainedOwner && prior.resultBindsPull(attempt, pull.Repository, pull.Number) {
+				continue
+			}
+			return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, other.Repository, other.PullRequest))
 		}
-		if retainsDeclaration(other) && prior.resultBindsPull(attempt, pull.Repository, pull.Number) {
-			continue
-		}
-		return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, other.Repository, other.PullRequest))
 	}
 	return nil
 }

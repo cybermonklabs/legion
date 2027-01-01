@@ -1451,7 +1451,9 @@ func TestASelectedPlanKeepsAliasBindingsOnTextEdit(t *testing.T) {
 	}
 	first := ":::plan_task{#one}\nFirst work.\n:::\n\n:::plan_task{#two}\nSecond work.\n:::\n"
 	second := strings.Replace(first, "First work.", "First work with revised instructions.", 1)
-	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", first, second)
+	third := strings.Replace(second, "Second work.", "Review the work.", 1)
+	fourth := strings.Replace(third, "Review the work.", "Review and merge the work.", 1)
+	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", first, second, third, fourth)
 	path := "/plans/" + uuid.NewString()
 	tasks := []map[string]any{
 		{"id": "one", "role": "implementer", "merges": true, "repository": old, "pull_request": number},
@@ -1482,4 +1484,27 @@ func TestASelectedPlanKeepsAliasBindingsOnTextEdit(t *testing.T) {
 	}
 	tasks[0]["text"] = "First work with revised instructions."
 	apitest.WantStatus(t, "an in-flight plan keeps its original task and pull bindings on a text-only version", selectVersion(2), http.StatusOK)
+
+	tasks[1]["role"], tasks[1]["merges"] = "reviewer", false
+	tasks[1]["attests"] = []string{"one"}
+	apitest.WantStatus(t, "keep the second alias as a review input", selectVersion(3), http.StatusOK)
+	refuseNewOwner := func() {
+		t.Helper()
+		tasks[1]["merges"] = true
+		response := selectVersion(4)
+		tasks[1]["merges"] = false
+		apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
+		reason := workflowstore.DuplicateTaskPullBindingReason("two", "one", renamed, number)
+		if !strings.Contains(response.Body.String(), reason) {
+			t.Fatalf("the new merge binding was refused for a different reason: %s", response.Body)
+		}
+	}
+	refuseNewOwner()
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+	work := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "one"))
+	worker := f.Worker(t, "session-alias-producer")
+	pull := nextChangeWork{head: apitest.TaskWorkflowHead, pull: number}
+	f.ReportFor(t, work, f.ConfirmAt(t, work, worker, pull.head), worker, pull.published("Published the work"))
+
+	refuseNewOwner()
 }

@@ -381,8 +381,9 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	checkAttestations := taskForm && holder.Current
+	checkPullBindings := len(tasks) > 1 && len(pullReads.observed) != 0
 	var priorWorkflow *workflowstore.TaskWorkflow
-	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
+	if previous.TaskForm() && (checkPullBindings || checkAttestations && !previous.FixedGroup()) {
 		priorWorkflow, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -603,7 +604,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := workflowstore.ValidateSavedTaskPullBindings(ctx, tx, write.previous, selected); err != nil {
+	if err := workflowstore.ValidateSavedTaskPullBindings(ctx, tx, write.previous, selected, write.priorWorkflow); err != nil {
 		return nil, nil, err
 	}
 	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
