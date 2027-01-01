@@ -2288,6 +2288,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
+- The stream's duplicate window holds across subjects, and the read at the sequence a duplicate names (`bus.Client.KeptCopyAt`, which names no subject) takes the message on whichever of the role's lanes holds it.
+  It refuses a message on any other subject as no copy of the role, and answers `nats.ErrMsgNotFound` only where the stream holds nothing at that sequence.
+  A duplicate that names no sequence is an error for every writer of a kept copy (`bus.ErrDuplicateWithoutSequence`), since it does not show that the stream holds the copy.
+
 - A relay remembers settled messages only so that a late answer still counts, and forgetting one never decides delivery, acknowledgement, retry or authorization.
   It keeps at most 1,024 messages of a session that it acknowledged without a counted completion, and past that forgets the one with the lowest stream sequence and counts it in `envoy_session_delivery_history_evicted_total`.
   A late completion of a forgotten message counts nothing and sends no role receipt: the price of a window that no session can grow, where an admission limit would stall the session's mail.
@@ -2452,6 +2456,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Some walks join the cursor only through a stretch that the drain searched for itself.
   Such a walk counts only while the stream also holds the message that this search rests on: after the stream lost its newest messages, others can stand in that stretch.
 
+- A search that comes to a storage block which the server cannot open gets no answer, wherever it would have gone on.
+  So the walk asks from further and further ahead until the server answers (`bus.Client.UnreadKeptThrough`), keeps the stretch in `keptWalks` for as long as the same leader leads, and reads on behind it.
+  Where no kept message that can be read lies behind the stretch, it ends at the stream's last message of any subject, and that message takes the place of the newest kept one as the walk's end (`keptWalkEnd`).
+  It stays the end while no more messages are kept than before and a search from behind it finds none.
+  Then the loop reads every kept message that it does not remember from an earlier pass, and has the stream count those of each lane (`countUnreadKept`).
+  A lane that lacks none has nothing in the stretch, nor has one whose newest message can be read and lies before the first stretch, and its drain goes past it.
+  A lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a lane, those that hold nothing more left out; past that its drain stops at the block.
+  The drains wait for the count, and what only looks at a lane does not (`keptLook`): a send of Dispatch's, a daemon's hand-over and the scan for wakes take what a walk has listed in the gaps and then read on behind the stretch.
+  A daemon's hand-over that found no copy, and passed a gap or a stretch that may hold one, is answered like one whose lane cannot be read.
+
 - After the listener's start and after each change of the stream's leader no walk stands, and each claimed or returning role that has more than one copy left on its lane has the same stretch before it.
   So a drain searches only a short stretch for itself.
   Where its lane's newest copy lies `keptSearchReach` messages or more past where its search would begin, it sends no search.
@@ -2460,6 +2474,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The lane is set aside until a walk finds a copy of its role or ends.
   The role's other lanes are walked meanwhile, and the wait counts in none of the drain's own sixty seconds.
   It ends with the handover's window, at ERROR, and the sweep hands over what is left.
+
+- The write of a gap carries an identity (`end_id`).
+  A listener whose write got no answer looks for it before its next pass over the lane, in the first record after the one that the write expected (`keptGapNote`), and writes the ERROR line and the count only where the gap is its own.
+  It reads the lane first and then looks for that record, `keptSearchMessages` messages at most in one pass, and goes on from there in the next.
+  Nothing that this search meets holds the lane back.
+  Until it can read the record, the sweep takes the lane as one with work left.
 
 - A send that Dispatch hands over waits behind the kept messages of its role, so it looks for the lane's next one too.
   Where that one lies far, the send asks for the walk itself, whether or not another listener's claim on the lane stands (`roleSend.readOlderKept`).
@@ -2830,6 +2850,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While the deployed stream does not capture the hand-off subject itself, as when a hub move's quiesce narrows `notifications.legion.>`, as a read of its subjects made for the hand-off's publish confirms, the hand-off sends nothing (`bus.Client.PublishRetained`), and the send gets the not-sent `503` row below, recorded `subject_not_deployed`, which costs the sender nothing; the same send, made again, is handed off once the stream captures the subject again, which its own read finds.
   The listener decides the hand-off before it stores the message for the known-session record (`sendHandler`).
   A `connected_only` send, a body that carries `"handoff": false` and a send whose `source` is `envoy` are never handed off.
+
+- The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`, `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`, `subject_not_deployed`, `listener_stopping` and `sender_rate_limited`, plus `no_live_session` for send, `session_stopped` for a `connected_only` send whose target is stopped and for a `connected_only` role publish or role-marked send that no live session takes, `capability_refused` for send and a role send, `publish_denied` for send and publish alike, since a publish on either transport can be denied, and `role_unclaimed`, `role_lapsed`, `role_claim_unreadable`, `forward_unsettled`, `forward_key_conflict`, `delivery_failed`, `role_message_ended`, `role_pass_busy` and `role_pass_unavailable` for publish.
+  `role_message_ended` is the `410` for the repeat of a message that the role service kept and that ended unread.
+  `role_pass_busy` and `role_pass_unavailable` are for a role send that the role service hands over, and mean what the answer's code of the same name means.
 
 - A send that names its `idempotency_key` is handed off, by this route or by the role route once its role's claim has moved, under the one message id its copy would be stored under on the agent subject, and its retry asks the stream what that id stored before any probe or decision, so, while every attempt reaches a build that makes this lookup ("Session state" above names the upgrade's exception), one message takes one destination: the retry is answered the copy the first send left, the stored copy or the hand-off, with `duplicate: true`, and nothing more is stored or handed off
 
@@ -3253,6 +3277,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener compares the old and new filters without querying how many messages remain on those subjects.
   An update logs once the server applies it.
 
+- At its start a drain takes a message past the cursor's `kept` that the cursor still claims, then what a walk has listed inside the gaps, from a gap's start on and only as far as walks that join one another read without a break (`nextKeptCopyInGap`).
+  Where none has, as on a listener that has walked nothing, it asks for that walk and goes on without it.
+  What a walk read begins at its `began`.
+  For a lane's next message a walk of the sweep counts from the stream's start on (`from`), since all before its `began` was done, but for a gap or a lost cursor record it counts for what it read alone.
+  So an ask for one of those (`keptWalkAwaited.whole`) has the loop read what lies before the `began` of such a walk, and no other ask does.
+  A gap ends once such walks have read all of it and list nothing more, or once the stream's first message lies behind it.
+  While a message of a gap waits, the sweep's next walk begins at the gap's start (`keptSweepHold`).
+  Each pass of the sweep asks once from each noted stretch on.
+  Where the server answers, the walks that went past it count no more, nor does one that still runs, and the pass begins at the stream's start.
+
 - A restart in fixed naming mode logs after the old consumer is deleted, even if its replacement fails.
   If the delete goes unanswered, the listener reads the consumer back within the restart budget, for at most two seconds.
   It logs if the consumer is gone, omits the warning if the consumer is still present, and logs with `delete_confirmed` set to `false` if the read also fails.
@@ -3319,6 +3353,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That answer carries `recipients`, the sessions other than the sender whose interest row follows the topic, or, for a session with no interest row or one that names no topic, whose known-session record does, through a topic the filter built from its stored row holds ("Session consumers" above), and `recipients_connected`, how many of those are live; a topic no session follows that way answers `recipients` 0, and a publish taken over core NATS, which happens only where the request's read of the stream's subjects, the read that refuses an uncaptured topic, could not be made, leaves both counts out, since whether the stream stores it is unknown: absent counts mean the listener does not know them.
   Counting a controller notice lane reads that role's claim record from the role bucket stream's leader, within 500 ms, and a read that did not answer leaves both counts out.
   A publish under a Legion daemon's own secrets-broker token (`daemonCaller`) carries neither count, and the listener makes no count for it, since the daemon reads only the holder of its answer; a publish under the shared bearer is counted, since no rule there tells the daemon from the callers whose answers a session may show.
+
+- The stream answers the publish as a duplicate of another request's copy (a repeat under the same key), and the listener reads that copy back at the sequence the verdict named: `200` as the rows above, with `duplicate: true` and an answer read from the stored copy (`publishHeld`, `cmd/listener/stored_copy.go`), which for a message to a session can lie on its agent subject or on Dispatch's form for it, since both are stored under one message id (`readCopyAt`): the copy's envelope whole (its `event_id`, `issued_at` and body) to the request's own copy and to the copy's own sender (the same `source` and the `source_session` the copy names, and, where the request presents a broker token, the session it proves) that may see that session and read the topic the copy names (a copy that names no session is whole to its own request and, of the callers that may read that topic, to three that repeat it: a Legion daemon proven by its token, under a daemon's key and with the same message, unless the copy's `sender` names another daemon (`senderOf`, `cmd/listener/stored_copy.go`); a session that names none either and whose send the role service hands over, with the same message under another key; and Dispatch, for its own message in a send that the role service hands over (`passedRepeat`, `cmd/listener/role_pass_send.go`); a copy that names the daemon's session is whole to that daemon only for the same message; and to a session whose send the role service hands over, its own copy is whole only for the same message); to the copy's own sender that may not see the session, such as one that never registered, the request's own envelope with the copy's `event_id`, times and `expects_reply`, where both have the same `payload_summary` and `payload` and the same topic, or the same role; to anyone else, and to that sender for other words or another role, where the request names `Envoy-Reads: key-taken` (`listenerwire.ReadsHeader`), only the copy's `event_id`, times, `dedupe_key` and `expects_reply` with the request's own `topic`, and otherwise the envelope the listener built for the request (`requestSender.answer`); the record line names the copy's `event_id` and the request's own sender; a verdict on a resend (`bus.StoredAck.Resent`: the bus's own after the connection's loss took the first send's answer, or one `publishPastInProcess` made after an unanswered send was refused as still in process) that names this request's first send is answered as a new copy, with no `duplicate`; a role send's repeat from a session that has since taken the role, which forwards nothing, is answered from the forward this listener's record names for the earlier holder for the same request (`settledBeforeForward`): the record is the listener's own and lasts 10 minutes; a repeat after that or on another listener answers its own new envelope
 
 - The interest index answers the count's match for every machine in one walk (`store.Registry.MatchAllMachines`), so the count's work follows the topic's followers and does not grow with the number of machines (`recipientCounts`).
   A role topic is forwarded to its live holder's agent subject and answered once the stream stored that forward, or after four seconds with a 504, or with a 503 `maybe_stored` where the stream may hold the forward (see "Role delivery and exceptions").
@@ -4464,6 +4500,30 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch leaves a refused message or comment mention pending and retries the same attempt.
   If the listener still refuses after the hour, Dispatch records the attempt as failed with the listener's reason.
 
+- `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` keeps such a publish all the same, for a daemon of an earlier release, and hands it to a stopped agent's daemon only when it sets `"handoff": true`; its copy ends telling no one.
+  It has no effect on a role that the role service serves, which keeps a send that names no session for a live holder alone.
+  Two publishes under the source `dispatch` that name no `source_session` are kept whatever that setting says: one that asks for a keep time (`keep_for`, below), and one that names a Dispatch post (`dispatch_post`, `{"kind":"comment"|"message","id":"<uuid>"}`, `listenerwire.DispatchPost`).
+
+- Where the cursor record of a lane lies in the stretch, a server that has let go of the block's list of subjects answers a write as for a lane with no record.
+  So the drain writes a record that expects none (`goPastUnreadCursor`), once walks that have ended, and its own reads behind them, have gone from the last stretch to the newest kept message and found no record of the lane there.
+  A walk that still runs is waited for: the record can lie in a block that it has yet to come to.
+  A server that still has the list refuses that write with the old record's sequence (`bus.NamedLastSequence`), and the drain writes again in its place, with a gap that ends with the stretch of that sequence.
+  The gap of the new record names no start.
+  It says that the old record is the lane's newest one at or before a sequence, and the gap begins behind that record's `kept`.
+  Where the server named the old record, the drain reads that one alone.
+  Otherwise it waits until the walks have read every record of the lane that the stream counts (`readFormerCursor`).
+
+- A block can go bad after the walks have passed it.
+  A listed copy in it then has the listener walk again from there.
+  A lane's record is in no list of copies, so the first time that the sweep cannot read one and no stretch is noted, its next pass begins at the stream's start (`recordUnread`).
+  Where that walk notes no stretch either, the record is damaged alone, and the lane waits.
+  Where a stretch is noted already and a walk that stands had read the record, the drain reads once from the record's number on: that notes the block in which the record lies now, and the drain goes past it (`goPastUnreadCursor`).
+  A record that stays unread is reported once for as long as the same leader leads, with the gap's own line where there is a gap.
+
+- Where the message that a duplicate names has left the stream, the listener's keep stores the message again, because it answers the sender until when the copy is kept.
+  A takeover and a session's relay take their copy as stored, because that message can have been handed over already, and a second copy would hand it over twice.
+  The withdrawal of a late forward and the check whether one was withdrawn end with an error, because nothing there tells a withdrawal mark from a copy.
+
 - A session of `nativeclient` stores nothing in NATS: its heartbeat, its claims and its receipts are requests, and the services store what they say.
   Each role has one loop, which waits for no call, so a slow host or a stuck request of one role delays no other.
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
@@ -5158,6 +5218,12 @@ Agent messages ────────────> NATS ── JetStream ─�
 - `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to its end, whose messages the start rests on the stream still held after the lane heads, and whose context did not end, so copies walked with no pass counted are passes that failed or were cut off.
   A walk that finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep, which waits for the role's next live holder.
   Each forwarded copy carries `kept_at`, the Unix-millisecond time its message was first kept, so the holder can judge the message's age, and the forward's headers carry the same time (`Envoy-Keep-Since`, `bus.Keep.Since`): a takeover's copy of the frame keeps it, and a copy's keep window counts from it, not from the copy's own store time (`bus.KeptCopyStart`), so a message moved from holder to holder ends, with its dead letter, one window after its publish.
+
+- The first bind of a receive term does so before it gives the relays that term (`sessionRelays.setOwned`).
+
+- The first successful subscription for a receive term sets relay ownership: `sessionRelays.setOwned` takes the term as a `relayTerm`.
+  Ending the receive term clears ownership (`sessionRelays.clearOwned`).
+  Tests give the relays a term that never ends (`setOwned(endlessTerm())`).
 ## Session access
 
 - `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
