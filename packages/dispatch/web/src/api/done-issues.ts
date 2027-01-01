@@ -54,7 +54,7 @@ export const issueCountQuery = (project: string, statuses: readonly string[]) =>
       const { total } = await same(() =>
         readIssues(project, { limit: 1, status: [...statuses] }, context.signal)
       );
-      return total;
+      return { total };
     },
   });
 

@@ -77,7 +77,7 @@ const projectOf = (key: string, name: string) => ({
   open_asks: 0,
   proven_sessions: false,
 });
-const CORE = projectOf("CORE", "Core");
+export const CORE = projectOf("CORE", "Core");
 const OPS = projectOf("OPS", "Operations");
 
 const inWindow = (at: string | null, from: string | null, to: string | null) =>

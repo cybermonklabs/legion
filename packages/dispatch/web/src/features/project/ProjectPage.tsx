@@ -5,7 +5,6 @@ import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from
 import { Link, useNavigate } from "react-router-dom";
 
 import { canReadAgain } from "../../api/client";
-import { issueCountQuery } from "../../api/done-issues";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
@@ -54,6 +53,7 @@ import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { type IssuesView, issuesViewOf } from "./issues-table-view";
 import { LateAccessPanel } from "./LateAccessPanel";
+import { useIssueCount } from "./still-listed";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -91,12 +91,10 @@ function ProjectIssues({
   const navigate = useNavigate();
   const [listed, setListed] = useState<{ count: number | undefined; view: IssuesView }>();
   const onCount = useCallback((count: number | undefined) => setListed({ count, view }), [view]);
-  const done = useQuery({ ...issueCountQuery(project, ["done"]), enabled: view !== "done" }).data;
-  const open = useQuery({
-    ...issueCountQuery(project, openIssueStatuses),
-    enabled: view !== "open",
-  }).data;
-  const counts = { done: done || undefined, open: open || undefined };
+  const counts = {
+    done: useIssueCount(project, ["done"], view !== "done"),
+    open: useIssueCount(project, openIssueStatuses, view !== "open"),
+  };
   if (listed?.view === view && listed.count !== undefined) counts[view] = listed.count;
   return (
     <>

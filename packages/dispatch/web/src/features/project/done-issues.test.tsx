@@ -8,6 +8,7 @@ import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { answerBoardReads } from "../../__tests__/board-reads";
 import {
   answerDoneReads,
+  CORE,
   doneIssue,
   doneIssues,
   pagesWithFacts,
@@ -16,7 +17,7 @@ import {
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
-import { doneIssuesKey } from "../../api/done-issues";
+import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
@@ -24,6 +25,7 @@ import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh
 import type { DispatchEvent } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { openIssueStatuses } from "./board-model";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
@@ -490,12 +492,39 @@ test("the tab Open pressed in Done lists the open issues for a reader who prefer
   expect(screen.getByRole("tab", { name: "Open 1" })).toHaveFocus();
 });
 
-test("a tab that is not open gives no number for an empty answer", async () => {
-  answerDoneReads({ issues: doneIssues(1) });
-  openProject();
-  await screen.findByRole("tab", { name: "Done 1" });
+const openCountAnswered = (client: DispatchQueryClient) =>
+  waitFor(() =>
+    expect(client.getQueryData(issueCountQuery("CORE", openIssueStatuses).queryKey)).toBeDefined()
+  );
+
+test("the tab that is not open shows its 0 once a later read of the projects still lists the project", async () => {
+  const projects = Promise.withResolvers<void>();
+  answerDoneReads({ hold: { projects: projects.promise }, issues: doneIssues(1) });
+  const client = openProject("/projects/CORE/issues?view=done", (before) =>
+    before.setQueryData(projectsQuery().queryKey, [CORE])
+  );
   await rowShown("CORE-1");
+  await openCountAnswered(client);
   expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+  projects.resolve();
+  expect(await screen.findByRole("tab", { name: "Open 0" })).toBeVisible();
+});
+
+test("a project that went out of reach shows no 0 on the tab that is not open", async () => {
+  const server = answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  const client = openProject();
+  await screen.findByRole("tab", { name: "Open 1" });
+
+  const projects = Promise.withResolvers<void>();
+  server.access = "hidden";
+  server.hold = { projects: projects.promise };
+  act(() => refreshQueries(client, accessSensitiveReads));
+  await openCountAnswered(client);
+  expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+  projects.resolve();
+  await screen.findByRole("heading", { name: "Page not found" });
 });
 
 test("the Board picked in Done opens the Board of the open issues", async () => {

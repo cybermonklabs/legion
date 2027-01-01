@@ -2228,7 +2228,7 @@ test("a direct access change refreshes that project's access panel and clears op
   const done = [...doneIssuesKey("PROJ"), "page", {}, 50, 0];
   const otherDone = issueCountQuery("OTHER", ["done"]).queryKey;
   queryClient.setQueryData(done, { items: [] });
-  queryClient.setQueryData(otherDone, 4);
+  queryClient.setQueryData(otherDone, { total: 4 });
   const otherSteps = ["issue", "OTHER-1", "steps"];
   queryClient.setQueryData(otherSteps, { issue: "OTHER-1", tasks: [] });
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
@@ -2266,7 +2266,7 @@ test("an access group change clears the reads of Done across projects", () => {
   const otherDone = issueCountQuery("OTHER", ["done"]).queryKey;
   const access = ["project-access", "PROJ"];
   queryClient.setQueryData(done, { items: [] });
-  queryClient.setQueryData(otherDone, 4);
+  queryClient.setQueryData(otherDone, { total: 4 });
   queryClient.setQueryData(access, { owner: "alice" });
   const issue = ["issue", "OTHER-1"];
   const steps = [...issue, "steps"];

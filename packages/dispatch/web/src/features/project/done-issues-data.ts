@@ -16,13 +16,12 @@ import {
   factsOf,
   planFactsQuery,
 } from "../../api/done-issues";
-import { projectsQuery } from "../../api/queries";
-import { readAfresh } from "../../api/query-client";
 import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
 import { readDeployment } from "../shell/DeploymentResilience";
 import type { ListingRead } from "./issues-table-data";
 import { columnFilterSpec, narrowsNothing, type View } from "./issues-table-model";
 import { DONE_SORT } from "./issues-table-view";
+import { useStillListed } from "./still-listed";
 
 const NO_FACTS: FactsByKey = {};
 const ASK_AGAIN_MS = 60_000;
@@ -68,24 +67,6 @@ function useLastShown<Data, Key extends QueryKey>(
   }
   const held = last.within === within && !read.isError ? before.data : undefined;
   return { read, shown: read.data ?? held };
-}
-
-function useStillListed(project: string, emptyAnswer: object | undefined): boolean {
-  const client = useQueryClient();
-  const [believed, setBelieved] = useState<object>();
-  useEffect(() => {
-    if (emptyAnswer === undefined) return;
-    let waiting = true;
-    const { queryKey } = projectsQuery();
-    void readAfresh(client, queryKey).then((read) => {
-      const listed = client.getQueryData(queryKey)?.some(({ key }) => key === project);
-      if (waiting && read && listed === true) setBelieved(emptyAnswer);
-    });
-    return () => {
-      waiting = false;
-    };
-  }, [client, emptyAnswer, project]);
-  return emptyAnswer !== undefined && believed === emptyAnswer;
 }
 
 function useServedUntilRefused(error: Error | null): void {

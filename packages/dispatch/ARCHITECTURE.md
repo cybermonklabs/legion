@@ -55,6 +55,7 @@ Each concern goes through one module (paths under `web/src/`):
   After a rollback the one build that serves can be such a server: its first refusal stands until a reload, because each further try would take the rows away while it waits.
   `GET /api/v2/issues` answers a project that the reader lost with an empty list, as it answers a project with no done issue.
   So the view believes an empty answer only after a read of the projects that started later still lists the project, and shows that it loads until then.
+  The tab that is not open holds its count of 0 back by the same rule.
 
 - Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
   It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
