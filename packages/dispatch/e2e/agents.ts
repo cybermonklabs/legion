@@ -9,7 +9,7 @@ import {
 
 import type {
   BroadcastCreated,
-  CreateBroadcastInput,
+  CreateBroadcastV2Input,
   IssueCollaborators,
   Message,
   TmuxPlace,
@@ -462,7 +462,7 @@ export async function getBusEvents(session?: string): Promise<BusEvent[]> {
   });
 }
 
-export function isBroadcastInput(body: unknown): body is CreateBroadcastInput {
+export function isBroadcastInput(body: unknown): body is CreateBroadcastV2Input {
   return (
     typeof body === "object" &&
     body !== null &&
@@ -476,12 +476,12 @@ export function isBroadcastInput(body: unknown): body is CreateBroadcastInput {
   );
 }
 
-export function postedBroadcasts(page: Page): KeyedWrite<CreateBroadcastInput>[] {
+export function postedBroadcasts(page: Page): KeyedWrite<CreateBroadcastV2Input>[] {
   return watchWrites(page, "POST", "/api/v2/broadcasts", isBroadcastInput);
 }
 
-export function broadcastSends(page: Page): KeyedWrite<CreateBroadcastInput>[] {
-  const sends: KeyedWrite<CreateBroadcastInput>[] = [];
+export function broadcastSends(page: Page): KeyedWrite<CreateBroadcastV2Input>[] {
+  const sends: KeyedWrite<CreateBroadcastV2Input>[] = [];
   const owed = new Set<string | undefined>();
   const isBroadcastPost = (request: { method(): string; url(): string }) =>
     request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/broadcasts";

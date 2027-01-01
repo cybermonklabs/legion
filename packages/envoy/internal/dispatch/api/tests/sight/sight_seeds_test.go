@@ -301,8 +301,8 @@ func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour
 	broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 	f.PlantedIDs["broadcast"] = append(f.PlantedIDs["broadcast"], broadcast)
 	f.WalkMarkers = append(f.WalkMarkers, apitest.TourRecipient)
+	f.WalkValues["GET /api/v2/broadcasts/{id} {id}"] = broadcast
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		f.WalkValues["GET "+version+"/broadcasts/{id} {id}"] = broadcast
 		f.WalkValues["GET "+version+"/handoffs/{id} {id}"] = f.HiddenHandoff
 		f.WalkValues["GET "+version+"/lenses ?"] = url.Values{"on": {address}}.Encode()
 	}

@@ -14,10 +14,10 @@ import {
   memoryFiles,
   pressedLongAgo,
 } from "../../__tests__/kept-sends-harness";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   BroadcastCreated,
-  CreateBroadcastInput,
+  CreateBroadcastV2Input,
   Message,
   MessageDelivery,
 } from "../../api/types";
@@ -45,7 +45,7 @@ function press(body: string, key: string): BroadcastSend {
   };
 }
 
-function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"]) {
+function recipient(input: CreateBroadcastV2Input, state: MessageDelivery["state"]) {
   return {
     message: {
       author: { id: "alice", kind: "user" },
@@ -75,7 +75,7 @@ function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"])
 }
 
 function created(
-  input: CreateBroadcastInput,
+  input: CreateBroadcastV2Input,
   state: MessageDelivery["state"] = "sent"
 ): BroadcastCreated {
   return {
@@ -100,7 +100,7 @@ test("broadcasts go in press order, survive a reload, and a made one is kept no 
   const first = Promise.withResolvers<BroadcastCreated>();
   const createBroadcast = spyOn(api, "createBroadcast").mockReturnValueOnce(first.promise);
   const send = spyOn(api, "send").mockImplementation(async (request) => {
-    const input = request.body as CreateBroadcastInput;
+    const input = request.body as CreateBroadcastV2Input;
     return created(input) as never;
   });
   const before = new Writes(signedIn(), tab.page(), memoryFiles());
@@ -599,6 +599,79 @@ test.each([
         expect(send.mock.calls.map(([request]) => request.path)).toEqual(
           Array(takenUp + 1).fill("/api/v2/broadcasts")
         );
+      } finally {
+        send.mockRestore();
+        createBroadcast.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
+const endedAddress = "Dispatch was updated and no longer takes this request";
+
+test.each([
+  {
+    discard: false,
+    lost: false,
+    name: "at once",
+    status: `Could not send to 1 agent: ${endedAddress}`,
+  },
+  {
+    discard: true,
+    lost: true,
+    name: "after a first answer that was lost",
+    status:
+      "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+      `delivered. Dispatch's last answer: "${endedAddress}". With a Retry, it can be delivered twice.`,
+  },
+])(
+  "a broadcast that an earlier build sends to its ended address stops there with its text, refused $name, and its Retry after the update goes to /api/v2",
+  async ({ discard, lost, status }) => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const answers: Error[] = lost
+        ? [new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch"))]
+        : [];
+      const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+        bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+        return Promise.reject(
+          answers.shift() ??
+            new ApiError(
+              410,
+              { code: "API_V1_ENDED", error: endedAddress },
+              undefined,
+              undefined,
+              true
+            )
+        );
+      });
+      const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+      const client = signedIn();
+      try {
+        const pressed = press("Ship it.", "key-1");
+        const before = new Writes(client, tab.page(), memoryFiles());
+        enqueueBroadcast(before, pressed);
+        await tick(SEND_DEADLINE_MS);
+        expect(createBroadcast.mock.calls.map(([, { key }]) => key)).toEqual(
+          Array(lost ? 2 : 1).fill("key-1")
+        );
+
+        const after = new Writes(client, tab.page(), memoryFiles());
+        after.resume("alice");
+        await tick(SEND_DEADLINE_MS);
+        expect(send).not.toHaveBeenCalled();
+        for (const writes of [before, after]) {
+          expect(shownStatus(client, writes)).toEqual({ discard, status });
+        }
+
+        after.retry(after.rows()[0]?.id ?? 0);
+        await settle();
+        const retried = after.rows()[0]?.key ?? "";
+        expect(retried).not.toBe("key-1");
+        expect(send.mock.calls.map(([{ body, path }, { key }]) => ({ body, key, path }))).toEqual([
+          { body: pressed.input, key: retried, path: "/api/v2/broadcasts" },
+        ]);
       } finally {
         send.mockRestore();
         createBroadcast.mockRestore();

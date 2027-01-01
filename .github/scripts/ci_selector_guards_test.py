@@ -24,11 +24,13 @@ Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
-for package in re.findall(r'//([^\s:]*):\*', pool):
-    print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
+for package, target in re.findall(r'//([^\s:]*):(\S+)', pool):
+    if target == '*':
+        print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
     for kind, name, tags in rules.get(package, []):
-        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
-                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+        if target in ('*', name):
+            print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
+                                                       'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
@@ -320,6 +322,36 @@ class RequiredTest(RequiredFixture):
         result = self.select(head, rows, tags=tags | {shard: ['go-case-cap']},
                              implicit_members={family: [tagged]}, fails=True)
         self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr.splitlines())
+
+    def test_a_named_go_suite_keeps_its_shards_when_the_package_moves(self):
+        before, after = 'packages/envoy/internal/dispatch/pgchannels', 'dispatch/internal/pgchannels'
+        old_family, family = f'//{before}:pgchannels_test', f'//{after}:pgchannels_test'
+        first, second = f'{family}_shard_1', f'{family}_shard_2'
+        self.write(f'{before}/BUILD.bazel')
+        self.base = self.commit()
+        (self.root / after).parent.mkdir(parents=True)
+        self.git('mv', before, after)
+        head = self.commit()
+        root = 'source file //:BUILD.bazel'
+        old_rows = (f'{root}\nsource file //{before}:BUILD.bazel\nsh_test rule {old_family}\n'
+                    f'sh_test rule {old_family}_shard_2')
+        workspace = self.comparison(old_rows)
+        source = f'{root}\nsource file //{after}:BUILD.bazel\ntest_suite rule {family}'
+        tags = {family: ['manual'], first: ['go-case-cap'], second: ['go-case-cap']}
+        rows = f'{source}\nsh_test rule {first}\nsh_test rule {second}'
+        result = self.select(head, rows, tags=tags, members={family: [first, second]})
+        self.assertEqual([first, second], [label for label in result.stdout.splitlines()
+                                          if label.startswith(f'//{after}:')])
+
+        result = self.select(head, f'{source}\nsh_test rule {second}', tags=tags,
+                             members={family: [second]}, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: {old_family}, now {family}',
+                      result.stderr.splitlines())
+
+        self.results(f'{old_rows}\nsh_test rule {old_family}_shard_1', path=workspace / 'results')
+        result = self.select(head, rows, tags=tags, members={family: [first, second]}, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: {old_family}, now {family}',
+                      result.stderr.splitlines())
 
     def test_the_first_shards_of_a_small_test_preserve_its_required_coverage(self):
         family = '//pkg:fixture_test'
@@ -780,21 +812,26 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, definitions, set(), False))
 
-    def test_a_program_of_scripts_e2e_selects_the_type_check_that_compiles_it(self):
+    def test_a_file_of_scripts_e2e_selects_the_check_one_package_below_that_reads_it(self):
         self.write('.git/info/exclude', '/base\n/query\n/results\n')
         self.write('scripts/e2e/lib/BUILD.bazel')
-        for name in ('program.ts', 'program.sh', 'testdata/program.ts'):
+        for name in ('program.ts', 'program.sh', 'testdata/program.ts', 'testdata/program.sh'):
             self.write('scripts/e2e/' + name)
         self.base = self.commit()
         own = 'source file //scripts:BUILD\nsh_test rule //scripts:bun_test\n'
         compiled = own + 'source file //scripts/e2e/lib:BUILD.bazel\n'
-        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n' for name in ('bun_test', 'typecheck'))
+        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n'
+                            for name in ('bun_test', 'bun_test_start_settings_checkout', 'typecheck'))
+        scan = ['//scripts/e2e/lib:bun_test_start_settings_checkout']
         workspace = self.comparison('')
         for name, text, rows, checks in (
             ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck']),
             ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck']),
             ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck']),
-            ('program.sh', 'changed', own, []),
+            ('program.sh', 'changed', compiled, scan),
+            ('program.sh', None, compiled, scan),
+            ('added.sh', 'new', compiled, scan),
+            ('testdata/program.sh', 'changed', compiled, scan),
             ('testdata/program.ts', 'changed', own, []),
         ):
             with self.subTest(name=name, text=text):
@@ -1194,6 +1231,16 @@ class NativeVetTest(RequiredFixture):
         result = self.select(with_go, build, fails=True)
         self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
         self.assertIn('scripts/new-module/real.go', result.stderr)
+
+    def test_a_root_module_asks_for_the_vets_of_the_go_trees_that_the_tree_holds(self):
+        self.write('go.mod', 'module example.com/root\n')
+        (self.root / 'go.work').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        labels = self.select(head, rows).stdout.splitlines()
+        self.assertIn('//packages/envoy:go_vet_linux', labels)
+        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/')])
 
 
 class KeptGraphTest(RequiredFixture):
