@@ -1960,6 +1960,7 @@ describe("executeDispatchTool", () => {
     kind: "doc",
     versions: [],
   };
+  const C_SHARP_NOTES = { ...RUNBOOK, id: "doc-2", slug: "c-notes-md", name: "C# notes.md" };
   const TWIN_COMMENT = "6f1d2c3b-0000-4f60-8b7c-9d0e1f2a3b4c";
   const OTHER_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   const DOCUMENT_COMMENT = "6f1d2c3b-4a6f-4f60-8b7c-9d0e1f2a3b4c";
@@ -1982,6 +1983,8 @@ describe("executeDispatchTool", () => {
           return listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT);
         case "GET /api/v1/artifacts/doc-1/comments":
           return listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
+        case "GET /api/v1/artifacts/doc-2/comments":
+          return listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
         case "GET /api/v1/issues/LEGION-3/comments":
           return response([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]);
         case "POST /api/v1/issues/LEGION-3/comments":
@@ -1989,18 +1992,22 @@ describe("executeDispatchTool", () => {
         case "GET /api/v1/projects/CORE/artifacts/runbook.md":
         case "GET /api/v1/projects/CORE/artifacts/runbook-md":
           return response(RUNBOOK);
+        case "GET /api/v1/projects/CORE/artifacts/C%23%20notes.md":
+          return response(C_SHARP_NOTES);
         case "POST /api/v1/issues/DSP-42/comments":
           return response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201);
         case "POST /api/v2/artifacts/doc-1/comments":
+        case "POST /api/v2/artifacts/doc-2/comments":
           return response({ id: "comment-2", issue_key: null, ask_id: null }, 201);
       }
       if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
-        return response({ items: [RUNBOOK], limit: 200, offset: 0, total: 1 });
+        return response({ items: [RUNBOOK, C_SHARP_NOTES], limit: 200, offset: 0, total: 2 });
       }
       throw new Error(`unexpected request: ${method} ${path}`);
     });
   const ON_ISSUE = { path: "/api/v1/issues/DSP-42/comments", id: NAMED_COMMENT };
   const ON_DOCUMENT = { path: "/api/v2/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
+  const ON_C_SHARP_NOTES = { path: "/api/v2/artifacts/doc-2/comments", id: DOCUMENT_COMMENT };
 
   test.each([
     ["a unique start", { issue: "DSP-42", reply_to: "6f1d2c3b-4a" }, ON_ISSUE, undefined],
@@ -2062,6 +2069,18 @@ describe("executeDispatchTool", () => {
       "a block of a project document's comment",
       { reply_to: "dispatch://CORE/artifact/runbook-md/comment/6f1d2c3b-4a#b-b2" },
       ON_DOCUMENT,
+      "b2",
+    ],
+    [
+      "a comment reference by a document's name that holds #",
+      { reply_to: `dispatch://CORE/artifact/C# notes.md/comment/${DOCUMENT_COMMENT}` },
+      ON_C_SHARP_NOTES,
+      undefined,
+    ],
+    [
+      "a block of a comment by a document's name that holds #",
+      { reply_to: "dispatch://CORE/artifact/C# notes.md/comment/6f1d2c3b-4a#b-b2" },
+      ON_C_SHARP_NOTES,
       "b2",
     ],
   ])(
@@ -9178,6 +9197,10 @@ describe("executeDispatchTool", () => {
         const absent = () => notFound(`no block "b9" in comment ${comment}`);
         await expect(readBlock(`${commentRef}#b-b9`, absent, absent).result).rejects.toThrow(
           new Error(`No block b9 in ${commentRef}.`)
+        );
+        const named = "dispatch://CORE/artifact/C# notes.md";
+        await expect(readBlock(`${named}#b-b9`, absent, absent).result).rejects.toThrow(
+          new Error(`No block b9 in ${named}.`)
         );
       });
 
@@ -19436,10 +19459,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = (() => {
       throw new Error("network must not be called");
     }) as unknown as typeof fetch;
-    const problems = async (replyTo: string) => {
+    const problems = async (
+      replyTo: string,
+      owner: { readonly issue?: string } = { issue: "DSP-1" }
+    ) => {
       const error = await executeDispatchTool({
         tool: "dispatch_comment",
-        args: { issue: "DSP-1", body: "Yes", reply_to: replyTo },
+        args: { ...owner, body: "Yes", reply_to: replyTo },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -19463,6 +19489,13 @@ describe("executeDispatchTool", () => {
     ]);
     expect(await problems(`dispatch://DSP-1/comment/${parent}#b-b2@v1`)).toEqual([
       `reply_to dispatch://DSP-1/comment/${parent}#b-b2@v1 names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    const named = `dispatch://CORE/artifact/C# notes.md/comment/${parent}#b-b2@v1`;
+    expect(await problems(named, {})).toEqual([
+      `reply_to ${named} names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    expect(await problems("dispatch://CORE/artifact/C# notes.md#b-goal")).toEqual([
+      "reply_to dispatch://CORE/artifact/C# notes.md#b-goal names a block of a document, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>)",
     ]);
     const part = `dispatch://DSP-1/ask/${parent}#b-b3`;
     expect(await problems(part)).toEqual([
@@ -22701,6 +22734,8 @@ describe("executeDispatchTool", () => {
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
     const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
     const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const markNode = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+    const markedAsk = "dispatch://DSP-42/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
     const changedNode = (act: string, kind: string, address: string) => ({
       address,
       kind,
@@ -22828,6 +22863,28 @@ describe("executeDispatchTool", () => {
               ],
             },
           },
+          {
+            seq: 14,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:14:00Z",
+            payload: { nodes: [changedNode("accepted", "supersession", markNode)] },
+          },
+          {
+            seq: 15,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:15:00Z",
+            payload: {
+              nodes: [
+                {
+                  ...changedNode("rejected", "supersession", markNode),
+                  under: markedAsk,
+                  fields: { of: "answer" },
+                },
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -22860,6 +22917,8 @@ describe("executeDispatchTool", () => {
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
         `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
         `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
+        `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
+        `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

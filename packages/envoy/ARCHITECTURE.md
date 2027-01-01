@@ -16,11 +16,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The listener saves a verified checks settlement under its claim ID before sending it, so a replacement listener can resend the same envelope without another GitHub read.
   A retry still depends on the claim's generation and verified snapshot, which a change in the head's CI evidence can invalidate.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
-  The listener keeps its own reports until NATS has them (`reportKeeper`, `cmd/listener/kept_reports.go`): its exceptions, the wakes its routes report, and `listener_ready`.
+
+- The smallest listener that the infrastructure components build has 512 MiB.
+  The HTTP webhook body budget defaults to 64 MiB and can be set with `ENVOY_WEBHOOK_BODY_BUDGET`.
+  When cloud queue intake is enabled, both reader lanes share a separate 64 MiB budget for decoded bodies.
+
+- The listener keeps its own reports until NATS has them (`reportKeeper`, `cmd/listener/kept_reports.go`): its exceptions, the wakes its routes report, and `listener_ready`.
   The stop tries what is kept again at once, within its 10 s for the HTTP server (`stopHTTPGrace`) and before the NATS client drains.
   Where the steps before it, such as the hand-back of the durable's messages, have used those 10 s, it waits for no further try, and names and counts each report that is left.
   The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's whole message, the texts kept beside it and 1.5 KiB.
-  The smallest listener that the infrastructure components build has 512 MiB, of which webhook bodies may take 64 MiB.
   A report that NATS refused, that found no room, or that was left at the end logs one line with its `kind`, `report_topic`, `dedupe_key`, `cause` and `attempts`, and counts in `envoy_listener_reports_dropped_total`.
   The line is ERROR `listener exception publish failed` for an exception and ERROR `legion wake report not published` for a wake, or WARN for a wake that was left at the end.
   The stop waits for that line within its 10 s, also where NATS refused the report just then.
@@ -1279,7 +1283,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a converted merger or a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report, and only while that producer's pass stands: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
-  A merger that a plan names, and not the import, keeps the rules of an ordinary task, also when its name starts with `converted-`: Dispatch knows a converted merger by the id that the import gives it, `converted-` and a UUID.
+  A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import, or the import continuation, that holds its attempt, or the converted merger's attempt of the same task that its attempt follows (as when the task is opened again, also under a later plan version), not by its id.
   At that launch a converted merger keeps the ended launch's workspace and place key, and takes only the pull request's present head.
   At an unchanged head the daemon opens the imported worktree again.
   At a new head the daemon makes the merger a copy of its own at that head, since it opens an imported worktree only at the imported launch's place key and revision.
@@ -1585,8 +1589,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A loop's own timer checks liveness at constant cost, and does not rescan or rebuild what a change source can name.
   Two loops do that work on a timer: the refresh of the search term statistics (`api.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
   The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
-  Those readers do not also listen for the insert triggers' notification, so that one commit wakes each of them once.
-  Only the relay of the live feeds listens for that notification, on a connection of its own, so that an open page shows an event at once.
+  Those readers, the relay of the live feeds among them, do not also listen for the insert triggers' notification, so that one commit wakes each of them once.
+  So the relay reads an event for the open pages up to about 125 ms after its commit.
   The process looks at the search queue in a statement of its own, after it has woken the readers of the log, so that a slow or locked queue keeps none of them asleep.
   That read proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
   A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the keyword fill (`rereadFirst`) and the suggestion outcome sweep.
@@ -2034,31 +2038,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
   A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
-
-- The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
-  No listener in this build uses it.
-  It keeps one immutable message per opaque item key, without expiry, on three file-backed replicas.
-  A listener derives the key from the item and its receiver, so a repeated store is refused and replaces nothing.
-  The key names no person, project or text, since a user who may read only the stream's metadata can list the keys.
-  A full 4 GiB stream refuses new items rather than evicting existing ones.
-  So a listener acknowledges an item's source only after the store has confirmed the item: acknowledged first, an item that the store then refuses is lost.
-  The stream answers no direct get and refuses purges and rollups.
-  A listener reads an item from the stream's leader, lists every page of the stream's subjects, and takes an item out by deleting its one message by sequence, never with the key-value `Delete` or `Purge`.
-  That delete erases the item's bytes: a listener uses nats.go's `SecureDeleteMsg`, since items hold private texts and deletes are rare, while `DeleteMsg` leaves the bytes on the disk for a time.
-  Only dedicated cluster listener users hold the grants to store, read and delete items, with replies under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`), since host and Dispatch users see every reply under `_INBOX.`.
-  The users of `natsgrant.JSRead`, `natsgrant.Measure` and `natsgrant.Topology` can list the keys as well.
-  No host, session or edge user reads an item or sees a reply that carries one, and neither does a listener that connects as its host's user.
-  Dispatch's user holds no grant on the store, but it can read every item while one account holds the store and its login, or while its account imports the whole JetStream API, as at `first-hold`.
-  It may update and read a listener's bucket, so it can add the store to that bucket as a source and read the copies there.
-  Dispatch's server decides who may see these texts, so its user keeps those grants.
-  At `containment` no stream update crosses into `CLIENTS`, so nothing answers that update.
-  An edge listener has no waiting-store grant and hands stream references to cluster listeners over `CLIENTS`-local core subjects scoped to its machine id, with no account import or export.
-  The grants alone do not decide who puts a message on such a subject: a host's user can store a text in a bucket and name the subject as the reply address of its direct get, and the server checks no publish right for that answer.
-  So a listener acts only on a request whose reply address is that machine's own (`bus.EdgeWaitingMachineReplyPrefix`) and answers on no other address, since an edge can also name a key of the store as its reply address.
-  While a host's or a session's login stands in the store's account, it can have the server store a text of its choice under a free key in the same way, and the store then refuses the real item as already stored.
-  So a taken key does not show that the item is stored.
-  Where the store's keys are imported from another account, the import's wildcard keeps such an answer out.
-  The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
 
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as it reads it right before each write, and keeps atomic batches off.
   An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a pause of 25 ms.
@@ -3001,6 +2980,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
+  A leader can also name an older record of a group than the newest, or none.
+  So each process remembers the record with the highest number that it has read of each group, from either store and over all its connections (`rolestore.Seen`, `roles.GroupMemory`), also in a read that failed before its end, and follows no lower one: a group with two sides would have two holders of a role.
+  For the same reason a process that has read both of two different records under one number, at once or one after the other, follows neither until it reads a higher number.
+  A new process has nothing to compare, and follows what the leader names.
+  One that starts while one of the two stores is silent cannot know of another record under the same number there.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
@@ -3011,13 +2995,22 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While nobody can say which projects are private, an event whose text depends on that waits in the mailbox for a later read, and is never cut for good.
 
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
-  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
+  So the leases, the links and the groups keep three values of a key, and nobody judges by a spoiled one: a read of a lease or a link at the leader first writes the last good value again, and a read of a group's record takes the last good one and writes nothing, so that three spoiled values in a row lose that record in its store; the mailboxes' stream refuses a second message on a subject.
   Such an answer can copy a whole record that somebody wrote elsewhere, with headers of the hub that nats.go does not always show, or with no header at all.
   So a stored message is judged by its raw header (`bus.WrittenByClient`): a put counts only if it names the revision that it replaces, and a message in a mailbox only if a client surely wrote it.
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
-  A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  The text of a lease or a link counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  A group's record counts if this release can read it or a later one wrote it (`roles.DecodeGroup`), so that none without a number hides the good one under it.
+
+- The record that says which side serves a group can lie in two buckets, since without it no role of the group is served.
+  Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.
+  `rolestore.GroupReader` reads them for a program that writes no record, such as a listener, and no program uses it yet.
+  Where both hold the records, the loss of one stops nothing.
+  No program fills the copy yet, so in this release it is empty, and the loss of the first bucket stops every role.
+  The role service writes neither bucket: a record made from what one process remembers would be followed by all of them.
+  Where nobody can know which record counts, nobody serves the group and each call hears that it can try again, and only a person writes the record again after a loss of both.
 
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
@@ -3305,7 +3298,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the calls of session mail, the role service's send, its hand-over to a listener, its question to one who holds a role, and its chain request and answer) and imports the standard library alone.
   Fan-out's copy headers and bodies, gap entries and checkpoint values are generated from `packages/contracts`, with shared vectors that both languages read.
-  `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  `presence` writes presence records by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   `internal/kvpublish` takes an acknowledgement only if it names the stream of the write and, for a write at a stated revision, a number above that revision.
   Any other answer that is no refusal leaves it unknown whether the write was stored, as no answer does.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive and which delivery modes it takes, so a failed write is logged and counted but refuses no registration.

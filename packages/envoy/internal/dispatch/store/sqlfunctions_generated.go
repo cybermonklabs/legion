@@ -180,7 +180,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"meaning_vectors_set_repeats":                          {},
 	"meaning_vectors_sync":                                 {},
 	"meaning_vectors_sync_owner":                           {},
-	"merge_bot_index_staging_prefixes":                     {},
 	"merge_bot_mark_notice_told":                           {},
 	"merge_bot_mirror_mark":                                {},
 	"merge_bot_mirror_marker":                              {},

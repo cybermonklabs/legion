@@ -38,6 +38,23 @@ It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
+To enable reranking for full searches of the present, set `DISPATCH_RERANKER=azure` with
+`DISPATCH_AZURE_RERANK_ENDPOINT` and `DISPATCH_AZURE_RERANK_DEPLOYMENT` for the separate reranking
+account. Use the existing federated Azure sign-in; the embedding key cannot authenticate the
+reranker. Set `DISPATCH_RERANK_TIMEOUT` to the measured latency budget. The server then reranks only
+a full search whose request asks for it ([Search](/legion/dispatch/server/search/#ranking-and-paging)),
+and every full search with `DISPATCH_RERANK_EVERY_SEARCH=on`, but never a search whose every word is
+a key such as `SAIL-1` of a project its caller can read, or a search of a bare run ID, one number of
+10 or more digits with no kind named. It can reorder the first 50 hits, but keeps
+the fused order if the reranker fails or misses the deadline. Each page makes its own reranker call,
+so when one call fails or orders the hits otherwise, an item can appear on two pages or on none.
+
+To turn reranking off, remove all of its settings: `DISPATCH_RERANKER`,
+`DISPATCH_AZURE_RERANK_ENDPOINT`, `DISPATCH_AZURE_RERANK_DEPLOYMENT`, `DISPATCH_RERANK_TIMEOUT` and
+`DISPATCH_RERANK_EVERY_SEARCH`.
+Dispatch refuses to start with a part of the set. Remove the Azure sign-in too when nothing else
+reads it, because Dispatch also refuses a sign-in that has no reader.
+
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
@@ -1458,8 +1475,9 @@ for reading where the event log is safe to stream from (the event horizon) and h
 and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
-The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for the live socket's event-feed relay, publishing notifications,
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for publishing notifications,
 and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
+Their limit counts one more, which only a server of the previous release opens, for the live socket's event-feed relay.
 While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
@@ -1640,6 +1658,9 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
+
+No process of this release opens the event relay listener.
+Its row stays in the count for a process of the previous release, which can hold one during a rolling update.
 
 The shared pool starts with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.

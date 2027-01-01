@@ -1182,6 +1182,7 @@ requestkit.NodeOperationsInput ops[].fields{} none
 requestkit.NodeOperationsInput ops[].informed_by[] issue
 requestkit.NodeOperationsInput ops[].kind none
 requestkit.NodeOperationsInput ops[].node none
+requestkit.NodeOperationsInput ops[].of none
 requestkit.NodeOperationsInput ops[].op none
 requestkit.NodeOperationsInput ops[].revision none
 requestkit.NodeOperationsInput ops[].serves[] none

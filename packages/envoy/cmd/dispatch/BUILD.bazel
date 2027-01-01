@@ -272,6 +272,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
@@ -428,6 +429,13 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
         "resources:memory:2900",
     ],
 )
+
+# keep
+_BOOT_READS_TESTS = {
+    "boot_reads_approval_check_test": "TestTheServerAtBootWithTheApprovalCheckReadsNoCIOfTwoHeadsNoEventReached",
+    "boot_reads_backfill_test": "TestTheServersLoopsReadNoCIBesideTheBackfill",
+    "boot_reads_production_test": "TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached",
+}
 
 # keep
 _LIVE_TESTS = {
@@ -688,6 +696,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildRefusesTheTestReranker",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
@@ -974,6 +983,26 @@ _DISPATCH_TEST_PARTS = [
     if name != "deploys_test"
 ] + [
     dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            of = "deploys_test",
+            check = "//packages/envoy/scripts:require_each_go_test_pass",
+            data = [
+                "testdata/infra-4843-approval-check.env",
+                "testdata/production-github-loops.env",
+                "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+            ],
+            shared = True,
+            tools = [
+                "bun",
+                "jq",
+            ],
+        ),
+    )
+    for name, case in _BOOT_READS_TESTS.items()
+] + [
+    dict(
         cases = ["TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild"],
         rule = dict(
             name = "priorities_requests_test",
@@ -1214,6 +1243,7 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion/legiontest",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -1752,7 +1782,10 @@ dispatch_build_inner(
     of = "dispatch_test",
     data = _TWOBUILD_DATA,
     gotags = _TWOBUILD_GOTAGS,
-    local_test_tags = ["twobuild"],
+    local_test_tags = [
+        "twobuild",
+        "upkeepbuild",
+    ],
 )
 
 # keep
@@ -1954,7 +1987,7 @@ dispatch_build_test(
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 24,
     tag = "twobuild",
     tags = [
@@ -2190,7 +2223,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 20,
     tag = "twobuild",
     tags = [
@@ -2250,7 +2283,7 @@ _UPKEEP_RESERVATIONS = [
         deadline = 60,
         env = _UPKEEP_CURRENT_ENV,
         inner = ":dispatch_twobuild_inner",
-        services = ["postgres"],
+        services = ["postgres_dispatch_cold_start"],
         tags = _UPKEEP_RESERVATIONS,
         test = test,
         tools = ["jq"],

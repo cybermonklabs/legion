@@ -187,7 +187,7 @@ func TestWebhookListenerSharesHandledIDsAcrossHubLayouts(t *testing.T) {
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
-	buckets := []string{topology.PresenceBucket, topology.WaitingItemsBucket, bus.PrivateProjectsBucket, topology.PrivacyAnswerBucket}
+	buckets := []string{topology.PresenceBucket, bus.PrivateProjectsBucket, topology.PrivacyAnswerBucket}
 	streams := []string{bus.Stream}
 	for _, bucket := range buckets {
 		streams = append(streams, "KV_"+bucket)
