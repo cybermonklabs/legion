@@ -2939,7 +2939,8 @@ first read each target. So a person's rewrite of `https://github.com/C` to ssh w
 git reads its target before it reads `https://github.com/C` as a target. Where the person's
 configuration already names `https://github.com/C` as a target, for example of an alias such as
 `url.https://github.com/a.insteadOf gh-a:`, the appended rewrite joins that earlier target and
-wins. A route of a longer prefix alone, such as `https://github.com/OWNER/`,
+wins. It wins too over the person's rewrite in an inherited `git -c`, which git reads after the
+appended pairs. A route of a longer prefix alone, such as `https://github.com/OWNER/`,
 leaves the answer on `github.com`, so the run appends nothing and URLs under that prefix still
 follow the route. The appended ones do not cover a URL whose path starts with another character,
 such as `%`. The
