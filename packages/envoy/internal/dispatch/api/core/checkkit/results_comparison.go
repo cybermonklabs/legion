@@ -1114,11 +1114,7 @@ func (c *ComparisonReader) discoveryFailed(issueKey, repo string) {
 }
 
 func (c *ComparisonReader) discoveryFailedFor(issueKey, scope string) bool {
-	repos := c.failedDiscoveries[issueKey]
-	if scope == "" {
-		return len(repos) > 0
-	}
-	return repos[scope]
+	return false
 }
 
 func (c *ComparisonReader) readThroughRepository(ctx context.Context, result displaymodel.CheckResult) (string, delivery.RepositoryRead) {
