@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const LargeArgumentBytesForTest = largeArgumentBytes
@@ -307,6 +308,7 @@ func SessionUseStatementsForTest() (limit, known, record string) {
 type openHooks struct {
 	budget          *int
 	idle            *time.Duration
+	applicationName *string
 	largeTableBytes *int64
 	extraMigrations fs.FS
 	retired         []string
@@ -323,6 +325,13 @@ func WithPoolBudget(budget int) OpenOption {
 // for one every fifth of it, though no more often than every second.
 func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) { options.hooks.idle = &idle }
+}
+
+// WithApplicationName selects the root connection identity after DSN, environment and service
+// expansion, which each separate pool puts before its own name (separateConfig). An empty value
+// clears that identity, and each separate pool then goes by its own name alone.
+func WithApplicationName(application string) OpenOption {
+	return func(options *openOptions) { options.hooks.applicationName = &application }
 }
 
 func (h *openHooks) check(failed error) error {
@@ -355,6 +364,9 @@ func (h *openHooks) configure(config *pgxpool.Config) {
 	if h.idle != nil {
 		config.MaxConnIdleTime = *h.idle
 		config.HealthCheckPeriod = max(*h.idle/5, time.Second)
+	}
+	if h.applicationName != nil {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", *h.applicationName)
 	}
 }
 
@@ -496,5 +508,16 @@ func (p *Pool) Reset() {
 		if pool != nil {
 			pool.Reset()
 		}
+	}
+}
+
+// KeyFillStepsToBeginAgain names the steps of the key fill that begin again once a server has run that records no session's
+// use: they add an agent's project to its words in somebody else's item.
+func KeyFillStepsToBeginAgain() []string {
+	return []string{
+		"agent_sessions", "agent_sessions_projects", "agent_sessions_keys", "session_titles_writer",
+		"comment_deliveries_error_author", "comment_deliveries_error_receipts",
+		"message_deliveries_error_author", "message_deliveries_error_receipts",
+		"definitions_answer_author",
 	}
 }

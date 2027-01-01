@@ -55,6 +55,7 @@ var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
+var WarmSearchPagesForTest = warmSearchPages
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)

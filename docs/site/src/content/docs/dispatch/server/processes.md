@@ -26,6 +26,7 @@ A build without cybermonklabs/legion#6816 looks for text that needs a vector in 
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
+A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for a PostgreSQL notification of each event write, which this version no longer sends: deploy this version only where every serving process holds that change, and for a rollback to a build without it, restore the triggers first ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -98,6 +99,10 @@ What several processes share, and what each keeps of its own:
   It runs beside a step of `search index compaction` and does not wait for it.
   A write-out that is cut off clears no note, and a later one writes the index out again.
   With `steps`, the step after a large join gives the old pages back in many steps of a second each, also in a process that started after that join. Where they do not end after 256 such steps, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
+- With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
+  It holds one connection of the shared pool while it reads.
+  `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
+  A process that stops before its pass has ended records nothing, and the next one begins again.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -248,6 +253,10 @@ A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advis
 
 A document's prune (`PruneAfter`) holds one connection outside every pool (`application_name=dispatch-prune <process id>`), because its two transactions share one session-level advisory lock.
 The maximum connections of a process leave it out: no production path prunes, and a process runs one prune at a time.
+
+Each process has its own queue of the writes that wait for an issue, a document or a project, and takes its turn in Postgres's line beside the other processes, so the writes of several processes on one issue do not run in the order in which they all came.
+A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
+Where it needs a lock alone that others may share, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
@@ -420,7 +429,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds in a roll must read and write the document's room state row (`doc_room_state`) and enforce its `owner` and `owner_fence` when compacting, pruning or rebuilding.
   Each transaction that moves the head or replaces the history writes the row, and publishes on the room bus after commit.
   A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
-  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head.
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
   Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 

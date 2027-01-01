@@ -109,6 +109,9 @@ func (startup *startupState) startStoreLoops() {
 	upkeep := search.SearchIndexUpkeep{OneList: boot.SearchOneKeywordList, JoinsInSteps: boot.SearchIndexJoinsInSteps}
 	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database, upkeep) })
 	runner.startJob(jobSearchIndexWriteOut, func() { search.RunSearchIndexWriteOut(ctx, database, upkeep) })
+	if boot.SearchOneKeywordList {
+		runner.startJob(jobSearchPagesWarm, func() { search.RunSearchPagesWarm(ctx, database) })
+	}
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -120,6 +123,9 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
 		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, search.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
+	})
+	runner.startJob(jobSearchItemLengths, func() {
+		search.RunSearchItemLengths(ctx, database, cmp.Or(boot.LeaseInterval, search.SearchItemLengthsInterval), boot.SearchLiveMean)
 	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)

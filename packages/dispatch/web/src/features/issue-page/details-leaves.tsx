@@ -1,4 +1,4 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -123,27 +123,19 @@ export function PropertySection({
   return (
     <section data-margin-section={name}>
       <h2
-        className={`relative flex min-h-11 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
+        className={`grid min-h-11 grid-cols-1 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
       >
         <PaletteScope name="page">
-          <TextButton
-            aria-expanded={open}
+          <DisclosureButton
+            dense
             onClick={() => sections.toggle(name)}
+            open={open}
             ref={headingRef}
-            tone="inherit"
-            wrap
             {...pageChrome}
           >
-            <span className="block pr-4">{MARGIN_SECTION_NAMES[name]}</span>
-          </TextButton>
+            {MARGIN_SECTION_NAMES[name]}
+          </DisclosureButton>
         </PaletteScope>
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 right-0 -translate-y-1/2"
-          {...pageChrome}
-        >
-          {open ? "−" : "+"}
-        </span>
       </h2>
       <div className="flex min-w-0 flex-col" hidden={!open}>
         {children}
