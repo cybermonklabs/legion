@@ -5,6 +5,7 @@ package checks_test
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -773,5 +774,108 @@ func TestATestReportWaitsItsTurnForTheIssuesItAppendsTo(t *testing.T) {
 	id := apitest.DecodeBody[testReportReceipt](t, answer).ReportID
 	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{id}) {
 		t.Fatalf("%s holds test_report.recorded of reports %v, want [%d]", issue, events, id)
+	}
+}
+
+// sendAtHead sends the pull request's report of run, which declares declared, and answers its
+// report ID and the body of its answer. It fails unless the report was stored.
+func (r *testReportRig) sendAtHead(t *testing.T, run int, declared ...apitest.TestReportDeclared) (int64, string) {
+	t.Helper()
+	token := r.token(testReportMerge, func(token *ciphertoken.Introspection) {
+		apitest.TestReportOn(token, "pull_request", "refs/pull/12/merge", apitest.TestReportProducer)
+		token.CI.RunID = strconv.Itoa(run)
+	})
+	body := apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, apitest.SpecResultsCommit}, declared...)
+	body["run_id"] = run
+	answer := r.send(t, token, body)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the report of run %d answered %d %s, want 201", run, answer.Code, answer.Body.String())
+	}
+	return apitest.DecodeBody[testReportReceipt](t, answer).ReportID, answer.Body.String()
+}
+
+func provesK1(issue string, revision int, outcome string) apitest.TestReportDeclared {
+	return apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: outcome}
+}
+
+// An older run's failure that arrives late turns the head's pass into unknown, which changes the
+// head's evidence and so appends the event.
+func TestALateFailureOfAnOlderRunAppendsTheEvent(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	first, _ := rig.sendAtHead(t, 8, provesK1(issue, revision, "pass"))
+	late, _ := rig.sendAtHead(t, 7, provesK1(issue, revision, "fail"))
+	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{first, late}) {
+		t.Fatalf("events %v, want [%d %d]: the late failure made the check unknown", events, first, late)
+	}
+}
+
+// A report binds only checks of its own project, so an issue of another project at the head gets
+// no event of it.
+func TestAnIssueOfAnotherProjectGetsNoEventOfAReport(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "OTHER", "name": "Another project"}); created.Code/100 != 2 && created.Code != http.StatusConflict {
+		t.Fatalf("create the project: %d %s", created.Code, created.Body.String())
+	}
+	issue, _ := rig.issueWithCheckIn(t, "OTHER", "Another project's work in this repository")
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	rig.sendAtHead(t, 8)
+	if events := rig.reportEvents(t, issue); len(events) != 0 {
+		t.Fatalf("%s holds test_report.recorded of reports %v of project %s, want none", issue, events, apitest.SpecResultsProject)
+	}
+}
+
+// No report and an accepted list that declares nothing are the same evidence: a first report that
+// declares nothing appends no event on an issue with no test-declared check.
+func TestAnEmptyFirstReportAppendsNoEvent(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, _ := rig.issueWithCheck(t)
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	rig.sendAtHead(t, 8)
+	if events := rig.reportEvents(t, issue); len(events) != 0 {
+		t.Fatalf("%s, which has no test-declared check, holds test_report.recorded of reports %v, want none", issue, events)
+	}
+}
+
+// Check states are kept at each head of an open pull request, so a report at a former head that
+// leaves out the check's declaration marks the issue, as it does at the current head.
+func TestAnOmissionAtAFormerHeadMarksTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("moved=%t", moved), func(t *testing.T) {
+			t.Parallel()
+			rig := newTestReportRig(t)
+			issue, revision := rig.issueWithCheck(t)
+			repo := apitest.SpecResultsRepository
+			apitest.WriteHeadOf(t, rig.Database, repo, testReportPull, issue, apitest.PrEventOf("opened", apitest.SpecResultsCommit, 0))
+			rig.sendAtHead(t, 7, provesK1(issue, revision, "pass"))
+			if moved {
+				apitest.WriteHeadOf(t, rig.Database, repo, testReportPull, issue, apitest.PushOf(apitest.SpecResultsCommit, strings.Repeat("9", 40), 1))
+			}
+			rig.clearMarks(t, issue)
+			rig.sendAtHead(t, 8)
+			if marks := rig.marksOf(t, issue); marks == 0 {
+				t.Fatalf("the report that leaves the declaration out at %s left no mark on %s", apitest.SpecResultsCommit, issue)
+			}
+		})
+	}
+}
+
+// The answer names the event that the write appended and published.
+func TestTheAnswerNamesTheEventItAppended(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	_, body := rig.sendAtHead(t, 7, provesK1(issue, revision, "pass"))
+	if events := rig.reportEvents(t, issue); len(events) != 1 {
+		t.Fatalf("%s holds test_report.recorded of reports %v, want one", issue, events)
+	}
+	if !strings.Contains(body, `"event_ids":[`) || strings.Contains(body, `"event_ids":[]`) {
+		t.Errorf("the answer does not name the event the write appended: %s", body)
 	}
 }

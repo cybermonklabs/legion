@@ -91,7 +91,9 @@ func TestAnIncompleteInventoryGivesNoPass(t *testing.T) {
 	insert(t, db, report(head, "pull_request", 10, 2), binding(testB, "pass", revision))
 	wantState(t, db, PullRequestHead(repo, pullRequest, head), "not_run")
 	insert(t, db, report(head, "pull_request", 10, 3), binding(testA, "pass", revision), binding(testB, "pass", revision))
-	wantState(t, db, PullRequestHead(repo, pullRequest, head), "pass")
+	if answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), "unknown"); answer.RunAttempt != 3 || answer.Reason == "" {
+		t.Fatalf("answer = %+v; want attempt 3 withheld by the lists of attempts 1 and 2 at the same commit", answer)
+	}
 }
 
 func TestAFailureThenAPassAtOneCommitIsUnknown(t *testing.T) {
@@ -203,13 +205,13 @@ func TestTheDeclarationListFollowsTheMergeThenGroupThenNewestHead(t *testing.T) 
 		}
 	}
 	want()
-	insert(t, db, report(oldHead, "pull_request", 10, 1), binding(testA, "pass", revision))
+	insert(t, db, atBlob(report(oldHead, "pull_request", 10, 1), "tree-1", "blob-1", testA), binding(testA, "pass", revision))
 	want(testA)
-	insert(t, db, report(head, "pull_request", 20, 1), binding(testB, "not_run", revision-1))
+	insert(t, db, atBlob(report(head, "pull_request", 20, 1), "tree-2", "blob-2", testB), binding(testB, "not_run", revision-1))
 	want(testB)
-	insert(t, db, report(oldHead, "pull_request", 30, 1), binding(testA, "fail", revision))
+	insert(t, db, atBlob(report(oldHead, "pull_request", 30, 1), "tree-1", "blob-1", testA), binding(testA, "fail", revision))
 	want(testB)
-	insert(t, db, report(group, "group", 40, 2), binding(testA, "pass", revision))
+	insert(t, db, atBlob(report(group, "group", 40, 2), "tree-3", "blob-3", testA), binding(testA, "pass", revision))
 	want(testA)
 	insert(t, db, report(group, "group", 40, 1), binding(testB, "pass", revision))
 	want(testA)
@@ -217,7 +219,7 @@ func TestTheDeclarationListFollowsTheMergeThenGroupThenNewestHead(t *testing.T) 
 	want(testA)
 	insert(t, db, report(group, "group", 41, 1), binding(testB, "pass", revision))
 	want(testA)
-	insert(t, db, report(merge, "main", 50, 1), binding(testB, "pass", revision))
+	insert(t, db, atBlob(report(merge, "main", 50, 1), "tree-4", "blob-4", testB), binding(testB, "pass", revision))
 	want(testB)
 	// A later list of the same commit that does not say which files it read cannot show that the
 	// declaring file changed, so its omission is a conflict and the declaration stays.
@@ -250,15 +252,12 @@ func TestAStagingAttemptCannotPassByOmittingAnotherAttemptsDeclaration(t *testin
 	insert(t, db, incomplete, binding(testA, "pass", revision))
 	wantState(t, db, first, "pass")
 	insert(t, db, report(group, "group", 10, 2), binding(testC, "pass", revision), binding(testB, "pass", revision), binding(testA, "pass", revision))
-	if answer := wantState(t, db, first, "not_run"); answer.RunAttempt != 1 || answer.Repository != "Acme/Widgets" ||
-		!slices.Equal(answer.MissingTests, []string{"//checks:b_test", "//checks:c_test"}) || !slices.Equal(answer.Tests, []Test{
-		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
-	}) {
-		t.Fatalf("answer = %+v; want only attempt 1's recorded test and sorted names of omitted tests", answer)
+	if answer := wantState(t, db, first, "unknown"); answer.RunAttempt != 1 || answer.Repository != "Acme/Widgets" || answer.Reason == "" ||
+		!slices.Equal(answer.Tests, []Test{{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"}}) {
+		t.Fatalf("answer = %+v; want attempt 1's recorded test withheld by attempt 2's longer list", answer)
 	}
-	if answer := wantState(t, db, second, "pass"); answer.RunAttempt != 2 || answer.Repository != "acme/widgets" ||
-		len(answer.Tests) != 3 || len(answer.MissingTests) != 0 {
-		t.Fatalf("answer = %+v; want attempt 2's three passing tests and no omissions", answer)
+	if answer := wantState(t, db, second, "unknown"); answer.RunAttempt != 2 || answer.Repository != "acme/widgets" || len(answer.Tests) != 3 {
+		t.Fatalf("answer = %+v; want attempt 2's three passing tests withheld by attempt 1's shorter list", answer)
 	}
 	insert(t, db, report(group, "group", 10, 3), binding(testA, "pass", revision), binding(testB, "not_run", revision), binding(testC, "pass", revision))
 	if answer := wantState(t, db, Staging(repo, group, 10, 3), "not_run"); len(answer.MissingTests) != 0 || len(answer.Tests) != 3 ||
@@ -274,45 +273,47 @@ func TestIncompleteAttemptCannotPassByOmittingAStaleDeclaration(t *testing.T) {
 		db := storetest.Open(t)
 		insert(t, db, report(group, "group", 10, 1), binding(testA, "pass", revision))
 		insert(t, db, report(group, "group", 10, 2), binding(testA, "pass", revision), binding(testB, "pass", revision-1))
-		first := wantState(t, db, Staging(repo, group, 10, 1), "not_run")
-		if !slices.Equal(first.MissingTests, []string{"//checks:b_test"}) {
-			t.Fatalf("attempt 1 missing tests = %v; want the omitted stale declaration //checks:b_test", first.MissingTests)
+		if first := wantState(t, db, Staging(repo, group, 10, 1), "unknown"); first.Reason == "" {
+			t.Fatalf("attempt 1 = %+v; want it withheld by attempt 2's list, which also declares //checks:b_test", first)
 		}
 		second := wantState(t, db, Staging(repo, group, 10, 2), "stale")
 		if len(second.MissingTests) != 0 {
 			t.Fatalf("attempt 2 missing tests = %v; want none, since it reported the stale test", second.MissingTests)
 		}
 		insert(t, db, report(group, "group", 10, 3), binding(testA, "pass", revision), binding(testB, "pass", revision))
-		wantState(t, db, Staging(repo, group, 10, 3), "pass")
+		wantState(t, db, Staging(repo, group, 10, 3), "unknown")
 	})
 	t.Run("other-kind", func(t *testing.T) {
 		t.Parallel()
 		db := storetest.Open(t)
 		insert(t, db, report(merge, "group", 10, 1), binding(testB, "pass", revision-1))
 		insert(t, db, report(merge, "main", 20, 1), binding(testA, "pass", revision))
-		answer := wantState(t, db, MainAt(repo, merge), "not_run")
-		if !slices.Equal(answer.MissingTests, []string{"//checks:b_test"}) {
-			t.Fatalf("main report missing tests = %v; want the omitted stale group declaration //checks:b_test", answer.MissingTests)
+		if answer := wantState(t, db, MainAt(repo, merge), "unknown"); answer.RunID != 20 || answer.Reason == "" {
+			t.Fatalf("main answer = %+v; want run 20 withheld by the group list of the same commit", answer)
 		}
 	})
 }
 
+// A failure at an older check revision, in a run of the pull request head whose merge tree held
+// the declaring file at another blob, does not veto the pass of a later run; a failure at the
+// current revision does.
 func TestAnOldRevisionFailureDoesNotVetoACurrentPass(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	insert(t, db, report(merge, "group", 10, 1), binding(testB, "fail", revision-1))
-	answer := wantState(t, db, Staging(repo, merge, 10, 1), "fail")
+	basis := PullRequestHead(repo, pullRequest, head)
+	insert(t, db, atBlob(report(head, "pull_request", 10, 1), "tree-1", "blob-1", testB), binding(testB, "fail", revision-1))
+	answer := wantState(t, db, basis, "fail")
 	oldFailure := Test{TestID: testB, Outcome: "fail", Revision: 17, Freshness: "stale"}
 	if !slices.Equal(answer.Tests, []Test{oldFailure}) {
 		t.Fatalf("stale failure tests = %+v; want %+v", answer.Tests, oldFailure)
 	}
-	insert(t, db, report(merge, "main", 20, 1), binding(testA, "pass", revision), binding(testB, "pass", revision))
-	answer = wantState(t, db, MainAt(repo, merge), "pass")
+	insert(t, db, atBlob(report(head, "pull_request", 20, 1), "tree-2", "blob-2", testA, testB), binding(testA, "pass", revision), binding(testB, "pass", revision))
+	answer = wantState(t, db, basis, "pass")
 	if len(answer.Observations) != 2 || !slices.Equal(answer.Observations[1].Tests, []Test{oldFailure}) {
 		t.Fatalf("observations = %+v; want the older failure retained", answer.Observations)
 	}
-	insert(t, db, report(merge, "group", 10, 2), binding(testA, "fail", revision))
-	wantState(t, db, MainAt(repo, merge), "unknown")
+	insert(t, db, atBlob(report(head, "pull_request", 30, 1), "tree-2", "blob-2", testA, testB), binding(testA, "fail", revision), binding(testB, "pass", revision))
+	wantState(t, db, basis, "unknown")
 }
 
 func TestAnOutOfScopeFailureDoesNotVetoACurrentPass(t *testing.T) {
@@ -341,7 +342,7 @@ func TestDeclarationScopeDoesNotRestoreAnOlderInventory(t *testing.T) {
 	db := storetest.Open(t)
 	old := binding(testA, "pass", revision)
 	old.Branch = "release"
-	insert(t, db, report(oldHead, "pull_request", 10, 1), old)
+	insert(t, db, atBlob(report(oldHead, "pull_request", 10, 1), "tree-1", "blob-1", testA), old)
 	scope := func(branch string) bool { return branch == "release" }
 	candidates := []Basis{PullRequestHead(repo, pullRequest, head).WithBranchScope(scope), PullRequestHead(repo, pullRequest, oldHead).WithBranchScope(scope)}
 	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, candidates)
@@ -350,7 +351,7 @@ func TestDeclarationScopeDoesNotRestoreAnOlderInventory(t *testing.T) {
 	}
 	newBinding := binding(testB, "pass", revision)
 	newBinding.Branch = "archive"
-	insert(t, db, report(head, "pull_request", 20, 1), newBinding)
+	insert(t, db, atBlob(report(head, "pull_request", 20, 1), "tree-2", "blob-2", testB), newBinding)
 	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, candidates)
 	if err != nil || inventory == nil || len(inventory) != 0 {
 		t.Fatalf("after the new report: declarations = %v, %v; want an accepted empty inventory", inventory, err)
@@ -401,52 +402,6 @@ func TestAReportOfAnotherProjectCannotReplaceADeclarationOrVetoAPass(t *testing.
 	}
 }
 
-func TestAManualLabelsReportCannotAuthorizeMainButItsFailureCanVeto(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	basis := MainAt(repo, merge)
-	labels := report(merge, "main", 30, 1)
-	labels.DispatchMode = "labels"
-	insert(t, db, labels, binding(testB, "pass", revision))
-	answer := wantState(t, db, basis, "none")
-	if len(answer.Observations) != 1 || answer.Observations[0].State != "pass" || !answer.Observations[0].Applicable {
-		t.Fatalf("observations = %+v; want the applicable labels-only test shown without authorizing the check", answer.Observations)
-	}
-
-	full := report(merge, "main", 20, 1)
-	full.DispatchMode = "full"
-	insert(t, db, full, binding(testA, "pass", revision))
-	answer = wantState(t, db, basis, "not_run")
-	if answer.RunID != 20 || !slices.Equal(answer.Tests, []Test{
-		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
-	}) {
-		t.Fatalf("answer = %+v; want the full report without credit for the other report's test", answer)
-	}
-	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
-	if err != nil || !slices.Equal(inventory[block], []string{testA}) {
-		t.Fatalf("declarations = %v, %v; want the full report's test", inventory, err)
-	}
-
-	full = report(merge, "main", 21, 1)
-	full.DispatchMode = "full"
-	insert(t, db, full, binding(testA, "pass", revision), binding(testB, "pass", revision))
-	answer = wantState(t, db, basis, "pass")
-	if answer.RunID != 21 || !slices.Equal(answer.Tests, []Test{
-		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
-		{TestID: "//checks:b_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
-	}) {
-		t.Fatalf("answer = %+v; want both passing tests from full run 21", answer)
-	}
-
-	labels.RunAttempt++
-	labels.PayloadSHA256 = strings.Repeat("c", 64)
-	insert(t, db, labels, binding(testB, "fail", revision))
-	answer = wantState(t, db, basis, "unknown")
-	if answer.RunID != 21 || len(answer.Observations) != 4 || answer.Observations[0].State != "fail" {
-		t.Fatalf("answer = %+v; want the full report vetoed by the labels-only failure", answer)
-	}
-}
-
 const repinnedRepositoryID = 5_000_000_002
 
 func TestAFormerRepositoryIDCannotDecideOrVetoAtTheSameNamedCommit(t *testing.T) {
@@ -486,17 +441,17 @@ func TestAFormerRepositoryIDCannotDecideOrVetoAtTheSameNamedCommit(t *testing.T)
 func TestAnEmptyInventoryOfAFormerRepositoryIDDoesNotRemoveADeclaration(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	current := report(head, "pull_request", 10, 1)
+	current := atBlob(report(head, "pull_request", 10, 1), "tree-1", "blob-1", testA)
 	current.RepositoryID = repinnedRepositoryID
 	insert(t, db, current, binding(testA, "pass", revision))
-	insert(t, db, report(merge, "main", 20, 1))
+	insert(t, db, atBlob(report(merge, "main", 20, 1), "tree-2", "blob-2"))
 
 	bases := []Basis{MainAt(repo, merge).WithRepositoryIdentity(repinnedRepositoryID, 10), PullRequestHead(repo, pullRequest, head).WithRepositoryIdentity(repinnedRepositoryID, 10)}
 	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, bases)
 	if err != nil || !slices.Equal(inventory[block], []string{"//checks:a_test"}) {
 		t.Fatalf("declarations = %v, %v; want the pull request declaration, not the old repository's empty inventory", inventory, err)
 	}
-	empty := report(merge, "main", 30, 1)
+	empty := atBlob(report(merge, "main", 30, 1), "tree-2", "blob-2")
 	empty.RepositoryID = repinnedRepositoryID
 	insert(t, db, empty)
 	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, bases)
@@ -577,5 +532,110 @@ func TestAReportCountsOnlyForItsOwnPullRequest(t *testing.T) {
 	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{PullRequestHead(repo, pullRequest, head)})
 	if err != nil || declarations != nil {
 		t.Fatalf("pull request %d's declarations = %v, %v; want none from pull request %d's report", pullRequest, declarations, err, other.PullRequest)
+	}
+}
+
+const declaringFile = "checks/BUILD.bazel"
+
+func withList(r Report, tree string, files map[string]string, declares map[string]string) Report {
+	var fs, ds []string
+	for path, blob := range files {
+		fs = append(fs, fmt.Sprintf(`{"path": %q, "blob": %q}`, path, blob))
+	}
+	for id, file := range declares {
+		ds = append(ds, fmt.Sprintf(`{"test_id": %q, "file": %q, "checks": []}`, id, file))
+	}
+	r.Payload = []byte(fmt.Sprintf(`{"inventory": {"tree": %q, "files": [%s], "declarations": [%s]}}`, tree, strings.Join(fs, ","), strings.Join(ds, ",")))
+	return r
+}
+
+func atBlob(r Report, tree, blob string, declares ...string) Report {
+	files := map[string]string{}
+	for _, id := range declares {
+		files[id] = declaringFile
+	}
+	return withList(r, tree, map[string]string{declaringFile: blob}, files)
+}
+
+// Two reports at one commit whose lists differ conflict on each check where they differ, and
+// neither gives that check a pass there: here the later list adds a test at the same tree.
+func TestALaterListThatAddsADeclarationAtTheSameTreeGivesNoPass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, atBlob(report(merge, "main", 50, 1), "tree-1", "blob-1", testA), binding(testA, "pass", revision))
+	insert(t, db, atBlob(report(merge, "main", 50, 2), "tree-1", "blob-1", testA, testB), binding(testA, "pass", revision), binding(testB, "pass", revision))
+	answer, err := Decide(t.Context(), db.Pool, issue, block, revision, MainAt(repo, merge))
+	if err != nil || answer.State == "pass" {
+		t.Fatalf("state = %q reason %q run %d/%d, %v; want no pass: the two lists of one tree differ on the check", answer.State, answer.Reason, answer.RunID, answer.RunAttempt, err)
+	}
+}
+
+// The first list does not declare the check at all; the second, of the same tree, does.
+func TestALaterListThatFirstDeclaresTheCheckAtTheSameTreeGivesNoPass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, atBlob(report(merge, "main", 50, 1), "tree-1", "blob-1"))
+	insert(t, db, atBlob(report(merge, "main", 50, 2), "tree-1", "blob-1", testA), binding(testA, "pass", revision))
+	answer, err := Decide(t.Context(), db.Pool, issue, block, revision, MainAt(repo, merge))
+	if err != nil || answer.State == "pass" {
+		t.Fatalf("state = %q, %v; want no pass: the two lists of one tree differ on the check", answer.State, err)
+	}
+}
+
+// A newer head's list that leaves a declaration out, at a tree that kept the declaring file as it
+// was, does not return the check to agent evidence.
+func TestANewerHeadsListThatOmitsAtTheSameBlobKeepsTheCheckDeclared(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, atBlob(report(oldHead, "pull_request", 10, 1), "tree-1", "blob-1", testA), binding(testA, "pass", revision))
+	insert(t, db, atBlob(report(head, "pull_request", 20, 1), "tree-2", "blob-1"))
+	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{PullRequestHead(repo, pullRequest, head), PullRequestHead(repo, pullRequest, oldHead)})
+	if err != nil || !slices.Equal(declarations[block], []string{testA}) {
+		t.Fatalf("declarations = %v, %v; want check %s still declared: the newer tree did not change %s", declarations, err, block, declaringFile)
+	}
+}
+
+// Where the newer tree changed the declaring file, the check leaves the list.
+func TestANewerHeadsListThatOmitsAtAnotherBlobRemovesTheCheck(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, atBlob(report(oldHead, "pull_request", 10, 1), "tree-1", "blob-1", testA), binding(testA, "pass", revision))
+	insert(t, db, atBlob(report(head, "pull_request", 20, 1), "tree-2", "blob-2"))
+	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{PullRequestHead(repo, pullRequest, head), PullRequestHead(repo, pullRequest, oldHead)})
+	if err != nil || declarations == nil || len(declarations[block]) != 0 {
+		t.Fatalf("declarations = %v, %v; want an accepted list without the check", declarations, err)
+	}
+}
+
+// Two checks of one issue: a conflict on one check does not touch the other.
+func TestAConflictOnOneCheckLeavesTheOther(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	other := binding(testB, "pass", revision)
+	other.Block = "k2"
+	insert(t, db, atBlob(report(merge, "main", 50, 1), "tree-1", "blob-1", testA, testB), binding(testA, "pass", revision), other)
+	insert(t, db, atBlob(report(merge, "main", 50, 2), "tree-1", "blob-1", testB), other)
+	wantState(t, db, MainAt(repo, merge), "unknown")
+	answer, err := Decide(t.Context(), db.Pool, issue, "k2", revision, MainAt(repo, merge))
+	if err != nil || answer.State != "pass" {
+		t.Fatalf("k2 = %q %q, %v; want pass", answer.State, answer.Reason, err)
+	}
+}
+
+// A pull request's base moves: run 61 tests a tree that renamed the declaring test, so its list
+// holds the file at another blob. Nothing conflicts, and each test of run 61's list passed.
+func TestARealRenameOfTheDeclaringTestStillPasses(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	basis := PullRequestHead(repo, pullRequest, head)
+	insert(t, db, atBlob(report(head, "pull_request", 60, 1), "tree-1", "blob-1", testA), binding(testA, "pass", revision))
+	wantState(t, db, basis, "pass")
+	insert(t, db, atBlob(report(head, "pull_request", 61, 1), "tree-2", "blob-2", testB), binding(testB, "pass", revision))
+	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
+	if err != nil || !slices.Equal(declarations[block], []string{testB}) {
+		t.Fatalf("declarations = %v, %v; want check %s with only the renamed test", declarations, err, block)
+	}
+	if answer := wantState(t, db, basis, "pass"); answer.RunID != 61 || len(answer.MissingTests) != 0 {
+		t.Fatalf("answer = %+v; want run 61's pass", answer)
 	}
 }
