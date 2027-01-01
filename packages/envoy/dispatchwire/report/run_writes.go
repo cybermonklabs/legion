@@ -89,6 +89,7 @@ type PlanWrite struct {
 	ArtifactID          *string                `json:"artifact_id,omitempty" nullable:"true"`
 	Version             *int                   `json:"version,omitempty" nullable:"true"`
 	PreviousVersion     *int                   `json:"previous_version,omitempty"`
+	PassesOverVersion   *int                   `json:"passes_over_version,omitempty"`
 	Tasks               []PlanTaskInput        `json:"tasks" required:"true"`
 	Archives            []TaskArchive          `json:"archives,omitempty"`
 	PlanGroup           string                 `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`

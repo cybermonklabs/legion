@@ -573,7 +573,7 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Run("the give-up and gap", func(t *testing.T) {
 		rig := newBacklogStopRig(t, true)
 		rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
-		rig.client.move(t, backlogStopWaiting, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+		rig.client.moveWithEventID(t, 2002, backlogStopWaiting, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
 
 		rig.giveUp(t, backlogStopRoot)
 		if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got.DispatchStatus != "backlog" || got.Slot || got.StoppedBy != backlogStopRoot {

@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, spyOn } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -10,7 +10,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -29,7 +29,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -2603,43 +2603,60 @@ test("under Agents, an open handoff leaves the list with the others when the con
   }
 });
 
-test("under Agents, a list of nothing but handoffs shows that it loads, not that it is empty, until they are read again", () => {
-  const client = seededClient({ handoffs: [handoff("handoff-5", "2026-11-26T12:05:00Z")] });
-  client.setQueryData(
-    issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
-    page([], false)
-  );
-  const list = renderHook(() => useIssueThreads(ISSUE, "agents", "alice"), within(client)).result;
-  expect(list.current.rows.map(entryRecord)).toEqual(["handoff-5"]);
-  expect(list.current.pending).toBe(false);
+const NEWEST_HANDOFFS = Array.from({ length: 20 }, (_, index) =>
+  handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
+);
 
-  const reads = spyOn(api, "listHandoffs").mockReturnValue(new Promise(() => {}));
-  try {
-    act(() => refreshQueries(client, accessSensitiveReads));
-    expect(list.current.rows).toEqual([]);
-    expect(list.current.pending).toBe(true);
-  } finally {
-    reads.mockRestore();
-  }
-});
+for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.entries<{
+  readonly empty: string;
+  readonly handoffs: readonly HandoffSummary[];
+  readonly messages?: boolean;
+  readonly search?: string;
+}>({
+  "a list of nothing but handoffs": {
+    empty: "No thread between agents on this issue.",
+    handoffs: NEWEST_HANDOFFS.slice(0, 1),
+    messages: false,
+  },
+  "a list whose newest rows are all handoffs": {
+    empty: "No thread between agents on this issue.",
+    handoffs: NEWEST_HANDOFFS,
+  },
+  "a search that only a handoff matches": {
+    empty: "Nothing matches this text",
+    handoffs: NEWEST_HANDOFFS.slice(0, 1),
+    search: "&q=implementer",
+  },
+})) {
+  test(`under Agents, ${name} shows that it loads while the handoffs are read again, not that it is empty`, async () => {
+    const again = Promise.withResolvers<HandoffSummary[]>();
+    const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
+    try {
+      const client = seededClient({ handoffs });
+      if (!messages) {
+        client.setQueryData(
+          issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
+          page([], false)
+        );
+      }
+      readSeeds(client);
+      drawThreads(client, `&section=agents${search}`);
+      await rowDrawn("handoff:handoff-5");
 
-test("under Agents, a list whose newest rows are all handoffs shows that it loads until they are read again", () => {
-  const handoffs = Array.from({ length: 20 }, (_, index) =>
-    handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
-  );
-  const client = seededClient({ handoffs });
-  const list = renderHook(() => useIssueThreads(ISSUE, "agents", "alice"), within(client)).result;
-  expect(list.current.rows.map(entryRecord)).toEqual(handoffs.map((row) => row.id));
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
+      expect(screen.queryByText("Loading threads…")).toBeVisible();
+      expect(screen.queryByText(empty)).toBeNull();
 
-  const reads = spyOn(api, "listHandoffs").mockReturnValue(new Promise(() => {}));
-  try {
-    act(() => refreshQueries(client, accessSensitiveReads));
-    expect(list.current.rows).toEqual([]);
-    expect(list.current.pending).toBe(true);
-  } finally {
-    reads.mockRestore();
-  }
-});
+      await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+      await act(async () => again.resolve([...handoffs]));
+      await rowDrawn("handoff:handoff-5");
+      expect(screen.queryByText("Loading threads…")).toBeNull();
+    } finally {
+      reads.mockRestore();
+    }
+  });
+}
 
 test("under Agents, an open handoff whose list is lost at once leaves the list too", () => {
   const client = seededClient({ handoffs: [handoff("handoff-5", "2026-11-26T12:05:00Z")] });
@@ -2663,6 +2680,223 @@ test("under Agents, an open handoff whose list is lost at once leaves the list t
   expect(list.current.rows.map(entryRecord)).toEqual(
     AGENT_MESSAGES.map((thread) => thread.message.id)
   );
+});
+
+const OPEN_HANDOFF = handoff("handoff-5", "2026-11-26T12:05:00Z");
+
+const ACCESS_GROUP_CHANGED = {
+  actor: { id: "alice", kind: "user" },
+  created_at: "2026-11-26T12:10:00Z",
+  id: 40,
+  issue_key: null,
+  notify: false,
+  payload: { change: "updated", name: "crew" },
+  project: "",
+  seq: 0,
+  type: "access_group.changed",
+} as DispatchEvent;
+
+const ACCESS_CHANGES = {
+  "the connection is lost": accessSensitiveReads,
+  "an access group changes": eventRefreshTargets(ACCESS_GROUP_CHANGED, "alice"),
+};
+
+function handoffRead(words: string): Handoff {
+  return { ...OPEN_HANDOFF, body: JSON.stringify({ summary: words }), field_trees: {} };
+}
+
+function drawOpenHandoff(client: QueryClient, width: number): () => void {
+  const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-issue-threads") ? width : (real?.get?.call(this) ?? 0);
+    },
+  });
+  const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+  answerRequests(
+    http.get("/api/v1/asks/:id", absent),
+    http.get("/api/v1/comments/:id", absent),
+    http.get("/api/v1/issues/:key/messages/:id", absent)
+  );
+  readSeeds(client);
+  client.setQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey, handoffRead("Written before"));
+  render(
+    <MemoryRouter
+      initialEntries={[`/issues/${ISSUE.key}/threads/${OPEN_HANDOFF.id}?threads=1&section=agents`]}
+    >
+      <QueryClientProvider client={client}>
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={OPEN_HANDOFF.id}
+          title={ISSUE.title}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return () => {
+    if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+  };
+}
+
+function paneHead(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"] [data-inbox-thread-subject]`
+  );
+}
+
+function paneNamesAuthor(): boolean {
+  const pane = document.querySelector<HTMLElement>(
+    `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"]`
+  );
+  if (pane === null) throw new Error("no open handoff is drawn");
+  return pane.textContent?.includes("Implementer") === true;
+}
+
+async function handoffSays(words: string): Promise<void> {
+  await waitFor(() => {
+    const field = document.querySelector<HTMLElement>(
+      `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"] [data-handoff-field="summary"]`
+    );
+    expect(field).toHaveTextContent(words);
+  });
+}
+
+for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
+  for (const [layout, width] of Object.entries({ "beside the list": 1_440, alone: 0 })) {
+    test(`under Agents, when ${change}, an open handoff ${layout} says in place of its text that it loads, keeps its head without the author, and shows the author and the text read again`, async () => {
+      const list = Promise.withResolvers<HandoffSummary[]>();
+      const detail = Promise.withResolvers<Handoff>();
+      const listReads = spyOn(api, "listHandoffs").mockImplementation(() => list.promise);
+      const detailReads = spyOn(api, "getHandoff").mockImplementation(() => detail.promise);
+      const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+      const restore = drawOpenHandoff(client, width);
+      try {
+        await handoffSays("Written before");
+        const head = paneHead();
+        const back = screen.queryByRole("button", { name: "Back to the issue's threads" });
+        expect(head).not.toBeNull();
+        expect(paneNamesAuthor()).toBe(true);
+
+        act(() => refreshQueries(client, targets));
+        await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
+        expect(paneNamesAuthor()).toBe(false);
+        expect(screen.getByText("Loading handoff…")).toBeVisible();
+        expect(paneHead()).toBe(head);
+        expect(screen.queryByRole("button", { name: "Back to the issue's threads" })).toBe(back);
+
+        await waitFor(() => expect(detailReads).toHaveBeenCalled(), { timeout: 3_000 });
+        await act(async () => detail.resolve(handoffRead("Read again")));
+        await handoffSays("Read again");
+        expect(paneNamesAuthor()).toBe(true);
+        expect(paneHead()).toBe(head);
+        await act(async () => list.resolve([OPEN_HANDOFF]));
+        expect(paneHead()).toBe(head);
+        await handoffSays("Read again");
+      } finally {
+        restore();
+        detailReads.mockRestore();
+        listReads.mockRestore();
+      }
+    });
+  }
+
+  test(`under Agents, when ${change}, an open handoff that the reader may no longer read says that the thread is not on this issue, and its text does not come back`, async () => {
+    const listReads = spyOn(api, "listHandoffs").mockResolvedValue([]);
+    const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+    );
+    const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+    const restore = drawOpenHandoff(client, 1_440);
+    try {
+      await handoffSays("Written before");
+
+      act(() => refreshQueries(client, targets));
+      expect(await screen.findByText("That thread is not on this issue.")).toBeVisible();
+      expect(screen.queryByText("Written before")).toBeNull();
+      expect(detailReads).toHaveBeenCalled();
+      expect(client.getQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey)).toBeUndefined();
+    } finally {
+      restore();
+      detailReads.mockRestore();
+      listReads.mockRestore();
+    }
+  });
+}
+
+test("under Agents, when the connection is lost and the open handoff's text cannot be read again for another reason, the pane keeps its head and says that it could not load the handoff", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockResolvedValue([OPEN_HANDOFF]);
+  const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+    const head = paneHead();
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
+    expect(paneHead()).toBe(head);
+    expect(screen.queryByText("Written before")).toBeNull();
+  } finally {
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
+
+test("under Agents, when the connection is lost and neither the handoffs nor the open handoff's text can be read again, the pane says that it could not load the thread", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "internal" })
+  );
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Could not load this thread.")).toBeVisible();
+    expect(screen.queryByText("Written before")).toBeNull();
+  } finally {
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
+
+test("under Agents, while the page has no connection after a gap, the open handoff keeps its head without the author and says that it loads", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockResolvedValue([OPEN_HANDOFF]);
+  const detailReads = spyOn(api, "getHandoff").mockResolvedValue(handoffRead("Read again"));
+  const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+  const restore = drawOpenHandoff(client, 1_440);
+  try {
+    await handoffSays("Written before");
+    const head = paneHead();
+
+    act(() => onlineManager.setOnline(false));
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
+    await afterFrameAndTasks();
+    expect(screen.getByText("Loading handoff…")).toBeVisible();
+    expect(paneNamesAuthor()).toBe(false);
+    expect(paneHead()).toBe(head);
+    expect(detailReads).not.toHaveBeenCalled();
+
+    act(() => onlineManager.setOnline(true));
+    await handoffSays("Read again");
+    expect(paneNamesAuthor()).toBe(true);
+    expect(paneHead()).toBe(head);
+  } finally {
+    act(() => onlineManager.setOnline(true));
+    restore();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
 });
 
 test("away from the top of the list, Jump to latest counts the rows since the issue was read and takes the reader back to the newest", async () => {
@@ -2969,12 +3203,14 @@ async function drawKeyedThreads(
   };
   for (const id of ["c-5", "c-4", "c-3", "c-old"]) if (!unread.includes(id)) readThread(id);
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([...asks], false));
-  for (const ask of asks) {
-    client.setQueryData(askThreadQuery(ask.id).queryKey, { ...ask.thread, ask });
-  }
+  const readAsk = (id: string) => {
+    const ask = asks.find((each) => each.id === id);
+    if (ask !== undefined) client.setQueryData(askThreadQuery(id).queryKey, { ...ask.thread, ask });
+  };
+  for (const ask of asks) if (!unread.includes(ask.id)) readAsk(ask.id);
   const editLabels = jest.fn();
   const setPriority = jest.fn();
-  render(
+  const { unmount } = render(
     <MemoryRouter
       initialEntries={[
         `/issues/${ISSUE.key}/threads${record === undefined ? "" : `/${record}`}?threads=1`,
@@ -2997,11 +3233,13 @@ async function drawKeyedThreads(
       document.activeElement?.getAttribute("data-testid") ??
       document.activeElement?.tagName,
     opened: () => parseIssuePath(screen.getByTestId("address").textContent ?? ""),
+    readAsk: (id: string) => act(() => readAsk(id)),
     readThread: (id: string) => act(() => readThread(id)),
     restore: () => {
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
     },
     setPriority,
+    unmount,
     user: userEvent.setup(),
   };
 }
@@ -3081,6 +3319,56 @@ test("in the single-item layout, j and k move the focus, Enter and r open the fo
   }
 });
 
+const ARROW_SPOT = { clientX: 20, clientY: 20 };
+
+async function pressTheArrow(user: UserEvent): Promise<void> {
+  const arrow = await screen.findByRole("button", { name: "Back to the issue's threads" });
+  await user.pointer({ coords: ARROW_SPOT, keys: "[MouseLeft]", target: arrow });
+}
+
+function drawOutsideButton(): { readonly button: HTMLElement; readonly pressed: () => number } {
+  const pressed = jest.fn();
+  render(
+    <button onClick={pressed} type="button">
+      Outside
+    </button>
+  );
+  return {
+    button: screen.getByRole("button", { name: "Outside" }),
+    pressed: () => pressed.mock.calls.length,
+  };
+}
+
+test("in the single-item layout, a press at the back arrow's spot within a second of the arrow, once the Threads tab is gone, acts on the button there", async () => {
+  const page = await drawKeyedThreads(700, { record: "c-4" });
+  try {
+    const outside = drawOutsideButton();
+    await pressTheArrow(page.user);
+    expect(page.opened()).toEqual(openThread());
+    page.unmount();
+    await page.user.pointer({ coords: ARROW_SPOT, keys: "[MouseLeft]", target: outside.button });
+    expect(outside.pressed()).toBe(1);
+  } finally {
+    page.restore();
+  }
+});
+
+test("in the single-item layout, after the back arrow and a right press at its spot, which makes no click, Enter on another button acts on it", async () => {
+  const page = await drawKeyedThreads(700, { record: "c-4" });
+  try {
+    const outside = drawOutsideButton();
+    await pressTheArrow(page.user);
+    expect(page.opened()).toEqual(openThread());
+    await page.user.pointer({ coords: ARROW_SPOT, keys: "[MouseRight]", target: outside.button });
+    expect(outside.pressed()).toBe(0);
+    act(() => outside.button.focus());
+    await page.user.keyboard("{Enter}");
+    expect(outside.pressed()).toBe(1);
+  } finally {
+    page.restore();
+  }
+});
+
 test("the keys of Threads do nothing while another tab of the issue is shown", async () => {
   const page = await drawKeyedThreads(1_440, { shown: false });
   try {
@@ -3116,7 +3404,7 @@ test("Escape from the search box goes to the first row left when the search hide
   }
 });
 
-test("a reply box that comes late takes the caret only from the reader who still waits for it", async () => {
+test("a reply box drawn before its thread's read takes the letters typed at once, and keeps them and the caret when the read lands", async () => {
   const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
   const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
   try {
@@ -3125,28 +3413,70 @@ test("a reply box that comes late takes the caret only from the reader who still
     act(() => row.focus());
     await user.keyboard("r");
     expect(page.opened()).toEqual(openThread("c-4"));
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(document.activeElement).toBe(box);
     await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-4"));
-    expect(page.focused()).toBe("reply:c-4");
+    expect(box.value).toBe("jk");
     page.readThread("c-4");
-    await screen.findByRole("textbox", { name: "Reply" });
-    expect(page.focused(), "after a walk away and back").toBe("reply:c-4");
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBe(box);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("jk");
   } finally {
     held.mockRestore();
     page.restore();
   }
 });
 
-test("r on a thread whose read is slow puts the caret in its reply box once it is drawn", async () => {
+test("an answer box that comes late takes the caret only from the reader who still waits for it", async () => {
+  const held = spyOn(api, "getAsk").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)], unread: ["ask-1"] });
+  try {
+    const { user } = page;
+    await rowDrawn("ask-1");
+    await user.keyboard("j{Enter}");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    await user.keyboard("k");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    page.readAsk("ask-1");
+    const box = await screen.findByRole("textbox", { name: "Your answer" });
+    expect(document.activeElement, "after a walk away and back").not.toBe(box);
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("r on a thread whose read is slow puts the caret in its reply box at once, and the box keeps it when the read lands", async () => {
   const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
   const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
   try {
     const row = await rowDrawn("reply:c-4");
     act(() => row.focus());
     await page.user.keyboard("r");
-    expect(page.focused()).toBe("reply:c-4");
+    const box = screen.getByRole("textbox", { name: "Reply" });
+    expect(document.activeElement).toBe(box);
     page.readThread("c-4");
-    const box = await screen.findByRole("textbox", { name: "Reply" });
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBe(box);
+    expect(document.activeElement).toBe(box);
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("Enter on a question whose read is slow puts the caret in its answer box once it is drawn", async () => {
+  const held = spyOn(api, "getAsk").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)], unread: ["ask-1"] });
+  try {
+    await rowDrawn("ask-1");
+    await page.user.keyboard("j{Enter}");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    expect(screen.queryByRole("textbox", { name: "Your answer" })).toBeNull();
+    page.readAsk("ask-1");
+    const box = await screen.findByRole("textbox", { name: "Your answer" });
     await waitFor(() => expect(document.activeElement).toBe(box));
   } finally {
     held.mockRestore();
@@ -3225,7 +3555,7 @@ test.each([
   }
 );
 
-test("a reply box that comes late leaves the caret of a reader who went to the search box and came back", async () => {
+test("a thread's read that lands after the reader left its reply box for the search box and came back to the row leaves the caret on the row", async () => {
   const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
   const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
   try {
@@ -3434,3 +3764,47 @@ test("beside the list, o opens another thread that holds the focus", async () =>
     page.restore();
   }
 });
+
+const KEY_ROWS = [
+  { keys: "{Escape}", name: "Escape in the empty box", text: "" },
+  { keys: "{Escape}{ArrowDown}", name: "Escape and ArrowDown from the empty box", text: "" },
+  { keys: "{Escape}", name: "Escape in the box with text", text: "ha" },
+  { keys: "{ArrowLeft}", name: "ArrowLeft in the box with text", text: "ha" },
+  { keys: "{ArrowUp}", name: "ArrowUp in the box with text", text: "ha" },
+  { keys: "{ArrowDown}", name: "ArrowDown in the box with text", text: "ha" },
+  { keys: "{ArrowDown}", name: "ArrowDown in the empty box", text: "" },
+  { keys: "{Tab}", name: "Tab in the box with text", text: "ha" },
+] as const;
+
+for (const width of [1_440, 700]) {
+  for (const row of KEY_ROWS) {
+    test(`${width === 700 ? "in the single layout" : "beside the list"}, ${row.name} after r does the same while the thread's read is out as after the read`, async () => {
+      const after = async (held: boolean) => {
+        const read = held
+          ? spyOn(api, "getComment").mockReturnValue(new Promise(() => {}))
+          : undefined;
+        const page = await drawKeyedThreads(width, held ? { unread: ["c-4"] } : {});
+        try {
+          const thread = await rowDrawn("reply:c-4");
+          act(() => thread.focus());
+          await page.user.keyboard("r{Control>}a{/Control}{Backspace}");
+          await page.user.keyboard(`${row.text}${row.keys}`);
+          const focused = document.activeElement;
+          return {
+            caret: focused instanceof HTMLTextAreaElement ? focused.selectionStart : null,
+            focused: page.focused(),
+            opened: page.opened(),
+            value:
+              screen.queryByRole<HTMLTextAreaElement>("textbox", { name: "Reply" })?.value ?? null,
+          };
+        } finally {
+          read?.mockRestore();
+          page.restore();
+          cleanup();
+        }
+      };
+      const out = await after(true);
+      expect(out).toEqual(await after(false));
+    });
+  }
+}

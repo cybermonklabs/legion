@@ -320,6 +320,11 @@ func (e *KnownExpiry) OldestOwed(streamID string, from uint64) (oldest uint64) {
 	return oldest
 }
 
+// Untold reports whether a loss is on the record that no report covers.
+func (e *KnownExpiry) Untold() bool {
+	return e != nil && slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return !e.reported(lost.Key()) })
+}
+
 // Owes reports whether the session is owed the message under key.
 func (e *KnownExpiry) Owes(key ExpiryKey) bool {
 	for owed := range e.EachOwed() {
@@ -621,7 +626,7 @@ func (e *KnownExpiry) FrontNoticed(streamID string, position uint64) bool {
 }
 
 func (e *KnownExpiry) keepConfirmed(key ExpiryKey) {
-	if !strings.HasPrefix(key.StreamID, frontKeyPrefix) {
+	if !strings.HasPrefix(key.StreamID, frontKeyPrefix) && key.StreamID != DamagedRecordStream {
 		return
 	}
 	for i, held := range e.Confirmed {
@@ -634,14 +639,19 @@ func (e *KnownExpiry) keepConfirmed(key ExpiryKey) {
 }
 
 // Notice owes the session one notice that no message stands behind. Of one stream only the newest waits, since its
-// confirmation covers each earlier one.
+// confirmation covers each earlier one, and so does a gap of the stream's front that the session was told of and has
+// not confirmed.
 func (e *KnownExpiry) Notice(key ExpiryKey) {
 	if key.StreamID != DamagedRecordStream && e.HasConfirmed(key) || e.reported(key) {
 		return
 	}
 	for i, held := range e.Notices {
-		if held.StreamID == key.StreamID && !e.reported(held) {
+		switch {
+		case held.StreamID != key.StreamID:
+		case !e.reported(held):
 			e.Notices[i].Sequence = max(held.Sequence, key.Sequence)
+			return
+		case key.StreamID == FrontKeyStream(e.StreamID) && held.Sequence >= key.Sequence:
 			return
 		}
 	}
@@ -649,11 +659,13 @@ func (e *KnownExpiry) Notice(key ExpiryKey) {
 }
 
 // Confirm clears exactly what the report under key covers. A front gap goes out under its own key before the record
-// holds it, so its confirmation can come first, and then it keeps the later write from telling it again.
+// holds it, so its confirmation can come first, and then it takes that gap off those that wait and keeps the later write
+// from telling it again.
 func (e *KnownExpiry) Confirm(key ExpiryKey) {
 	at := slices.IndexFunc(e.Reports, func(report ExpiryReport) bool { return report.Key == key })
 	if at < 0 {
 		e.keepConfirmed(key)
+		e.Notices = slices.DeleteFunc(e.Notices, func(waits ExpiryKey) bool { return e.HasConfirmed(waits) && !e.reported(waits) })
 		return
 	}
 	report := e.Reports[at]
@@ -698,7 +710,12 @@ func (e *KnownExpiry) forbidden(report ExpiryReport, permits func(ExpiryAccessFa
 
 // Report returns the notice that the session is told now, nil for none, and whether it is a new one, which goes out
 // under key: one that no report of the session ever had, since a host shows nothing for a key that it has confirmed. A
-// report that was given keeps its key until it is confirmed, and of its losses those that the session may read now: its
+// gap of the stream's front goes out under its own key instead, as in a relay's first frame, so that a host shows it
+// once. The session can have confirmed that key without the record's knowing, so the report has it only where the gap
+// tells of each of its losses as well. On a record that was replaced unread it does not have it either, until the session
+// confirms a front there.
+//
+// A report that was given keeps its key until it is confirmed, and of its losses those that the session may read now: its
 // confirmation clears what it holds, so the others go back and are told by a later one. While the session may read none
 // of them it is silent, and what may be told meanwhile has a report of its own. Of several that stand, the one that was
 // told last goes on.
@@ -721,11 +738,17 @@ func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 
 // ReportFront records the front gap that a frame carries under its own key gone. The notice says that messages are
 // missing, so it stands for each loss on the record as well. answered says that the session has answered a message since
-// that frame, so the wait for a further notice is over before it is written.
+// that frame, so the wait for a further notice is over before it is written. A record that was replaced unread does not
+// say whether the session saw that notice, or an earlier one under the same key, so there it stands for its gap alone and
+// holds back no other.
 func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone ExpiryKey, answered bool, under time.Time) {
 	e.Notice(gone)
 	if slices.Contains(e.Notices, gone) && !e.reported(gone) {
 		e.Told = false
+		if e.missesConfirmations() || e.waitsReplaced() {
+			e.Reports = append(e.Reports, ExpiryReport{Key: gone, Notices: []ExpiryKey{gone}})
+			return
+		}
 		e.report(permits, gone, under)
 		e.Told = e.Told && !answered
 	}
@@ -750,12 +773,35 @@ func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 	if !due {
 		return nil, false
 	}
+	if len(report.Notices) == 1 && e.frontTells(report.Notices[0], report.Losses) {
+		report.Key = report.Notices[0]
+	}
 	e.Told, e.Stopped = true, false
 	if !under.IsZero() && !e.hides(permits) {
 		e.ToldUnder = under
 	}
 	e.Reports = append(e.Reports, *report)
 	return report, true
+}
+
+func (e *KnownExpiry) frontTells(notice ExpiryKey, losses []ExpiryKey) bool {
+	if notice.StreamID != FrontKeyStream(e.StreamID) || e.missesConfirmations() {
+		return false
+	}
+	if len(losses) > 0 && e.Judged.StreamID == e.StreamID && e.Judged.Sequence > notice.Sequence {
+		return false
+	}
+	return !slices.ContainsFunc(losses, func(lost ExpiryKey) bool {
+		return strings.TrimPrefix(lost.StreamID, afterKeyPrefix) != e.StreamID || lost.Sequence > notice.Sequence
+	})
+}
+
+func (e *KnownExpiry) missesConfirmations() bool {
+	return e.ConfirmedPosition(e.StreamID) == 0 && (e.confirmedUnder(DamagedRecordStream) > 0 || e.waitsReplaced())
+}
+
+func (e *KnownExpiry) waitsReplaced() bool {
+	return slices.ContainsFunc(e.Notices, func(notice ExpiryKey) bool { return notice.StreamID == DamagedRecordStream })
 }
 
 func (e *KnownExpiry) hides(permits func(ExpiryAccessFacts) bool) bool {

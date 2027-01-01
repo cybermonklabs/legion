@@ -6,8 +6,14 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const writeTries = 20
@@ -32,18 +38,59 @@ func (s *sliceRun) waiting(what, session string) *unanswered.Wait {
 }
 
 func answered[T any](ctx context.Context, s *sliceRun, what, session string, read func() (T, error)) (T, error) {
-	wait := s.waiting(what, session)
+	return outlast(ctx, s.waiting(what, session), read)
+}
+
+func outlast[T any](ctx context.Context, wait *unanswered.Wait, ask func() (T, error)) (T, error) {
 	defer wait.End()
 	for {
 		sent := time.Now()
-		got, err := read()
+		got, err := ask()
 		if !unanswered.Is(err) {
 			return got, err
 		}
 		if wait.Again(ctx, sent, err) != nil {
-			return got, context.Cause(ctx)
+			return got, fmt.Errorf("%w: %w", context.Cause(ctx), err)
 		}
 	}
+}
+
+func untilAnswered[T any](ctx context.Context, limit time.Duration, ask func(context.Context) (T, error)) (T, error) {
+	return outlast(ctx, &unanswered.Wait{}, func() (T, error) { return unanswered.Ask(ctx, limit, ask) })
+}
+
+func openStream(ctx context.Context, js jetstream.JetStream, name string) (jetstream.Stream, error) {
+	return untilAnswered(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, name) })
+}
+
+func openBucket(ctx context.Context, conn *nats.Conn, legacy nats.JetStreamContext) (bus.KeyValue, error) {
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return bus.KeyValue{}, err
+	}
+	return untilAnswered(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (bus.KeyValue, error) {
+		return bus.OpenKeyValue(ctx, conn, legacy, native.FanoutBucket)
+	})
+}
+
+func beginSlice(ctx context.Context, states *state.State, js jetstream.JetStream, cfg ReplicaConfig, n int, opts ...logread.Option) (state.Owner, *logread.Reader, error) {
+	owner, err := outlast(ctx, &unanswered.Wait{}, func() (state.Owner, error) {
+		owner, answer, err := states.TakeOwner(ctx, n, cfg.Process, 0)
+		if err == nil && answer.Outcome != state.Stored {
+			err = fmt.Errorf("%w at %d", errRefused, answer.Seq)
+		}
+		return owner, err
+	})
+	if err != nil {
+		return owner, nil, fmt.Errorf("take slice %d: %w", n, err)
+	}
+	reader, err := outlast(ctx, &unanswered.Wait{}, func() (*logread.Reader, error) {
+		return logread.Open(ctx, js, bus.Stream, cfg.LogFirst, opts...)
+	})
+	if err != nil {
+		return owner, nil, fmt.Errorf("open slice %d's log: %w", n, err)
+	}
+	return owner, reader, nil
 }
 
 func (s *sliceRun) standing(ctx context.Context) (state.Owner, error) {

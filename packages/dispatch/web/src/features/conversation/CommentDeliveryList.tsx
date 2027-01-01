@@ -8,9 +8,9 @@ import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useState } from "react";
 import { api } from "../../api/client";
 import type { CommentDelivery, DisplayTree } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { linkText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts, type AgentText } from "../refs/AgentName";
 import {
   linkMarkOf,
@@ -177,14 +177,19 @@ export function CommentDeliveryList({
                 </Button>
               </>
             ) : (
-              // biome-ignore lint/plugin/native-control: the old Conversation keeps its Retry as it was, 32 px tall beside the words
-              <button
-                className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery, recipient))}
-                type="button"
-              >
-                {retrying ? "Retrying…" : "Retry"}
-              </button>
+              <div className="flex min-h-8 any-pointer-coarse:min-h-11">
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onRetry(delivery, recipient);
+                  }}
+                  pending={retrying}
+                  variant="link"
+                  wrap
+                >
+                  {retrying ? "Retrying…" : "Retry"}
+                </Button>
+              </div>
             )}
             {canRetry ? null : (
               <>

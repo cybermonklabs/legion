@@ -16,12 +16,13 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func prewarmScopeSet(t *testing.T, database *store.Store, scope core.MeaningPrewarmScope) (graphs, others map[string]int64) {
+func prewarmScopeSet(t *testing.T, database *store.Store, scope searchkit.MeaningPrewarmScope) (graphs, others map[string]int64) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `with parts as (
 		  select c.oid, c.reltoastrelid from pg_inherits h join pg_class c on c.oid = h.inhrelid
@@ -45,7 +46,7 @@ func prewarmScopeSet(t *testing.T, database *store.Store, scope core.MeaningPrew
 		  union all
 		  select 'public.artifacts_id_text'::regclass::oid, false
 		)
-		select oid::regclass::text, graph, pg_relation_size(oid) / 8192 from rels`, scope == core.MeaningPrewarmRerank)
+		select oid::regclass::text, graph, pg_relation_size(oid) / 8192 from rels`, scope == searchkit.MeaningPrewarmRerank)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,15 +105,15 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 	graphs(t, w.database)
 	apitest.SeedExec(t, w.database, "the fill not done", `update meaning_vectors_fill set done = false`)
 	partition := meaningVectorPartitionOf(t, w.database, "VFIL")
-	residency := core.NewMeaningVectorResidency()
+	residency := searchkit.NewMeaningVectorResidency()
 	start := time.Now()
 	fake := clocktest.New(start)
-	(*core.MeaningVectorResidencyClockForTest(residency)) = fake
+	(*searchkit.MeaningVectorResidencyClockForTest(residency)) = fake
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		core.RunMeaningVectorPrewarm(ctx, w.database, residency, core.DefaultMeaningVectorPrewarm)
+		searchkit.RunMeaningVectorPrewarm(ctx, w.database, residency, searchkit.DefaultMeaningVectorPrewarm)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -126,16 +127,16 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 		return n
 	}
 	for interval := 1; interval <= 2; interval++ {
-		fake.AwaitArmedAt(t, "the prewarm's wait for the fill", start.Add(time.Duration(interval)*core.MeaningVectorPrewarmEveryForTest))
+		fake.AwaitArmedAt(t, "the prewarm's wait for the fill", start.Add(time.Duration(interval)*searchkit.MeaningVectorPrewarmEveryForTest))
 		if n := rows(); n != 0 {
 			t.Fatalf("after %d intervals with the fill not done the prewarm wrote %d residency rows, want none", interval-1, n)
 		}
 		if interval == 2 {
 			apitest.SeedExec(t, w.database, "the fill done", `update meaning_vectors_fill set done = true`)
 		}
-		fake.Advance(core.MeaningVectorPrewarmEveryForTest)
+		fake.Advance(searchkit.MeaningVectorPrewarmEveryForTest)
 	}
-	fake.AwaitArmedAt(t, "the prewarm's wait after its first pass", start.Add(3*core.MeaningVectorPrewarmEveryForTest))
+	fake.AwaitArmedAt(t, "the prewarm's wait after its first pass", start.Add(3*searchkit.MeaningVectorPrewarmEveryForTest))
 	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, []string{"VFIL"})
 	if err != nil || len(indexes) == 0 {
 		t.Fatalf("VFIL's graphs read %v (error %v), want its partition's graphs", indexes, err)
@@ -152,11 +153,11 @@ func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	w := newVectorArmWorld(t, "VBIG")
 	graphs(t, w.database)
 	ctx := context.Background()
-	graphBlocks, otherBlocks := prewarmScopeSet(t, w.database, core.MeaningPrewarmGraphs)
+	graphBlocks, otherBlocks := prewarmScopeSet(t, w.database, searchkit.MeaningPrewarmGraphs)
 	total := sumBlocks(graphBlocks, otherBlocks)
-	residency := core.NewMeaningVectorResidency()
-	(*core.MeaningVectorResidencyPassBudgetForTest(residency)) = max(total/6, 1)
-	passes := int((total + (*core.MeaningVectorResidencyPassBudgetForTest(residency)) - 1) / (*core.MeaningVectorResidencyPassBudgetForTest(residency)))
+	residency := searchkit.NewMeaningVectorResidency()
+	(*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)) = max(total/6, 1)
+	passes := int((total + (*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)) - 1) / (*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)))
 	kinds := slices.Clone(store.MeaningGraphKinds)
 	for i := range kinds {
 		if kinds[i].Key == "document" {
@@ -188,11 +189,11 @@ func TestAGraphLargerThanOnePassBecomesWalkable(t *testing.T) {
 	}
 	if walkedAt == 0 {
 		t.Fatalf("after %d passes of %d blocks over %d, VBIG's document slice is still cold and its graph recorded %t",
-			3*passes, (*core.MeaningVectorResidencyPassBudgetForTest(residency)), total, graphRecorded(t, w.database, graph))
+			3*passes, (*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)), total, graphRecorded(t, w.database, graph))
 	}
 	if walkedAt < 2 || walkedAt > passes {
 		t.Errorf("VBIG's document slice turned walked after pass %d, want after the second and within %d passes of %d blocks over %d",
-			walkedAt, passes, (*core.MeaningVectorResidencyPassBudgetForTest(residency)), total)
+			walkedAt, passes, (*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)), total)
 	}
 	if !graphRecorded(t, w.database, graph) {
 		t.Errorf("the walked slice's graph %s has no residency row", graph)
@@ -330,38 +331,38 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 		t.Helper()
 		apitest.SeedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
 	}
-	graphBlocks, otherBlocks := prewarmScopeSet(t, w.database, core.MeaningPrewarmGraphs)
+	graphBlocks, otherBlocks := prewarmScopeSet(t, w.database, searchkit.MeaningPrewarmGraphs)
 	total := sumBlocks(graphBlocks, otherBlocks)
-	runPass := func(t *testing.T, residency *core.MeaningVectorResidency, registry *metrics.Registry, before []prewarmMetricSample) []prewarmMetricSample {
+	runPass := func(t *testing.T, residency *searchkit.MeaningVectorResidency, registry *metrics.Registry, before []prewarmMetricSample) []prewarmMetricSample {
 		t.Helper()
 		evict(t)
-		reads := core.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute)
-		after := prewarmMetricSamples(t, registry, (*core.MeaningVectorResidencyPrewarmForTest(residency)).Sessions, (*core.MeaningVectorResidencyPrewarmForTest(residency)).Scope.String())
+		reads := searchkit.MeaningVectorResidencyPassForTest(residency, ctx, w.database, time.Minute)
+		after := prewarmMetricSamples(t, registry, (*searchkit.MeaningVectorResidencyPrewarmForTest(residency)).Sessions, (*searchkit.MeaningVectorResidencyPrewarmForTest(residency)).Scope.String())
 		if len(reads) != len(after) {
 			t.Fatalf("the pass returned %d sessions, want %d", len(reads), len(after))
 		}
 		for session, read := range reads {
-			if core.MeaningSessionReadSessionForTest(&read) != session || core.MeaningSessionReadReadsUnavailableForTest(&read) != nil {
+			if searchkit.MeaningSessionReadSessionForTest(&read) != session || searchkit.MeaningSessionReadReadsUnavailableForTest(&read) != nil {
 				t.Fatalf("session %d returned %+v, want its ordinal and available backend reads", session, read)
 			}
 			if after[session].passes != before[session].passes+1 {
 				t.Errorf("session %d's passes rose from %v to %v, want one", session, before[session].passes, after[session].passes)
 			}
-			if got, want := after[session].sequential-before[session].sequential, float64(core.MeaningSessionReadBlocksForTest(&read)*8192); got != want {
+			if got, want := after[session].sequential-before[session].sequential, float64(searchkit.MeaningSessionReadBlocksForTest(&read)*8192); got != want {
 				t.Errorf("session %d's sequential counter rose by %v, want the pass's %v bytes", session, got, want)
 			}
-			if got, want := after[session].probe-before[session].probe, float64(core.MeaningSessionReadProbeBytesForTest(&read)); got != want {
+			if got, want := after[session].probe-before[session].probe, float64(searchkit.MeaningSessionReadProbeBytesForTest(&read)); got != want {
 				t.Errorf("session %d's probe counter rose by %v, want the pass's %v bytes", session, got, want)
 			}
-			if got, want := after[session].seconds-before[session].seconds, core.MeaningSessionReadReadTimeForTest(&read).Seconds(); math.Abs(got-want) > 1e-9 {
+			if got, want := after[session].seconds-before[session].seconds, searchkit.MeaningSessionReadReadTimeForTest(&read).Seconds(); math.Abs(got-want) > 1e-9 {
 				t.Errorf("session %d's read-seconds counter rose by %v, want its backend's %v seconds", session, got, want)
 			}
 		}
 		return after
 	}
-	run := func(t *testing.T, residency *core.MeaningVectorResidency, registry *metrics.Registry) []prewarmMetricSample {
+	run := func(t *testing.T, residency *searchkit.MeaningVectorResidency, registry *metrics.Registry) []prewarmMetricSample {
 		t.Helper()
-		before := make([]prewarmMetricSample, (*core.MeaningVectorResidencyPrewarmForTest(residency)).Sessions)
+		before := make([]prewarmMetricSample, (*searchkit.MeaningVectorResidencyPrewarmForTest(residency)).Sessions)
 		for pass := 0; pass < 20 && !allRecorded(t); pass++ {
 			before = runPass(t, residency, registry, before)
 		}
@@ -372,11 +373,11 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 	}
 
 	t.Run("graphs, two sessions", func(t *testing.T) {
-		residency := core.NewMeaningVectorResidency()
-		(*core.MeaningVectorResidencyPrewarmForTest(residency)) = core.MeaningVectorPrewarm{Scope: core.MeaningPrewarmGraphs, Sessions: 2}
-		(*core.MeaningVectorResidencyPassBudgetForTest(residency)) = max(total/3, 1)
+		residency := searchkit.NewMeaningVectorResidency()
+		(*searchkit.MeaningVectorResidencyPrewarmForTest(residency)) = searchkit.MeaningVectorPrewarm{Scope: searchkit.MeaningPrewarmGraphs, Sessions: 2}
+		(*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)) = max(total/3, 1)
 		registry := metrics.New()
-		core.RegisterMeaningGraphMisses(registry, residency)
+		searchkit.RegisterMeaningGraphMisses(registry, residency)
 		after := run(t, residency, registry)
 		var sequential float64
 		for session, sample := range after {
@@ -398,12 +399,12 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 
 	t.Run("rerank, two sessions", func(t *testing.T) {
 		forget(t)
-		residency := core.NewMeaningVectorResidency()
-		(*core.MeaningVectorResidencyPrewarmForTest(residency)) = core.MeaningVectorPrewarm{Scope: core.MeaningPrewarmRerank, Sessions: 2}
-		rerankGraphs, rerankOthers := prewarmScopeSet(t, w.database, core.MeaningPrewarmRerank)
-		(*core.MeaningVectorResidencyPassBudgetForTest(residency)) = max(sumBlocks(rerankGraphs, rerankOthers)/3, 1)
+		residency := searchkit.NewMeaningVectorResidency()
+		(*searchkit.MeaningVectorResidencyPrewarmForTest(residency)) = searchkit.MeaningVectorPrewarm{Scope: searchkit.MeaningPrewarmRerank, Sessions: 2}
+		rerankGraphs, rerankOthers := prewarmScopeSet(t, w.database, searchkit.MeaningPrewarmRerank)
+		(*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)) = max(sumBlocks(rerankGraphs, rerankOthers)/3, 1)
 		registry := metrics.New()
-		core.RegisterMeaningGraphMisses(registry, residency)
+		searchkit.RegisterMeaningGraphMisses(registry, residency)
 		var probed float64
 		for _, sample := range run(t, residency, registry) {
 			probed += sample.probe
@@ -424,10 +425,10 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 			t.Fatalf("the first graph %s holds %d blocks, so no pass can be cut inside it", first.Index, first.Blocks)
 		}
 		cut := sumBlocks(otherBlocks) + first.Blocks/2
-		residency := core.NewMeaningVectorResidency()
-		(*core.MeaningVectorResidencyPassBudgetForTest(residency)) = cut
+		residency := searchkit.NewMeaningVectorResidency()
+		(*searchkit.MeaningVectorResidencyPassBudgetForTest(residency)) = cut
 		registry := metrics.New()
-		core.RegisterMeaningGraphMisses(registry, residency)
+		searchkit.RegisterMeaningGraphMisses(registry, residency)
 		after := runPass(t, residency, registry, make([]prewarmMetricSample, 1))
 		if after[0].sequential != float64(cut*8192) {
 			t.Errorf("the pass cut inside %s counted %v sequential bytes, want %d", first.Index, after[0].sequential, cut*8192)

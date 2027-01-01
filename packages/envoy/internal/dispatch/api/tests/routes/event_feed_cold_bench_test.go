@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ func coldFeedDisplayCache(filler json.RawMessage, round int) {
 }
 
 func coldFeedAnswers(s *api.ServerForTest) {
-	(*api.ServerListAnswersForTest(s)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
+	(*api.ServerListAnswersForTest(s)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest)
 }
 
 func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {

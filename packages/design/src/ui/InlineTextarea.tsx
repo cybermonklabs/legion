@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { APP_FLOOR_OFF } from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
 
 const TEXT_SIZED_BOX =
@@ -9,7 +10,7 @@ const FOCUS = {
   container: "focus-visible:outline-hidden",
 } as const;
 
-const APP_FLOORS_OFF = "min-h-0! min-w-0! [font:inherit]!";
+const APP_FLOORS_OFF = `${APP_FLOOR_OFF} [font:inherit]!`;
 
 export type InlineTextareaProps = Omit<
   ComponentPropsWithRef<"textarea">,

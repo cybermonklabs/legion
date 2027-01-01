@@ -805,10 +805,11 @@ def _gate(args):
     grading_artifacts = None if promptless else artifacts
     judging = _judging_for(args, scoring_set, artifacts, promptless=promptless)
     require_issue(client, args.issue)
-    if args.dry_run:
+    separate_record = args.dry_run and args.record_issue != args.issue
+    if separate_record:
         require_issue(client, args.record_issue)
     change_artifacts = SetArtifacts(args.issue, client=client)
-    target = SetArtifacts(args.record_issue, client=client) if args.dry_run else change_artifacts
+    target = SetArtifacts(args.record_issue, client=client) if separate_record else change_artifacts
     first, count = gate_history(change_artifacts)
     first = first or named
     aimed = named if args.dry_run else first
@@ -1068,6 +1069,9 @@ def main(argv=None):
                 except ScoreRefused as error:
                     raise with_diagnostics(error, Diagnostic(option, "expected a known judge model"),
                                            blind=True) from None
+        if hasattr(args, "read_pace") and not (math.isfinite(args.read_pace) and args.read_pace >= 0):
+            raise with_diagnostics(ScoreRefused("--read-pace must be finite nonnegative seconds"),
+                                   Diagnostic("--read-pace", "expected finite nonnegative seconds"), blind=True)
         if args.command in ("score", "outcome"):
             if args.set_file and not args.sample:
                 raise ScoreRefused("--set-file needs --sample, the second-judge sample file")
