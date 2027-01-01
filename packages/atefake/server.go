@@ -254,7 +254,10 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 	requestID := r.GetOptions().GetRequestId()
 	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
 		id := metaID(in.GetMetadata())
-		// As the fork's ServiceImpl.CreateActor: a retry of a create that succeeded returns the actor it created.
+		// As the fork's ServiceImpl.CreateActor (cmd/ateapi/internal/controlapi/actor.go:81-85 and 165-172 at
+		// cybermonklabs/substrate release-2027-01-01.5): a create whose request ID is the one the actor of its name was
+		// created with returns that actor as it is now, before any check of the template, and never AlreadyExists. A create
+		// with another request ID, or none, of a name that holds an actor is AlreadyExists.
 		if a := s.actors[id]; a != nil && requestID != "" && a.requestID == requestID {
 			return proto.CloneOf(a.record), nil
 		}

@@ -120,10 +120,11 @@ type FormEntry struct{ Key, Value string }
 // a lowercase UUID that the caller recorded with the actor's atespace and name before the call, as
 // CreateActorRequest.options.request_id (CreateOptions, api/ateapi/v1/ateapi.proto at the release
 // release-2027-01-01.5 of github.com/cybermonklabs/substrate). A create that repeats the request
-// ID of the create that made the actor returns that actor as it is now, with its UID, so the caller
-// sends the same create again, with the same ID, until a response carries the UID. A create with
-// no matching request ID runs as a new create, and is ErrExists when the name is taken: the caller
-// does not read the name to recover. It is ErrNoRequestID with no request ID, and sends nothing. An
+// ID of the create that made the actor returns that actor as it is now, with its UID, before any
+// check of the template, and is never ErrExists (cmd/ateapi/internal/controlapi/actor.go:81-85 and
+// 165-172 at that release), so the caller sends the same create again, with the same ID, until a
+// response carries the UID. A create with no matching request ID runs as a new create, and is
+// ErrExists when the name is taken: the caller does not read the name to recover. It is ErrNoRequestID with no request ID, and sends nothing. An
 // API server of an earlier release has no such field, and refuses the request. When its connection
 // has no retry policy, as a DialControl connection has none (see New), the client never sends again
 // a call that the server may have acted on: the caller does.

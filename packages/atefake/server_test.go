@@ -262,10 +262,11 @@ func TestUIDGuards(t *testing.T) {
 func TestCreateActorRequestID(t *testing.T) {
 	_, c := fixture(t, Config{})
 	const id = "0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10"
+	template := "test"
 	create := func(requestID string) (*ateapi.Actor, error) {
 		req := &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "counter"},
-			ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "test"},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: template},
 		}}
 		if requestID != "" {
 			req.Options = &ateapi.CreateOptions{RequestId: requestID}
@@ -279,6 +280,15 @@ func TestCreateActorRequestID(t *testing.T) {
 	if again.GetMetadata().GetUid() != first.GetMetadata().GetUid() {
 		t.Fatalf("the repeated create returned UID %q, want the first create's %q", again.GetMetadata().GetUid(), first.GetMetadata().GetUid())
 	}
+	// As the fork: the request ID is read before the template, so a repeat finds its actor whatever template it names.
+	template = "no-such-template"
+	again, err = create(id)
+	must(t, err)
+	if again.GetMetadata().GetUid() != first.GetMetadata().GetUid() {
+		t.Fatalf("the repeated create that names another template returned UID %q, want the first create's %q",
+			again.GetMetadata().GetUid(), first.GetMetadata().GetUid())
+	}
+	template = "test"
 	_, err = create("9d1e2f3a-5b6c-4d7e-8f90-a1b2c3d4e5f6")
 	code(t, err, codes.AlreadyExists)
 	_, err = create("")
