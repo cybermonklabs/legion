@@ -597,6 +597,26 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
+		if !outsideTask {
+			recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
+			if err != nil {
+				return err
+			}
+			tree = cmp.Or(recorded, tree)
+			if current := m.View().Claim; current.Tree != tree {
+				// A process of the claim still runs in the issue's former tree: it ends there first, and a later
+				// read re-points the claim once it runs nothing.
+				if !current.RunsNothing() {
+					if w.taskIssues != nil {
+						w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+					}
+					return nil
+				}
+				if err := m.Retree(ctx, tree); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	held, err := w.bootStore.TaskClaimLaunches(ctx, worker)
 	if err != nil {
@@ -704,20 +724,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	retree := exists && !outsideTask && m.View().Claim.RunsNothing()
-	if !outsideTask && (!exists || retree) {
-		recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
-		if err != nil {
-			return err
-		}
-		tree = cmp.Or(recorded, tree)
-	}
-	if retree {
-		if err := m.Retree(ctx, tree); err != nil {
-			return err
-		}
-	}
 	if !exists {
+		if !outsideTask {
+			recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
+			if err != nil {
+				return err
+			}
+			tree = cmp.Or(recorded, tree)
+		}
 		c := supervise.Claim{Token: worker, Project: w.projectID, Issue: issue, Tree: tree,
 			Role: role, State: supervise.StateQueued}
 		if err := w.bootStore.AdmitTaskClaim(ctx, c); err != nil {
