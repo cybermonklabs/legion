@@ -66,6 +66,9 @@ func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, s
 		if len(subjects) != 1 {
 			return value, err
 		}
+		if errors.Is(err, ErrPublishUncertain) {
+			_, _ = send()
+		}
 		if denial := probedRefusal(ctx, definiteOwner(r.owner, r.conn), &nats.Msg{Subject: subjects[0]}, err); denial != nil {
 			var none T
 			return none, denial
