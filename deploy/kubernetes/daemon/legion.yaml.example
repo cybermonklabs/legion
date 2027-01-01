@@ -69,6 +69,10 @@ dispatch_token_broker: true           # required beside dispatch_url: the daemon
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
+# native_nats_urls: [wss://nats.example.com:443]  # optional: the servers an agent's session mail comes
+#                                      # from on the native path; the daemon itself never connects to
+#                                      # them. Where one set of servers carries both paths, name it in
+#                                      # both keys
 
 projects:
   WIDGETS: {}                          # each Dispatch project the daemon runs; it names no

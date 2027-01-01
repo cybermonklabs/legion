@@ -2,14 +2,14 @@
 # package: ./internal/catchup/duties/
 # must fail: TestALeftSessionsListIsWrittenOnceMore
 # must fail: TestASessionStartsAgainWithTheTopicsThatItFollowed
---- a/packages/envoy/internal/catchup/duties/renewal.go
-+++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -174,7 +174,7 @@
- 	defer cancel()
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -127,7 +127,7 @@
+ func (k *Keeper) listIsDue(ctx context.Context, session string, seen Seen) judge {
  	here, err := seen(ctx, session)
  	if err != nil {
--		here = lists.Attendance{Present: true}
-+		here = lists.Attendance{}
+-		here = Attendance{Present: true}
++		here = Attendance{}
  	}
- 	here.Replaced = replaced
- 	return k.Renew(ctx, store, session, here)
+ 	facts := mailrules.RenewalFacts{Now: k.settings.Clock.Now().UnixMilli(), Present: here.Present}
+ 	if !here.Last.IsZero() {

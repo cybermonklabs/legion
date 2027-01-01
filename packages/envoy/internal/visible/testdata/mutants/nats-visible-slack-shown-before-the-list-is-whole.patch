@@ -10,7 +10,7 @@
 # must fail: TestACopyFromSlackIsOfNoProject/list_partial_and_a_full_member
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -138,9 +138,6 @@
+@@ -134,9 +134,6 @@
  }
  
  func (p PrivateList) sightOf(origin OriginFamily) sight {

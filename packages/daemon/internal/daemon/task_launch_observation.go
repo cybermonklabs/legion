@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -83,7 +85,18 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 			PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
 		}
 	}
-	return w.noticeTaskLaunchOnce(ctx, c, launch, "task-launch-failed", notice)
+	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-launch-failed", launch.BindingID, notice)
+}
+
+func (w *workflowRuntime) noticeTaskPlacementRefused(ctx context.Context, role claim.Role, launch store.SavedTaskLaunch, refusal error) error {
+	reason := storetext.FarSideError(refusal.Error())
+	notice := record.Notice{Kind: "worker-died", Role: role,
+		Reason: fmt.Sprintf("Task %s, attempt %s, launch %d.", launch.Task, launch.Attempt, launch.Launch),
+		Failure: &record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused),
+			Detail: reason, StartFailure: reason},
+	}
+	key := fmt.Sprintf("%s/%x", launch.BindingID, sha256.Sum256([]byte(refusal.Error())))
+	return w.noticeTaskLaunchOnce(ctx, launch.Issue, "task-launch-placement-refused", key, notice)
 }
 
 // unprovedEndNoticeAfter is how long the end of a start stays unproved before the architect hears of it.
@@ -102,7 +115,7 @@ func (w *workflowRuntime) noticeUnprovedTaskEnd(ctx context.Context, launch stor
 	if err != nil || !found {
 		return errors.Join(err, fmt.Errorf("the architect cannot be told of launch %d of %s task %s: its claim %s is not read", launch.Launch, launch.Issue, launch.Task, launch.Claim))
 	}
-	return w.noticeTaskLaunchOnce(ctx, c, launch, "task-end-unproved", record.Notice{Kind: "worker-died", Role: c.Role,
+	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-end-unproved", launch.BindingID, record.Notice{Kind: "worker-died", Role: c.Role,
 		Reason: fmt.Sprintf("Task %s of %s, attempt %s, launch %d: Legion has asked since %s what became of this start, and nothing proves that it left no process. "+
 			"Nothing takes its place before that proof, and Legion goes on asking.%s The last try: %s",
 			launch.Task, launch.Issue, launch.Attempt, launch.Launch, since.UTC().Format(time.RFC3339), deletePodToGoOn(launch.ProcessLocator),
@@ -120,13 +133,13 @@ func deletePodToGoOn(loc *runtime.Locator) string {
 		loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
 }
 
-func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch, source string, notice record.Notice) error {
-	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
+func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, issue, source, key string, notice record.Notice) error {
+	row, err := record.NewOutboxRow(issue, notice, w.clockNow())
 	if err != nil {
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, launch.BindingID)
+		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, key)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
@@ -134,6 +147,6 @@ func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, c supervise.
 	}); err != nil {
 		return err
 	}
-	w.wakeOutbox(c.Issue, row.Kind)
+	w.wakeOutbox(issue, row.Kind)
 	return nil
 }

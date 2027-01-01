@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Daemon API contract 20261231042618 `actor-launcher`: the actor launcher's hello, adoption,
+  saved-list and drain frames. No HTTP shape moves.
+time: 2026-12-31T04:28:04Z
+custom:
+  Issue: INFRA-9380

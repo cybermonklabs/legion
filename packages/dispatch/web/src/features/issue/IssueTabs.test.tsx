@@ -4,8 +4,9 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { IssueTabs } from "./IssueTabs";
+import { issueTabs } from "./issue-tab-list";
 
 function TabsHarness() {
   const location = useLocation();
@@ -13,8 +14,8 @@ function TabsHarness() {
   return (
     <>
       <IssueTabs
-        activeTab="spec"
-        artifactCount={0}
+        activeTab={location.pathname.split("/").at(-1) as IssueTab}
+        artifactCount={2}
         issueKey="CORE-1"
         onBeforeTabChange={() => {}}
         onSelect={(kind) => navigate(buildIssuePath({ key: "CORE-1", kind }))}
@@ -24,10 +25,22 @@ function TabsHarness() {
   );
 }
 
-test("the tab row holds no Spec, Verification, Plan or Decisions tab, and each tab opens its own address", async () => {
+test("the one row holds the conversation and its four documents after Dashboard, then Threads where the issue has them, then the rest", () => {
+  const labels = (threads: boolean, waiting = 0) =>
+    issueTabs(0, threads, waiting).map((tab) =>
+      tab.count === undefined ? tab.label : `${tab.label} ${tab.count}`
+    );
+  const before = ["Dashboard", "Conversation", "Spec", "Verification", "Decisions", "Plan"];
+  const after = ["Artifacts", "Children", "Activity", "Collaborators"];
+  expect(labels(false)).toEqual([...before, ...after]);
+  expect(labels(true)).toEqual([...before, "Threads", ...after]);
+  expect(labels(true, 3)).toEqual([...before, "Threads 3", ...after]);
+});
+
+test("each tab of the row opens its own address and is then the one selected tab", async () => {
   const user = userEvent.setup();
   const view = render(
-    <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
+    <MemoryRouter initialEntries={["/issues/CORE-1/conversation"]}>
       <QueryClientProvider client={new QueryClient()}>
         <TabsHarness />
       </QueryClientProvider>
@@ -35,43 +48,52 @@ test("the tab row holds no Spec, Verification, Plan or Decisions tab, and each t
   );
 
   try {
+    const row = screen.getByRole("tablist", { name: "Issue detail" });
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Dashboard",
       "Conversation",
+      "Spec",
+      "Verification",
+      "Decisions",
+      "Plan",
+      "Artifacts 2",
       "Children",
-      "Artifacts",
       "Activity",
       "Collaborators",
     ]);
-    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Conversation");
-    await user.click(screen.getByRole("tab", { name: "Artifacts" }));
-    expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/artifacts");
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
-    expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/activity");
-    await user.click(screen.getByRole("tab", { name: "Collaborators" }));
-    expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/collaborators");
+    for (const tab of screen.getAllByRole("tab")) {
+      const place = tab.id.replace(/^issue-(.+)-tab$/u, "$1");
+      expect(tab.parentElement).toBe(row);
+      await user.click(tab);
+      expect(screen.getByTestId("location").textContent).toBe(`/issues/CORE-1/${place}`);
+      expect(screen.getAllByRole("tab", { selected: true })).toEqual([tab]);
+      expect(tab.getAttribute("aria-controls")).toBe(`issue-${place}-panel`);
+    }
   } finally {
     view.unmount();
   }
 });
 
-test("IssueTabs counts the issue's uploaded artifacts on the Artifacts tab", () => {
-  const view = render(
-    <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
-      <QueryClientProvider client={new QueryClient()}>
-        <IssueTabs
-          activeTab="spec"
-          artifactCount={2}
-          issueKey="CORE-1"
-          onBeforeTabChange={() => {}}
-          onSelect={() => {}}
-        />
-      </QueryClientProvider>
-    </MemoryRouter>
+test("a count that goes keeps its room for the issue it was shown for, and keeps none on another issue", () => {
+  const row = (issueKey: string, artifactCount: number) => (
+    <QueryClientProvider client={new QueryClient()}>
+      <IssueTabs
+        activeTab="conversation"
+        artifactCount={artifactCount}
+        issueKey={issueKey}
+        onBeforeTabChange={() => {}}
+        onSelect={() => {}}
+      />
+    </QueryClientProvider>
   );
+  const view = render(row("CORE-1", 2));
 
   try {
-    expect(screen.getByRole("tab", { name: "Artifacts 2" })).not.toBeNull();
+    const kept = () => screen.getByRole("tab", { name: "Artifacts" }).querySelector("[data-kept]");
+    view.rerender(row("CORE-1", 0));
+    expect(kept()).toHaveAttribute("data-kept", "2");
+    view.rerender(row("CORE-2", 0));
+    expect(kept()).toBeNull();
   } finally {
     view.unmount();
   }

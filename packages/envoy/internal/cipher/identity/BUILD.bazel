@@ -4,6 +4,7 @@ go_library(
     name = "identity",
     srcs = [
         "identity.go",
+        "registration.go",
         "registry.go",
         "settings.go",
     ],
@@ -18,7 +19,10 @@ go_library(
 go_test(
     name = "identity_test",
     size = "small",
-    srcs = ["registry_test.go"],
+    srcs = [
+        "registration_test.go",
+        "registry_test.go",
+    ],
     deps = [
         ":identity",
         "//packages/envoy/internal/cipher/exchange",
