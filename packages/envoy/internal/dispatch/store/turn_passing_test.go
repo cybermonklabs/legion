@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -244,7 +245,7 @@ func TestOthersShareALockThatAWriterInLineOnlyFoundBusy(t *testing.T) {
 		t.Parallel()
 		database, issue := openTestStore(t), turnIssues(1)[0]
 		process := newTurnProcess(t, database, "turn-shared-issue", defaultTurnLimits)
-		issueLock := AdvisoryLock{Space: OwnerLockNamespace, Key: "hashtext($1)", Arg: issue.LockKey()}
+		issueLock := AdvisoryLock{Key: "hashtext($1)", Arg: issue.LockKey()}
 		releaseIssue, releaseMarks := holdOutside(t, database, issue), holdAdvisoryOutside(t, database, AdvisoryLock{Key: marks, Arg: "bob"})
 		foundMarks := make(chan struct{}, 100)
 		writer := process.start(turnRequestContext(t), "the writer of the issue", func(ctx context.Context, tx pgx.Tx) error {
@@ -256,7 +257,7 @@ func TestOthersShareALockThatAWriterInLineOnlyFoundBusy(t *testing.T) {
 			return err
 		})
 		awaitLineFor(t, database, process, issueLock)
-		releaseNext := standOutside(t, database, issueLock)
+		releaseNext := standOutside(t, database, AdvisoryLock{Key: fmt.Sprintf("%d, hashtext($1)", OwnerLockNamespace), Arg: issue.LockKey()})
 		releaseIssue()
 		_ = testwait.Receive(t, "the writer to find the marks busy", foundMarks)
 		awaitLineFor(t, database, process, issueLock)
