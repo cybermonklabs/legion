@@ -64,7 +64,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 }
 
 func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-	return t.commentOnIssue(ctx, "merge-bot-tell", left.IssueKey, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
+	return t.commentOnIssue(ctx, left.IssueKey, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
 		quiet := false
 		var err error
 		if mergeBotForkNotice(left) {
@@ -89,10 +89,11 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	})
 }
 
-// commentOnIssue runs record in a background step that holds the owner lock of the issue. Where
-// record owes a notice with a body, the merge bot's comment on the issue holds the body, and
-// afterComment writes beside the comment.
-func (t *MergeBotTeller) commentOnIssue(ctx context.Context, name, issueKey string, record func(context.Context, pgx.Tx) (bool, string, error), afterComment func(b *store.WriteBatch, commentID string)) (told bool, err error) {
+// commentOnIssue runs record in the merge-bot-tell background step, which holds the owner lock of
+// the issue: store.BackgroundStepNames names no other step for the merge bot. Where record owes a
+// notice with a body, the merge bot's comment on the issue holds the body, and afterComment writes
+// beside the comment.
+func (t *MergeBotTeller) commentOnIssue(ctx context.Context, issueKey string, record func(context.Context, pgx.Tx) (bool, string, error), afterComment func(b *store.WriteBatch, commentID string)) (told bool, err error) {
 	s := t.s
 	defer s.Detached.Wait()
 	pool, err := s.ReadyPool()
@@ -102,7 +103,7 @@ func (t *MergeBotTeller) commentOnIssue(ctx context.Context, name, issueKey stri
 	var created *model.Event
 	var commentID, stored string
 	err = pool.InBackground(ctx, store.BackgroundStep{
-		Name: name, Subject: issueKey,
+		Name: "merge-bot-tell", Subject: issueKey,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return issuekit.LockPatchOwners(ctx, tx, issueKey)
 		},
@@ -236,7 +237,7 @@ func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) 
 		return t.tellMergeOnPullRequest(ctx, n)
 	}
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
-		return t.commentOnIssue(ctx, "merge-bot-tell-merge", n.IssueKey, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
+		return t.commentOnIssue(ctx, n.IssueKey, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
 			owed, err := mergebotstore.TellMergeTx(ctx, tx, n)
 			return owed, mergeNoticeBody(n), err
 		}, func(*store.WriteBatch, string) {})
