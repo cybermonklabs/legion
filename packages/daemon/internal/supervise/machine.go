@@ -1319,7 +1319,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
 	// is, and charges no launch, or an issue with several new task agents runs out of launches.
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound) {
+		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) {
 		m.claim.State = StateQueued
 		if freshPodWait {
 			m.wantPodRound()
@@ -2703,7 +2703,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
 		m.recordCutStartWithoutProcess(starting, err)
-		if errors.Is(err, runtime.ErrProcessStartStopped) {
+		if errors.Is(err, runtime.ErrProcessStartStopped) || errors.Is(err, runtime.ErrReportsWait) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {

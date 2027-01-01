@@ -1,7 +1,9 @@
 -- 20261231213000_person_nodes.up.sql: one narrow row for each node that a person wrote or received,
 -- with the comments of each hour counted, so that GET /api/v1/people/{login}/nodes and
 -- GET /api/v2/nodes?person= read a page of the person's list and its total without reading the whole
--- list.
+-- list. They read these rows for a reader from whom nothing is hidden alone (access.SeesEveryRow): a
+-- row says that the person received a node and not through which session, and any other reader is
+-- shown a delivery only where they see that session.
 --
 -- person_nodes holds a row for each person and node that a standing tie of graph_tuples joins: the
 -- person wrote it (authored_by), or it reached a session whose newest tie to the person stands

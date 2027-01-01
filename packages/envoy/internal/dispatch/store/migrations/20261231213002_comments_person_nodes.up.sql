@@ -5,6 +5,11 @@
 -- triggers name those columns and run only where one changes, so every other write of a comment pays
 -- nothing for them. An insert needs none: the tie that lists the comment is written after it.
 --
+-- A repair by hand that moves or deletes a comment, or moves its document to another project, while a
+-- save gives the comment its first tie to a person can leave the row and its count at the old project
+-- or hour: neither sees what the other has not committed. The release pass person-nodes-fill puts
+-- them right.
+--
 -- Locks: SHARE ROW EXCLUSIVE on comments alone, for this short transaction.
 create function public.person_nodes_note_comment() returns trigger
   language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$

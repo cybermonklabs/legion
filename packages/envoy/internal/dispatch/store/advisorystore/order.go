@@ -466,7 +466,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // which a try may do, since it waits for nothing; the priority members' lock comes after every
 // lock a transaction takes before its commit, since the deferred triggers of priority_members and
 // issue_resolved take it at the commit and each boot fill's batch takes no other; and the locks of
-// the sessions and then of the people of person_nodes come after that one, since the deferred
+// the sessions and then of the people of person_nodes come after that one and after the lock of a
+// command bar item, which its guards take at the commit (going_copies_lock), since the deferred
 // trigger that takes them runs behind every other deferred trigger (person_nodes_settle) and each
 // batch of their fill takes one person's lock with no other. A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
@@ -571,6 +572,7 @@ var Order = []string{
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
+	CommandBarItem.Name,
 	PersonNodesSession.Name,
 	PersonNodesPerson.Name,
 	ClickHouseMigration.Name,

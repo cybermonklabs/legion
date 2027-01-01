@@ -308,7 +308,7 @@ test("the column scrolls, so Settings is reachable with a navigation taller than
 
 const MARGIN_OR_ENGINE =
   /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|linked-image|markdown-serializer|proof-schema)-/;
-const ENGINE = /\/assets\/(block-ids|linked-image)-/;
+const ENGINE = /\/assets\/lib-headless-/;
 const ENGINE_FILES =
   /\/assets\/(lib-headless|block-ids|linked-image|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
 

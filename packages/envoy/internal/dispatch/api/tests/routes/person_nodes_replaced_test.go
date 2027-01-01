@@ -380,6 +380,8 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 			select 'session', session, 'alias_of', 'person', login, @base, @bob, 0, true
 			from (values ('replaced-one', 'bob'), ('replaced-two', 'bob'), ('replaced-former', 'bob'), ('replaced-back', 'bob'), ('replaced-moved', 'bob'),
 				('replaced-other', 'alice'), ('replaced-franks', 'frank')) held (session, login)`},
+		{"the owners of the sessions", `insert into session_owners (session_id, login)
+			select distinct from_id, to_id from graph_tuples where kind = 'alias_of' and from_id like 'replaced-%'`},
 		{"the same tie, stated by each write of a session", tuples + `
 			select 'session', session, 'alias_of', 'person', 'bob', @base, @bob, 0, true
 			from unnest(array['replaced-one', 'replaced-former']) session, generate_series(1, 40)`},
@@ -457,6 +459,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 			select 'comment', md5('replaced-equal-' || n)::uuid::text, 'delivered_to', 'session', 'replaced-equal', @base, @erin, 0, true from generate_series(1, 40) n
 			union all
 			select 'session', 'replaced-equal', 'alias_of', 'person', 'grace', @base, @erin, 0, true`},
+		{"its owner", `insert into session_owners (session_id, login) values ('replaced-equal', 'grace')`},
 		{"a comment that its author keeps", `
 			insert into comments (id, issue_key, author, body, created_at) values (md5('replaced-kept')::uuid, @open_issue, @erin, 'A remark erin keeps.', @base)`},
 		{"its node", nodes + `values ('comment', md5('replaced-kept')::uuid::text, 'comment', 'author', 'live', '{}', @base, @erin, 0, null)`},
@@ -476,6 +479,9 @@ func personNodesDifference(got, want string) string {
 	return fmt.Sprintf("at byte %d answers\n…%s…\nwhere the replaced statement answers\n…%s…", at, around(got), around(want))
 }
 
+// TestThePersonNodesAnswerAsTheStatementTheyReplaced compares the live writes and loses a kept row
+// before it makes a project private, because person_nodes answers only until then. Afterwards the lost
+// row would show in any page that still came from there.
 func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	t.Parallel()
 	rig := &testserver.IdentityRig{BrokerTokenRig: *testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: testserver.NewIdentityListener(t)})}
@@ -562,24 +568,6 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 
 	public := compare(readers, everyone)
 	comparePages(public)
-	apitest.SeedExec(t, rig.Database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = $1`, replacedHiddenProject)
-	private := compare(readers, everyone)
-	comparePages(private)
-	if public[list{"alice", bobs}] <= 20 || private[list{"alice", bobs}] != public[list{"alice", bobs}] || private[list{"carol", bobs}] >= public[list{"carol", bobs}] {
-		t.Errorf("alice and carol read %d and %d of bob's nodes while no project is private, and %d and %d once carol may not see %s; want more than one page, and fewer afterwards for carol alone",
-			public[list{"alice", bobs}], public[list{"carol", bobs}], private[list{"alice", bobs}], private[list{"carol", bobs}], replacedHiddenProject)
-	}
-	if private[list{"bob", bobs}] <= private[list{"carol", bobs}] {
-		t.Errorf("bob reads %d of his own nodes and carol %d, want more for him: he alone sees the ones he keeps to himself", private[list{"bob", bobs}], private[list{"carol", bobs}])
-	}
-	for _, reader := range readers {
-		if total, shown := private[list{reader, daves}]; !shown || total != 0 {
-			t.Errorf("%s reads %d of dave's nodes (page shown: %t), want his page with no row: each of his nodes is of a kind the list never shows", reader, total, shown)
-		}
-		if private[list{reader, franks}] == 0 {
-			t.Errorf("%s reads none of frank's nodes, want the ones that reached his session, though he wrote none", reader)
-		}
-	}
 
 	comments := "/api/v1/issues/" + issue + "/comments"
 	deliver := func(what string) {
@@ -630,6 +618,25 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "its counts", `select person_nodes_recount('bob')`)
 	if lost := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, bobs+"limit=200", nil, "alice").Body.String(); lost == kept {
 		t.Error("bob's list is the same without one of the entries person_nodes held, so it does not come from there and the comparison proves nothing")
+	}
+
+	apitest.SeedExec(t, rig.Database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = $1`, replacedHiddenProject)
+	private := compare(readers, everyone)
+	comparePages(private)
+	if public[list{"alice", bobs}] <= 20 || private[list{"alice", bobs}] != before[list{"alice", bobs}] || private[list{"carol", bobs}] >= before[list{"carol", bobs}] {
+		t.Errorf("alice and carol read %d and %d of bob's nodes while no project is private, and %d and %d once carol may not see %s; want more than one page, and fewer afterwards for carol alone",
+			before[list{"alice", bobs}], before[list{"carol", bobs}], private[list{"alice", bobs}], private[list{"carol", bobs}], replacedHiddenProject)
+	}
+	if private[list{"bob", bobs}] <= private[list{"carol", bobs}] {
+		t.Errorf("bob reads %d of his own nodes and carol %d, want more for him: he alone sees the ones he keeps to himself", private[list{"bob", bobs}], private[list{"carol", bobs}])
+	}
+	for _, reader := range readers {
+		if total, shown := private[list{reader, daves}]; !shown || total != 0 {
+			t.Errorf("%s reads %d of dave's nodes (page shown: %t), want his page with no row: each of his nodes is of a kind the list never shows", reader, total, shown)
+		}
+		if private[list{reader, franks}] == 0 {
+			t.Errorf("%s reads none of frank's nodes, want the ones that reached his session, though he wrote none", reader)
+		}
 	}
 
 	for _, want := range []string{

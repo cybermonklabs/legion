@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -61,11 +62,12 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		for _, lock := range []struct{ migration, function string }{
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
+			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
 			{"20261231213000_person_nodes", "person_nodes_lock"},
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
 			must(t, err)
-			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?\$\$;`).Find(p)
+			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?\bend;?\s\$\$;`).Find(p)
 			if function == nil {
 				t.Fatalf("%s defines no %s", lock.migration, lock.function)
 			}
@@ -316,6 +318,12 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &CILaneControls:
 		return LockCILaneControls()
 	case &CILoss:
+		switch statement.sql {
+		case ciLossesSQL:
+			return LockCILosses([]string{in["receipt"], in["receipt"]})
+		case ciLossesTry:
+			return TryCILosses([]string{in["receipt"]})
+		}
 		return LockCILoss(in["receipt"])
 	case &MergeWindowBase:
 		return LockMergeWindowBase(in["repo"])
@@ -478,6 +486,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
+	case row == &CommandBarItem:
+		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
+		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)
 		switch {
@@ -492,10 +503,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		case take.answersGrants:
 			rows, err := take.Query(ctx, q)
 			must(t, err)
-			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			must(t, err)
-			if !slices.Equal(asks, []string{want.input["ask"]}) {
-				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			tried := cmp.Or(want.input["ask"], want.input["receipt"])
+			if !slices.Equal(granted, []string{tried}) {
+				t.Fatalf("an uncontended try answered %q, want what it tried, %q", granted, tried)
 			}
 		case take.firstRefused:
 			rows, err := take.Query(ctx, q)

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -116,159 +118,122 @@ type PersonNodes struct {
 	Offset int          `json:"offset"`
 }
 
-const personNodeRelations = `array_remove(array[case when kept.wrote then '` + graphstore.TupleAuthoredBy + `' end, case when kept.received then '` + graphstore.TupleDeliveredTo + `' end], null)`
-
-const personNodeProjects = `placed(project_key) as (
-		(select project_key from person_node_hours where login = $1 order by project_key limit 1)
+var personSessionsQuery = `
+	with recursive sessions(session, asserted) as (
+		(select t.from_id, t.asserted from graph_tuples t
+		where ` + core.PersonNodeProof + `
+		order by t.from_id, t.seq desc limit 1)
 		union all
-		select later.project_key from placed cross join lateral (
-			select project_key from person_node_hours where login = $1 and project_key > placed.project_key order by project_key limit 1
+		select later.from_id, later.asserted from sessions cross join lateral (
+			select t.from_id, t.asserted from graph_tuples t
+			where ` + core.PersonNodeProof + ` and t.from_id > sessions.session
+			order by t.from_id, t.seq desc limit 1
 		) later
+	) select session from sessions where asserted`
+
+// personNodeTies reads the nodes that the person wrote and those that were delivered to one of the sessions that the
+// parameter sessions lists.
+func personNodeTies(sessions string) string {
+	return `
+	with ties as (
+		select from_kind, from_id, '` + graphstore.TupleAuthoredBy + `'::text as relation from (
+			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
+		) current where asserted
+		union all
+		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from (
+			` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
+			  and t.to_id = any(`+sessions+`::text[])`) + `
+		) current where asserted
 	)`
+}
 
 const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.StateGone + `'`
 
-var keptStoredJoin, _ = refs.StoredNodeJoin("kept.kind", "kept.id")
+var tieStoredJoin, _ = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
 
-var personPageShownQuery, personPageShownHidingQuery = personPageShown(false), personPageShown(true)
-
-// The hiding form asks for a node that the reader sees by the rules of the list below, so that a person whose every node
-// is hidden is answered as one who isn't there. It asks for every kind, those that the list leaves out too. A comment and a
-// message go by their own row, since the node of a direct message doesn't name the session that wrote it. The node of any
-// other kind stores all that its own rule asks for. A counted comment is one of a project, so its project decides.
-func personPageShown(hides bool) string {
-	projectSight, sight := "", ""
-	if hides {
-		projectSight = `
-		where ` + access.ProjectClause("counted.project_key", "$3")
-		sight = `
-		  and (case kept.kind
-		    when '` + graphstore.KindComment + `'
-		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("kept.id") + ` and ` + access.ItemClause("c", "$3") + `)
-		    when '` + graphstore.KindMessage + `'
-		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("kept.id") + ` and ` + access.MessageClause("m", "$3") + `)
-		    else exists (select 1 from graph_nodes n where n.kind = kept.kind and n.id = kept.id
-		      and ` + access.StoreNodeClause("n", "$3") + `
-		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
-		        or ` + access.IssueProjectClause(refs.StandingIssueSQL("n.kind", "n.id", "$3"), "$3") + `)) end)`
-	}
-	kept := `
-		select 1 from person_nodes kept
-		` + keptStoredJoin + `
-		where kept.login = $1 and ` + refs.VisibleNode("kept.kind", "kept.id", "$2") + `
-		  and ` + personNodeNotGone
-	return `
-	with recursive ` + personNodeProjects + `
+// personPageShownHidingQuery asks for a node that the reader sees by the rules of personNodesHidingQuery, so that a person
+// whose every node is hidden is answered as one who isn't there. It asks for every kind, those that the list leaves out too.
+// A comment and a message go by their own row, since the node of a direct message doesn't name the session that wrote it. The
+// node of any other kind stores all that its own rule asks for.
+var personPageShownHidingQuery = personNodeTies("$4") + `
 	select exists (
 		select 1 from graph_nodes
 		where kind = '` + graphstore.KindPerson + `' and id = $1 and state <> '` + graphstore.StateGone + `'
 		  and ` + refs.VisibleRow("graph_nodes", "$2") + `
-	) and (exists (
-		select 1 from placed counted
-		cross join lateral (` + kept + ` and kept.project_key = counted.project_key limit 1) visible` + projectSight + `
-	) or exists (` + kept + ` and kept.project_key is null` + sight + `
-	))`
-}
+	) and exists (
+		select 1 from ties tie
+		` + tieStoredJoin + `
+		where ` + refs.VisibleNode("tie.from_kind", "tie.from_id", "$2") + `
+		  and ` + personNodeNotGone + `
+		  and (case tie.from_kind
+		    when '` + graphstore.KindComment + `'
+		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
+		    when '` + graphstore.KindMessage + `'
+		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.MessageClause("m", "$3") + `)
+		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
+		      and ` + access.StoreNodeClause("n", "$3") + `
+		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
+		        or ` + access.IssueProjectClause(refs.StandingIssueSQL("n.kind", "n.id", "$3"), "$3") + `)) end)
+	)`
 
-const (
-	inAskedProjects = `(cardinality($5::text[]) = 0 or %s = any($5::text[]))`
-
-	personNodesPageEnd = `$3::bigint + least($4::bigint, 9223372036854775807 - $3::bigint)`
-
-	personNodesFirstBin = `timestamptz '2000-01-01 00:00:00+00'`
-)
-
-var (
-	personNodesQuery       = personNodesShowing(false)
-	personNodesHidingQuery = personNodesShowing(true)
-)
-
-func personNodesShowing(hides bool) string {
-	body, projectSight, nodeSight, issueSight := "c.body", "", "", ""
-	if hides {
-		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
-		projectSight = " and " + access.ProjectClause("counted.project_key", "$6")
-		nodeSight = " and " + access.StoreNodeClause("n", "$6")
-		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
-	}
-	return `with recursive ` + personNodeProjects + `, unlike as materialized (
+var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
-	), hidden as materialized (
-		select kept.id, kept.project_key, date_bin('1 hour', kept.at, ` + personNodesFirstBin + `) as hour
-		from unlike
-		join person_nodes kept on kept.kind = '` + graphstore.KindComment + `' and kept.id = unlike.id and kept.login = $1
-		where unlike.stored_state = '` + graphstore.StateGone + `' or unlike.seen is false
-	), others as materialized (
-		select stored.* from (
-			select ` + graphstore.AddressKindSQL("n.kind", "n.id") + ` as kind, n.id, ` + personNodeRelations + ` as relations, n.made_at as created_at, n.kind as stored_kind,
+	), written as (
+		select c.id::text as id, c.created_at, c.issue_key, c.artifact_id
+		from comments c
+		where c.id = any(array(
+			select tie.id from (
+				select ` + store.CastableUUID("from_id") + ` as id, from_id from ties where from_kind = '` + graphstore.KindComment + `' offset 0
+			) tie where tie.id::text = tie.from_id))
+		  and c.id::text not in (select id from unlike where stored_state = '` + graphstore.StateGone + `' or seen is false)
+		  and ` + access.ItemClause("c", "$6") + `
+	), others as (
+		select * from (
+			select ` + graphstore.AddressKindSQL("n.kind", "n.id") + ` as kind, n.id, h.relations, n.made_at as created_at, n.kind as stored_kind,
 			       ` + refs.StoredRowOf("n") + `,
-			       case when n.kind <> '` + graphstore.KindInteraction + `' then ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` end as issue_key
-			from person_nodes kept
-			join graph_nodes n on n.kind = kept.kind and n.id = kept.id
-			where kept.login = $1 and kept.project_key is null and kept.listed and kept.kind <> '` + graphstore.KindComment + `' and n.state <> '` + graphstore.StateGone + `'
-			  and ` + fmt.Sprintf(inAskedProjects, `n.project_key`) + `
-			  and ` + refs.VisibleRow("n", "$2") + nodeSight + `
+			       case when n.kind <> '` + graphstore.KindInteraction + `' then ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` end as issue_key,
+			       n.project_key
+			from (
+				select from_kind, from_id, array_agg(distinct relation order by relation) as relations
+				from ties
+				where ` + graphstore.AddressKindSQL("from_kind", "from_id") + ` in (` + store.QuoteLiterals(core.PersonNodeKindsBesideComments) + `)
+				group by from_kind, from_id
+			) h
+			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
+			where n.state <> '` + graphstore.StateGone + `'
+			  and ` + refs.VisibleRow("n", "$2") + `
+			  and ` + access.StoreNodeClause("n", "$6") + `
 			offset 0
 		) stored
-		where stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null` + issueSight + `)
-	), projects as materialized (
-		select counted.project_key from placed counted
-		where ` + fmt.Sprintf(inAskedProjects, `counted.project_key`) + projectSight + `
-	), days as materialized (
-		select day, sum(entries) over (order by day desc)::bigint as passed
-		from (
-			select date_bin('24 hours', hour, ` + personNodesFirstBin + `) as day, sum(entries)::bigint as entries
-			from (
-				select hours.hour, hours.entries from projects
-				join person_node_hours hours on hours.login = $1 and hours.project_key = projects.project_key
-				union all
-				select hidden.hour, -1 from projects join hidden on hidden.project_key = projects.project_key
-			) counted
-			group by 1
-		) summed
-	), start_day as materialized (
-		select coalesce(max(passed), 0) as passed, coalesce(min(day), 'infinity') as before
-		from days where passed + (select count(*) from others) <= $4::bigint
-	), cells as materialized (
-		select hours.hour, hours.project_key, hours.entries - coalesce(less.entries, 0) as entries
-		from projects
-		join person_node_hours hours on hours.login = $1 and hours.project_key = projects.project_key and hours.entries > 0
-		  and hours.hour < (select before from start_day)
-		  and hours.hour >= coalesce((select max(day) from days where passed >= ` + personNodesPageEnd + `), '-infinity')
-		left join (select project_key, hour, count(*) as entries from hidden group by 1, 2) less
-		  on less.project_key = hours.project_key and less.hour = hours.hour
-	), walked as materialized (
-		select hour, (select passed from start_day) + sum(sum(entries)) over (order by hour desc) as passed from cells group by hour
-	), start as materialized (
-		select coalesce(max(passed), (select passed from start_day))::bigint as passed,
-		       coalesce(min(hour), (select before from start_day)) as before
-		from walked where passed + (select count(*) from others) <= $4::bigint
-	), needed as materialized (
-		select hour, project_key from cells
-		where entries > 0 and hour < (select before from start)
-		  and hour >= coalesce((select max(hour) from walked where passed >= ` + personNodesPageEnd + `), '-infinity')
-	), listed as (
-		select '` + graphstore.KindComment + `'::text as kind, kept.id, ` + personNodeRelations + ` as relations, kept.at as created_at,
-		       '` + graphstore.KindComment + `'::text as stored_kind, null::text as stored_state, null::text as stored_visibility, null::text as issue_key
-		from (
-			select placed.id, placed.at, placed.wrote, placed.received
-			from needed
-			cross join lateral (
-				select kept.id, kept.at, kept.wrote, kept.received from person_nodes kept
-				where kept.login = $1 and kept.project_key = needed.project_key
-				  and kept.at >= needed.hour and kept.at < needed.hour + interval '1 hour'
-				offset 0
-			) placed
-			where placed.id not in (select id from hidden)
-			order by placed.at desc, placed.id desc
-			limit ` + personNodesPageEnd + ` - (select passed from start)
-		) kept
-		union all
-		select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
+		where (stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null and ` + access.IssueProjectClause("stored.issue_key", "$6") + `))
+		  and ` + fmt.Sprintf(core.InAskedProjects, `stored.project_key`) + `
+	), places as (
+		select place.issue_key, place.artifact_id, place.comments,
+		       (i.key is not null or a.id is not null) and ` + fmt.Sprintf(core.InAskedProjects, `coalesce(i.project_key, a.project_key)`) + ` as listed
+		from (select issue_key, artifact_id, count(*) as comments from written group by issue_key, artifact_id) place
+		left join issues i on i.key = place.issue_key
+		left join artifacts a on a.id = place.artifact_id
 	), chosen as (
-		select * from listed
+		select * from (
+			(select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at, '` + graphstore.KindComment + `'::text as stored_kind,
+			        null::text as stored_state, null::text as stored_visibility, null::text as issue_key
+			from written
+			where (coalesce(issue_key, ''), coalesce(artifact_id::text, '')) not in (
+				select coalesce(issue_key, ''), coalesce(artifact_id::text, '') from places where listed is not true)
+			order by created_at desc, id desc
+			limit $3::bigint + least($4::bigint, 9223372036854775807 - $3::bigint))
+			union all
+			select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
+		) listed
 		order by created_at desc, kind, id desc
-		limit $3 offset $4::bigint - (select passed from start)
+		limit $3 offset $4
+	), related as materialized (
+		select from_id, array_agg(distinct relation order by relation) as relations
+		from ties
+		where case when from_kind = '` + graphstore.KindComment + `' then from_id in (select id from chosen where kind = '` + graphstore.KindComment + `') end
+		group by from_id
 	)
 	select page.total, page.kind, page.id, page.relations,
 	       coalesce(case page.kind
@@ -285,15 +250,16 @@ func personNodesShowing(hides bool) string {
 	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
 	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
 	from (
-		select (select count(*) from others) + (select coalesce(max(passed), 0) from days) as total,
-		       chosen.kind, chosen.id, chosen.relations, chosen.created_at, chosen.stored_kind,
+		select (select count(*) from others) + (select coalesce(sum(comments), 0)::bigint from places where listed) as total,
+		       chosen.kind, chosen.id, coalesce(chosen.relations, related.relations) as relations, chosen.created_at, chosen.stored_kind,
 		       coalesce(chosen.stored_state, unlike.stored_state) as stored_state,
 		       coalesce(chosen.stored_visibility, unlike.stored_visibility) as stored_visibility, chosen.issue_key
 		from chosen
+		left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
 	left join lateral (
-		select ` + body + ` as body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
+		select ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` as body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
 		from comments c
 		left join artifacts owner on owner.id = c.artifact_id
 		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
@@ -305,7 +271,6 @@ func personNodesShowing(hides bool) string {
 		limit 1
 	) stored on true
 	order by page.created_at desc, page.kind, page.id desc`
-}
 
 func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (PersonNodes, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
@@ -327,9 +292,15 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	}
 	defer tx.Rollback(ctx)
 	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
-	query, isShown, asked := personNodesQuery, personPageShownQuery, []any{login, seen}
+	query, isShown := personNodesKeptQuery, personPageShownKeptQuery
+	asked, listed := []any{login, seen}, []any{login, seen, limit, offset, projects, viewer}
 	if !access.SeesEveryRow(*reader.Viewer) {
-		query, isShown, asked = personNodesHidingQuery, personPageShownHidingQuery, append(asked, viewer)
+		sessions, err := s.seenSessionsOfPerson(ctx, tx, login, *reader.Viewer)
+		if err != nil {
+			return PersonNodes{}, false, err
+		}
+		query, isShown = personNodesHidingQuery, personPageShownHidingQuery
+		asked, listed = append(asked, viewer, sessions), append(listed, sessions)
 	}
 	var shown bool
 	stop := core.AuthTimeOf(ctx).Span()
@@ -342,7 +313,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		return response, login == caller.ID, nil
 	}
 	s.Hooks.BeforePersonPageRows()
-	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
+	rows, err := tx.Query(ctx, query, listed...)
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
@@ -377,6 +348,23 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		response.Rows = append(response.Rows, row)
 	}
 	return response, true, rows.Err()
+}
+
+func (s *Server) seenSessionsOfPerson(ctx context.Context, tx pgx.Tx, login string, viewer model.Viewer) ([]string, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	rows, err := tx.Query(ctx, personSessionsQuery, login)
+	if err != nil {
+		return nil, fmt.Errorf("query the sessions of a person: %w", err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions of a person: %w", err)
+	}
+	seen, err := s.ProjectVisibleSessions(ctx, tx, sessions, viewer)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(sessions, func(session string) bool { return !seen[session] }), nil
 }
 
 func PersonNodeTitleTrees(rows []PersonNode, trees bool) {
