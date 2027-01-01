@@ -170,7 +170,7 @@ type restInstallationPermitKey struct{}
 // than the window, as RequestTimeout's 20 s is, ends each send before its window does. The budget
 // counts each permit for sends up to 120 s after its take read the database's clock, on a steady
 // clock, or up to 60 s across an isolated forward step of up to a minute
-// (delivery.TakeCommitPullRead); a send that reaches GitHub later can fall outside, and nothing
+// (delivery.CommitPullWindow); a send that reaches GitHub later can fall outside, and nothing
 // enforces that bound.
 func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64) error) context.Context {
 	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
