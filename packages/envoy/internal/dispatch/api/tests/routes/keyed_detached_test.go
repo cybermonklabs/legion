@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -136,7 +137,7 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	go func() { answered <- rig.Send(t, "a", nil, "alice", "long-run") }()
 	testwait.Receive(t, "the first run to start", running)
 	testserver.LapseRequestKeyLease(t, rig, "long-run")
-	renewal := apitest.FakeClockEpoch.Add(api.KeyedLeaseRenewalForTest)
+	renewal := apitest.FakeClockEpoch.Add(requestkit.KeyedLeaseRenewalForTest)
 	fake.AwaitArmedAt(t, "the first lease renewal", renewal)
 	ctx := testwait.Context(t)
 	var since time.Time
@@ -351,7 +352,7 @@ type renewalStopClock struct {
 
 func (c renewalStopClock) NewTimer(d time.Duration) clock.Timer {
 	timer := c.Fake.NewTimer(d)
-	if d == api.KeyedLeaseRenewalForTest {
+	if d == requestkit.KeyedLeaseRenewalForTest {
 		return renewalStopTimer{Timer: timer, stopped: c.stopped}
 	}
 	return timer
@@ -387,7 +388,7 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	run := testwait.Receive(t, "the first handler's run context", runContext)
 	bound := apitest.FakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the handler's run bound", bound)
-	for tick := apitest.FakeClockEpoch.Add(api.KeyedLeaseRenewalForTest); !tick.After(bound); tick = tick.Add(api.KeyedLeaseRenewalForTest) {
+	for tick := apitest.FakeClockEpoch.Add(requestkit.KeyedLeaseRenewalForTest); !tick.After(bound); tick = tick.Add(requestkit.KeyedLeaseRenewalForTest) {
 		if tick.Equal(bound) {
 			fake.AwaitArmedCountAt(t, "the run bound and the renewal due with it", tick, 2)
 		} else {

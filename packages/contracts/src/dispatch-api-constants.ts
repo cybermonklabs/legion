@@ -471,7 +471,7 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`
- * in `packages/envoy/internal/dispatch/api/core/request_keys.go`): most `POST` and `PATCH` routes,
+ * in `packages/envoy/internal/dispatch/api/usecases/request_keys.go`): most `POST` and `PATCH` routes,
  * and most `PUT` and `DELETE` routes of `/api/v2`. `PUT /api/v2/issues/{key}/runs/{run}/reports`
  * requires one. `PUT /api/v2/issues/{key}/plans/{id}` keeps none where its body names
  * `previous_version`, so a repeat of that write runs again. Without a key, each `DELETE` of

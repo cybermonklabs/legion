@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -101,7 +102,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	sweptSeq := apitest.LatestIssueSeq(t, f.Database, swept.Key)
 	untouchedEvents := apitest.EventCount(t, f.Database, untouched.Key)
 
-	if repair := testserver.RepairNow(t, f); repair != (core.IssueAskRepair{}) {
+	if repair := testserver.RepairNow(t, f); repair != (issuekit.IssueAskRepair{}) {
 		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
 	}
 	testserver.AwaitSettled(t, f.Database, swept.PrimaryArtifactID)
@@ -187,7 +188,7 @@ func TestARepairOpensNoDocumentOfAClosedIssueThatOnlyOwesSettlements(t *testing.
 	}
 	writes := documentWrites(t, f.Database, documents...)
 
-	if repair := testserver.RepairNow(t, f); repair != (core.IssueAskRepair{}) {
+	if repair := testserver.RepairNow(t, f); repair != (issuekit.IssueAskRepair{}) {
 		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
 	}
 	if rooms := f.Documents.ResidentRooms(); len(rooms) > 0 {
