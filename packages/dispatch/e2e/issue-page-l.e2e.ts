@@ -623,8 +623,16 @@ test("a row drawn before its send is answered takes the focus as the answer come
       await field.fill(question);
       await field.press("Enter");
     });
+    await nodeRow(page, seeded.head)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+      .click();
+    await expect(
+      nodeRow(page, seeded.first),
+      "the thread stays folded, so no reply under it is drawn before its answer"
+    ).not.toHaveCount(0);
     const reply = "A reply drawn before its answer.";
-    await sendAnsweredLate(reply, () => sendWithKeys(page, seeded.answeredAsk, reply));
+    await sendAnsweredLate(reply, () => sendWithKeys(page, seeded.head, reply));
   });
 });
 
