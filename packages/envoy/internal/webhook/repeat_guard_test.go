@@ -148,10 +148,10 @@ func TestWebhookRepeatAfterSecretRotationSkipsAllCIWrites(t *testing.T) {
 		if publisher.dispatchReceipts != 2*want {
 			t.Errorf("%s: Dispatch receipt ran %d times, want %d", when, publisher.dispatchReceipts, 2*want)
 		}
-		if publisher.ordinary != 0 {
-			t.Errorf("%s: unexpected ordinary sends: %d", when, publisher.ordinary)
+		if publisher.ordinary != want {
+			t.Errorf("%s: %d ordinary sends, want %d: one pull request workflow envelope for each delivery handled", when, publisher.ordinary, want)
 		}
-		for stream, count := range map[string]int{cievidence.CopiesStream: want, cievidence.ReceiptsStream: 2 * want, bus.Stream: 2 * want, topology.CIEventsStream: want} {
+		for stream, count := range map[string]int{cievidence.CopiesStream: want, cievidence.ReceiptsStream: 2 * want, bus.Stream: 3 * want, topology.CIEventsStream: want} {
 			if got := len(rig.streamMessages(t, stream)); got != count {
 				t.Errorf("%s: %s stores %d messages, want %d", when, stream, got, count)
 			}
@@ -264,7 +264,7 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 	unkeyedReceipts(2, "the interrupted write")
 	first := make(map[string][]string)
 	for _, stream := range []string{cievidence.CopiesStream, bus.Stream} {
-		messages := rig.streamMessages(t, stream)
+		messages := withoutPullRequestWorkflow(rig.streamMessages(t, stream))
 		if len(messages) != 1 {
 			t.Fatalf("the interrupted write left %d messages on %s, want one", len(messages), stream)
 		}
@@ -283,7 +283,7 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 	expectWebhookStatus(t, makeHandler(newSecret, NewRepeatGuard(open)), repeatGitHubRequest("workflow_run", delivery, newSecret, body), http.StatusOK)
 	unkeyedReceipts(4, "the retry")
 	for stream, want := range first {
-		messages := rig.streamMessages(t, stream)
+		messages := withoutPullRequestWorkflow(rig.streamMessages(t, stream))
 		if stream == bus.Stream {
 			if len(messages) != 2 || !contracts.IsGitHubCIReceiptSubject(messages[0].Subject) ||
 				contracts.IsGitHubCIReceiptSubject(messages[1].Subject) {
@@ -348,6 +348,13 @@ func (p *lostSessionReceiptAck) PublishStoredEachWithin(ctx context.Context, ite
 		return 0, errors.New("session receipt stored but its acknowledgement was lost")
 	}
 	return seq, err
+}
+
+func withoutPullRequestWorkflow(messages []*nats.RawStreamMsg) []*nats.RawStreamMsg {
+	return slices.DeleteFunc(messages, func(message *nats.RawStreamMsg) bool {
+		tokens := strings.Split(message.Subject, ".")
+		return len(tokens) > 4 && tokens[0] == "notifications" && tokens[1] == "github" && tokens[4] == contracts.GithubPullRequestWorkflowKind
+	})
 }
 
 func newRepeatTestBucket(t *testing.T, client *bus.Client) func(context.Context) (bus.KeyValue, error) {
