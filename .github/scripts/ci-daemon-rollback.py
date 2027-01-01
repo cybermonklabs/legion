@@ -703,7 +703,7 @@ def plan(base, merge, unknown=True):
         replayed, closure = replayed_changes(base, merge, paths, unknown)
         reasons += closure
     templates = True if needed else replayed
-    return needed, templates, [one_line(reason) for reason in reasons]
+    return needed, templates, reasons
 
 
 def list_faults(merge):
