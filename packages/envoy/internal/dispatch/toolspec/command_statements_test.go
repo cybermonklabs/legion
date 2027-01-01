@@ -12,7 +12,7 @@ import (
 
 const (
 	standingCommandsPath = "packages/envoy/internal/dispatch/toolspec/testdata/standing_commands.txt"
-	standingCommandsSum  = "65a479d09be2eb7d060cf2ca78620e8e0e99d30f83f44ea26a895b0cde6554af"
+	standingCommandsSum  = "5d68ddf3b8482af5e156df4424d2a70f62ba9f766313381af5725dd012eb2058"
 )
 
 var commandWords = statements.Words{

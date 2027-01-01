@@ -15,8 +15,6 @@ dispatch_check
 dispatch_claim
 dispatch_comment
 dispatch_config
-dispatch_constraint
-dispatch_constraints
 dispatch_delete_comment
 dispatch_delete_message
 dispatch_delivery_rank
@@ -27,7 +25,6 @@ dispatch_doc_read
 dispatch_edit_ask
 dispatch_edit_comment
 dispatch_edit_message
-dispatch_finding
 dispatch_follow
 dispatch_followers
 dispatch_handoff_read
@@ -38,8 +35,6 @@ dispatch_issue_blocker_add
 dispatch_issue_blocker_remove
 dispatch_issue_update
 dispatch_issues
-dispatch_lens
-dispatch_lenses
 dispatch_limits
 dispatch_merge_bot_shadow
 dispatch_merge_bot_staging
@@ -49,12 +44,9 @@ dispatch_open_asks
 dispatch_parent_approve
 dispatch_plan_approve
 dispatch_plans
-dispatch_pointer
-dispatch_premortem_convert
 dispatch_priorities
 dispatch_project
 dispatch_projects
-dispatch_proposed
 dispatch_read
 dispatch_reject_suggestion
 dispatch_related
@@ -66,13 +58,10 @@ dispatch_resolve_comment
 dispatch_result
 dispatch_results
 dispatch_review
-dispatch_risk
 dispatch_search
 dispatch_send_to_agent
-dispatch_settle
 dispatch_spec_form
 dispatch_spec_source
-dispatch_state
 dispatch_steps
 dispatch_suggest
 dispatch_unfollow
