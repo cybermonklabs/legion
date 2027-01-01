@@ -676,6 +676,7 @@ type rig struct {
 	taskWorktrees         bool
 	agentPrograms         []string
 	givesReports          bool
+	lacksTaskStart        bool
 	refuseTaskCheckout    bool
 	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
@@ -1803,7 +1804,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
 		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
-		CredentialWait: !g.legacyCredentialHello,
+		DispatchTaskStart: !g.lacksTaskStart,
+		CredentialWait:    !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})

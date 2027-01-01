@@ -47,7 +47,7 @@ func launchersOfAnAgentPod(t *testing.T, runs AgentRuns, programs []string, send
 	d := testLaunchers()
 	d.AgentRuns = runs
 	session := d.Accept(workerToken, testTree, time.Time{},
-		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: programs, SendsReports: sendsReports})
+		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: programs, SendsReports: sendsReports, DispatchTaskStart: true})
 	return d, session
 }
 

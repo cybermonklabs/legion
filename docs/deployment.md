@@ -1119,7 +1119,7 @@ default keys and options. `source-file` in that client is not local to the clien
 file's commands on the daemon's server, so the file's options, key bindings and plugins then
 apply to that server and to the daemon's sessions and windows.
 
-In a pod, a role that you put into `acp_roles` moves with its first start in a pod whose launcher runs its program and sends the agent's reports to Dispatch itself.
+In a pod, a role that you put into `acp_roles` moves with its first start in a pod whose launcher runs its program, sends the agent's reports to Dispatch itself, and has an image with the command `dispatch task start`.
 A pod keeps the launcher of the image that it was made from, so a start in an older pod runs the agent through the worker shim, and it does not count as a failed launch.
 This holds also for a role that already ran through such an older launcher.
 The daemon logs each such pod once for each of its roles.

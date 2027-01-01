@@ -2,7 +2,8 @@ kind: Fixed
 body: |-
   A role that you put into `acp_roles` while its issue has a pod from an older image starts the old way in that pod, through the worker shim.
   Before, each such start was refused and counted as a failed launch, until the role had no launches left.
-  The role moves with its first start in a pod whose launcher runs its program, in the same conversation.
+  The role moves with its first start in a pod from this release or a later one, in the same conversation.
+  The launcher now says in its first message (`dispatchTaskStart`) that its image has `dispatch task start`, because the daemon tells a moved agent to get its task with that command, and older images do not have it.
 time: 2027-01-01T09:17:31Z
 custom:
   Issue: INFRA-8609
