@@ -61,6 +61,9 @@ Test prompt, skill and task-agent behavior, not their wording.
   Run both orders, and answer from these results alone.
   A merge of one head into the other, or onto a commit that also has the first head as a parent, uses another merge base: it can name conflicts that never come, and miss conflicts that do.
 
+- **Another open pull request adds lines at the same place:** Move yours, so that the two can land in either order.
+  Keep the base's lines whole and put your statement after them, and put a new test beside the test that it belongs with, not at the end of the file.
+
 - **An approved pull request changes your lines and lands before yours:** Do not wait for it to land.
   Now, on a scratch branch, merge `main`, its head and yours, solve the conflicts, and give the reviewer that commit to read.
   After it has landed, make the real merge and compare it with the scratch commit.
