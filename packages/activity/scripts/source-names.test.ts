@@ -40,26 +40,25 @@ test("every entry of the tsconfig.json include list matches a TypeScript file", 
   expect(empty).toEqual([]);
 });
 
+// tsgo prints its own expansion of the include list as `files` with `--showConfig`, and builds no
+// program for it: the row's time is tsgo's start and one walk of the included directories, not a
+// parse of every file the program reaches. Each of those files is a root of the program tsgo checks.
 test("tsgo checks every file that the tsconfig.json include list matches", async () => {
   expect(typeScriptMatches.length).toBeGreaterThan(0);
-  const listing = Bun.spawn([tsgoProgram(), "--noEmit", "--listFilesOnly"], {
+  const config = Bun.spawn([tsgoProgram(), "--showConfig"], {
     cwd: root,
     stdout: "pipe",
     stderr: "pipe",
   });
   const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(listing.stdout).text(),
-    new Response(listing.stderr).text(),
-    listing.exited,
+    new Response(config.stdout).text(),
+    new Response(config.stderr).text(),
+    config.exited,
   ]);
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-  const checked = new Set(
-    stdout
-      .split("\n")
-      .filter((file) => file.startsWith("/"))
-      .map((file) => realpathSync(file))
-  );
+  const { files }: { files: string[] } = JSON.parse(stdout);
+  const checked = new Set(files.map((file) => realpathSync(join(root, file))));
   const unchecked = typeScriptMatches
     .map((file) => realpathSync(file))
     .filter((file) => !checked.has(file))
