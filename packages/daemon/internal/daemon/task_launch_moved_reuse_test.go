@@ -39,7 +39,9 @@ import (
 // launch and start the next one in the child's tree. That is the tree the child left where the child is back in
 // it before the move's end has stopped the worker: a stop that waited would find the child at home and stop
 // nothing. Where the task needs another model, Dispatch confirms the launch without the kept session, so the
-// launch that finds its worker ended stays the task's first and starts at a later pass.
+// launch that finds its worker ended stays the task's first and starts at a later pass. A move's end that reaches
+// its cut only after the child is back in the tree it left, and after the launch has started the worker that
+// replaces the kept one there, ends nothing of that replacement: it was decided before the replacement's run began.
 // A kept worker that asks for its task with a command (StartTask) between the launch the move refused and the
 // next pass is told to wait, not to start it: the launch bound the worker's process and its session before it
 // found the child gone from the worker's tree. A move's end that comes after the launch has read the child's tree
@@ -59,6 +61,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		moveAt     int
 		stopWithin bool
 		back       bool
+		returned   bool
 		endWithin  bool
 		asks       bool
 		late       bool
@@ -72,6 +75,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
 		{name: "a kept worker, the child back before the move's end has stopped it", kept: true, moveAt: 1, stopWithin: true, back: true, launch: 2},
 		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
+		{name: "old stop reaches a replacement in the tree the child returned to", kept: true, replaced: true, moveAt: 1, stopWithin: true, back: true, returned: true, launch: 1},
 		{name: "a kept worker, the move's end after the launch read the child's tree", kept: true, moveAt: 1, stopWithin: true, late: true, launch: 2},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a kept worker that asks for its task after the launch the move refused", kept: true, moveAt: 1, asks: true, launch: 2},
@@ -91,6 +95,10 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					(*act)()
 				}
 			}
+			atEnd, releaseEnd := make(chan struct{}), make(chan struct{})
+			letEndRun := sync.OnceFunc(func() { close(releaseEnd) })
+			t.Cleanup(letEndRun)
+			endDone := make(chan error, 1)
 			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -167,6 +175,34 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if row.stopWithin {
 				client.during = func(ctx context.Context) {
 					stops := len(r.rt.CallsOf("Stop"))
+					if row.returned {
+						// The move's end comes back at its cut only once the child is back in the tree it left and
+						// the launch has started the replacement there.
+						comeBack := sync.OnceFunc(func() {
+							if _, err := st.Pool().Exec(ctx, `update issues set tree = key, parent = null, generation = generation + 2 where key = $1`, custodyTestIssue); err != nil {
+								t.Error(err)
+							}
+						})
+						atCut := func() {
+							beforeEnd.Store(nil)
+							comeBack()
+							close(atEnd)
+							<-releaseEnd
+						}
+						beforeEnd.Store(&atCut)
+						stop := mustOutboxRow(t, custodyTestIssue, record.SuperviseRequest{Op: "end_session", Tree: custodyTestIssue,
+							Role: claim.RoleImplementer, Claim: worker, Generation: 1, Reason: "the child moved"}, time.Now())
+						go func() { endDone <- ob.execute(ctx, stop) }()
+						select {
+						case <-atEnd:
+						case err := <-endDone:
+							t.Errorf("the move's end answered %v before it reached its cut, so the child came back only after the end: the row tests nothing", err)
+							endDone <- err
+						case <-time.After(30 * time.Second):
+							t.Error("the move's end neither answered nor reached its cut")
+						}
+						return
+					}
 					if row.back {
 						var hooked atomic.Bool
 						comeBack := sync.OnceFunc(func() {
@@ -214,6 +250,25 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			}
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
+			if row.returned {
+				starts := movedTaskTrees(movedTaskStarts(r.rt, earlier))
+				if c := m.Claim(); err != nil || len(starts) != 1 || starts[0] != home || c.Generation != 2 {
+					t.Fatalf("the launch answered %v, started workers in trees %v and left the claim at generation %d; want the replacement started at generation 2 in tree %s",
+						err, starts, c.Generation, home)
+				}
+				stops := len(r.rt.CallsOf("Stop"))
+				letEndRun()
+				select {
+				case err := <-endDone:
+					if n, c := len(r.rt.CallsOf("Stop"))-stops, m.Claim(); err != nil || n != 0 || c.State != supervise.StateLaunching || c.Generation != 2 {
+						t.Fatalf("the move's end decided before the replacement's run answered %v, stopped %d processes and left the claim %s at generation %d; want <nil>, no stop and the replacement launching at generation 2",
+							err, n, c.State, c.Generation)
+					}
+				case <-time.After(30 * time.Second):
+					t.Fatal("the move's end did not answer once it was let go")
+				}
+				return
+			}
 			testwait.Returns(t, "the first launch to settle", m.Wait)
 			first := movedTaskStarts(r.rt, earlier)
 			t.Logf("the first launch answered %v after %d confirmations, started workers in trees %v and gave the worker %d prompts",
