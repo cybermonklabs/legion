@@ -21,7 +21,7 @@ const (
 	prioritySideDrop
 )
 
-func (h *prioritiesTestHooks) aroundPrioritySide(judge func(context.Context, []int16, bool) bool) func(context.Context, []int16, bool) bool {
+func (h *prioritiesTestHooks) AroundPrioritySide(judge func(context.Context, []int16, bool) bool) func(context.Context, []int16, bool) bool {
 	if h.PrioritySide == prioritySideOfStatistics {
 		return judge
 	}

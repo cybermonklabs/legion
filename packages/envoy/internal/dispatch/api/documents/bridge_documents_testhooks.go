@@ -60,3 +60,22 @@ func WrittenIDsInForTest(stored string, reads func(bytes int)) *writtenIDs {
 }
 
 var WrittenIDsNamesForTest = (*writtenIDs).names
+
+// What the tests of documents alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
+
+type OutsideSchemaTextForTest = OutsideSchemaText
+
+func PremortemFirstSliceForTest(v *Premortem) string { return v.FirstSlice }
+
+func PremortemRiskNumberForTest(v *PremortemRiskForAPI) int { return v.Number }
+
+func PremortemVerdictForTest(v *Premortem) string { return v.Verdict }
+
+func PremortemWorldClassForTest(v *Premortem) string { return v.WorldClass }
+
+const UnguardedFileReplacementMessageForTest = unguardedFileReplacementMessage
+
+var VersionAnswerTypeForTest = versionAnswerType

@@ -9,4 +9,4 @@ type TestHookMark struct{}
 // Marked is false for every route of the production build.
 func (TestHookMark) Marked() bool { return false }
 
-func registryOf(_ RouteDecl, own *routeRegistry) *routeRegistry { return own }
+func RegistryOf(_ RouteDecl, own *routeRegistry) *routeRegistry { return own }

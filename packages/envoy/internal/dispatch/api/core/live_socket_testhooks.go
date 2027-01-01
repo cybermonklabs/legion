@@ -35,7 +35,7 @@ func (shut *LiveSocketShut) shutWith(code int, reason string) {
 	shut.aged.Reset(0)
 }
 
-func (shut *LiveSocketShut) aroundAge(code int, reason string) (int, string) {
+func (shut *LiveSocketShut) AroundAge(code int, reason string) (int, string) {
 	shut.mu.Lock()
 	defer shut.mu.Unlock()
 	if shut.code != 0 {

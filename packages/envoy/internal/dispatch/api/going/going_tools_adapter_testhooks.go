@@ -59,10 +59,10 @@ func (s *Server) GoingCandidateRead(ctx context.Context, doer core.GoingDoer, ca
 func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
-		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
+		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
 	}
 	refuse := func(reason string) (agentwire.CallAnswer, error) {
-		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: reason}
+		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: reason}
 	}
 	args, err := goingtools.DecodeArguments(raw)
 	if err != nil || json.Unmarshal(raw, new(any)) != nil {

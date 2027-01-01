@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
 type askRepairHookAnswer struct {
@@ -19,7 +20,7 @@ func (s *Server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var opened []string
-	if _, err := s.RepairIssueAsksOf(core.WithRestoredAsks(r.Context(), &opened), key); err != nil {
+	if _, err := issuekit.Of(s.Server).RepairIssueAsksOf(core.WithRestoredAsks(r.Context(), &opened), key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

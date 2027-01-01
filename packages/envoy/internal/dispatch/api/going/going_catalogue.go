@@ -11,11 +11,23 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 
+	"encoding/json"
+	"encoding/json/jsontext"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"net/url"
 )
 
 var GoingToolsLeftOut = []struct{ Tool, Reason string }{
@@ -40,7 +52,7 @@ func goingToolsLeftOutNames() string {
 	for index, left := range GoingToolsLeftOut {
 		tools[index] = left.Tool
 	}
-	return core.JoinAnd(tools)
+	return checkkit.JoinAnd(tools)
 }
 
 func goingToolsAwaitingV2() string {
@@ -53,7 +65,7 @@ func goingToolsAwaitingV2() string {
 	if len(tools) == 0 {
 		return ""
 	}
-	return ", and not " + core.JoinAnd(tools) + ", which this catalogue binds to no /api/v2 route yet"
+	return ", and not " + checkkit.JoinAnd(tools) + ", which this catalogue binds to no /api/v2 route yet"
 }
 
 func goingToolsLeftOutReasons() string {
@@ -229,4 +241,433 @@ func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
 		}
 	}
 	return actions
+}
+
+const GoingCataloguePath = "/api/v1/going/catalogue"
+
+var GoingCLIOnly = struct {
+	Action, Argument string `json:"-" dispatch:"private"`
+}{
+	Action: "dispatch_issue_update", Argument: "remove_external_link",
+}
+
+// GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
+// before any request.
+type GoingArgumentError struct {
+	Action string
+	Reason string
+}
+
+func (e GoingArgumentError) Error() string {
+	return fmt.Sprintf("%s: %s", e.Action, e.Reason)
+}
+
+func GoingRequestBody(entry core.GoingAction, route core.GoingRoute, arguments goingtools.Arguments) goingtools.Arguments {
+	unsent := make(map[string]bool, len(route.Path))
+	for _, argument := range route.Path {
+		unsent[argument] = true
+	}
+	for _, row := range entry.Routes {
+		if row.WhenArgument != "" && row.WhenValue != nil {
+			unsent[row.WhenArgument] = true
+		}
+	}
+	body := goingtools.Arguments{}
+	for _, field := range entry.Request {
+		parent, _, nested := strings.Cut(route.Members[field.Name].To, ".")
+		if _, given := arguments[field.Name]; field.Required && nested && !given {
+			body[parent] = goingtools.Arguments{}.JSON()
+		}
+	}
+	var joining []string
+	for name, value := range arguments {
+		member, mapped := route.Members[name]
+		switch {
+		case mapped && member.Joins:
+			joining = append(joining, name)
+		case mapped && member.To != "":
+			setGoingMember(body, member.To, member.Sent(value))
+		case !mapped && !unsent[name]:
+			body[name] = value
+		}
+	}
+	for _, name := range joining {
+		if member := route.Members[name]; GoingJoinStarted(body, member.To) {
+			setGoingMember(body, member.To, member.Sent(arguments[name]))
+		}
+	}
+	if route.State != "" {
+		body["state"] = goingtools.ArgumentString(string(route.State))
+	}
+	return body
+}
+
+func GoingJoinStarted(body goingtools.Arguments, to string) bool {
+	parent, _, _ := strings.Cut(to, ".")
+	return goingtools.ArgumentKind(body[parent]) == jsontext.KindBeginObject
+}
+
+func setGoingMember(body goingtools.Arguments, path string, value json.RawMessage) {
+	name, rest, nested := strings.Cut(path, ".")
+	if nested {
+		object, held := goingtools.ArgumentObject(body[name])
+		if !held {
+			object = goingtools.Arguments{}
+		}
+		setGoingMember(object, rest, value)
+		value = object.JSON()
+	}
+	body[name] = value
+}
+
+var goingOneOfArguments = map[string][]string{
+	"dispatch_follow":   {"ask", "comment"},
+	"dispatch_unfollow": {"ask", "comment"},
+}
+
+func CheckGoingOneOf(action string, arguments goingtools.Arguments) string {
+	set, ruled := goingOneOfArguments[action]
+	if !ruled {
+		return ""
+	}
+	named := 0
+	for _, argument := range set {
+		if _, held := arguments[argument]; held {
+			named++
+		}
+	}
+	if named == 1 {
+		return ""
+	}
+	return fmt.Sprintf("name exactly one of %s; this call names %d", strings.Join(set, " and "), named)
+}
+
+func ChooseGoingRoute(entry core.GoingAction, arguments goingtools.Arguments, session string) (core.GoingRoute, string, bool) {
+	for _, route := range entry.Routes {
+		if route.WhenArgument != "" && !arguments.Picks(route.WhenArgument, route.WhenValue) {
+			continue
+		}
+		path, filled := route.Pattern, true
+		for placeholder, argument := range route.Path {
+			value := session
+			if argument != goingtools.CallerSession {
+				value = arguments.Text(argument)
+			}
+			if value == "" {
+				filled = false
+				break
+			}
+			path = strings.ReplaceAll(path, "{"+placeholder+"}", url.PathEscape(value))
+		}
+		if filled {
+			return route, path, true
+		}
+	}
+	return core.GoingRoute{}, "", false
+}
+
+func GoingNoRouteReason(entry core.GoingAction) string {
+	wants := make([]string, 0, len(entry.Routes))
+	for _, route := range entry.Routes {
+		named := make([]string, 0, len(route.Path))
+		for _, argument := range route.Path {
+			if argument == goingtools.CallerSession {
+				argument = "the calling session"
+			}
+			named = append(named, argument)
+		}
+		sort.Strings(named)
+		want := route.Method + " " + route.Pattern
+		if len(named) > 0 {
+			want += " needs " + strings.Join(named, ", ")
+		}
+		if route.WhenValue != nil {
+			want += fmt.Sprintf(" with %s %v", route.WhenArgument, route.WhenValue)
+		} else if route.WhenArgument != "" {
+			want += " with " + route.WhenArgument
+		}
+		wants = append(wants, want)
+	}
+	return "these arguments name no route of this action: " + strings.Join(wants, "; ")
+}
+
+type goingToolRoute struct {
+	Route        core.RouteRef
+	Path         map[string]string
+	WhenArgument string
+	WhenValue    goingtools.Guard
+	Relations    []string
+	Members      map[string]goingtools.Member
+}
+
+var goingToolRoutes = map[string][]goingToolRoute{
+	"dispatch_issue": {{
+		Route: apiissues.RoutePostV1Issues, Path: map[string]string{},
+		Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
+	}},
+	"dispatch_issue_update": {
+		{
+			Route: apiissues.RoutePostV1IssuesKeyStatusChange,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionIncludeChildren, WhenValue: goingtools.GuardTrue{},
+			Relations: []string{"child_of"},
+		},
+		{
+			Route: apiissues.RoutePostV1IssuesKeyStatusChange,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionUnlinkChildren, WhenValue: goingtools.GuardTrue{},
+			Relations: []string{"child_of"},
+		},
+		{
+			Route:     apiissues.RoutePatchV1IssuesKey,
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"child_of", "affects"},
+			Members:   map[string]goingtools.Member{"before": {To: "rank.before"}, "after": {To: "rank.after"}},
+		},
+	},
+	"dispatch_claim": {
+		{
+			Route: apiissues.RouteDeleteV1IssuesKeyClaim,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: goingtools.GuardTrue{},
+		},
+		{
+			Route: apiissues.RoutePostV1IssuesKeyClaim,
+			Path:  map[string]string{"key": "issue"},
+		},
+	},
+	"dispatch_ask": {
+		{
+			Route:     apiasks.RoutePostV1IssuesKeyAsks,
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
+		},
+		{
+			Route:     apiasks.RoutePostV1ArtifactsIdAsks,
+			Path:      map[string]string{"id": "artifact"},
+			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
+		},
+	},
+	"dispatch_edit_ask": {{
+		Route: apiasks.RoutePatchV1AsksId,
+		Path:  map[string]string{"id": "ask"}, Relations: []string{"mentions"},
+	}},
+	"dispatch_resolve_ask": {{
+		Route: apiasks.RoutePostV1AsksIdResolve,
+		Path:  map[string]string{"id": "ask"},
+	}},
+	"dispatch_resolve_comment": {{
+		Route: conversations.RoutePostV1CommentsIdResolve,
+		Path:  map[string]string{"id": "comment"},
+	}},
+	"dispatch_follow": {
+		{
+			Route:     apiasks.RoutePutV1AsksIdFollowersSessionId,
+			Path:      map[string]string{"id": "ask", "session_id": goingtools.CallerSession},
+			Relations: []string{"followed_by"},
+		},
+		{
+			Route: conversations.RoutePutV1CommentsIdFollowersSessionId,
+			Path:  map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
+		},
+	},
+	"dispatch_unfollow": {
+		{
+			Route:     apiasks.RouteDeleteV1AsksIdFollowersSessionId,
+			Path:      map[string]string{"id": "ask", "session_id": goingtools.CallerSession},
+			Relations: []string{"followed_by"},
+		},
+		{
+			Route: conversations.RouteDeleteV1CommentsIdFollowersSessionId,
+			Path:  map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
+		},
+	},
+	"dispatch_comment": {
+		{
+			Route:     conversations.RoutePostV1IssuesKeyComments,
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+		},
+		{
+			Route:     documents.RoutePostV1ArtifactsIdComments,
+			Path:      map[string]string{"id": "artifact"},
+			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+		},
+	},
+	"dispatch_suggest": {
+		{
+			Route:     conversations.RoutePostV1IssuesKeyComments,
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"owned_by", "anchored_to", "mentions"},
+		},
+		{
+			Route:     documents.RoutePostV1ArtifactsIdComments,
+			Path:      map[string]string{"id": "artifact"},
+			Relations: []string{"owned_by", "anchored_to", "mentions"},
+		},
+	},
+	"dispatch_edit_comment": {{
+		Route: conversations.RoutePatchV1CommentsId,
+		Path:  map[string]string{"id": "comment"}, Relations: []string{"mentions"},
+	}},
+	"dispatch_delete_comment": {{
+		Route: conversations.RouteDeleteV1CommentsId,
+		Path:  map[string]string{"id": "comment"},
+	}},
+	"dispatch_message": {
+		{
+			Route:     conversations.RoutePostV1IssuesKeyMessages,
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"replies_to", "mentions"},
+		},
+		{
+			Route:     conversations.RoutePostV1MessagesIdReply,
+			Path:      map[string]string{"id": "in_reply_to"},
+			Relations: []string{"replies_to", "mentions"},
+		},
+	},
+	"dispatch_edit_message": {{
+		Route: conversations.RoutePatchV1MessagesId,
+		Path:  map[string]string{"id": "message"}, Relations: []string{"mentions"},
+	}},
+	"dispatch_delete_message": {{
+		Route: conversations.RouteDeleteV1MessagesId,
+		Path:  map[string]string{"id": "message"},
+	}},
+	"dispatch_send_to_agent": {{
+		Route: conversations.RoutePostV1AgentsSessionIdMessages,
+		Path:  map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
+	}},
+	"dispatch_doc_edit": {
+		{
+			Route:     documents.RoutePostV1IssuesKeyArtifactsSlugEdits,
+			Path:      map[string]string{"key": "issue", "slug": "artifact"},
+			Relations: []string{"mentions", "needs", "serves"},
+		},
+		{
+			Route:     documents.RoutePostV1ProjectsKeyArtifactsSlugEdits,
+			Path:      map[string]string{"key": "project", "slug": "artifact"},
+			Relations: []string{"mentions", "needs", "serves"},
+		},
+		{
+			Route:     documents.RoutePostV1ArtifactsIdEdits,
+			Path:      map[string]string{"id": "artifact"},
+			Relations: []string{"mentions", "needs", "serves"},
+		},
+	},
+	"dispatch_request_approval": {{
+		Route: documents.RoutePostV1ArtifactsIdApprovalRequests,
+		Path:  map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
+	}},
+	"dispatch_plan_approve": {{
+		Route: documents.RoutePostV1ArtifactsIdPlanReviews,
+		Path:  map[string]string{"id": "artifact"},
+	}},
+	"dispatch_result": {
+		{
+			Route: checks.RoutePostV1ResultsIdRetract,
+			Path:  map[string]string{"id": "retract"},
+		},
+		{
+			Route: apiissues.RoutePostIssuesKeyResultCarries,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: "carried_from",
+		},
+		{
+			Route: apiissues.RoutePostV1IssuesKeyResults,
+			Path:  map[string]string{"key": "issue"},
+		},
+	},
+	"dispatch_deploy": {{Route: apidelivery.RoutePostV1Deploys}},
+	"dispatch_artifact": {
+		{
+			Route:     documents.RoutePostV1IssuesKeyArtifacts,
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"attached_to", "mentions"},
+		},
+		{
+			Route:     documents.RoutePostV1ProjectsKeyArtifacts,
+			Path:      map[string]string{"key": "project"},
+			Relations: []string{"mentions"},
+		},
+		{
+			Route: documents.RoutePostV1AgentsSessionIdArtifacts,
+			Path:  map[string]string{"session_id": goingtools.CallerSession},
+		},
+	},
+	"dispatch_artifact_delete": {{
+		Route: documents.RouteDeleteV1ArtifactsId,
+		Path:  map[string]string{"id": "artifact"},
+	}},
+	"dispatch_artifact_restore": {{
+		Route: documents.RoutePostArtifactsIdRestores,
+		Path:  map[string]string{"id": "artifact"},
+	}},
+	"dispatch_project": {{
+		Route: apiaccess.RoutePostV1Projects, Path: map[string]string{},
+	}},
+	"dispatch_architecture_sync": {{
+		Route: checks.RoutePostV1ProjectsKeyArchitectureSourcesSync,
+		Path:  map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
+	}},
+	"dispatch_handoff_write": {{
+		Route: apiissues.RoutePostV1IssuesKeyHandoffsPhase,
+		Path:  map[string]string{"key": "issue", "phase": "phase"},
+	}},
+	"dispatch_lens": {{
+		Route:     apiissues.RoutePostV1IssuesKeyLenses,
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+	}},
+	"dispatch_finding": {{
+		Route:     apiissues.RoutePostV1IssuesKeyNodesIdFindings,
+		Path:      map[string]string{"key": "issue", "id": "lens"},
+		Relations: []string{"part_of", "authored_by"},
+	}},
+	"dispatch_risk": {{
+		Route:     apiissues.RoutePostV1IssuesKeyRisks,
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "prevented_by", "authored_by"},
+	}},
+	"dispatch_constraint": {{
+		Route:     apiissues.RoutePostV1IssuesKeyConstraints,
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "authored_by"},
+	}},
+	"dispatch_pointer": {{
+		Route:     apiissues.RoutePostV1IssuesKeyNodesIdPointers,
+		Path:      map[string]string{"key": "issue", "id": "node"},
+		Relations: graphstore.PointerKinds(),
+	}},
+}
+
+func buildGoingCatalogue(routes []core.ApiRoute, version core.ApiVersion) (core.GoingCatalogue, error) {
+	if version == core.ApiV2 {
+		return BuildGoingCatalogueWith(routes, version, goingtools.WritesV2(), nil)
+	}
+	table, refusals := resolveGoingToolRoutes(routes, version, goingToolRoutes)
+	return BuildGoingCatalogueWith(routes, version, table, refusals)
+}
+
+func resolveGoingToolRoutes(routes []core.ApiRoute, version core.ApiVersion, table map[string][]goingToolRoute) (map[string][]goingtools.Route, []string) {
+	served := make(map[core.RouteRef]core.ApiRoute, len(routes))
+	for _, route := range routes {
+		if route.Version == version {
+			served[route.Ref] = route
+		}
+	}
+	resolved := make(map[string][]goingtools.Route, len(table))
+	var refusals []string
+	for tool, rows := range table {
+		bound := make([]goingtools.Route, 0, len(rows))
+		for index, row := range rows {
+			route, held := served[row.Route]
+			if !held {
+				refusals = append(refusals, fmt.Sprintf("%s: its row %d names no route the table serves at %s", tool, index+1, core.VersionPrefix(version)))
+				continue
+			}
+			bound = append(bound, goingtools.Route{
+				Method: route.Method, Pattern: route.Pattern, Path: row.Path,
+				WhenArgument: row.WhenArgument, WhenValue: row.WhenValue, Relations: row.Relations, Members: row.Members,
+			})
+		}
+		resolved[tool] = bound
+	}
+	return resolved, refusals
 }

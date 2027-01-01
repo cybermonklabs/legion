@@ -11,7 +11,7 @@ func WithRestoredAsks(ctx context.Context, restored *[]string) context.Context {
 	return context.WithValue(ctx, restoredAsksKey{}, restored)
 }
 
-func (*ServerHooks) afterAskRepair(ctx context.Context, restored []string) {
+func (*ServerHooks) AfterAskRepair(ctx context.Context, restored []string) {
 	if into, asked := ctx.Value(restoredAsksKey{}).(*[]string); asked {
 		*into = restored
 	}

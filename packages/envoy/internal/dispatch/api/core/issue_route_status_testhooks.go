@@ -9,7 +9,7 @@ type rosterCacheHooks struct {
 	waiting atomic.Int32
 }
 
-func (h *rosterCacheHooks) beforeWait() (afterWait func()) {
+func (h *rosterCacheHooks) BeforeWait() (afterWait func()) {
 	h.waiting.Add(1)
 	return func() { h.waiting.Add(-1) }
 }

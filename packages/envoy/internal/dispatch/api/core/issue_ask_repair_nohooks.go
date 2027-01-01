@@ -2,6 +2,8 @@
 
 package core
 
-import "context"
+import (
+	"context"
+)
 
-func (*ServerHooks) afterAskRepair(context.Context, []string) {}
+func (*ServerHooks) AfterAskRepair(context.Context, []string) {}

@@ -39,7 +39,7 @@ type routeRegistry struct {
 
 var (
 	apiRegistry      = &routeRegistry{Module: ModuleAPI, Defaults: apiModuleDefaults}
-	v1LegacyRegistry = &routeRegistry{Module: ModuleV1Legacy, Defaults: v1LegacyModuleDefaults}
+	V1LegacyRegistry = &routeRegistry{Module: ModuleV1Legacy, Defaults: v1LegacyModuleDefaults}
 )
 
 type RouteRegistries struct {
@@ -47,7 +47,7 @@ type RouteRegistries struct {
 }
 
 func PackageRegistries() RouteRegistries {
-	return RouteRegistries{Api: apiRegistry, V1Legacy: v1LegacyRegistry}
+	return RouteRegistries{Api: apiRegistry, V1Legacy: V1LegacyRegistry}
 }
 
 func (s *Server) Registries() RouteRegistries {
@@ -76,7 +76,7 @@ func (pair RouteRegistries) declarations() []RouteDecl {
 }
 
 func DeclareRoute(route RouteDecl) RouteRef {
-	return registryOf(route, v1LegacyRegistry).declare(route)
+	return RegistryOf(route, V1LegacyRegistry).declare(route)
 }
 
 func DeclareRow(row func(*Server) RouteRow) RouteRef {

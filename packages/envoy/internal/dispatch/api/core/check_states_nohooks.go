@@ -2,7 +2,9 @@
 
 package core
 
-import "github.com/sjawhar/envoy/internal/dispatch/duty"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+)
 
 // CheckStatesHooks is empty: the production build runs no code of a test's inside a settle.
 type CheckStatesHooks struct{}

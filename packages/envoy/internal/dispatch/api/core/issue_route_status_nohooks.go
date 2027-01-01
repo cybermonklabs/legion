@@ -5,4 +5,4 @@ package core
 // rosterCacheHooks is empty: the production build counts no waiting read.
 type rosterCacheHooks struct{}
 
-func (*rosterCacheHooks) beforeWait() (afterWait func()) { return func() {} }
+func (*rosterCacheHooks) BeforeWait() (afterWait func()) { return func() {} }
