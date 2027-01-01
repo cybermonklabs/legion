@@ -15,6 +15,7 @@ import (
 
 func TestAFirstRowAfterALostBucketKeepsTheUnreadCopiesInTheChain(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	var unread uint64
 	for _, id := range []string{"ab", "cd"} {
@@ -39,14 +40,18 @@ func TestAFirstRowAfterALostBucketKeepsTheUnreadCopiesInTheChain(t *testing.T) {
 		row, _ := rig.row(session)
 		return row, row.List != nil
 	})
-	if row.Copy != unread {
-		t.Errorf("the first row after the loss names copy %d, want the newest unread copy %d", row.Copy, unread)
+	told := testwait.Until(t, "the gap for the place that the loss took", func() (storedCopy, bool) {
+		copies := rig.copies(session)
+		return copies[len(copies)-1], copies[len(copies)-1].header.Kind == native.SessionLiveGap
+	})
+	if told.header.MailboxBefore != unread || row.Copy != unread && row.Copy != told.seq {
+		t.Errorf("the first row after the loss names copy %d, and the gap %d names copy %d before it, want the newest unread copy %d", row.Copy, told.seq, told.header.MailboxBefore, unread)
 	}
 	rig.endMailboxes()
 	next := rig.mail(session, "after the unread copies ended")
 	rig.passed(next)
 	copies := rig.copies(session)
-	if len(copies) != 1 || copies[0].header.LogSeq != next || copies[0].header.MailboxBefore != unread {
-		t.Fatalf("the next copy is %+v, want one of message %d that names the ended unread copy %d as the one before it", copies, next, unread)
+	if len(copies) != 1 || copies[0].header.LogSeq != next || copies[0].header.MailboxBefore != told.seq {
+		t.Fatalf("the next copy is %+v, want one of message %d that names the ended gap %d as the one before it", copies, next, told.seq)
 	}
 }

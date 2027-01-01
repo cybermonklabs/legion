@@ -211,7 +211,7 @@ func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, mis
 		switch {
 		case err != nil:
 			return next, err
-		case verdict == look.NoLoss && next.Before != "":
+		case verdict == look.NoLoss:
 			next.Value, next.Through, next.At = s.now, through, at
 			return next, nil
 		case verdict == look.Sign:
@@ -259,15 +259,16 @@ func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Ti
 	if noted, err := l.earliestSign(ctx, lost); err != nil {
 		return time.Time{}, err
 	} else if noted != 0 {
-		first = time.Unix(0, noted)
+		first = time.UnixMilli(int64(noted))
 	}
 	if s != l.log {
 		return first, nil
 	}
 	err := l.places(ctx, func(place native.FanoutPlace) {
-		switch at := time.Unix(0, place.LogAt); {
+		start := lookStart(place)
+		switch at := time.Unix(0, start.StoredAt); {
 		case place.LogID != lost || first.IsZero():
-		case place.LogSeq == 0 || place.LogAt == 0:
+		case start.Seq == 0 || start.StoredAt == 0:
 			first = time.Time{}
 		case at.Before(first):
 			first = at
@@ -306,8 +307,8 @@ func (s *lossOf) standing(ctx context.Context, through uint64) (route.Message, e
 	return route.Message{}, nil
 }
 
-func (l *losses) earliestSign(ctx context.Context, store string) (int64, error) {
-	var earliest int64
+func (l *losses) earliestSign(ctx context.Context, store string) (uint64, error) {
+	var earliest uint64
 	for slice := range native.FanoutSlices {
 		sign, _, err := l.d.Kept.ReadSign(ctx, slice)
 		switch {
@@ -341,7 +342,9 @@ func (l *losses) beforePlaces(ctx context.Context, s *lossOf, lost func(id strin
 		switch {
 		case s == l.log && lost(place.LogID) && place.LogAt > 0:
 			newest = max(newest, place.LogAt)
-			earliest = min(cmp.Or(earliest, place.LogAt), place.LogAt)
+			if start := lookStart(place); start.StoredAt > 0 {
+				earliest = min(cmp.Or(earliest, start.StoredAt), start.StoredAt)
+			}
 		case s == l.mailboxes && lost(place.MailboxID) && place.NamedSeq > 0:
 			newest = max(newest, place.NamedAt)
 		}

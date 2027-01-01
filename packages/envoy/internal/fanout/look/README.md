@@ -65,6 +65,12 @@ It keeps `Place.EmptyAt` on the leader's clock, and writes 0 there when mail is 
 
 - A standing row can be both `Lost` and `Older`: the age of its list alone gives the notice, and a newer passed entry alone gives the alarm.
 
+- `Unchecked` asks for a gap once a place of any slice has had no write for 24 hours, and a missing place counts as just that old.
+  The gap reaches back 120 hours from that write.
+
+- `Spares` lets a standing gap do for another one only where it begins no later, is less than 40 hours old, and was stored at least ten minutes after the write that asks.
+  Both times are whole milliseconds, as a gap stores them.
+
 - A handover leads nowhere by the same rule by which route leaves a message in the replaced session's own mailbox, and `TestHearsStoodStill` holds the two together.
 
 - A copy that is not found between the first number and the last damages its session alone, after twenty tries.

@@ -51,6 +51,8 @@ type Config struct {
 	PlaceEvery time.Duration
 	// EmptyEvery is the time after which a place with nothing left to read is written again: 1 h.
 	EmptyEvery time.Duration
+	// AgesEvery is how often the slice reads when each of the eight places was last written: 1 h.
+	AgesEvery time.Duration
 	// RetryEvery is the wait before a failed read, write or stopped copy is tried again: 1 s.
 	RetryEvery time.Duration
 	// LossMargin is how long before the first lost entry a store counts as whole after a recovery: 10 min.
@@ -76,6 +78,9 @@ func (c Config) withDefaults() Config {
 	if c.EmptyEvery <= 0 {
 		c.EmptyEvery = time.Hour
 	}
+	if c.AgesEvery <= 0 {
+		c.AgesEvery = time.Hour
+	}
 	if c.RetryEvery <= 0 {
 		c.RetryEvery = time.Second
 	}
@@ -88,6 +93,7 @@ func (c Config) withDefaults() Config {
 // State reads and writes the slice's keys; *state.State is one.
 type State interface {
 	Signs
+	PlaceTimes
 	ReadOwner(ctx context.Context, slice int) (state.Owner, error)
 	WritePlace(ctx context.Context, slice int, place native.FanoutPlace, owner state.Owner) (state.Answer, error)
 	ReadRow(ctx context.Context, slice int, session string) (native.FanoutRow, uint64, error)
@@ -193,16 +199,22 @@ type Start struct {
 	// NotReadable are the sessions of the slice for which Lists lacks an entry that could not be read.
 	NotReadable []string
 
-	placed     bool
-	bucket     string
-	entries    *entries
-	copies     []readMessage
-	missing    []uint64
-	copiesRead uint64
-	right      int
-	limit      *look.Known
-	compared   []readMessage
-	logLast    uint64
+	placed      bool
+	fresh       bool
+	lost        bool
+	written     time.Time
+	markWritten map[string]time.Time
+	ages        agesRead
+	next        int64
+	bucket      string
+	entries     *entries
+	copies      []readMessage
+	missing     []uint64
+	copiesRead  uint64
+	right       int
+	limit       *look.Known
+	compared    []readMessage
+	logLast     uint64
 }
 
 // Counts are what a Runner has done since New.
@@ -213,16 +225,19 @@ type Counts struct {
 	RowReads, RowsLost, PassedNewer int64
 	// Looks are the looks at the place and at the notes of loss signs.
 	Looks int64
-	// HeldBack are the messages that the copy writer held back; each holds its session and the slice's place.
+	// HeldBack are the messages that the copy writer held back, since a later one of their session stands.
 	HeldBack int64
+	// CopiesMissing are the messages of which a session's mailbox holds no copy although a later one of its
+	// stay stands there, and CopiesImpossible those of which no copy can be made. The session gets a gap for each.
+	CopiesMissing, CopiesImpossible int64
 	// MissingCopies are the numbers between the mailboxes' first and last at which their leader gave out no
 	// entry in twenty tries.
 	MissingCopies int64
 }
 
 type counters struct {
-	read, copies, covered, rows, olderRows, places, marks, marksEnded atomic.Int64
-	rowReads, rowsLost, passedNewer, looks, heldBack, missing         atomic.Int64
+	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
+	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
 }
 
 // Runner runs one slice for one claim.
@@ -243,7 +258,7 @@ func New(cfg Config, d Dependencies) *Runner {
 }
 
 // Run runs the slice until ctx ends or the slice cannot go on, and returns the reason: ErrClaimLost,
-// ErrStoreChanged, ErrRowContradicts or state.ErrOwnerNumberLowered, each of which needs a new claim. It ends
+// ErrStoreChanged, ErrRowContradicts, ErrReadOtherwise or state.ErrOwnerNumberLowered, each of which needs a new claim. It ends
 // at once: a copy that is under way can still land, and the next owner finds it. A Runner runs once.
 func (r *Runner) Run(ctx context.Context, start Start) error {
 	return r.core.run(ctx, start)
@@ -256,11 +271,12 @@ func (r *Runner) Counts() Counts {
 		Rows: r.count.rows.Load(), OlderRows: r.count.olderRows.Load(), Places: r.count.places.Load(),
 		Marks: r.count.marks.Load(), MarksEnded: r.count.marksEnded.Load(),
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
-		HeldBack: r.count.heldBack.Load(), MissingCopies: r.count.missing.Load(),
+		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
 	}
 }
 
-// Owed takes from the old-log pass every copy that one owed message gives a session that is behind. The
+// Owed takes from the old-log pass every copy that one owed message gives a session that is behind, and none
+// where no copy of it can be made: the session then gets a gap in its place. The
 // calls for a session come in the log's order. The slice skips a copy that the session already has. It
 // calls done once, on its own goroutine, which done must not block: with nil once every copy of the message
 // has its stored row, and with ErrOwedAgain where the message is owed again. Once Run ends, done may never
@@ -273,7 +289,7 @@ func (r *Runner) Owed(session string, turn uint64, m route.Message, copies []rou
 // compares it too. It does not block.
 func (r *Runner) Read(m route.Message) {
 	known := look.Known{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt}
-	digest := digestAt(known, &m)
+	digest := digestOf(known, &m)
 	r.queue.put(func() { r.core.reads.add(readMessage{Known: known, digest: digest}) })
 }
 

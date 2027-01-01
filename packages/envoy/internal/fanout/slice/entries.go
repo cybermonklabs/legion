@@ -149,6 +149,25 @@ func (e *entries) at(ctx context.Context, seq uint64) (*nats.RawStreamMsg, error
 	return found, err
 }
 
+func (e *entries) floor(ctx context.Context, newest *nats.RawStreamMsg, read map[uint64]*nats.RawStreamMsg) (floor *copywrite.Result, gaps []copywrite.Result, err error) {
+	var unread error
+	floor, gaps, err = copywrite.Floor(newest, func(seq uint64) (*nats.RawStreamMsg, error) {
+		if entry := read[seq]; entry != nil {
+			return entry, nil
+		}
+		entry, err := e.at(ctx, seq)
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			unread = err
+		}
+		return entry, err
+	})
+	if err != nil && unread == nil {
+		slog.ErrorContext(ctx, "fanout: an entry of a mailbox cannot be decoded, so nothing under it counts as served", "slice", e.slice, "below", newest.Sequence, "error", err)
+		return nil, nil, nil
+	}
+	return floor, gaps, err
+}
+
 func (e *entries) newest(ctx context.Context, session string) (*nats.RawStreamMsg, error) {
 	for try := 1; ; try++ {
 		raw, err := e.mail.Newest(ctx, session)

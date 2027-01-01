@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 
 func TestANewOwnerReadsEachRowsNewestCopyOnceBeforeItsFirstWrite(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	a, b := rig.name(0), rig.name(1)
 	rig.list(a)
 	rig.list(b)
@@ -94,6 +96,7 @@ func (k afterRows) Rows(ctx context.Context, slice int) iter.Seq2[state.Entry, e
 
 func TestAFormerOwnerStoresNothingThatTheNewOneHasNotRead(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	rig.list(session)
 	first := rig.runner(rig.take("first"), nil)
@@ -154,13 +157,17 @@ func TestATakeoverWaitsWhileTheStoresCannotBeTrusted(t *testing.T) {
 	}
 
 	wrong := right
-	wrong.LogAt++
+	wrong.LogAt += time.Millisecond.Nanoseconds()
 	rig.putPlace(wrong)
 	waiting = rig.taking("third")
-	rig.stoppedFor(native.FanoutStopSignNote)
-	note, revision, err := rig.states.ReadSign(rig.ctx, rig.slice)
-	if err != nil || note.Store != rig.logID || note.Seq != seq || note.StoredAt != wrong.LogAt {
-		t.Fatalf("a place whose message has another stored time left the note %+v (%v), want message %d of the log", note, err, seq)
+	note, revision := rig.notedBefore(func() bool { return false })
+	if note.Store != rig.logID || note.Seq != seq || note.StoredAt != millis(wrong.LogAt) {
+		t.Fatalf("a place whose message has another stored time left the note %+v, want message %d of the log", note, seq)
+	}
+	asked := rig.states.ownAsked.Load()
+	testwait.Eventually(t, "the waiting slice to look twice more at what it can write", func() bool { return rig.states.ownAsked.Load() >= asked+4 })
+	if place := rig.place(); !reflect.DeepEqual(place, wrong) {
+		t.Fatalf("while its own message shows the sign, the place became %+v, want %+v with no word of why the slice stands", place, wrong)
 	}
 	rig.putPlace(right)
 	rig.endSign(rig.slice, revision)
@@ -169,8 +176,37 @@ func TestATakeoverWaitsWhileTheStoresCannotBeTrusted(t *testing.T) {
 	}
 }
 
+func TestATakeoverWaitsForAnAnswerAboutItsStart(t *testing.T) {
+	rig := newRig(t)
+	first, last := rig.mail(rig.foreign(), "at the start"), rig.mail(rig.foreign(), "at the place")
+	stored := rig.placeAt(last)
+	stored.LookSum, stored.LookSeq, stored.LookAt = rig.stretchOf(first, last, nil), first, rig.storedAt(bus.Stream, first).UnixNano()
+	rig.putPlace(stored)
+	log := rig.toldLog()
+	log.leads("a", settled, nil)
+	log.silence()
+	take := rig.takeover("second")
+	take.Look = log.look
+	waiting := rig.takingWith(take)
+	asked := rig.states.ownAsked.Load()
+	testwait.Eventually(t, "the slice to try its look again, or to be taken", func() bool {
+		return rig.states.ownAsked.Load() >= asked+4 || len(waiting) > 0
+	})
+	if len(waiting) > 0 {
+		t.Fatal("a slice is taken while nobody answers for the message at its start")
+	}
+	if place := rig.place(); place.LogSeq != last || place.LookSeq != first || place.LookSum != stored.LookSum {
+		t.Fatalf("while nobody answers for its start the place became %+v, want it to stay at %+v", place, stored)
+	}
+	log.leads("a", settled, nil)
+	if start := testwait.Receive(t, "the take to go on with an answer", waiting); start.Place.LogSeq != last {
+		t.Fatalf("the slice goes on at %d, want its stored place %d", start.Place.LogSeq, last)
+	}
+}
+
 func TestOwedMailOfATakenSliceGoesBeforeLaterMail(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session, returned := rig.name(0), rig.name(1)
 	rig.list(session)
 	rig.list(returned)
@@ -180,7 +216,6 @@ func TestOwedMailOfATakenSliceGoesBeforeLaterMail(t *testing.T) {
 	first.stop()
 	owner := rig.owner()
 	owed := rig.mail(session, "owed")
-	place := rig.place()
 	earlier := rig.owedMark(returned, owed)
 	earlier.Change = 7
 	for name, mark := range map[string]native.FanoutBehind{session: rig.owedMark(session, owed), returned: earlier} {
@@ -188,12 +223,7 @@ func TestOwedMailOfATakenSliceGoesBeforeLaterMail(t *testing.T) {
 			t.Fatalf("mark %s: %+v %v", name, answer, err)
 		}
 	}
-	raw, err := rig.raw.GetMsg(bus.Stream, owed, nats.Context(rig.ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	place.LogSeq, place.LogAt = owed, raw.Time.UnixNano()
-	rig.putPlace(place)
+	rig.putPlace(rig.placeAt(owed))
 	later, live := rig.mail(session, "later"), rig.mail(returned, "of a later stay than its mark")
 
 	var marks <-chan marked
@@ -375,20 +405,21 @@ func TestTheStartOfAnOwnerTellsMissingListsAndMailThatEnded(t *testing.T) {
 	rig.mail(rests, "after its list")
 	last := rig.mail(fresh, "to a new session")
 
-	start := rig.take("first")
+	log := rig.toldLog()
+	log.leads("a", settled, nil)
+	start := log.take("first")
 	if start.Unread.First != at+1 || start.Unread.Last != unread {
 		t.Fatalf("messages %+v count as ended, want %d through %d", start.Unread, at+1, unread)
 	}
-	run := rig.runner(start, nil)
-	run.begin()
+	run := log.begin(start)
 	rig.passed(last)
 	for session, want := range map[string][]native.FanoutGap{
 		told:    {{Reason: native.FanoutGapStoodStill, LastLostLogSeq: unread}},
 		ended:   {{Reason: native.FanoutGapStoodStill, LastLostLogSeq: unread}},
-		reached: nil,
+		reached: {{Reason: native.FanoutGapStoodStill, LastLostLogSeq: unread}},
 		rests:   {{Reason: native.FanoutGapListMissing, LastLostLogSeq: above - 1}},
 		fresh:   nil,
-		renewed: nil,
+		renewed: {{Reason: native.FanoutGapStoodStill, LastLostLogSeq: unread}},
 	} {
 		got := gapsOf(t, rig, session)
 		for i := range got {
@@ -401,13 +432,16 @@ func TestTheStartOfAnOwnerTellsMissingListsAndMailThatEnded(t *testing.T) {
 	if got := rig.copies(rests); len(got) != 2 || got[0].header.Kind != native.SessionLiveGap {
 		t.Fatalf("the session whose earlier list is missing has %d entries, want the gap and then its mail", len(got))
 	}
-	if got := sourcesOf(rig.copies(renewed)); !slices.Equal(got, []uint64{early}) {
-		t.Fatalf("the session whose list was written again at %d has copies of %v, want its earlier mail %d", repeated, got, early)
+	if got := sourcesOf(rig.copies(renewed)); !slices.Equal(got, []uint64{0, early}) {
+		t.Fatalf("the session whose list was written again at %d has copies of %v, want the gap and its earlier mail %d", repeated, got, early)
 	}
+	testwait.Until(t, "the start of the look to pass the mail that ended", func() (uint64, bool) {
+		at := rig.place().LookSeq
+		return at, at > unread
+	})
 	run.stop()
 	entries := len(rig.copies(told))
-	second := rig.runner(rig.take("second"), nil)
-	second.begin()
+	log.begin(log.take("second"))
 	rig.passed(rig.mail(told, "after another takeover"))
 	if got := rig.copies(told); len(got) != entries+1 {
 		t.Fatalf("another takeover gave the session %d further entries, want its mail alone", len(got)-entries)
