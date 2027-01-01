@@ -133,6 +133,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_recorded_late_after_approvals_at_two_bases_retracted_merging_the_moved_base", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, mergeMovedBase: true, wantCarries: 5},
 		{name: "land_recorded_late_after_a_retraction_before_the_merge", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedAfterRetraction: true, mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_recorded_late_after_a_retraction_in_the_merge_second_merging_another_tree", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known, and the merge holds another tree than the approved one", wantCarries: 5},
+		{name: "land_recorded_late_after_carry_retracted_merging_another_tree", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "the merge holds another tree than the approved one", wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_in_the_merge_second", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known", wantCarries: 5},
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
@@ -1830,7 +1832,12 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 								return now
 							}
 							if tc.recordedLate {
+								// A whole second would make the merge's recorded interval a second long, and a
+								// retraction in it would hold the delivery for a reason the case does not name.
 								mergedAt = databaseNow()
+								for mergedAt.Nanosecond() == 0 {
+									mergedAt = databaseNow()
+								}
 							}
 							if tc.mergedInTheRetractionSecond {
 								second := databaseNow().Truncate(time.Second).Add(time.Second)
