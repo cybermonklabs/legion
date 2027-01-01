@@ -169,6 +169,97 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 	}
 }
 
+func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
+	const (
+		project         = "NATIVE"
+		issueCount      = 10000
+		windowSize      = 200
+		maxRowsPerTable = 4000
+	)
+	ctx := t.Context()
+	q := storetest.Open(t).Pool
+	asOf := time.Now()
+	projects := []string{project}
+	seedFinishedWindowProjects(t, q, projects)
+	seedFinishedWindowIssues(t, q, projects, 1, issueCount, asOf.Add(-24*time.Hour))
+	execFinishedWindowPrefix(t, q, `insert into workflow_task_slots (issue_key, task_key, task_id, closed_at)
+		select key, 'build', 'build', closed_at - interval '1 hour'
+		from issues where project_key = $1`, project)
+	execFinishedWindowPrefix(t, q, `insert into workflow_task_attempts
+		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		select s.issue_key, s.task_key, s.task_id, gen_random_uuid(), $1, 'plan', 1,
+			'{"role":"implementer"}', s.closed_at - interval '2 hours'
+		from workflow_task_slots s where split_part(s.issue_key, '-', 1) = $1`, project)
+	execFinishedWindowPrefix(t, q, `insert into workflow_run_launches
+		(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
+		select a.issue_key, a.id, 1, a.task_id, 'step', 1, 1, 'worker',
+			gen_random_uuid(), a.started_at + interval '1 hour'
+		from workflow_task_attempts a where split_part(a.issue_key, '-', 1) = $1`, project)
+	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_task_slots; analyze workflow_task_attempts; analyze workflow_run_launches`)
+
+	var slots, attempts int
+	if err := q.QueryRow(ctx, `select
+		(select count(*) from workflow_task_slots where split_part(issue_key, '-', 1) = $1),
+		(select count(*) from workflow_task_attempts where split_part(issue_key, '-', 1) = $1)`, project).Scan(&slots, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if slots != issueCount || attempts != issueCount {
+		t.Fatalf("native fixture has %d slots and %d attempts, want %d of each", slots, attempts, issueCount)
+	}
+
+	tx, err := q.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	read := &explaintest.RecordedTx{Tx: tx}
+	window, err := core.ReadFinishedTaskWindow(ctx, read, *model.ServerViewer, project, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(window) != windowSize {
+		t.Errorf("want %d native tasks, got %d", windowSize, len(window))
+	} else {
+		first, last := window[0], window[windowSize-1]
+		if first.IssueKey != "NATIVE-1" || first.TaskKey != "build" || last.IssueKey != "NATIVE-200" || last.TaskKey != "build" {
+			t.Errorf("got window from %s/%s through %s/%s, want NATIVE-1/build through NATIVE-200/build",
+				first.IssueKey, first.TaskKey, last.IssueKey, last.TaskKey)
+		}
+	}
+	if len(read.Sent) != 1 {
+		t.Fatalf("finished task window sent %d statements, want 1", len(read.Sent))
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		t.Run(mode, func(t *testing.T) {
+			plan := explaintest.ExplainBuffered(t, t.Context(), tx, read.Sent[0], mode, "json")
+			rows := map[string]float64{}
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				rows[scan.Relation] += scan.RowsRead
+			}
+			for _, table := range []string{"workflow_task_slots", "workflow_task_attempts"} {
+				t.Logf("%s: read %.0f rows", table, rows[table])
+				if rows[table] == 0 || rows[table] > maxRowsPerTable {
+					t.Errorf("%s: read %.0f rows, want more than zero and at most %d:\n%s",
+						table, rows[table], maxRowsPerTable, explaintest.Outline(t, plan))
+				}
+			}
+		})
+	}
+}
+
+func seedFinishedWindowIssues(t *testing.T, q *store.Pool, projects []string, first, last int, newestClose time.Time) {
+	t.Helper()
+	execFinishedWindowPrefix(t, q, `insert into issues (key, project_key, number, title, status, closed_at, created_at, rank, created_by)
+		select p.key || '-' || n, p.key, n, 'Finished', 'done', closed_at, closed_at - interval '2 days', 'Z' || n,
+			'{"kind":"user","id":"alice"}'
+		from projects p cross join generate_series($2::int, $3::int) n
+		cross join lateral (select $4::timestamptz - (n - $2::int) * interval '1 minute' as closed_at) c
+		where p.key = any($1::text[])`, projects, first, last, newestClose)
+}
+
 func seedFinishedWindowProjects(t *testing.T, q *store.Pool, projects []string) {
 	t.Helper()
 	execFinishedWindowPrefix(t, q, `insert into projects (key, name, visibility, default_assignee)
@@ -177,12 +268,7 @@ func seedFinishedWindowProjects(t *testing.T, q *store.Pool, projects []string) 
 
 func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects []string, first, last, tasks int, newestClose time.Time) {
 	t.Helper()
-	execFinishedWindowPrefix(t, q, `insert into issues (key, project_key, number, title, status, closed_at, created_at, rank, created_by)
-		select p.key || '-' || n, p.key, n, 'Finished', 'done', closed_at, closed_at - interval '2 days', 'Z' || n,
-			'{"kind":"user","id":"alice"}'
-		from projects p cross join generate_series($2::int, $3::int) n
-		cross join lateral (select $4::timestamptz - (n - $2::int) * interval '1 minute' as closed_at) c
-		where p.key = any($1::text[])`, projects, first, last, newestClose)
+	seedFinishedWindowIssues(t, q, projects, first, last, newestClose)
 	execFinishedWindowPrefix(t, q, `insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 		select 'step', gen_random_uuid()::text, 'step', 'live', 'project',
 			jsonb_build_object('issue', i.key, 'generation', 1, 'task', 't' || lpad(k::text, 3, '0'), 'kind', 'step', 'step', v,
