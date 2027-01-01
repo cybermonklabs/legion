@@ -154,7 +154,8 @@ func retryableIdentityRead(err error) bool {
 }
 
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
-	waits, stop := context.WithTimeout(ctx, deviceLoginAttempt)
+	ctx = withLockWaitDeadline(ctx, time.Now().Add(deviceLoginAttempt))
+	waits, stop := lockWaitContext(ctx)
 	defer stop()
 	if err := c.mu.LockContext(waits); err != nil {
 		return nil, attemptWaitError(ctx, err, "this process's other request for the session's broker token")
@@ -240,6 +241,22 @@ func attemptWaitError(ctx context.Context, err error, holder string) error {
 		return err
 	}
 	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
+}
+
+type lockWaitDeadline struct{}
+
+func withLockWaitDeadline(ctx context.Context, deadline time.Time) context.Context {
+	if earlier, ok := ctx.Value(lockWaitDeadline{}).(time.Time); ok && earlier.Before(deadline) {
+		return ctx
+	}
+	return context.WithValue(ctx, lockWaitDeadline{}, deadline)
+}
+
+func lockWaitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Value(lockWaitDeadline{}).(time.Time); ok {
+		return context.WithDeadline(ctx, deadline)
+	}
+	return context.WithCancel(ctx)
 }
 
 func sessionClientAccess(ctx context.Context, client *SessionClient, lookup sessionCacheLookup) (*sessionAccess, error) {
