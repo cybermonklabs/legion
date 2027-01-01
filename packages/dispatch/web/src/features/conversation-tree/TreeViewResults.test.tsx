@@ -1,12 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CheckBlock, CheckResult, DispatchEvent, IssueCheckResults } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { CheckBlock, CheckResult, DispatchEvent, IssueCheckResults } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { conversationTreeKey } from "./conversation-tree-key";
 import TreeViewTab from "./TreeViewTab";

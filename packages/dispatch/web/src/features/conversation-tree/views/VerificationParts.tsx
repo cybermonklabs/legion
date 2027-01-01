@@ -1,9 +1,8 @@
+import type { CheckResult } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useState } from "react";
-
 import { checkHistoryQuery } from "../../../api/queries";
-import type { CheckResult } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import { type CheckState, newestFirst, type StatementState } from "../../../lib/check-state";
 import { STATE_GLYPH_PATHS } from "../../../lib/check-state-glyphs";

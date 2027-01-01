@@ -1,8 +1,7 @@
+import type { CheckBlock } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
-
 import { standingResultsQuery } from "../../api/queries";
-import type { CheckBlock } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";

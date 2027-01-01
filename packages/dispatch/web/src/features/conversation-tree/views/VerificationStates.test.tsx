@@ -1,9 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import type { CheckBlock, CheckResult } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import type { CheckBlock, CheckResult } from "../../../api/types";
 import type { CheckState } from "../../../lib/check-state";
 import { shortCommit } from "../../../lib/commits";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

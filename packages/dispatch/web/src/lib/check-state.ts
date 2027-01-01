@@ -1,4 +1,4 @@
-import type { CheckBlock, CheckResult } from "../api/types";
+import type { CheckBlock, CheckResult } from "@legion/contracts";
 import { newestTimeFirst } from "./timestamps";
 
 export type CheckState =

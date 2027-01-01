@@ -1,6 +1,5 @@
+import type { CheckBlock } from "@legion/contracts";
 import { createContext, useContext } from "react";
-
-import type { CheckBlock } from "../../../api/types";
 
 export interface ViewTarget {
   readonly statement: string;

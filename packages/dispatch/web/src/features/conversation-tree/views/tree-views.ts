@@ -1,4 +1,4 @@
-import type { CheckBlock, CheckResult } from "../../../api/types";
+import type { CheckBlock, CheckResult } from "@legion/contracts";
 import {
   type CheckState,
   checkStanding,
