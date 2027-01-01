@@ -151,7 +151,7 @@ func (r *goingTreeReader) value(value any, field string, echo, top bool) {
 	case []any:
 		inner := echo || goingAnswerEchoes[field]
 		for _, each := range value {
-			r.value(each, field, inner, false)
+			r.value(each, "", inner, false)
 		}
 	}
 }
@@ -549,7 +549,7 @@ func (l *goingSourceList) all() goingSources {
 func (l *goingSourceList) projects() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	keys := slices.Concat(l.recorded.projects(), l.saved.projects(), l.unsaved.projects())
+	keys := slices.Concat(l.recorded.projects(), l.saved.projects())
 	for key := range l.offered {
 		if key != "" {
 			keys = append(keys, key)
