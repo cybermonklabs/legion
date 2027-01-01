@@ -33,6 +33,7 @@ async function listen(server: Server): Promise<number> {
 }
 
 function passOn(request: Http2ServerRequest, response: Http2ServerResponse, ownOrigin: string) {
+  const ofThePage = !request.url.startsWith("/api/");
   const headers = Object.fromEntries(
     Object.entries(request.headers)
       .filter(([name]) => !name.startsWith(":") && !OF_ONE_CONNECTION.has(name))
@@ -43,9 +44,11 @@ function passOn(request: Http2ServerRequest, response: Http2ServerResponse, ownO
           : value,
       ])
   );
+  // The server writes its own address into the policy of a page, and checks that of a write.
+  const host = new URL(ofThePage ? ownOrigin : baseUrl).host;
   const passed = requestTo(
     new URL(request.url, baseUrl),
-    { headers: { ...headers, host: new URL(baseUrl).host }, method: request.method },
+    { headers: { ...headers, host }, method: request.method },
     (answer) => {
       response.writeHead(
         answer.statusCode ?? 502,

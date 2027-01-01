@@ -650,11 +650,8 @@ async function handedOver(
     transport.progress({ loaded, total: bytes });
   }
   const from = performance.now();
-  const silentFor = uploaded.then((result) => {
-    expect(result).toBeInstanceOf(RequestTimeoutError);
-    return { message: (result as RequestTimeoutError).message, ms: performance.now() - from };
-  });
-  return { silentFor, uploaded };
+  const ended = uploaded.then((result) => ({ ms: performance.now() - from, result }));
+  return { ended, uploaded };
 }
 
 async function pass(ms: number): Promise<void> {
@@ -666,13 +663,17 @@ async function pass(ms: number): Promise<void> {
 
 async function expectGivenUpAfter(
   seconds: number,
-  { silentFor }: { readonly silentFor: Promise<{ readonly message: string; readonly ms: number }> }
+  { ended }: { readonly ended: Promise<{ readonly ms: number; readonly result: unknown }> }
 ): Promise<void> {
   await pass(seconds * 1_000 + 1_000);
-  const { message, ms } = await silentFor;
+  const given = await Promise.race([ended, settle().then(() => undefined)]);
+  expect(given?.result).toBeInstanceOf(RequestTimeoutError);
+  const { ms, result } = given as NonNullable<typeof given>;
   expect(ms).toBeGreaterThanOrEqual(seconds * 1_000);
   expect(ms).toBeLessThanOrEqual(seconds * 1_000 + 500);
-  expect(message).toBe(`Dispatch did not answer within ${seconds} seconds`);
+  expect((result as RequestTimeoutError).message).toBe(
+    `Dispatch did not answer within ${seconds} seconds`
+  );
 }
 
 for (const { bytes, kibPerSecond, seconds, what } of [
@@ -781,7 +782,8 @@ test("the first answered question after a long last part gives the upload 15 s m
     expect(await Promise.race([upload.uploaded, settle().then(() => "open")])).toBe("open");
 
     await pass(2_000);
-    const { ms } = await upload.silentFor;
+    const { ms, result } = await upload.ended;
+    expect(result).toBeInstanceOf(RequestTimeoutError);
     expect(ms).toBeGreaterThanOrEqual(44_500);
     expect(ms).toBeLessThanOrEqual(46_000);
   });

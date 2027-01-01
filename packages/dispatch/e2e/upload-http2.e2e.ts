@@ -2,7 +2,7 @@
 import { baseUrl, createIssue, createProject } from "./api";
 import { type Http2Line, openHttp2Line } from "./http2-line";
 import { pendingWrites, recordUploadAttempts, type UploadAttempt } from "./keyed-writes";
-import { expect, type Page, test } from "./test";
+import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const KIB = 1024;
@@ -11,7 +11,7 @@ test.skip(({ browserName }) => browserName !== "chromium", "the rule follows Chr
 test.skip(!baseUrl.startsWith("http://127.0.0.1:"), "the line needs a loopback Dispatch server");
 
 async function onHttp2Line(
-  browser: Parameters<typeof asUser>[0],
+  browser: Browser,
   check: (at: {
     readonly attempts: () => Promise<UploadAttempt[]>;
     readonly line: Http2Line;
