@@ -658,6 +658,31 @@ func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
 	}
 }
 
+func TestCampaignPlansEachLaterStepWithItsOwnWarmUp(t *testing.T) {
+	t.Parallel()
+	const headroomSteps = 2
+	for _, tc := range []struct {
+		shape                           string
+		warmup, headroom, prewarm, want time.Duration
+	}{
+		{"prod-32", 30 * time.Minute, 15 * time.Minute, 30 * time.Minute, headroomSteps*45*time.Minute + time.Hour},
+		{"prod-32", 30 * time.Minute, 15 * time.Minute, time.Hour, headroomSteps*45*time.Minute + 90*time.Minute},
+		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, 30 * time.Minute, headroomSteps*45*time.Minute + 3*time.Hour},
+		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, time.Hour, headroomSteps*45*time.Minute + 3*90*time.Minute},
+		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, 20 * time.Minute, headroomSteps*45*time.Minute + time.Hour + 2*50*time.Minute},
+		{"ep-32-cache", time.Hour, 15 * time.Minute, 30 * time.Minute, headroomSteps*75*time.Minute + 3*90*time.Minute},
+	} {
+		c := testStoreCampaign(t, testShapeTable())
+		cfg := &c.st.Config
+		cfg.Warmup, cfg.HeadroomDuration, cfg.PrewarmDuration = campaignDuration(tc.warmup), campaignDuration(tc.headroom), campaignDuration(tc.prewarm)
+		shape, _ := c.table.shape(tc.shape)
+		if got := c.laterSteps(shape, campaignPlannedRun{Shape: tc.shape, Kind: shapeKindFirst, Headroom: true}); got != tc.want {
+			t.Errorf("%s's steps after its window, %d headroom steps of %s and %d restart steps of %s, each after its own warm-up of %s, are planned at %s, want %s",
+				tc.shape, headroomSteps, tc.headroom, len(shape.Restarts), tc.prewarm, tc.warmup, got, tc.want)
+		}
+	}
+}
+
 func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	t.Parallel()
 	table := testShapeTable()

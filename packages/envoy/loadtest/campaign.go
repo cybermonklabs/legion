@@ -3633,7 +3633,8 @@ func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Durat
 		d += c.memorySplitTime()
 	}
 	if p := c.prewarmPlan(shape, r); len(p.items) > 0 {
-		d += time.Hour + time.Duration(len(p.items)-1)*time.Duration(cfg.PrewarmDuration)
+		step := time.Duration(cfg.Warmup + cfg.PrewarmDuration)
+		d += max(time.Hour, step) + time.Duration(len(p.items)-1)*step
 	}
 	return d
 }

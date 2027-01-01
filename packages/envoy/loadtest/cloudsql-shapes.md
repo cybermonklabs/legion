@@ -410,11 +410,11 @@ For a seed pair with a 45m recall limit, use `-copy-life 6h -m1-life 1h -one-rec
 Give `seed-shared` the table setting `"run_life": "11h"` and `ep-32-cache` `"run_life": "10h"`.
 Those examples keep `-clone 30m -warmup 30m -window 15m -headroom 1.2 -headroom-duration 15m -prewarm-duration 1h -prewarm-at 50m -recall-time 45m`.
 The campaign reserves up to 2h for the initial warm-up of every shape.
-At those settings, `seed-shared`'s structural minimum is 10h28m: 5h30m for its planned steps and final free hour, plus 4h58m for two recall attempts and their start.
-Without a recall reservation, `ep-32-cache` needs more than 7h30m, so the shortest accepted whole-minute life is 7h31m.
-That consists of a 30m clone, a 2h initial warm-up, a 15m window, a 45m headroom step, three hours of restart steps and the final free hour.
+At those settings, `seed-shared`'s structural minimum is 10h58m: 6h for its planned steps and final free hour, plus 4h58m for two recall attempts and their start.
+Without a recall reservation, `ep-32-cache` needs more than 9h, so the shortest accepted whole-minute life is 9h1m.
+That consists of a 30m clone, a 2h initial warm-up, a 15m window, a 45m headroom step, three restart steps of 1h30m, each with a 30m warm-up of its own, and the final free hour.
 This structural minimum is not an elapsed-time forecast: the observed steps with a 2h warm-up needed 9h13m12s, so the supported example uses 10h.
-Without pinning, `ep-32-cache` also reserves 4h58m and its structural minimum is 12h28m.
+Without pinning, `ep-32-cache` also reserves 4h58m and its structural minimum is 13h58m.
 
 With `-after-hour D` it puts item 2's time between the measured hour and step 3 of each run but the base's control, so the waves and the headroom steps' fit to each later replay's start-by count it. The campaign gives it item 2's bound (`-after-hour-bound`, default 20m, recorded in the state; a higher one needs INFRA-7170's architect) plus the dry run's times of the collection and the restart (`-after-hour-collection`, `-after-hour-restart`, each required but with `-dry-run`), and each run at the head's build `--after-hour-bound`.
 With `-connection-memory-split NAME=DURATION` it adds the split's step after the headroom steps of that run's first run, and of no other; the campaign's flag of that name takes the shape alone and works out the time.
