@@ -13,6 +13,7 @@ go_test(
         "maintenance_test.go",
         "probe_test.go",
         "push_handoff_test.go",
+        "push_identity_test.go",
         "receipt_reconcile_test.go",
         "retirement_evidence_test.go",
         "retirement_lifecycle_test.go",

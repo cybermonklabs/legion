@@ -994,7 +994,10 @@ func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
 func TestPushDuringHeadReadSurvivesAndMatchesExactBranch(t *testing.T) {
 	f := setup(t)
 	f.add(false, engineA)
-	for _, other := range []struct{ repo, branch string }{{"example/source-other", "main"}, {testRepo, "MAIN"}} {
+	// The repository ID names the source, so only the branch must match exactly; a push under
+	// another name of the same ID is the renamed repository's and marks its chain (ruling 213
+	// item 5; TestAPushUnderARenamedRepositorysNewNameMarksItsChains).
+	for _, other := range []struct{ repo, branch string }{{testRepo, "MAIN"}, {"example/source-other", "Main"}} {
 		count, err := f.admin.MarkDue(f.ctx, other.repo, other.branch, testRepositoryID)
 		requireOK(t, err)
 		if count != 0 {

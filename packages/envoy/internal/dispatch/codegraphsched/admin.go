@@ -168,6 +168,10 @@ func (a *Admin) AddSource(ctx context.Context, source Source) error {
 			where test = $1 and state <> 'retired' on conflict (test, repository_id, engine_hash) do nothing`, source.Test, source.RepositoryID, a.now().Add(gcInterval)); err != nil {
 			return err
 		}
+		// A new or changed source is due at once and needs no push (ruling 213 item 5).
+		if err := notifyDue(ctx, tx); err != nil {
+			return err
+		}
 		return enqueueList(ctx, tx, source.Test, a.now())
 	})
 }
@@ -300,9 +304,10 @@ const zeroCommit = "0000000000000000000000000000000000000000"
 // at an equal push time when its before commit is the recorded commit, so a redelivery or an event
 // out of order marks the chains due again and changes nothing else. An event without a full after
 // commit and push time, such as a deletion of the branch, marks the chains due and records nothing.
+// The immutable repository ID names the source, so a push that GitHub sends under a renamed
+// repository's new name marks its chains as before: a rename changes no chain.
 func (a *Admin) Pushed(ctx context.Context, push Push) (int64, error) {
-	repo, err := githubRepo(push.Repo)
-	if err != nil || !literalBranch(push.Branch) || push.RepositoryID <= 0 {
+	if _, err := githubRepo(push.Repo); err != nil || !literalBranch(push.Branch) || push.RepositoryID <= 0 {
 		return 0, nil
 	}
 	recordable := commitPattern.MatchString(push.After) && push.After != zeroCommit && !push.PushedAt.IsZero()
@@ -317,18 +322,18 @@ func (a *Admin) Pushed(ctx context.Context, push Push) (int64, error) {
 			update codegraph_chains c set due_version = c.due_version + 1
 			from codegraph_sources s, codegraph_engines e
 			where (c.test, c.repository_id) = (s.test, s.repository_id) and (c.test, c.engine_hash) = (e.test, e.hash)
-			and s.repo = $1 and s.default_branch = $2 and s.repository_id = $3 and s.enabled and not s.authorization_only
-			and e.state in ('active', 'preparing')`, repo, push.Branch, push.RepositoryID)
+			and s.default_branch = $1 and s.repository_id = $2 and s.enabled and not s.authorization_only
+			and e.state in ('active', 'preparing')`, push.Branch, push.RepositoryID)
 		if err != nil {
 			return err
 		}
 		count = result.RowsAffected()
 		if recordable {
 			if _, err := tx.Exec(ctx, `
-				update codegraph_sources s set pushed_commit = $4, pushed_at = $5
-				where s.repo = $1 and s.default_branch = $2 and s.repository_id = $3 and s.enabled and not s.authorization_only
-				and (s.pushed_at is null or s.pushed_at < $5 or (s.pushed_at = $5 and s.pushed_commit = $6))`,
-				repo, push.Branch, push.RepositoryID, push.After, push.PushedAt, push.Before); err != nil {
+				update codegraph_sources s set pushed_commit = $3, pushed_at = $4
+				where s.default_branch = $1 and s.repository_id = $2 and s.enabled and not s.authorization_only
+				and (s.pushed_at is null or s.pushed_at < $4 or (s.pushed_at = $4 and s.pushed_commit = $5))`,
+				push.Branch, push.RepositoryID, push.After, push.PushedAt, push.Before); err != nil {
 				return err
 			}
 		}
@@ -343,7 +348,7 @@ func (a *Admin) Pushed(ctx context.Context, push Push) (int64, error) {
 		err := mark(a.tx)
 		return count, err
 	}
-	err = pgx.BeginTxFunc(ctx, a.db, pgx.TxOptions{}, mark)
+	err := pgx.BeginTxFunc(ctx, a.db, pgx.TxOptions{}, mark)
 	return count, err
 }
 

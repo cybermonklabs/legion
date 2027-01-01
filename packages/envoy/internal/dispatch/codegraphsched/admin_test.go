@@ -102,13 +102,15 @@ func TestVerifiedSourceRenameAndReplacementKeepSeparateChains(t *testing.T) {
 		list.Sources[1].Repo != testRepo || list.Sources[1].RepositoryID != replacementID {
 		t.Fatalf("list after rename and replacement = %+v", list)
 	}
+	// The repository ID names the source, so a push marks its chains under either name: a rename
+	// changes no chain (ruling 213 item 5).
 	for _, push := range []struct {
 		repo string
 		id   int64
 		want int64
 	}{
-		{testRepo, testRepositoryID, 0},
-		{renamed, replacementID, 0},
+		{testRepo, testRepositoryID, 1},
+		{renamed, replacementID, 1},
 		{"Example/Renamed", testRepositoryID, 1},
 		{"Example/Source", replacementID, 1},
 	} {
