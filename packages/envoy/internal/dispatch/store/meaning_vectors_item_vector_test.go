@@ -254,18 +254,15 @@ func TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill(t *testing.T) {
 	}
 	defer migrating.Rollback(ctx)
 	readerSQL(t, migrating, `lock table meaning_vectors_fill in access exclusive mode`)
+	filler, batch := singleConnection(t, db)
 	batched := make(chan error, 1)
 	go func() {
-		_, err := db.FillMeaningVectorsBatch(ctx)
+		_, err := filler.FillMeaningVectorsBatch(ctx)
 		batched <- err
 	}()
-	testwait.Until(t, "the batch to wait for the migration's lock", func() (bool, bool) {
-		var waits bool
-		if err := db.Pool.QueryRow(ctx, `select exists (select from pg_locks where relation = 'public.meaning_vectors_fill'::regclass and not granted)`).Scan(&waits); err != nil {
-			t.Fatal(err)
-		}
-		return waits, waits
-	})
+	if err, early := awaitBlockedBy(t, db, migrator.PgConn().PID(), batch, batched); early {
+		t.Fatalf("the batch ended with %v before it waited for the migration's lock", err)
+	}
 	readerSQL(t, migrating, string(migration))
 	if err := migrating.Commit(ctx); err != nil {
 		t.Fatal(err)
