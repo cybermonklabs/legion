@@ -12,6 +12,7 @@ interface Vector {
   encoded?: string;
   read_only?: true;
   refused?: true;
+  request_id?: string;
   reason?: string;
 }
 
@@ -79,6 +80,18 @@ describe("ci_references", () => {
       expect(read() as unknown).toEqual(decoded);
     });
   }
+});
+
+test("a refused answer names its request where that can be read", () => {
+  const refused = (tables.one_answers ?? []).filter((vector) => vector.refused);
+  const named = refused.map(({ body }) => {
+    try {
+      return reads.decodeSessionReadOneAnswer(body);
+    } catch (error) {
+      return error instanceof reads.UnreadableSessionAnswer ? error.request_id : undefined;
+    }
+  });
+  expect(named as unknown[]).toEqual(refused.map(({ request_id }) => request_id));
 });
 
 test("an answer is written only with the message that its status has", () => {

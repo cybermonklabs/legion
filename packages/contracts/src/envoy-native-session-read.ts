@@ -17,6 +17,8 @@ import {
 } from "./envoy-native-session-call";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
 
+export { UnreadableSessionAnswer } from "./envoy-native-session-call";
+
 /**
  * A CI event in a mailbox, and the call by which a session gets its text. The mailbox holds only a reference:
  * an envelope of Envoy's own on the event's subject. `read` with `one`, on
@@ -39,8 +41,8 @@ export const CI_REFERENCE_SUBJECT_PATTERN =
 export const CI_REFERENCE_REPOSITORY_PATTERN = /^[^/]+\/[^/]+$/;
 
 /**
- * What the reference of a CI event says of it. `repository` has its owner, and is the repository's name of now,
- * also on a subject that has its former one. `kind` is GitHub's name of the event, also one of a later release.
+ * What the reference of a CI event says of it. `repository` has its owner, and is the repository's name when the
+ * event came, also on a subject that has a former one. `kind` is GitHub's name of the event, also one of a later release.
  * `action` is GitHub's action, or the state of a `status`. `context` is the name of a check, which only a `status`
  * has. `object_id` is GitHub's id of the check run, suite, job or run, and the number of a `pull_request`.
  */
@@ -75,7 +77,7 @@ export interface SessionReadOneRequest {
 /** A message of the log, outside any mailbox. */
 export interface SessionStoredMessage extends SessionMessageContent {
   readonly log_seq: bigint;
-  readonly kind: "message" | "too_large";
+  readonly kind: "message";
   readonly message_id: string;
 }
 
@@ -174,6 +176,7 @@ export function encodeSessionReadOneRequest(request: SessionReadOneRequest): str
   return checked(text, decodeSessionReadOneRequest);
 }
 
+/** Throws an `UnreadableSessionAnswer` where only the request's id can be read. A session counts that answer as `ended`. */
 export function decodeSessionReadOneAnswer(
   body: string | Uint8Array
 ): SessionCallAnswer<SessionReadOneResult> {
@@ -185,7 +188,7 @@ export function decodeSessionReadOneAnswer(
       status,
       message: {
         log_seq: count(message, "log_seq"),
-        kind: message.oneOf("kind", ["message", "too_large"]),
+        kind: message.oneOf("kind", ["message"]),
         message_id: messageId(message),
         ...readMessageContent(message),
       },

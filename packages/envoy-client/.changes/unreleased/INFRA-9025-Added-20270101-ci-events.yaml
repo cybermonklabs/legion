@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `openSessionMail` gives the host each CI event with its text. A session's mailbox holds only a reference to such an event, and the library fetches the text by the event's number, one event at a time. Where the text is no longer stored, is too large or does not come in time, the message has `ciWithoutText`, which names the event and the reason. While the store of the CI events is silent, other mail waits for it 30 seconds once, and then at most five seconds a minute.
+time: 2027-01-01T09:30:00Z
+custom:
+  Issue: INFRA-9025

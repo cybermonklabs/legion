@@ -47,6 +47,16 @@ export type SessionCallAnswer<Result> =
   | { readonly request_id: string; readonly result: Result }
   | { readonly request_id: string; readonly refusal: SessionCallRefusal };
 
+/** An answer to the request `request_id` that cannot be read beyond that id. */
+export class UnreadableSessionAnswer extends Error {
+  constructor(
+    readonly request_id: string,
+    reason: string
+  ) {
+    super(reason);
+  }
+}
+
 /** A gap that the host saved, named in a receipt by its session and id alone. */
 export interface SessionGapId {
   readonly session: string;
@@ -249,9 +259,13 @@ export function readAnswer<Result>(
 ): SessionCallAnswer<Result> {
   const reader = RecordReader.parse(what, body);
   const request_id = requestId(reader);
-  return oneForm(reader, ["result", "refusal"], "an answer") === "refusal"
-    ? { request_id, refusal: readRefusal(reader.object("refusal")) }
-    : { request_id, result: read(reader.object("result")) };
+  try {
+    return oneForm(reader, ["result", "refusal"], "an answer") === "refusal"
+      ? { request_id, refusal: readRefusal(reader.object("refusal")) }
+      : { request_id, result: read(reader.object("result")) };
+  } catch (error) {
+    throw new UnreadableSessionAnswer(request_id, (error as Error).message);
+  }
 }
 
 export function answerText<Result>(

@@ -1,6 +1,6 @@
 import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
-import type { RoleName, RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
 import type { MissingSince, ReplacedAnswer } from "./records-native";
 import type { SessionItem, SessionNews, SessionWord } from "./session-mail";
@@ -154,17 +154,6 @@ export function unreadableWords({
     return `This program cannot read message ${messageId}. Its sender was told.`;
   const format = reason.format === undefined ? "" : `: it has format ${reason.format}`;
   return `This program cannot read message ${messageId}${format}. Its sender was told. Update this program.`;
-}
-
-export interface CiWithoutText {
-  readonly reason: "ended" | "too_large" | "unavailable";
-  readonly kind: string;
-  readonly action: string;
-  readonly repository: string;
-  readonly commit: string;
-  readonly check?: string;
-  readonly id?: number;
-  readonly attempt?: number;
 }
 
 export function ciEventWords(event: CiWithoutText): string {
