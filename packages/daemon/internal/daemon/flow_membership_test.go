@@ -747,7 +747,7 @@ func (f *flowTaskFront) grant(w http.ResponseWriter, req *http.Request, issue st
 			TeamProject: f.board.project, PlanID: plan.ID, Definition: f.task, Inputs: []dispatch.WorkflowInput{},
 			Launches: []dispatch.WorkflowLaunch{}, Current: true}
 		if f.slot != nil {
-			f.slot.Ready, f.slot.Attempt, f.slot.TeamRun, f.slot.LaunchReady = false, f.attempt.ID, take.TeamRun, true
+			f.slot.Ready, f.slot.Attempt, f.slot.TeamRun, f.slot.LaunchReady = false, f.attempt.ID, take.TeamRun, false
 		}
 	}
 	granted := dispatch.TaskGrant{Task: slot.Key, Attempt: f.attempt.ID, TeamRun: f.attempt.TeamRun}
