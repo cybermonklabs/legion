@@ -556,6 +556,11 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 // group.
 func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
+	logPhase := func(phase string, started time.Time) {
+		t.Helper()
+		t.Logf("HISTORY READ PROFILE %s seconds=%.9f", phase, time.Since(started).Seconds())
+	}
+	setupStarted := time.Now()
 	statements := &apitest.StatementCounter{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWK", "Survey the shoals", "The survey's notes.")
 	ask, message := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do we sound the eastern shoal?", "Yes", "No"), w.Message(t, "The western shoal is sounded.")
@@ -564,21 +569,37 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	other := apitest.AsOfIssue(t, w.handler, map[string]any{"project": "ASWK", "title": "Another issue"}).Key
 	cut := w.Cut(t)
+	logPhase("setup", setupStarted)
+	fillStarted := time.Now()
 	w.Fill(t, cut)
+	logPhase("fill", fillStarted)
+	waitStarted := time.Now()
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	logPhase("await-cut", waitStarted)
 	const added = 1000
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
+		defer logPhase("read:"+target, time.Now())
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *searchkit.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})
 	}, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+			band := "after"
+			if from.Before(cut.Time()) {
+				band = "before"
+			}
+			asksStarted := time.Now()
 			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
+			logPhase("asks-"+band, asksStarted)
+			messagesStarted := time.Now()
 			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			logPhase("messages-"+band, messagesStarted)
 		}
+		vacuumStarted := time.Now()
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		logPhase("vacuum", vacuumStarted)
 	})
 }
 
