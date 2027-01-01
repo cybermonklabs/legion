@@ -295,6 +295,9 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*p
 	claim := &readClaim{project: project, repo: repo, token: newClaimToken()}
 	var took bool
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `
 			update architecture_sources
 			set read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1,

@@ -253,6 +253,11 @@ func TestSyncAcrossProcessesSerializesOnTheProject(t *testing.T) {
 			attempt := storetest.NewRunningStatements(store.OwnerLockStatement)
 			importer.store = storetest.TracedStore(t, database, attempt)
 
+			branch.holdNextHeadLookup()
+			t.Cleanup(branch.releaseHeld)
+			answered := syncInBackground(importer)
+			branch.waitHeld(t)
+
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the transaction holding the project lock: %v", err)
@@ -261,7 +266,7 @@ func TestSyncAcrossProcessesSerializesOnTheProject(t *testing.T) {
 			if err := store.LockOwner(ctx, holder, store.ProjectOwner("CORE")); err != nil {
 				t.Fatalf("hold the project lock: %v", err)
 			}
-			answered := syncInBackground(importer)
+			branch.releaseHeld()
 			pid, early, answeredEarly := storetest.WaitForRunningQueuedBehind(t, holder, attempt, answered)
 			if answeredEarly {
 				t.Fatalf("the import answered %v while the project lock was held, want it queued", early.err)
@@ -282,13 +287,10 @@ func TestSyncAcrossProcessesSerializesOnTheProject(t *testing.T) {
 	}
 }
 
-// Two processes' syncs of one source serialize: while A's read holds the source's claim and its
-// projection holds the lock of the source rows, B's sync waits on that lock, since its mark writes
-// the source's row, and never reaches the projection; once A's store commits and gives the claim
-// back, B marks, claims, reads and projects, and the rows hold one projection. No mark can land while
-// a store holds the row, so B's mark lands when A's store commits; a person's sync whose source a
-// read holds outside a store waits for that read too, as
-// TestAPersonsSyncWaitsForAReadClaimedBeforeItsMarkAndReadsTheHeadAgain checks.
+// Two processes' syncs of one source serialize. While A's projection holds the project's lock,
+// B's claim waits before it can mark the source. When A commits, B marks, claims, and stores
+// the next read. TestAPersonsSyncWaitsForAReadClaimedBeforeItsMarkAndReadsTheHeadAgain covers a
+// person's mark while another process holds the claim outside its projection.
 func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -312,8 +314,8 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	markB := storetest.NewRunningStatements(`read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1`)
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, markB), client, events.NewBroker())
+	claimB := storetest.NewRunningStatements(store.OwnerLockStatement)
+	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, claimB), client, events.NewBroker())
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 	held := make(chan pgx.Tx, 1)
@@ -331,14 +333,21 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	}
 
 	answeredA := syncInBackground(a)
-	holder := testwait.Receive(t, "process A's projection to hold the source rows", held)
+	holder := testwait.Receive(t, "process A's projection to hold the project and its source rows", held)
+	claimA := claimAndMarksOf(t, database)
+	if claimA.claim == "" || claimA.marks != 1 {
+		t.Fatalf("process A holds %+v, want its live claim and one mark", claimA)
+	}
 	answeredB := syncInBackground(b)
-	pid, early, answered := storetest.WaitForRunningQueuedBehind(t, holder, markB, answeredB)
+	pid, early, answered := storetest.WaitForRunningQueuedBehind(t, holder, claimB, answeredB)
 	if answered {
-		t.Fatalf("process B's sync answered %+v (err %v) while A held the source lock; want B's mark queued",
+		t.Fatalf("process B's sync answered %+v (err %v) while A held the project lock; want B's claim queued",
 			early.source, early.err)
 	}
-	t.Logf("process B's mark backend %d queued behind A's source lock", pid)
+	t.Logf("process B's claim backend %d queued behind A's project lock", pid)
+	if got := claimAndMarksOf(t, database); got != claimA {
+		t.Fatalf("process B changed the source's claim or marks while A held the project lock: got %+v, want %+v", got, claimA)
+	}
 	if got := locks.Load(); got != 1 {
 		t.Fatalf("%d projections reached the lock of the source rows while A held the source's claim; want 1, A's, with B waiting on A's store", got)
 	}
@@ -347,6 +356,9 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	answerB := waitForSync(t, answeredB, "process B's sync")
 	if answerA.err != nil || answerB.err != nil {
 		t.Fatalf("process A answered err %v, process B err %v; want both syncs to succeed", answerA.err, answerB.err)
+	}
+	if got := claimAndMarksOf(t, database).marks; got != claimA.marks+1 {
+		t.Fatalf("after both syncs, the source has %d marks, want %d", got, claimA.marks+1)
 	}
 
 	var components, snapshotsInUse int
