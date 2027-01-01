@@ -27,6 +27,8 @@ func PublishControllers(t *testing.T, database *store.Store, projects ...string)
 	}
 }
 
+func ControllerReadPath(project string) string { return "/api/v2/projects/" + project + "/controller" }
+
 type ControllerAPIRecord struct {
 	Session       *string    `json:"session"`
 	StatusSession *string    `json:"status_session"`

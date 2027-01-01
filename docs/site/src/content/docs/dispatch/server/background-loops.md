@@ -148,7 +148,6 @@ Messages about one pull request or one workflow run are handled one after the ot
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
-For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
 The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
 An event has parts, such as the head of its pull request, its push or its change of the merge window.
@@ -178,8 +177,6 @@ A failure is only logged where other work makes the same thing again:
 
 - the write of `last_event_at`: the next event
 
-- the read of a CI-results run: its own repair
-
 - the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
 
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
@@ -187,12 +184,23 @@ A failure is only logged where other work makes the same thing again:
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
-A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
+A worker with no GitHub reader still watches the CI records and marks issues whose records are ready to settle.
+It reads pull request webhooks from `delivery-pull-requests` on the notification stream, starting with retained events if the durable has no saved position.
+It stores the pull request's IDs, head, base, state and any attribution it can determine from the event.
+Name the issue in the branch or with a `Dispatch: KEY` line in the pull request body.
+If Dispatch needs commit messages to decide attribution, the row remains incomplete until a later event supplies enough information or a worker with a GitHub reader checks it.
+The pull request durable has its own position, so acknowledgements leave the shared delivery durable's workflow, deploy and merged delivery events available to a worker with a GitHub reader.
+The pull request head replay runs under its own lease.
+It leaves the saved envelope and retry schedule for work that requires a reader.
+When a worker gains a GitHub reader, it uses the shared delivery durable.
+The pull request durable retains its position so a worker without a reader can resume it.
+The two intakes order head writes by the event's update time, and a replay of the same delivery cannot overwrite the shared intake's GitHub attribution.
+A worker with an older NATS grant keeps watching the CI records and retries binding the pull request durable after logging the refusal.
 The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
 A take-over that finds no durable begins at that position, so that the intake handles the events published since.
 The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
 While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
-A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+A take-over of the shared delivery durable that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream.
 The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
 NATS can answer with an old state of the stream: a copy that sees no leader answers from what it holds, and a busy leader can answer late.
 So where the stream has more than one copy, an end before the last event that was handed out moves no position by itself.

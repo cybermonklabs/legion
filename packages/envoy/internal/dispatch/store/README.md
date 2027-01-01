@@ -509,10 +509,10 @@ Kubernetes marks a rollout as failed at the Deployment's progress deadline but t
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `ReadSnapshot` on the system pool, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, and a transaction's `Conn` and `LargeObjects` panic with it.
+`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `TakeReadSnapshot`, `ImportSnapshot`, `ImportSnapshotWithin`, `Listener`, `Dedicated`, `CopyFrom`, `BeginSet`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, and a transaction's `Conn` and `LargeObjects` panic with it.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 At a cut, `asof.BeginImport` opens the one transaction that reads another transaction's snapshot, for a helper connection of a search ([How a search reads the vectors](#how-a-search-reads-the-vectors)).
-`SET TRANSACTION SNAPSHOT` takes no parameter, so keep its check of the snapshot id's form, which keeps any other text out of the statement.
+`SET TRANSACTION SNAPSHOT` takes no parameter, so keep the check of the snapshot id's form in `ImportSnapshot`, which keeps any other text out of the statement.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
 
@@ -644,12 +644,12 @@ At `FileSearchOff` the search items worker takes a file's queue row as that of a
 **Search upkeep keeps the embedding queue and the coverage counts outside the request's transaction.**
 While marking is on, a write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.
 The delete of a comment or a message is an exception: it removes the item's waiting windows in its own transaction.
-While the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
+Until the permanent switch (`search_upkeep_switched`), while the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
 `embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a retry does not write the row that holds the vector again.
-While the kept triggers stand, a changed text and a dead item are written to that row too, for a rollback.
+Until the permanent switch, the older triggers write a changed text to that row too, for a rollback.
 Use `DELETE` on `embedding_queue`: its trigger refuses a truncate.
 `server_process_search_upkeep` is a table of its own and no column of `server_processes`, so that its migration takes no lock on that table.
-Until a later release ends the work of the kept triggers, they still do it in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
+Until the permanent switch, the kept triggers still do that work in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
 
 **Build the search indexes outside schema migrations** (`store.BuildSearchIndexes`): over 3.84 GB of text in 696,000 rows, their measured builds took 18 min 22 s.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
@@ -747,6 +747,44 @@ So in a rare case a step lasts longer than 5 minutes, and a build that has that 
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
+**The notes of rows that an index still holds in its memory.**
+pg_textsearch 1.5.1 scores a row in an index's memory by its exact length, and a written row by its rounded length.
+So a scan of the index can pass over a row that was saved last, although its text scores high enough.
+Statement triggers on `search_items` note each saved row in `search_items_unwritten`, in the transaction of the save, and the one keyword list scores every noted row by its text.
+The triggers note the saves of a server of an earlier release too.
+A row saved before the migration that made them has no note, so that migration moves the sequence `search_items_moved` on, and the first pass of each later worker process with `DISPATCH_SEARCH_KEYWORD_LIST=one` writes the indexes out.
+Until the first of these passes has ended, the one keyword list can score such a row too low, as below after a key fill.
+The migration writes no index out itself, because a write-out waits for the searches that read the index, no `lock_timeout` ends that wait, and every write of `search_items` would wait with it.
+Only the job below clears the notes, so while no server of this release or a later one runs, the table keeps a note for each item saved since, of deleted items too.
+An update that changes no indexed column and leaves each row on its page gives no index an entry, so it is not noted; where one row of the statement moves, all its rows are.
+The trigger learns this from PostgreSQL's own counts of the session, so with `track_counts` off it notes every update.
+A key fill leaves no note, because its check before each commit refuses a write to any other table, in an earlier release too.
+Where a key fill moves rows, the trigger moves the sequence `search_items_moved` on, which that check does not count, and in a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` the job below writes the indexes out at its next pass.
+Until then, about five seconds, the one keyword list can score such a row up to one ninth too low.
+A write-out writes the rows of an open transaction too, so the pass need not wait for the fill's commit (`TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass`).
+
+The job `search index compaction` writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
+In a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` it does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
+With `kinds` no search reads the notes, and a write-out that waits for a long search makes each new search of that index wait behind it.
+So the job then writes out only at 5,000 notes, whatever the sequence says, which keeps the table small (`store.SearchItemsUnwrittenKept`).
+To turn `one` on, set it for the `worker` role first, and for the other roles once the first pass of that worker has ended, which writes out what has gathered: `search_items_unwritten` then holds the rows of the last moments alone.
+To turn it off, set `kinds` for the `worker` role last.
+While another role has `one` and the worker has `kinds`, a search can score a row without a note too low and miss it, such as one that a key fill moved or that was saved before the migration, and it scores up to 5,000 noted rows by their text.
+A note can be cleared once every transaction as old as its save has ended, so one transaction that stays open keeps the notes of all later saves, and searches score more rows by their text.
+A write-out that fails on one index goes on with the others.
+Where an index of the texts fails, every note stays, and the job logs `dispatch: writing the search indexes out failed; a later poll tries again`.
+Where only an index of the names fails, the notes are cleared all the same, since none stands for a name, and each write-out logs `dispatch: writing a search index of the names out failed; the next write-out tries again` with the index.
+The index builder writes a new bm25 index out before it goes on, because a concurrent build puts rows into its memory whose notes can be gone.
+Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: in a worker with `DISPATCH_SEARCH_KEYWORD_LIST=one` the write-out comes within ten minutes of the next save.
+On a database without the table, as the down file leaves it, the job writes nothing out and goes on with its joins.
+
+While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
+It misses no row for that and gives no wrong score, but it gets slower with each save.
+After an hour without a worker, a search for one word takes about 0.5 s at the middle rate of saves (about 2,300 notes) and about 1 s at the busiest (about 6,100 notes), and one for two words about 0.7 s and 1.4 s.
+These times are of made-up rows on a build machine, read off a straight line between measured counts of notes.
+The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
+Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
+
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
 The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a statement of its own before it counts their texts in a new snapshot, since counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function in `FROM` already computed from the row (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
@@ -759,14 +797,14 @@ A worker's statement that would take a count below zero lists its project for a 
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
 Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
 The worker's job walks before it fills the BM25 word counts, and a pass of that fill ends once a look, about one a minute, finds a project on the list, so the walk never waits for the fill.
-While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`relatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
+While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`RelatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
 That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
 It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).
 So a larger project weighs as one of 30,001 items: from there on a word is common once it is in more than 3,000 items, which is also the most that a check matches.
 When that limit ends the count, each word that it reached keeps its count, and the project weighs as one of 30,001 items.
 Such weights are too rough for a refusal, since the words of a template can weigh as much as the name that tells two of its issues apart.
 So the near-copy check then refuses only a copy of an open issue with the same title and text, and it looks for that one first.
-Where there is none, it scores the project's issues for at most half a second (`duplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
+Where there is none, it scores the project's issues for at most half a second (`DuplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
 The related-item check leaves such words out, and takes three of them where it has no other word.
 A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
@@ -807,6 +845,9 @@ A document's name and slug stay out of its vector, because with them the vector 
 Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, once `search_items_queue` holds no row of the item, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
 An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
+The rule assumes that each line reaches the log, but a full log queue drops lines: `envoy_dispatch_diagnostic_lines_total{outcome="dropped"}` counts them, and the WARN `dispatch: a full queue dropped log writes` reports them.
+A write whose committed line was dropped has no answer.
+A write whose taken line was dropped pairs with another batch of its item, so its lag can read shorter or longer than it is, or it has no answer when there is no other batch.
 
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 The loops that read the queue listen for neither: the process's own read finds the row and wakes them (`events.LogWaker`).
@@ -829,8 +870,12 @@ Row security on `issues` is enabled without `FORCE`, and a second policy gives e
 Each connection of a request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 A transaction takes the role that `dispatch_role_for_build()` names for the step of its build (`buildStep` in `viewer.go`), so that a later release can take a right from `dispatch_app` while servers of an earlier step still answer.
 The request pool hands out no connection, copy or separate pool, because a statement on one would run outside the viewer.
+It gives `AcquireJudged` and `ReadSnapshot` of the system pool to the server's own work (`WithSystemWork`).
+It sends each statement in one batch with its viewer, so it opens in `pgx`'s default query mode alone.
 A statement whose arguments name an execution mode or a result format costs two more round trips there, because pgx puts neither in a batch.
+A transaction sends its viewer in the message of its begin, behind the settings of `BeginSet`, which may set none of the transaction's modes there.
 A repeatable-read transaction resolves its viewer inside its own snapshot (`WithTransactionViewerSource`), because grants read before it could admit a reader who had lost the access by then; so `ReadSnapshot` sends its first batch there in a round trip of its own.
+Without that source it opens only under a fixed viewer (`WithViewer`).
 
 In a policy or an owner-run function, read the viewer's projects as `project_key in (select unnest((select dispatch_viewer_projects())))`, which PostgreSQL runs once for each place in a statement that reads the table, and keeps as a hash table.
 Without the inner `select`, the planner also runs the function while it plans, and `= any((select dispatch_viewer_projects())::text[])` compares each row with each project in turn.
@@ -843,7 +888,7 @@ Declare a function `parallel safe` where it and each function that it calls only
 
 `AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.
 They run only under an `OwnerRule` that the route declares, and a transaction that they cannot give back to `dispatch_app` is rolled back.
-A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's role and runs a rule without switching to the owner.
+A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's viewer and role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
 It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
 
@@ -905,6 +950,94 @@ A test holds `ClassOf` to the class and to libpg_query's parse of each one.
 Where that test and `ClassOf` disagree, change the reader and not the record.
 `cmd/classcorpus` writes the file from a list of statements and names the statements that it lacks.
 
+## What a transaction wrote
+
+Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
+A read, a lock and a write of a bookkeeping table leave it as it is.
+The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
+An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
+On a request pool the same type carries the viewer and the role, and takes its steps as `dispatch_app`.
+The statements by which the store sets them are reads, and the text of a begin, which holds the viewer's names, reaches no class and no cache.
+A begin query or a commit query of a caller's own (`pgx.TxOptions`) is refused, and so is an `IsoLevel`, an `AccessMode` or a `DeferrableMode` that is none of `pgx`'s constants, since `pgx` sends each as it stands.
+Begin a transaction that needs a setting before its first statement with `Pool.BeginSet`, which sends the settings in one message behind the begin.
+`Snapshot` opens that type read-only at repeatable read and refuses every non-Read statement, every setting that `asof.Bind` does not admit, and changes of `transaction_isolation` before sending them.
+Its savepoints keep those refusals.
+`ImportSnapshot` opens a Snapshot of the view that another transaction exported, and imports it in the message of the begin.
+`ImportSnapshotWithin` also bounds the wait for its connection and sends settings in that message.
+`ReadSnapshot` shares its begin and commit round trips with its first and last batches, judging all their items before either batch is sent.
+Its middle batches and rows have the same refusals.
+Where a request's viewer is resolved in the snapshot, the first batch takes a round trip of its own.
+`Commit` and `Rollback` return the connection.
+`TakeReadSnapshot` takes the checked connection first and `Begin` sends the opening batch; there `Commit` ends only the transaction.
+`Release` returns the connection, so a streamed issue list shapes its final display trees under its connection hold and gives the connection back before writing its final block.
+`InSnapshot` commits a read callback only when it succeeds.
+`ConnectSnapshots` owns a dedicated connection that exposes only Snapshot transactions.
+`Pool.Rooms`, `Pool.DocumentChecks` and `Pool.Compaction` return a `SeparatePool`, which gives document work judged single reads, Snapshots and background transactions without the shared pool's nested-acquire guard.
+`SeparatePool.Snapshot` sends its idle bound in the begin message; zero keeps the session's bound.
+`SeparatePool.Acquire` marks its raw loan for retirement before any judged reuse, while ordinary reads, Snapshots and the loans of `SeparatePool.AcquireJudged` reuse clean connections.
+`SeparatePool.Begin` inherits no request commit steps.
+
+`DECLARE` carries the class of its query, and `WITH HOLD` is a Write because it can run the query during commit; `FETCH`, `MOVE` and `CLOSE` are Read because the declaration already carried the query's effects.
+An unknown cursor form is a Write.
+
+At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
+So a transaction of bookkeeping alone marks no key.
+The question whether the credential of the request still stands (`WithBeforeWrite`) is one too, and comes before that mark.
+The check before a request's write (`WithBeforeWrite`) follows no record: it runs before the transaction takes a connection, unless the transaction begins read-only.
+The step of the Legion fence (`WithFenceStep`) does not follow the record: it runs first, in each transaction that did not begin read-only, and asks PostgreSQL whether the transaction wrote, so a transaction of bookkeeping alone is fenced too.
+The transaction stays open until `COMMIT` returns, so where a step panics the caller's deferred `Rollback` still ends it and gives its connection back.
+A write beside the request, which must not mark its key, begins under `AsideFromRequest`, which leaves the fence's step and takes off the others and the check.
+A key that a write left unmarked lets the repeat write a second time, and a key marked for nothing answers the repeat `409 KEY_COMMITTED`: so a statement in doubt counts as a write.
+The mark itself also asks whether Postgres gave the transaction an id, so an update that changed no row marks nothing unless a row lock or another statement took one.
+
+A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), and a statement that begins or ends a transaction or a savepoint.
+The pool refuses such an argument and such a statement too, alone or in a batch, since a transaction that a text begins keeps no record.
+It takes one form of it: a batch of reads and locks alone whose first statement is `begin` and whose last is `commit`.
+The type and the pool let pass the two arguments that `advisorystore` puts on the statements around a lock (`advisorystore.OwnRewriter`), since neither changes a statement.
+A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on the pool and in a transaction.
+A test sends a script that begins or ends a transaction with `storetest.RunScript`.
+The pool and a transaction send a batch as copies of its items, so set each callback before the send: one set later is never called.
+An argument that calls its own transaction, or the `JudgedConn` that sends it, while `pgx` encodes it is refused: the statement is judged and recorded by then, and a savepoint rolled back in between would take its write out of the record.
+Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
+A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
+
+### Where Postgres reads the text otherwise
+
+A class is right only where Postgres reads the text as `ClassOf` did, with `standard_conforming_strings` on and `client_encoding` `UTF8`: under another value a backslash can end a string elsewhere, and the rest of the string runs.
+Before each send, the pool and the transaction compare the values that Postgres last reported for the connection, which takes no round trip.
+Where one differs, the transaction refuses the statement (`TextSettingError`), and the pool closes the connection and takes another one.
+
+A setting that a batch itself changes is not reported before the batch is sent.
+So a batch of several statements needs a connection in `pgx`'s query mode `cache_statement`, the default, in which Postgres parses each new text of the batch before it runs the first statement.
+In `cache_describe`, `describe_exec` and `exec` Postgres parses a text after it ran the statements before it, and `simple_protocol` joins the texts to one.
+The store refuses such a batch there, and `PoolConfig` and `ConnConfig` refuse a database URL that sets another mode.
+A mode that is an argument of one statement stays allowed, since that statement is a send of its own, but in `simple_protocol` only without other arguments: `pgx` writes those into the text, and its reader of the text can take a string's end for an escape.
+In a batch `pgx` reads such a mode as the first value and not as an option, so on a connection in `simple_protocol` a batch takes no argument at all.
+Write a value that has to stand in the text with `WithLiterals`: it finds the parameters with PostgreSQL's lexer, and the text that it gives is judged whole.
+Send such a text in `simple_protocol`: it seldom comes twice, and in the pool's mode `Query` would prepare it, which takes one more round trip and pushes a statement that does come again out of the connection's cache.
+
+`pgx` looks each text up among the names of the connection's prepared statements, its own cache's among them.
+So a borrower that has the connection itself can leave a statement there that runs for a later transaction's text, and one that `pgconn` or a `DO` block prepared shows in nothing that `pgx` keeps.
+Therefore the pool marks each connection that `Acquire` or `AcquireFunc` lends, and closes a marked one where a transaction or a statement of the pool would take it next.
+Another borrower may have it again.
+Such a loan costs the pool up to one new connection, so take none on the path of a request: `AcquireJudged` gives one connection for several statements and judges each, and the pool keeps it.
+A background step that gives its loan back with `ReleaseAsNew`, `FreeLockAsNew` or `FreeUnlockAsNew` spares the pool that: they run `DISCARD ALL`, forget `pgx`'s prepared statements, record the session's default `statement_timeout` again, and only then take the mark off.
+A new connection was never lent, so a begin always finds one, even where the whole pool was lent.
+A text setting can be wrong on new connections too, in a pool that was opened without the store's session settings, so there the pool gives up with `TextSettingError` once it has closed one connection more than it may hold.
+The pool and a transaction refuse a SQL `PREPARE` under a name that `pgx` gives its own statements; under any other name it stays allowed.
+They refuse every `DO` block: the store cannot read what the block runs, and a statement that it prepares outlives even the rollback of its transaction.
+A command or a test that needs one, such as to send the file of a migration, sends it on a raw loan (`storetest.RunScript` in a test); no request takes that way.
+
+A one-trip batch at a cut keeps no prepared statement (`SendTxBatchUnnamed`), so Postgres parses it text by text.
+It goes only in a transaction that began read-only, where Postgres refuses a write that a text hides, and such a transaction refuses a `SET` of its modes, which could make it writable before its first read.
+
+### How the tests hold the record
+
+The tests hold the record to the database: under the write oracle (`storetest.UnderWriteOracle`), each commit whose record holds no write asks `pg_locks` for a table that it wrote, and a test program that finds one names the transaction's statements and fails.
+`storetest.SentStatements` leaves out the oracle's own statement, so a test that counts what the code sends counts the same with it.
+`DISPATCH_TEST_WRITE_ORACLE=off` turns the oracle off.
+A write in a function that the test itself creates is a miss too, since the record knows the functions of the migrations alone: run such a call on a connection from `Acquire`.
+
 ## Statement bounds
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.
@@ -931,6 +1064,7 @@ The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.Mar
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
 The counts fill of an activation of search upkeep (`fillCounts`) locks its tables with `upkeep.LockInputs` before its first read, because that read takes the one snapshot of the whole fill.
+Before them it takes `search_upkeep_switched` (`upkeep.HoldUpkeepSwitch`), because its commit records the switch there, and a removal of the older upkeep locks that table first and the inputs after it.
 Keep that order.
 With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 
@@ -958,6 +1092,9 @@ Only retirement takes a marked build's index out of the set that can be owed (`S
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, the four indexes of marked builds that landed migrations drop, each with the migration that drops it (`droppedBy`): `issues_in_flight` (built by `20261206010103`, dropped by `20261207080201`), `delivery_run_jobs_failed` (`20261126203311`, dropped by `20261211125128`), `embeddings_window_embedded` (`20261118011208`, dropped by `20261124011837`) and `embeddings_window_unembedded` (`20261118011258`, dropped by `20261124011838`).
 So the background job builds none of them again.
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
+It lists `issues_rank_order` too, which a marked build makes (`20261217112820`) and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order` (`20261218234549`).
+The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
+This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
@@ -1120,7 +1257,7 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 ## Key fill
 
-One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
+One background job of the server (`search.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
 A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
 
@@ -1219,7 +1356,7 @@ Nobody knows who wrote a text without such a receipt, so its delivery gets the p
 Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
 No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
 
-Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
+Session tuple marks have a worker of their own (`usecases.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 While nobody is a limited member, the worker takes turns with the key fill.
 It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.
@@ -1583,7 +1720,7 @@ Issues filtered by dates alone cost more than that, because no index holds an is
 A list of asks or messages by a status that most items have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s for asks and 0.45 s for messages in the smaller of these projects and within 0.6 s and 2.8 s in the larger, and with cached pages within 0.05 s.
 A deleted message keeps its item, and a list counts that item for its bound before the read of the rows drops it, so among many deleted messages the search passes to the walk a little earlier.
 
-Read a project's items by author or date with a range over the index's columns (`meaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
+Read a project's items by author or date with a range over the index's columns (`MeaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
 The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.
 PostgreSQL estimates such a range by its first column alone, so it cannot tell which of an author's items, the items of some dates and the issues in a status are the fewest.
 `keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks or messages of the dates if they are, and otherwise from the issues.
@@ -1597,6 +1734,6 @@ The first helper locks every relation that the search's statements read, so name
 Where its transaction ends before the queue's last read, as when its session is lost, a move of a project's vectors can commit under a later read, which then finds none of the project and does not fail.
 So once the page is read, such a search compares the partitions of its snapshot's catalog with those of now, and is marked `graph_missing` where one moved.
 A statement whose wait for a lock ends on another connection runs on that helper: an exclusive request queued behind one connection of the search, such as a plain `REINDEX`, would otherwise hold another connection of the same search behind it, a cycle that PostgreSQL cannot see.
-Send a statement's `statement_timeout` and savepoint in a round trip before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
-Roll back to a savepoint and release it in two statements, because in one batch PostgreSQL refuses the release before the rollback runs.
+Send a statement's savepoint and `statement_timeout` in round trips before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
+End the savepoint of a failed statement with `store.RollbackAndRelease`, because in one batch PostgreSQL refuses the release before the rollback runs.
 

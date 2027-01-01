@@ -637,7 +637,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
 	}
 	store.QueueLockOwner(batch, owner)
-	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
+	batch.QueueLockRows("", row, owner.Key).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(project, nil); err != nil {
 			return fmt.Errorf("lock %s for event: %w", what, err)
 		}

@@ -21,7 +21,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"text, with their separating newline, must fit %s UTF-16 code units. A longer value returns 400 "+
 		"CAP_EXCEEDED. An invalid project key returns 400 INVALID_PROJECT. An unknown project returns 404 "+
 		"PROJECT_NOT_FOUND.",
-		relatedExcludeLimit, core.SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead), contracts.SearchQueryMax, core.RouteDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
+		relatedExcludeLimit, SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead), contracts.SearchQueryMax, core.RouteDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
 	),
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).getRelated(arg0, arg1)
