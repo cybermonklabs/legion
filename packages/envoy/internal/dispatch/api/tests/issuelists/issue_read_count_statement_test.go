@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -118,7 +122,9 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	verifySharedAncestryForms(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: ancestryQueryTracer{}})
+	var present, historical int
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "PARITY")
 	apitest.SeedPeople(t, database, "carol")
@@ -148,12 +154,32 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		if rewrite != nil {
 			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
 		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, who.name, trees, response.Code, response.Body.String())
+		call := func(ctx context.Context) (string, ancestryStatement) {
+			var statements []ancestryStatement
+			reply := httptest.NewRecorder()
+			handler.ServeHTTP(reply, request.WithContext(context.WithValue(ctx, ancestryTraceKey{}, &statements)))
+			if reply.Code != http.StatusOK || len(statements) != 1 {
+				t.Fatalf("GET %s as %s (trees %v): status=%d row statements=%d body=%s", target, who.name, trees, reply.Code, len(statements), reply.Body.String())
+			}
+			return reply.Body.String(), statements[0]
 		}
-		return response.Body.String()
+		stock, want := call(issues.WithIssueReadStockAncestry(request.Context()))
+		response, got := call(request.Context())
+		if response != stock || !reflect.DeepEqual(want.args, got.args) {
+			t.Fatalf("GET %s as %s (trees %t) changed response bytes or issue-row arguments", target, who.name, trees)
+		}
+		if request.URL.Query().Get("as_of") != "" {
+			historical++
+			if want.sql == got.sql || strings.Contains(want.sql, "issue_read_chain as (") || !strings.Contains(got.sql, "issue_read_chain as (") {
+				t.Fatalf("GET %s did not use distinct historical issue-row forms", target)
+			}
+		} else {
+			present++
+			if want.sql != got.sql {
+				t.Fatalf("GET %s changed present issue-row SQL", target)
+			}
+		}
+		return response
 	}
 	count := func(body string) *int {
 		t.Helper()
@@ -284,4 +310,32 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 	}
+	if present != 160 || historical != 144 {
+		t.Fatalf("issue read comparison saw %d present and %d historical GETs", present, historical)
+	}
+	t.Logf("shared ancestry matched 160 present and 144 historical GET bodies and issue-row arguments")
+}
+
+func verifySharedAncestryForms(t *testing.T) {
+	t.Helper()
+	stock, shared := issuekit.IssueRowStatementsBeforeSharedAncestry, issuekit.IssueRowStatements
+	if len(stock) != 16 || len(shared) != len(stock) {
+		t.Fatalf("issue row form counts: stock %d, shared %d, want 16 in each", len(stock), len(shared))
+	}
+	var replaced, identical int
+	for form, before := range stock {
+		after := shared[form]
+		if after == "" || after == before && form.AtCut || after != before && !form.AtCut {
+			t.Fatalf("issue row form %+v: equal=%t, statement present=%t", form, before == after, after != "")
+		}
+		if form.AtCut {
+			replaced++
+		} else {
+			identical++
+		}
+	}
+	if replaced != 8 || identical != 8 {
+		t.Fatalf("wrong issue-row form coverage: replaced %d, identical %d", replaced, identical)
+	}
+	t.Log("issue-row statement forms 16 to 16, eight present byte-identical and eight historical replaced")
 }
