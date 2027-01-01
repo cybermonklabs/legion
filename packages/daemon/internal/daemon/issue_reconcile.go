@@ -256,7 +256,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		reads[key] = issue
 	}
-	if relist {
+	if relist && w.taskIssues == nil {
 		if err := w.readRankOrder(ctx); err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("could not read the committed order during issue reconciliation", "cause", cause, "error", err)

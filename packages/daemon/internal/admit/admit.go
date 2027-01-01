@@ -48,8 +48,6 @@ type Admission struct {
 	taskWaitFacts     sync.Map
 	taskAdmission     func(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	taskAdmissionOwed func(string)
-	orderRead         func(context.Context) error
-	orderReadLimit    time.Duration
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
@@ -70,7 +68,6 @@ type Admission struct {
 	lastPass     PassReport
 	unsettled    PassReport
 	leftQueued   []string
-	slotLeft     bool
 	owedTimer    OwedPassTimer
 
 	answeredReadFailures map[string]int
@@ -2805,22 +2802,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				if read.parent == "" || read.parent != intake.ParentKey(issue.Parent) {
 					continue
-				}
-			}
-			if takes && canonical && !reserved && candidate.Part == record.PartStarting {
-				follows, err := a.orderFollowsSlot(ctx, issue.Key, pending.withSlots(slots))
-				if err != nil {
-					return admitted, released, err
-				}
-				if !follows {
-					a.fact.owes = true
-					if run != nil {
-						run.report.LeftSlot = true
-					}
-					moves.pass(candidate, place, record.PassedHeldKey)
-					waits.stop(line[at:])
-					stopped = true
-					break
 				}
 			}
 			if reserved {

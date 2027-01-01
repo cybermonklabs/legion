@@ -251,6 +251,13 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		}
 		return
 	}
+	idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader)
+	if answer, answered := b.statusAnswers[key+"/"+idempotencyKey]; answered && idempotencyKey != "" {
+		b.mu.Unlock()
+		w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
+		b.answerStatusWrite(key, idempotencyKey, answer, req, w)
+		return
+	}
 	retain := b.retainedWrites[key]
 	if retain && write.ExpectedSequence != b.lastSeq(key) {
 		b.mu.Unlock()
@@ -276,6 +283,10 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		// Dispatch confirms the admission it checked with the status it wrote (dispatch.CheckIssueAdmission).
 		answer["admission_checked"] = true
 	}
+	if b.statusAnswers == nil {
+		b.statusAnswers = map[string]map[string]any{}
+	}
+	b.statusAnswers[key+"/"+idempotencyKey] = answer
 	holdKey := key + "/" + write.Status
 	hold := b.replyHolds[holdKey]
 	delete(b.replyHolds, holdKey)
@@ -288,7 +299,11 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 			return
 		}
 	}
-	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+	b.answerStatusWrite(key, idempotencyKey, answer, req, w)
+}
+
+func (b *liveDispatch) answerStatusWrite(key, idempotencyKey string, answer map[string]any, req *http.Request, w http.ResponseWriter) {
+	if idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}
 	if answer == nil {

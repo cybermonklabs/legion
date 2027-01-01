@@ -231,14 +231,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
-- Before a pass of admission gives a slot by the project's order, it reads that order from Dispatch, because the event that carries the order can come after the event that freed the slot (`internal/admit/order_read.go`).
-  The pass writes nothing, ends its transaction, reads the order and runs again, so it holds no lock while it waits for Dispatch.
-  The check stands where the slot is given and not at the events that can free one, so a new way to free a slot needs no entry in a list.
-  An order from before the pass does not count, and the pass reads the order again if another slot came free during the read.
-  Only the owed pass reads the order.
-  An event or a listing gives no such slot itself but leaves it to that pass, so no event waits for the order, a stop acts at once while Dispatch cannot give it, and what a listing records is written once.
-  While a slot is left to the owed pass, another pass neither counts as that pass nor delays it, since it cannot give the slot.
-  A read that fails, or reads of one pass that together take longer than `OrderReadLimit`, hold no slot back: the daemon writes a warning and gives the slot by the order it has.
+- A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
+  The two passes that read the waiting issues, the owed pass and the pass over a listing, also read the project's order there, last and right before their transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
+  So the order is never older than what the pass knows of the issues and no transaction waits for Dispatch.
+  One pass is outside that rule: for a session's `todo` of a child it reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
+  A slot that comes free between the read and the transaction goes by the order that was read.
+  A read that fails, or that takes longer than `orderReadLimit`, holds no slot back: the daemon writes a warning and the pass goes by the order it has.
   Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.

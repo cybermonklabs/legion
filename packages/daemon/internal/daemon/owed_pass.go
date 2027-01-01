@@ -67,7 +67,7 @@ func (o *owedPassTimer) Passed(report admit.PassReport) {
 	if o.failedOn > 0 && o.paidBy == "" && report.Paid >= o.failedOn {
 		o.paidBy = owedPassPayer(report)
 	}
-	if !report.DeferredMembers && !report.LeftSlot {
+	if !report.DeferredMembers {
 		o.count(report.Began, now.Add(-took), took)
 		if !report.Began.Before(o.pacedBegan) {
 			o.pacedBegan, o.ended = report.Began, now
@@ -245,17 +245,11 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var result intake.Result
-	err = w.admission.GiveByReadOrder(ctx, func(ctx context.Context) error {
-		var err error
-		if work.PromoteMember {
-			result, err = intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
-		} else {
-			result, err = w.applyAdmissionFact(ctx, owedPassSource, eventID, fact)
-		}
-		return err
-	})
-	return result, err
+	w.readOrderForPass(ctx)
+	if work.PromoteMember {
+		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
+	}
+	return w.applyAdmissionFact(ctx, owedPassSource, eventID, fact)
 }
 
 func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {

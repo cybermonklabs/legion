@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -279,7 +280,7 @@ func (r *backlogStopRig) readOrderFrom(t *testing.T, limit time.Duration, serve 
 		server.Close()
 	})
 	r.w.dispatch = orderedStopDispatch{r.client, dispatch.New(server.URL, 0, transport)}
-	r.w.admission.UseOrderRead(limit, r.w.readRankOrder)
+	r.w.orderReadLimit = limit
 }
 
 func (r *backlogStopRig) haveOrder(t *testing.T, keys ...string) {
@@ -352,11 +353,10 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 	} {
 		for _, event := range []struct {
 			name, issue, to, holder string
-			warnings                int
 		}{
-			{"a close", backlogStopRoot, record.DoneStatus, waitingFirst, 1},
-			{"a backlog that stops a running issue", backlogStopRoot, "backlog", waitingFirst, 1},
-			{"a todo", parked, "todo", backlogStopRoot, 0},
+			{"a close", backlogStopRoot, record.DoneStatus, waitingFirst},
+			{"a backlog that stops a running issue", backlogStopRoot, "backlog", waitingFirst},
+			{"a todo", parked, "todo", backlogStopRoot},
 		} {
 			t.Run(answer.name+" at "+event.name, func(t *testing.T) {
 				t.Parallel()
@@ -386,50 +386,54 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 				if got := rig.slotHolder(t); got != event.holder {
 					t.Errorf("after %s the only slot is at %q, want %s by the last order the daemon read", event.name, got, event.holder)
 				}
-				lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before a slot was given")
-				if len(lines) != event.warnings || len(lines) > 0 && (lines[0]["level"] != "WARN" || lines[0]["issue"] != event.holder || lines[0]["error"] == "") {
-					t.Errorf("warnings about the order = %v, want %d, each for %s with its error", lines, event.warnings, event.holder)
+				lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an admission pass")
+				if len(lines) == 0 || lines[0]["level"] != "WARN" || lines[0]["error"] == "" {
+					t.Errorf("the warnings about the order are %v, want each with its error", lines)
 				}
 			})
 		}
 	}
 }
 
-func TestOnlyAPassThatGivesASlotReadsTheOrder(t *testing.T) {
+type failingOwedPass struct{}
+
+func (failingOwedPass) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if _, owed := fact.(intake.OwedPass); owed {
+		return intake.Result{}, errors.New("the owed pass fails")
+	}
+	return intake.Result{}, nil
+}
+
+func TestAListingGivesASlotWhileTheOwedPassFails(t *testing.T) {
 	t.Parallel()
+	const first = "CAPTURE-972"
 	rig := newBacklogStopRig(t, true)
-	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting)
-	var reads atomic.Int64
+	rig.addWaiting(t, first, "C")
+	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting, first)
 	rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
-		reads.Add(1)
-		serveSecondOrder(t, w, req, backlogStopRoot, backlogStopWaiting)
+		serveSecondOrder(t, w, req, first, backlogStopWaiting)
 	})
-	for _, row := range []struct {
-		name, issue, changed string
-		change               func(*dispatch.IssueSummary)
-		reads                int64
-		holder               string
-	}{
-		{"a new title", backlogStopWaiting, "title", func(summary *dispatch.IssueSummary) { summary.Title = "Another title" }, 0, backlogStopRoot},
-		{"a move to the backlog", backlogStopWaiting, "status", backlogStopTo("backlog"), 0, backlogStopRoot},
-		{"a move back to todo", backlogStopWaiting, "status", backlogStopTo("todo"), 0, backlogStopRoot},
-		{"a close with an issue in the line", backlogStopRoot, "status", backlogStopTo(record.DoneStatus), 1, backlogStopWaiting},
-		{"a close with no issue in the line", backlogStopWaiting, "status", backlogStopTo(record.DoneStatus), 0, ""},
-	} {
-		before := reads.Load()
-		rig.offerMove(t, row.issue, row.changed, row.change, func(err error) {
-			if err != nil {
-				t.Errorf("%s came back for another delivery: %v", row.name, err)
-			}
-		})
-		rig.settle(t)
-		rig.settleAdmission(t)
-		if got := reads.Load() - before; got != row.reads {
-			t.Errorf("%s made %d reads of the order, want %d", row.name, got, row.reads)
+	rig.w.handlers = append([]intake.Handler{failingOwedPass{}}, rig.w.handlers...)
+	rig.offerMove(t, backlogStopRoot, "status", backlogStopTo(record.DoneStatus), func(err error) {
+		if err != nil {
+			t.Errorf("the close came back for another delivery: %v", err)
 		}
-		if got := rig.slotHolder(t); got != row.holder {
-			t.Fatalf("after %s the only slot is at %q, want %q", row.name, got, row.holder)
+	})
+	rig.settle(t)
+	if _, err := rig.w.applyOwedAdmissionPass(t.Context(), "a pass that fails", intake.OwedPass{}); err == nil {
+		t.Fatal("the owed pass succeeded, want it to fail")
+	}
+	listed, err := rig.client.ListIssues(t.Context(), "CAPTURE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := rig.w.reconcileTaskAdmission(t.Context(), listed, false); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if got := rig.slotHolder(t); got != first {
+		t.Errorf("while the owed pass fails the free slot is at %q, want %s, which is first in the order the listing reads", got, first)
 	}
 }
 
@@ -504,9 +508,10 @@ func TestAStopActsAtOnceWhileAPassWaitsForTheOrder(t *testing.T) {
 	}
 	offer(backlogStopRoot, "backlog")
 	testwait.Receive(t, "the slot to come free", settled)
+	_, _, last := rig.w.admission.OwedPasses()
 	passed := make(chan error, 1)
 	go func() {
-		_, err := rig.w.applyOwedAdmissionPass(t.Context(), "a pass that waits for the order", intake.OwedPass{})
+		_, err := rig.w.applyOwedAdmissionPass(t.Context(), "a pass that waits for the order", intake.OwedPass{Since: last.Began})
 		passed <- err
 	}()
 	testwait.Receive(t, "a pass to ask for the order", asked)
@@ -524,6 +529,8 @@ func TestAStopActsAtOnceWhileAPassWaitsForTheOrder(t *testing.T) {
 	if err := testwait.Receive(t, "the pass to end once it has the order", passed); err != nil {
 		t.Fatal(err)
 	}
+	rig.settle(t)
+	rig.settleAdmission(t)
 	if got := rig.slotHolder(t); got != waitingLast {
 		t.Errorf("the only slot is at %q, want %s: %s stopped while the pass waited", got, waitingLast, backlogStopWaiting)
 	}

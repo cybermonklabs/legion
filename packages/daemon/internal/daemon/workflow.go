@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -135,6 +136,7 @@ type workflowRuntime struct {
 	owedPasses                                              *owedPassTimer
 	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
+	orderReadLimit                                          time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
 	reconnectPollInterval, reconnectWarnEvery               time.Duration
@@ -338,7 +340,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.retainedRelist = newRetainedRelist()
 	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
-	w.admission.UseOrderRead(admit.OrderReadLimit, w.readRankOrder)
 	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
@@ -434,6 +435,16 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 			"issues", refused)
 	}
 	return nil
+}
+
+const orderReadLimit = 4 * time.Second
+
+func (w *workflowRuntime) readOrderForPass(ctx context.Context) {
+	read, cancel := context.WithTimeout(ctx, cmp.Or(w.orderReadLimit, orderReadLimit))
+	defer cancel()
+	if err := w.readRankOrder(read); err != nil && ctx.Err() == nil {
+		w.log.Warn("could not read Dispatch's committed order before an admission pass, so the pass goes by the order the daemon has", "error", err)
+	}
 }
 
 func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
