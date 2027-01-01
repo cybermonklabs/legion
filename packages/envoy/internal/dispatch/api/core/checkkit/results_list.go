@@ -28,7 +28,7 @@ type ListedResult struct {
 
 // ResultsPage is one page of a list of results, with how many results the whole list has.
 type ResultsPage struct {
-	Items []ListedResult `json:"items"`
+	Items []ListedResult `json:"items" nullable:"false"`
 	Total int            `json:"total"`
 	Next  *string        `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
 }
