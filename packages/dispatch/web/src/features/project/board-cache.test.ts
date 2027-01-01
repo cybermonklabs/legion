@@ -53,7 +53,7 @@ const scope: BoardReadScope = { project: "CORE", filters: {}, lanes: true };
 function page(items: IssueSummary[]): BoardPages {
   return {
     pageParams: [0],
-    pages: [{ items, limit: 50, offset: 0, total: items.length }],
+    pages: [{ items, limit: 50, offset: 0, total: items.length, next: null }],
   };
 }
 
