@@ -686,9 +686,26 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		}
 	})
 
-	alive := []*simDriver{w.startDriver(), w.startDriver()}
+	var alive []*simDriver
+	// A later input can background the tool and release the lease before the
+	// start fault sees its holder. Queue the input batch first for these faults.
+	batch := (p.killOnStart > 0 || p.pauseOnStart > 0) && len(p.inputs) > 1 && p.dupInTurn == ""
+	if !batch {
+		alive = []*simDriver{w.startDriver(), w.startDriver()}
+	}
 	acks := w.submitAll(gl)
 	t.Cleanup(func() { <-acks.done })
+	if batch {
+		select {
+		case <-acks.done:
+			if lost := acks.failed(); len(lost) != 0 {
+				t.Fatalf("inputs missing before the start fault: %v", lost)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		alive = []*simDriver{w.startDriver(), w.startDriver()}
+	}
 
 	released := map[string]bool{}
 	startedAt := map[string]time.Time{}
