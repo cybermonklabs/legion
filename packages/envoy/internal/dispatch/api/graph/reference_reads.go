@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -123,8 +124,8 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "read is required, once per single read"))
 		return
 	}
-	if len(query.Read) > core.ReferenceTargetsMax {
-		s.WriteHandlerError(w, r, apiform.CountExceeded(apicode.CapExceeded, "read", len(query.Read), core.ReferenceTargetsMax))
+	if len(query.Read) > graphkit.ReferenceTargetsMax {
+		s.WriteHandlerError(w, r, apiform.CountExceeded(apicode.CapExceeded, "read", len(query.Read), graphkit.ReferenceTargetsMax))
 		return
 	}
 	if s.ReferenceReads == nil {
@@ -161,7 +162,8 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) ReferenceRead {
 	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
-	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	sub, pattern, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	accesslog.NoteMemberRoute(ctx, pattern)
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
 	} else {
@@ -174,7 +176,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
 			}
 		}
-		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())
+		accesslog.Member(r, strings.TrimPrefix(pattern, http.MethodGet+" "), sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())
 	}
 	return ReferenceRead{
 		Read:       read,
@@ -203,7 +205,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 	if single, taken := singleReadOf(pattern); !taken || !single.carriedBy(target.Query()) {
 		return nil, "", referenceReadRefusal(r, read)
 	}
-	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
+	return sub, pattern, nil
 }
 
 func servesReadVersion(r *http.Request, readPath string) bool {

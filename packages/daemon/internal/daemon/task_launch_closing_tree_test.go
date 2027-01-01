@@ -101,21 +101,19 @@ func newClosingTreeLaunch(t *testing.T, setup closingTreeSetup) *closingTreeLaun
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{oldModel, newModel}}}
 	r.sup.deps.SessionLost = func(supervise.Claim, supervise.SessionLoss, string) {}
-	own, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	other, err := st.OpenTreeLifecycle(ctx, r.project, closingTreeMovedTo, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, closingTreeMovedTo, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
 		values ($1, 'LEGION', $1, 'Root', 'implementing', 1, 'in_progress', 'AZ', 1)`, closingTreeMovedTo); err != nil {
 		t.Fatal(err)
 	}
-	tree, epoch := custodyTestIssue, own.Epoch
+	tree := custodyTestIssue
 	if setup.childOf != "" {
-		tree, epoch = setup.childOf, other.Epoch
+		tree = setup.childOf
 		if _, err := st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, custodyTestIssue, setup.childOf); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +127,7 @@ func newClosingTreeLaunch(t *testing.T, setup closingTreeSetup) *closingTreeLaun
 		role, taskRole, taskType = claim.RoleReviewer, "reviewer", ""
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
-		Tree: tree, TreeEpoch: epoch, Role: role, State: supervise.StateQueued})
+		Tree: tree, Role: role, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +145,7 @@ func newClosingTreeLaunch(t *testing.T, setup closingTreeSetup) *closingTreeLaun
 	previous := recordReadyTaskLaunch(t, st, m.Claim(), prior, &place)
 	f := &closingTreeLaunch{ctx: ctx, r: r, st: st, worker: worker, m: m, conn: conn, place: place}
 	if setup.second != "" {
-		f.secondWorker, f.second = newClosingTreeSecond(t, r, tree, epoch, setup.second, oldModel, place)
+		f.secondWorker, f.second = newClosingTreeSecond(t, r, tree, setup.second, oldModel, place)
 	}
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
 	if err != nil {
@@ -177,7 +175,7 @@ func newClosingTreeLaunch(t *testing.T, setup closingTreeSetup) *closingTreeLaun
 	return f
 }
 
-func newClosingTreeSecond(t *testing.T, r *issueRig, tree string, epoch uint64, state supervise.ClaimState, model string, place report.Placement) (claim.Token, *supervise.Machine) {
+func newClosingTreeSecond(t *testing.T, r *issueRig, tree string, state supervise.ClaimState, model string, place report.Placement) (claim.Token, *supervise.Machine) {
 	t.Helper()
 	ctx := t.Context()
 	token, err := claim.AgentToken(r.project, custodyTestIssue, closingTreeSecond)
@@ -185,7 +183,7 @@ func newClosingTreeSecond(t *testing.T, r *issueRig, tree string, epoch uint64, 
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue,
-		Tree: tree, TreeEpoch: epoch, Role: claim.RoleReviewer, State: supervise.StateQueued})
+		Tree: tree, Role: claim.RoleReviewer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

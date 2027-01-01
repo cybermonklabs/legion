@@ -20,6 +20,7 @@
 # internal/record hold each of their lines except those of the kinds migration and index-build to
 # its index and bound. The internal/platform/pg line is the migrator's send of a migration's SQL.
 internal/platform/pg Pool.applyMigration 1 migration
+internal/record LiveTaskWorkers 1 issue
 internal/record Postgres.AgentWaiters 1 token
 internal/record Postgres.AncestorsOf 1 token
 internal/record Postgres.ArchitectIssueOfSession 1 session
