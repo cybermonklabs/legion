@@ -31,8 +31,6 @@ var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
 
 var BrokerSignInsCallForTest = brokerSignInsCall
 
-const DocumentProjectsByIDForTest = documentProjectsByID
-
 var HoldListedProjectForTest = HoldListedProject
 
 var HoldsSegmentsForTest = HoldsSegments

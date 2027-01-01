@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -63,7 +64,7 @@ type workflowRuntime struct {
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue
 	alerts                                                  *alertline.Route
-	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
 	requestClose                                            func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	closeState                                              func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0                                            bool

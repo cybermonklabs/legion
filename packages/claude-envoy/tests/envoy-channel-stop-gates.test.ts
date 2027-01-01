@@ -697,6 +697,7 @@ function inboundOffClaim(stopsOnClaim: boolean) {
     },
   })
   return {
+    identity,
     session,
     record: roleStateFile(stateDirectory, identity.id),
     claim: () =>
@@ -724,6 +725,24 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
   await claim()
   await session.rememberRole("reviewer")
   expect(await readPersistedRole(record)).toMatchObject({ role: "reviewer" })
+})
+
+test("inbound-off: an unsubscribe names the role as kept only in the session that took it", async () => {
+  const { identity, session } = inboundOffClaim(false)
+  const [first, next] = [identity.id, "ses_next_thread"]
+  const role = "notifications.role.reviewer"
+  await session.rememberRole("reviewer")
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(first), role],
+  })
+
+  identity.set(next)
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(next)],
+  })
+  expect(await session.unfollow([role])).toEqual({ removed: [], kept: [] })
 })
 
 test("the live view's reads the stop's close of the mod link ends say nothing on stderr", async () => {
