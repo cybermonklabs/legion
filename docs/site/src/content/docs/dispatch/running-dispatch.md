@@ -987,7 +987,7 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
-`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
@@ -1146,7 +1146,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery reconcile's App coverage check),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -2650,7 +2650,8 @@ the same list.
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
-browser's, so the access log names the web app at most by its build, in `web_build`.
+browser's, so the access log names the web app by the fields that its page gives:
+[`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update

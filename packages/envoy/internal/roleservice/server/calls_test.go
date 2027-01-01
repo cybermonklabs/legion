@@ -142,7 +142,7 @@ func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t test
 		}
 	})
 	go func() {
-		ended <- runOn(ctx, address, shifts, func() {}, slog.New(slog.NewJSONHandler(s.logs, nil)))
+		ended <- RunOn(ctx, address, shifts, func() {}, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	}()
 	t.Cleanup(func() {
 		stop()

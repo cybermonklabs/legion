@@ -173,7 +173,7 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 }
 
 func TestTheWakeRowsNameEachWriter(t *testing.T) {
-	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
+	for _, pattern := range []string{"notifications.legion.wake", "notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)
@@ -441,7 +441,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.role.>":  {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.deliver.>":                        {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.relayreply.>":                     {"edge-listener"},
-		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
+		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
 		"notifications.legion.*.wake":                          {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
 		"notifications.envoy.kept.session.>":                   {},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage", "role-move"},
@@ -499,7 +499,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
+		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindFanoutAnswer, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,
 		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut,

@@ -16,6 +16,7 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
+  readonly checking?: boolean;
   readonly formLabel: string;
   readonly onCancel: () => void;
   readonly pending: boolean;
@@ -41,6 +42,7 @@ type TitleControl =
 
 function TitleFields({
   busyLabel,
+  checking = false,
   formLabel,
   onCancel,
   onSubmit,
@@ -60,6 +62,7 @@ function TitleFields({
     readonly titleBox: Ref<HTMLInputElement>;
   }): ReactNode {
   const [draft, setDraft] = useState("");
+  const busy = pending || checking;
   return (
     <form
       aria-label={formLabel}
@@ -90,7 +93,7 @@ function TitleFields({
       </div>
       <Button
         onClick={armHeldClick}
-        pending={pending}
+        pending={busy}
         refused={
           refusal !== null && refusalShownBy !== undefined
             ? { id: refusalShownBy, words: refusal }
@@ -99,7 +102,7 @@ function TitleFields({
         type="submit"
         variant="primary"
       >
-        {pending ? busyLabel : submitLabel}
+        {busy ? busyLabel : submitLabel}
       </Button>
       <Button onClick={onCancel} pending={pending} variant="link">
         Cancel

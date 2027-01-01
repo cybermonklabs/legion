@@ -377,6 +377,18 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 	})
 }
 
+func copyMessage(subject string, meta map[string]string, body []byte) *nats.Msg {
+	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
+	for name, value := range meta {
+		msg.Header[name] = []string{value}
+	}
+	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
+	return msg
+}
+
+// CopyBytes is what a copy takes of the server's limit for one message when Put stores it: its text and its headers.
+func CopyBytes(meta map[string]string, body []byte) int { return copyMessage("", meta, body).Size() }
+
 func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
 	if err == nil && listed.Total == 0 {
@@ -388,12 +400,7 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	if listed.Total > 0 {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
-	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
-	for name, value := range meta {
-		msg.Header[name] = []string{value}
-	}
-	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
-	stored, err := s.write(ctx, msg)
+	stored, err := s.write(ctx, copyMessage(subject, meta, body))
 	var crossed error
 	switch {
 	case err == nil:
