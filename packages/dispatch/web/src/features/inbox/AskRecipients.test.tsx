@@ -917,7 +917,7 @@ test("the card's closed Reaches names no number while the ask's own read is out 
 
 test("on a phone the card's closed Reaches holds the room of its count while the subscribers are read, with the count known so far", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const held = Promise.withResolvers<Subscriber[]>();
+  const held = Promise.withResolvers<SubscriberList>();
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
     () => held.promise
   );
@@ -957,12 +957,12 @@ test("on a phone the card's closed Reaches holds the room of its count while the
       shown: "",
     });
 
-    await act(async () => held.resolve([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]));
+    await act(async () => held.resolve({ rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")] }));
     await waitFor(() => expect(count().shown, "the subscribers read").toBe("3"));
     expect(count().copies).toEqual(["3"]);
   } finally {
     view.unmount();
-    held.resolve([]);
+    held.resolve({ rows: [] });
     listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
   }
