@@ -14,3 +14,5 @@ func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) a
 	_, background := mountOn(ctx, mux, mount, set)
 	return background
 }
+
+var _ = plantedControl
