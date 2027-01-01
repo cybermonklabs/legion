@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -73,6 +75,13 @@ func (r *waitingStepRig) aPersonStops() {
 	}
 }
 
+// boots starts the daemon again over what is stored.
+func (r *waitingStepRig) boots() {
+	r.t.Helper()
+	r.restartDaemon()
+	r.machine, _ = r.reconnect(pathRoot, claim.RoleArchitect, false)
+}
+
 // theStopEndsTheStart runs the rows under a person's stop.
 func (r *waitingStepRig) theStopEndsTheStart() {
 	r.t.Helper()
@@ -98,7 +107,9 @@ func (r *waitingStepRig) works() {
 				intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: launch}, r.engine, r.admission)
 			testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 		}
-		if p := r.machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+		held := r.machine.Claim()
+		runs := held.State == supervise.StateReady || held.State == supervise.StateIdle
+		if p := held.Pending; runs && p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
 			r.t.Logf("OBSERVED: it is typed %.200q", p.Task)
 			r.typed = append(r.typed, p.Task)
 			r.startTurn(r.machine)
@@ -146,6 +157,66 @@ func TestAnArchitectsNextStepThatWaitsOutlivesTheEndOfItsSession(t *testing.T) {
 			r.aPersonStops()
 			r.asks(retry(r))
 		},
+		"two stops and two retries in a row": func(r *waitingStepRig) {
+			for range 2 {
+				r.aPersonStops()
+				r.theStopEndsTheStart()
+				r.asks(retry(r))
+			}
+		},
+		"a person's stop, and two retries": func(r *waitingStepRig) {
+			r.aPersonStops()
+			r.theStopEndsTheStart()
+			r.asks(retry(r))
+			if err := r.machine.Handle(r.ctx, retry(r)); err != nil {
+				r.t.Logf("OBSERVED: the second retry is refused: %v", err)
+			}
+			if waits := r.waitingSteps(); waits != 1 {
+				r.t.Fatalf("%d starts of step 3 wait after two retries, want the one that the first queued", waits)
+			}
+		},
+		"a person's stop, a restart of the daemon, and a retry": func(r *waitingStepRig) {
+			r.aPersonStops()
+			r.theStopEndsTheStart()
+			r.boots()
+			if !r.machine.Claim().StopHolds() || r.waitingSteps() != 0 {
+				r.t.Fatalf("after a restart a person's stop holds: %t, and %d starts of step 3 wait; want it to hold, and no start", r.machine.Claim().StopHolds(), r.waitingSteps())
+			}
+			r.asks(retry(r))
+		},
+		"a person's stop, and a retry whose daemon dies once the lift is stored": func(r *waitingStepRig) {
+			r.aPersonStops()
+			r.theStopEndsTheStart()
+			if err := r.sup.deps.LiftStop(r.ctx, r.token, r.machine.Claim().StoppedStartRow); err != nil {
+				r.t.Fatal(err)
+			}
+			if waits := r.waitingSteps(); waits != 1 {
+				r.t.Fatalf("%d starts of step 3 wait once the lift is stored, want one: it is stored with the lift", waits)
+			}
+			r.boots()
+		},
+		"a person's stop, and a retry that never hears that the lift is stored": func(r *waitingStepRig) {
+			lift, lost := r.sup.deps.LiftStop, errors.New("the connection broke after the commit")
+			unheard := true
+			r.sup.deps.LiftStop = func(ctx context.Context, token claim.Token, mark int64) error {
+				if err := lift(ctx, token, mark); err != nil || !unheard {
+					return err
+				}
+				unheard = false
+				return lost
+			}
+			r.boots()
+			r.hello(r.machine)
+			r.aPersonStops()
+			r.theStopEndsTheStart()
+			if err := r.machine.Handle(r.ctx, retry(r)); !errors.Is(err, lost) {
+				r.t.Fatalf("UNKNOWN: the retry whose lift is not heard of returned %v, want %v", err, lost)
+			}
+			r.asks(retry(r))
+			if waits := r.waitingSteps(); waits != 1 {
+				r.t.Fatalf("%d starts of step 3 wait after a lift that was not heard of and one more retry, want one", waits)
+			}
+		},
 		"a failure, and a retry": func(r *waitingStepRig) {
 			r.anErrorThatCannotClearFailsIt()
 			r.asks(retry(r))
@@ -179,8 +250,7 @@ func TestAnArchitectsNextStepThatWaitsOutlivesTheEndOfItsSession(t *testing.T) {
 			r.asks(supervise.ResumePause{Claim: r.token, Pause: ended.Pause.ID})
 		},
 		"a restart of the daemon": func(r *waitingStepRig) {
-			r.restartDaemon()
-			r.machine, _ = r.reconnect(pathRoot, claim.RoleArchitect, false)
+			r.boots()
 			r.hello(r.machine)
 		},
 	} {
