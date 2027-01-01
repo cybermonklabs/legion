@@ -76,6 +76,13 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 				watch()
 			}
 			s.requireNoneOverdue(t, "once today's servers have answered")
+			for kind, number := range rows {
+				if !testwait.Holds(soon, pathAskEvery, func() bool {
+					return valueOf[bool](t, s, `select answered_at is not null from nats_cuts where number = $1`, number)
+				}) {
+					t.Errorf("today's servers have answered for the end of a %s, and its row does not say so, so a new auth process asks them again", kind)
+				}
+			}
 			if restarts {
 				s.startCutting(t, settings...)
 			}
