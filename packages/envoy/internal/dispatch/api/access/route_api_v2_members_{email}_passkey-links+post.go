@@ -70,7 +70,9 @@ func (s *Server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	stop := core.AuthTimeOf(ctx).Span()
 	listed, err := access.Listed(ctx, pool, email)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -93,7 +95,9 @@ func (s *Server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		stopRecheck := core.AuthTimeOf(ctx).Span()
 		invited, err := access.Listed(ctx, tx, email)
+		stopRecheck()
 		if err != nil {
 			return err
 		}
