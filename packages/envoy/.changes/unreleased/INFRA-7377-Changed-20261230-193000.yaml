@@ -12,6 +12,9 @@ body: |-
   A search of one project at a past time tests a phrase only on the documents of that project, unless the
   search only leaves words out. So where PostgreSQL finds the words by their index, it no longer reads the
   stored words of other projects' documents.
+  In a large database a search by meaning at a past time now finds its documents by that index also where
+  many documents hold its words. Before, PostgreSQL could take the whole table for cheaper and read the
+  stored words of every document, which could take longer than the search's time limit.
   A search at a past time that reads on one connection sends each of its reads in one round trip,
   with the settings that the read needs. Only a search for an issue's key alone, over issues,
   still sends its time limit first. Where a search has a second connection, the reads

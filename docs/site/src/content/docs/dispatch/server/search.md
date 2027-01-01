@@ -607,6 +607,10 @@ So that text, and with it PostgreSQL's log, can hold the caller's login, the key
 A search by status, author or written time plans no statement ahead.
 At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
 A search that names only projects its reader may not see answers as one of a project that does not exist, before it runs any step of the search, so that its time tells nothing of the project.
+A search at a past time takes the words for its documents from a sub-select (`searchAsOfDocumentWordsUnplanned`), so that PostgreSQL has no words to estimate from and finds the documents by their word index.
+The words of a long document stand outside its row, and PostgreSQL counts no cost for reading them there.
+Where many documents hold the words, an estimate therefore makes the whole table look cheaper than the index, and the search reads the words of every document.
+In a small table PostgreSQL still takes the whole table.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 With the setting on or its header sent, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.

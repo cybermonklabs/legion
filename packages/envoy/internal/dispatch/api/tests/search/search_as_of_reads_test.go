@@ -699,6 +699,63 @@ func TestASearchOfOneProjectAtACutSeeksItsPhraseInNoDocumentOfAnother(t *testing
 	}
 }
 
+const documentsOfTheSameWords = `
+	with document as (
+		insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+		select $1, 'note-' || n, 'note-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}', $3 from generate_series(1, $2::int) n returning id
+	)
+	insert into artifact_versions (artifact_id, number, markdown, created_at)
+	select document.id, 1, 'The locker holds a marlinspike. ' || words.of_each, $3
+	from document cross join (select string_agg(md5(g::text), ' ') as of_each from generate_series(1, 40) g) words`
+
+// TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex: Postgres counts no cost for reading the
+// words of a long document, which stand outside its row. So where many documents hold the words of a
+// search, it takes the whole table for cheaper than the word index, and reads the words of every
+// document. The statement gives Postgres no words to estimate from, so that it takes the index.
+func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASWI", "Stow the rigging", "The stowage notes.")
+	apitest.CreateTestProject(t, w.handler, "ASWO")
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	apitest.SeedExec(t, w.database, "documents of the same words", documentsOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute))
+	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
+		t.Fatal(err)
+	}
+	waysToDocuments := func(statement explaintest.Statement) []string {
+		t.Helper()
+		var ways []string
+		for _, scan := range explaintest.ScanReads(t, searchPlanAtTheCut(t, w.database, statement, nil, "costs off")) {
+			if scan.Relation == "document_search" && (scan.Node.Index != "" || strings.Contains(scan.Node.Filter+scan.Node.RecheckCond, "@@")) {
+				ways = append(ways, scan.Node.String())
+			}
+		}
+		return ways
+	}
+	for _, project := range []string{"", "ASWO"} {
+		query := meaning(`"locker holds"`)
+		query.Set("project", project)
+		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
+			func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfDocumentWordsUnplannedForTest) },
+			func(answer displaymodel.SearchResponse) string {
+				if len(answer.Results) == 0 {
+					return "finds nothing"
+				}
+				return ""
+			})
+		if ways := waysToDocuments(sent); !slices.Equal(ways, []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}) {
+			t.Errorf("a search of project %q finds its documents by %q, want the word index", project, ways)
+		}
+		estimated := sent
+		estimated.SQL = strings.ReplaceAll(sent.SQL, searchkit.SearchAsOfDocumentWordsUnplannedForTest, searchkit.SearchAsOfDocumentWordsForTest)
+		if ways := waysToDocuments(estimated); !slices.Equal(ways, []string{"Seq Scan on document_search"}) {
+			t.Errorf("a search of project %q whose words Postgres estimates finds its documents by %q, want the whole table, or this test shows nothing", project, ways)
+		}
+	}
+}
+
 const changedDocuments = `
 	with owner as (
 		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)

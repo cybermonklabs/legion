@@ -509,6 +509,8 @@ const SearchStepBM25ReadForTest = searchStepBM25Read
 
 const SearchAsOfDocumentWordsForTest = searchAsOfDocumentWords
 
+const SearchAsOfDocumentWordsUnplannedForTest = searchAsOfDocumentWordsUnplanned
+
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 
 var SearchStepClockEndForTest = searchStepClock.end
