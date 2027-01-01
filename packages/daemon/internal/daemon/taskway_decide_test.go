@@ -228,6 +228,7 @@ type bootedRuns struct {
 	worker  claim.Token
 	machine *supervise.Machine
 	reads   chan string
+	dated   int
 }
 
 func newBootedRuns(t *testing.T) *bootedRuns {
@@ -260,7 +261,15 @@ func newBootedRuns(t *testing.T) *bootedRuns {
 	if err := decideAgentRuns(ctx, plan{agentRuns: runs}, sup, w, st); err != nil {
 		t.Fatal(err)
 	}
-	return &bootedRuns{t: t, sup: sup, st: st, w: w, runs: runs, worker: worker, machine: machine, reads: reads}
+	r := &bootedRuns{t: t, sup: sup, st: st, w: w, runs: runs, worker: worker, machine: machine, reads: reads}
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	date := runs.dateWork
+	runs.dateWork = func(token claim.Token) {
+		r.dated++
+		date(token)
+	}
+	return r
 }
 
 func (r *bootedRuns) told(connection uint64, agent shimwire.LauncherAgent) {
@@ -276,6 +285,22 @@ func (r *bootedRuns) ended(end shimwire.LauncherTurnEnd) {
 	if err := r.runs.TurnEnded(r.t.Context(), r.worker, "pod-1", shimwire.LauncherTurnEnded{ID: end.Turn, Generation: c.Generation, Session: c.Session, End: end}); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+func (r *bootedRuns) moved() time.Time {
+	r.t.Helper()
+	step, err := r.st.ClaimStep(r.t.Context(), r.worker)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return step.TurnStartedAt
+}
+
+func (r *bootedRuns) taken() {
+	r.t.Helper()
+	taken := make(chan struct{})
+	r.sup.drained(r.worker, taken)
+	testwait.Receive(r.t, "the claim's machine takes what the daemon heard", taken)
 }
 
 func TestTheBootReadsTheIssueAgainWhenATurnCanHaveEndedAWait(t *testing.T) {
@@ -375,39 +400,71 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 			if held, err := r.st.PutClaimStep(t.Context(), r.worker, supervise.StepRecord{TurnStartedAt: before}); err != nil || !held {
 				t.Fatalf("save the start of the last turn with work: %t, %v", held, err)
 			}
-			moved := func() time.Time {
-				step, err := r.st.ClaimStep(t.Context(), r.worker)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return step.TurnStartedAt
-			}
-			dated := 0
-			r.runs.mu.Lock()
-			date := r.runs.dateWork
-			r.runs.dateWork = func(token claim.Token) {
-				if dated++; date != nil {
-					date(token)
-				}
-			}
-			r.runs.mu.Unlock()
 			tc.do(r)
-			if dated != tc.dates {
-				t.Errorf("the daemon dated the work %d times, want %d", dated, tc.dates)
+			if r.dated != tc.dates {
+				t.Errorf("the daemon dated the work %d times, want %d", r.dated, tc.dates)
 			}
 			if tc.moves {
-				testwait.Eventually(t, "the turn moves the issue", func() bool { return moved().After(before) })
+				testwait.Eventually(t, "the turn moves the issue", func() bool { return r.moved().After(before) })
 				return
 			}
-			taken := make(chan struct{})
-			r.sup.drained(r.worker, taken)
-			testwait.Receive(t, "the claim's machine takes the start of the turn", taken)
+			r.taken()
 			if start := r.machine.View().Claim.LastTurnStart; start.IsZero() {
 				t.Fatal("UNKNOWN: the claim's machine took no start of a turn, so this case sees nothing")
 			}
-			if at := moved(); !at.Equal(before) {
+			if at := r.moved(); !at.Equal(before) {
 				t.Errorf("the issue moved at %s, want it left at %s", at, before)
 			}
 		})
+	}
+}
+
+func TestAnIssueStaysQuietThroughACompactionAndACommandUntilTheFirstRequestToTheModel(t *testing.T) {
+	t.Parallel()
+	r := newBootedRuns(t)
+	before := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	if held, err := r.st.PutClaimStep(t.Context(), r.worker, supervise.StepRecord{At: before, TurnStartedAt: before}); err != nil || !held {
+		t.Fatalf("save the last turn with work: %t, %v", held, err)
+	}
+	quiet := func(when string) {
+		t.Helper()
+		r.taken()
+		step, err := r.st.ClaimStep(t.Context(), r.worker)
+		if err != nil || !step.TurnStartedAt.Equal(before) || !step.At.Equal(before) {
+			t.Errorf("%s the record of the work is %+v, %v, want both times left at %s", when, step, err, before)
+		}
+	}
+	working := func(when string) {
+		t.Helper()
+		r.taken()
+		if c := r.machine.View().Claim; c.State != supervise.StateWorking {
+			t.Errorf("%s the claim is %s, want it working while the turn runs", when, c.State)
+		}
+	}
+	completed := launcherwire.EndReasonCompleted
+	r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true, Unasked: true})
+	r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true})
+	working("in the compaction")
+	quiet("in the compaction")
+	r.told(1, shimwire.LauncherAgent{})
+	r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Compaction: true})
+	r.told(1, shimwire.LauncherAgent{Turn: "turn-2", Unasked: true})
+	working("in the command")
+	r.told(1, shimwire.LauncherAgent{})
+	r.ended(shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: completed, Unasked: true})
+	quiet("after the command")
+	r.told(1, shimwire.LauncherAgent{Turn: "turn-3", Unasked: true})
+	quiet("before the first request to the model")
+	if r.dated != 0 {
+		t.Errorf("the daemon dated the work %d times before the first request to the model, want none", r.dated)
+	}
+	r.told(1, shimwire.LauncherAgent{Turn: "turn-3"})
+	testwait.Eventually(t, "the first request to the model moves the issue", func() bool { return r.moved().After(before) })
+	worked := r.moved()
+	r.told(1, shimwire.LauncherAgent{})
+	r.ended(shimwire.LauncherTurnEnd{Turn: "turn-3", Number: 3, Reason: completed})
+	r.taken()
+	if at := r.moved(); r.dated != 1 || !at.Equal(worked) {
+		t.Errorf("the turn moved the issue %d times, to %s and then to %s, want once", r.dated, worked, at)
 	}
 }

@@ -202,6 +202,34 @@ func TestACommandThatAsksTheModelNothingLeavesTheAgentItsWakeUp(t *testing.T) {
 	}
 }
 
+func TestAWaitOutlastsACompactionAndACommandAndEndsOnceAtTheFirstRequestToTheModel(t *testing.T) {
+	t.Parallel()
+	r := newLiveWaitRig(t)
+	r.declared()
+	r.compacts("turn-2")
+	r.passes(3)
+	r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Compaction: true})
+	r.asksNothing("turn-3")
+	r.passes(3)
+	r.ends(3, shimwire.LauncherTurnEnd{Turn: "turn-3", Unasked: true})
+	r.rests()
+	r.passes(3)
+	r.asksNothing("turn-4")
+	r.passes(3)
+	r.wantEnded("before the first request to the model")
+	r.runsTurn("turn-4")
+	r.passes(3)
+	r.wantEnded("at the first request to the model", report.WaitEndInterrupted)
+	r.ends(4, shimwire.LauncherTurnEnd{Turn: "turn-4"})
+	r.rests()
+	r.now = r.now.Add(2 * time.Hour)
+	r.passes(12)
+	r.wantEnded("after that turn and after the time of the wait", report.WaitEndInterrupted)
+	if len(r.sent) != 0 {
+		t.Errorf("the agent got the messages %+v, want none for a wait that its own work ended", r.sent)
+	}
+}
+
 func TestAWaitEndsWhenWhatTheDaemonMissesComesLater(t *testing.T) {
 	t.Parallel()
 	t.Run("the end of the turn that declared it", func(t *testing.T) {
