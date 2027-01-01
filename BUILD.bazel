@@ -872,7 +872,6 @@ tool_harness_test(
     src = ".github/scripts/release-publish.test.sh",
     args = ["bash-3"],
     data = [".github/scripts/release-push.sh"],
-    # GNU Bash 3.2 has an x86_64 build alone (//bazel/tools:bash_3_2).
     tags = ["x86_64"],
     tools = [
         "bash_3_2",
@@ -940,8 +939,6 @@ _RELEASE_WORKFLOW_DATA = [
     _LEGION_CLI_RELEASE_TOOL,
 ]
 
-# Each case runs the release workflows through many subprocesses (bash, jq, git, tar and the
-# release tool); under a loaded test pod a 30-second class takes twice that, so these are medium.
 # keep
 [
     tool_harness_test(
@@ -1153,7 +1150,6 @@ all_files()
 
 workspace_sources(name = "tree")
 
-# Bazel's listing of the checkout, which release_paths_test holds against git's list.
 tree_paths(
     name = "tree_paths",
     srcs = [":tree"],
