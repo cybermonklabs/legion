@@ -276,6 +276,7 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 		wrongSent.tokenPosts(), wrongSent.grants(), wrongSent.sends, wrongStored, wrongDelivered,
 		sent.tokenPosts(), sent.grants(), sent.sends, approvedStored, approvedDelivered,
 		after.exchanges, after.refreshes, after.grants(), after.sends, newStored, newDelivered, ended, final)
+	t.Logf("CONTROL_OBSERVATION frames of the sent event %d, frames in all %d", events[event], taken)
 }
 
 type standCounts struct {
