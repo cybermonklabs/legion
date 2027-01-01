@@ -1539,6 +1539,14 @@ test("the timeline has no axe violation on desktop and phone, light and dark, wi
       }
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
+        await page.evaluate(() =>
+          Promise.all(
+            document
+              .getAnimations()
+              .filter((running) => running instanceof CSSTransition)
+              .map((running) => running.finished)
+          )
+        );
         const { passes, violations } = await new AxeBuilder({ page })
           .withTags(AXE_TAGS)
           .include("section[data-timeline]")
