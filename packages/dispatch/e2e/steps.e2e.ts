@@ -548,7 +548,7 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
   const earlierPath = `/api/v1/issues/${earlier.key}`;
   const olderPlan = crypto.randomUUID();
   const currentPlan = crypto.randomUUID();
-  const longTask = "checkthewholeplan".repeat(4);
+  const longTask = "wholecommand".repeat(5);
   for (const [id, generation, task] of [
     [olderPlan, 1, longTask],
     [currentPlan, 2, "verify"],
