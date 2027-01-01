@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  After an upgrade, a step whose launch the release before failed at each try, while it held the issue, goes on in
+  its kept session under its original attempt, as that release did once the hold was released. Before, the daemon
+  only told the architect that the worker died, and the step did not go on.
+time: 2026-12-31T03:58:25Z
+custom:
+  Issue: INFRA-9179

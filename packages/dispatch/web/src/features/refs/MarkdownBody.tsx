@@ -14,14 +14,16 @@ import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { nodeCount } from "./node-count";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
-import { nodeCount, type SliceYield } from "./reconcile-markdown";
+import type { SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
+import { StandaloneParagraphClassifier } from "./standalone-paragraphs";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
 import { isSessionMessage, type TextSource } from "./text-references";
@@ -268,6 +270,7 @@ type MarkdownBodyProps = {
   resolveReferences?: boolean;
   softBreaks?: SoftBreaks;
   source?: TextSource;
+  standaloneParagraphs?: boolean;
   surface?: DispatchReadingSurface;
   taskComments: TaskCommentScope;
   tree?: DisplayTree;
@@ -308,6 +311,7 @@ function PaintedBody({
   resolveReferences = true,
   softBreaks = "space",
   source,
+  standaloneParagraphs = false,
   taskComments,
   tree,
   variant = "block",
@@ -318,6 +322,11 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const asEditor = variant === "editor";
+  const classifier = useContext(StandaloneParagraphClassifier);
+  const classifyParagraph =
+    standaloneParagraphs && !inline && !asEditor && hostLinksReferences(host)
+      ? classifier
+      : undefined;
   const reading = useTextReferences(
     resolveReferences ? referenceText : "",
     resolveReferences ? source : undefined,
@@ -328,7 +337,9 @@ function PaintedBody({
   const startedHeld = useRef(held).current;
   const { keys, prefixes, questions } = reading.written.needs;
   const retainBlocks =
-    preservePaintedNodes || (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
+    preservePaintedNodes ||
+    classifyParagraph !== undefined ||
+    (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
   const markPreservedBlock = useCallback(
     (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
     [elementTiming]
@@ -382,6 +393,7 @@ function PaintedBody({
     tree,
     inline ? inlinePaint : (editor?.paint ?? paintBlock),
     {
+      classifyParagraph,
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
       localizeAgentTimestamps: !inline && localizeTimestamps,

@@ -1,8 +1,6 @@
 package requestkit
 
 import (
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -21,8 +19,8 @@ func RowHeld(rows map[string]string, method, path string) bool {
 }
 
 func ReachPath(route core.ApiRoute) string {
-	path, ok := strings.CutPrefix(route.Pattern, core.VersionPrefix(route.Version))
-	if !ok || route.Sight != core.SightPathForAPI || route.ProjectOf != core.ProjectPathProjectForAPI {
+	path := route.RowAddress().Pattern
+	if path == route.Pattern || route.Sight != core.SightPathForAPI || route.ProjectOf != core.ProjectPathProjectForAPI {
 		return ""
 	}
 	return path
