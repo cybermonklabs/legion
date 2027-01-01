@@ -284,11 +284,15 @@ type TaskWorker struct {
 // process can stay, but it asks nothing more about the task. The delivery of a task is no sign of either: it outlives an
 // accepted report until the turn ends, and a worker that reads its task by command, or that was started again, has none.
 func LiveTaskWorkers(ctx context.Context, tx pgx.Tx, issues []string) ([]TaskWorker, error) {
-	rows, err := tx.Query(ctx, `select distinct c.issue, c.token from claims c join task_agent_launches l on l.claim_token = c.token
-		where c.issue = any($1) and l.ended_at is null and not l.settled and l.process_generation = c.generation
-			and c.role <> $2 and c.session <> '' and c.state = any($3)
-			and c.process_ended_generation is distinct from c.generation
-		order by c.issue, c.token`, issues, string(claim.RoleArchitect),
+	rows, err := tx.Query(ctx, `with live as materialized (
+			select c.issue, c.token, c.generation from claims c
+			where c.issue = any($1) and c.role <> $2 and c.session <> '' and c.state = any($3)
+				and c.process_ended_generation is distinct from c.generation
+		)
+		select live.issue, live.token from live
+		where exists (select 1 from task_agent_launches l where l.claim_token = live.token
+			and l.process_generation = live.generation and l.ended_at is null and not l.settled)
+		order by live.issue, live.token`, issues, string(claim.RoleArchitect),
 		[]string{string(supervise.StateReady), string(supervise.StateIdle), string(supervise.StateWorking)})
 	if err != nil {
 		return nil, fmt.Errorf("read the live workers of the open tasks of %v: %w", issues, err)
