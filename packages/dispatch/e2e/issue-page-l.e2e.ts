@@ -636,9 +636,9 @@ test("a row drawn before its send is answered takes the focus as the answer come
     const reply = "A reply drawn before its answer.";
     await sendAnsweredLate(reply, () => sendWithKeys(page, seeded.head, reply));
 
-    await page.setViewportSize({ height: 800, width: 360 });
+    await page.setViewportSize({ height: 800, width: 342 });
     const heightOfBox = async () => (await composer(page).boundingBox())?.height ?? 0;
-    const narrow = "A comment from a window 360 px wide.";
+    const narrow = "A comment from a window 342 px wide.";
     await sendAnsweredLate(narrow, async () => {
       await field.click();
       await field.fill(narrow);
@@ -650,7 +650,7 @@ test("a row drawn before its send is answered takes the focus as the answer come
       ).toBeVisible();
       expect(
         await heightOfBox(),
-        "the box 360 px wide grows when Send says that it sends"
+        "the box grows in a window 342 px wide when Send says that it sends"
       ).toBeCloseTo(written, 0);
     });
   });
