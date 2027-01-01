@@ -984,7 +984,7 @@ function AgentFilterBar({
   onFilters: (changed: Partial<AgentFilters>) => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
 }): ReactNode {
-  const { machines, roles } = filterOptions(agents, filters.machines, filters.roles);
+  const { machines, roles } = filterOptions(agents);
   const [filterOpen, setFilterOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
   /** The page's refusal of the reader's last pick in the machine or the role list, in words, and

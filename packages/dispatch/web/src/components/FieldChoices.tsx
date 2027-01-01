@@ -1,4 +1,4 @@
-import { ListboxAction, useListbox } from "@legion/design/ui";
+import { ListboxAction, nearestClip, useListbox } from "@legion/design/ui";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -28,6 +28,21 @@ interface Listed {
   readonly retry: (() => void) | undefined;
 }
 
+function withChosen(
+  options: readonly string[],
+  chosen: readonly string[],
+  normalize: (value: string) => string
+): readonly string[] {
+  const drawn = new Set(options.map(normalize));
+  const missing = chosen.filter((value) => {
+    const key = normalize(value);
+    if (drawn.has(key)) return false;
+    drawn.add(key);
+    return true;
+  });
+  return missing.length === 0 ? options : [...options, ...missing];
+}
+
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
   const usePeople = useContext(PeopleReads);
@@ -46,7 +61,7 @@ function useListed(field: PickManyField | PickOneField): Listed {
       error: field.error ?? null,
       loading: field.loadingMessage,
       normalize: fold,
-      options: field.options,
+      options: withChosen(field.options, field.selected, fold),
       retry: undefined,
     };
   }
@@ -54,7 +69,7 @@ function useListed(field: PickManyField | PickOneField): Listed {
     error: people.failed ? "Could not load the people list." : null,
     loading: people.logins === undefined && !people.failed ? "Loading people…" : undefined,
     normalize: foldPerson,
-    options: rows(people.logins ?? []),
+    options: withChosen(rows(people.logins ?? []), field.selected, foldPerson),
     retry: people.retry,
   };
 }
@@ -112,7 +127,7 @@ export function FieldChoices({
         document.getElementById(shown.current)?.scrollIntoView({ block: "nearest" });
     };
     showActive();
-    const view = list.current;
+    const view = list.current === null ? null : nearestClip(list.current);
     if (view === null) return;
     const placed = new ResizeObserver(showActive);
     const acts = ["keydown", "pointerdown", "touchmove", "wheel"] as const;

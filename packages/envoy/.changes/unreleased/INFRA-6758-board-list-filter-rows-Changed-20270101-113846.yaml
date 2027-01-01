@@ -9,7 +9,9 @@ body: |-
   the grouping as a row. The issue tables of the Priorities pages change in the same way.
   In every Filter and View panel, also on the Inbox, the Threads tab and the Agents page, a
   row's list of choices now opens at the chosen one, which stays in sight when the panel is
-  placed again. Before, a chosen value near the end of a long list opened out of sight.
+  placed again or the window grows and shrinks. Before, a chosen value near the end of a long
+  list opened out of sight. A list of several choices also draws each chosen value that its
+  options lack as a ticked row, so a Board label that no issue holds any more comes off alone.
 time: 2027-01-01T11:38:46Z
 custom:
     Issue: INFRA-6758

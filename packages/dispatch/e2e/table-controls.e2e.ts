@@ -5020,18 +5020,17 @@ besideTouchTest(
   }
 );
 
-// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 900 window.
-test("a Filter row whose list is longer than the panel opens with its chosen value near the list's end wholly in sight and active", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
+async function seedFortyLabels(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const labels = Array.from({ length: 40 }, (_, at) => `area-${String(at + 1).padStart(2, "0")}`);
   for (const half of [labels.slice(0, 20), labels.slice(20)]) {
     const issue = await createIssue({ project: "CORE", title: `Issue with ${half[0]} on` });
     await patchIssue(issue.key, { labels: half });
   }
-  await page.goto("/projects/CORE/issues?label=area-38");
+}
+
+async function openBoardLabels(page: Page, search: string): Promise<Locator> {
+  await page.goto(`/projects/CORE/issues?${search}`);
   await page.getByRole("button", { exact: true, name: "Board" }).click();
   const panel = await openFilterPanel(page);
   await setExpanded(
@@ -5039,31 +5038,89 @@ test("a Filter row whose list is longer than the panel opens with its chosen val
     panel.getByRole("button", { name: "Filter by label" }),
     "open"
   );
-  const chosen = page
+  return panel;
+}
+
+function labelOption(page: Page, name: string): Locator {
+  return page
     .getByRole("listbox", { name: "Labels options" })
-    .getByRole("option", { exact: true, name: "area-38" });
-  await expect(chosen).toHaveAttribute("aria-selected", "true");
-  await expect(panel.locator("[aria-activedescendant]")).toHaveAttribute(
-    "aria-activedescendant",
-    (await chosen.getAttribute("id")) ?? "the chosen option's id"
-  );
-  const seen = await chosen.evaluate((mark) => {
+    .getByRole("option", { exact: true, name });
+}
+
+function labelSight(option: Locator): Promise<{ readonly below: boolean; readonly words: string }> {
+  return option.evaluate((mark) => {
     const box = mark.closest("[role='dialog']");
     if (box === null) throw new Error("the option is in no panel");
     const frame = box.getBoundingClientRect();
     const row = mark.getBoundingClientRect();
     return {
       below: row.top - frame.top - box.clientTop + box.scrollTop > box.clientHeight,
-      frame: { bottom: frame.bottom, top: frame.top },
-      row: { bottom: row.bottom, top: row.top },
+      words:
+        row.top >= frame.top && row.bottom <= frame.bottom
+          ? "in sight"
+          : `the label at ${row.top} to ${row.bottom}, the panel at ${frame.top} to ${frame.bottom}`,
     };
   });
+}
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 900 window.
+test("a Filter row whose list is longer than the panel opens with its chosen value near the list's end wholly in sight and active", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await seedFortyLabels();
+  const panel = await openBoardLabels(page, "label=area-38");
+  const chosen = labelOption(page, "area-38");
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  await expect(panel.locator("[aria-activedescendant]")).toHaveAttribute(
+    "aria-activedescendant",
+    (await chosen.getAttribute("id")) ?? "the chosen option's id"
+  );
+  const seen = await labelSight(chosen);
   expect(seen.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
-  expect(
-    seen.row.top >= seen.frame.top && seen.row.bottom <= seen.frame.bottom
-      ? "in sight"
-      : `the label at ${seen.row.top} to ${seen.row.bottom}, the panel at ${seen.frame.top} to ${seen.frame.bottom}`
-  ).toBe("in sight");
+  expect(seen.words).toBe("in sight");
+});
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 510 window, then the window made 1600 high and 510 again.
+test("a Filter row's chosen value near the list's end is in sight again after the window grows and shrinks back, with the list untouched", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 510, width: 1440 });
+  await seedFortyLabels();
+  const panel = await openBoardLabels(page, "label=area-40");
+  const chosen = labelOption(page, "area-40");
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  const opened = await labelSight(chosen);
+  expect(opened.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
+  expect(opened.words).toBe("in sight");
+  await page.setViewportSize({ height: 1600, width: 1440 });
+  await expect
+    .poll(
+      () => panel.evaluate((box) => box.scrollTop),
+      "UNKNOWN: the taller window leaves the panel scrolled"
+    )
+    .toBe(0);
+  await page.setViewportSize({ height: 510, width: 1440 });
+  await expect.poll(async () => (await labelSight(chosen)).words).toBe("in sight");
+});
+
+// SLOW(>=2s): an issue labelled docs seeded, then the Board opened on two labels and one taken off.
+test("a label the Board's address names and the project no longer holds is a ticked row of the Labels list, which takes it off alone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Write the docs" });
+  await patchIssue(issue.key, { labels: ["docs"] });
+  await openBoardLabels(page, "label=archived&label=docs");
+  const rows = page.getByRole("listbox", { name: "Labels options" }).getByRole("option");
+  await expect(rows).toHaveText(["docs", "archived"]);
+  await expect(labelOption(page, "docs")).toHaveAttribute("aria-selected", "true");
+  await expect(labelOption(page, "archived")).toHaveAttribute("aria-selected", "true");
+  await labelOption(page, "archived").click();
+  await expect(rows).toHaveText(["docs"]);
+  await expect.poll(() => new URL(page.url()).searchParams.getAll("label")).toEqual(["docs"]);
+  await expect(page.locator(`[data-board-card="${issue.key}"]`)).toBeInViewport();
 });
 
 test.describe("with touch on, as on a phone", () => {

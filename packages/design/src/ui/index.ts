@@ -165,6 +165,7 @@ export {
 export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
 export { holdPageModal } from "./page-modal";
 export {
+  nearestClip,
   scrollPanelToShow,
   scrollToShow,
   shownSpan,
