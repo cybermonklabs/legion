@@ -388,6 +388,9 @@ func (s *Server) ReadProjectedCloseChecks(
 		closeRequestOf(ctx).readUnder(schema)
 		return s.readCloseChecksUnderSchema(ctx, key, edit, authorize, projection)
 	})
+	if refused := FenceRefusal(ctx); refused != nil {
+		return nil, refused
+	}
 	if err != nil || read == nil {
 		return nil, err
 	}
@@ -1070,6 +1073,9 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 			}
 			switch {
 			case errors.Is(err, ErrStaleCloseChecks):
+				if refused := FenceRefusal(ctx); refused != nil {
+					return refused
+				}
 				request.answersOf(key).startAttempt()
 				if read := reads[key]; counts.Refusal != nil && read != nil && read.Refusal != nil {
 					counts.Refusal = read.Refusal

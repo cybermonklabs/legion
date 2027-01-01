@@ -356,6 +356,7 @@ func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 	if err == nil {
 		err = run.finish(issue)
 	}
+	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
 	if !errors.Is(err, core.ErrRequestKeyTakenOver) {
 		run.sweep()
 	}

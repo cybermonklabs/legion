@@ -212,6 +212,9 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
+			if refused := core.FenceRefusal(ctx); refused != nil {
+				return core.StatusChangeAnswer{}, refused
+			}
 			core.ForgetCloseLookups(ctx)
 			if err := docs.CheckTransactionSchema(ctx); err != nil {
 				return core.StatusChangeAnswer{}, err

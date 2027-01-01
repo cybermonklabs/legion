@@ -1005,10 +1005,10 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	}
 	read := &VerifiedCloseCheckRead{Close: &CloseCheckRead{Inputs: inputs, Verified: true, authorize: authorize}}
 	if len(checks) == 0 {
-		s.settleCheckDefectsOf(ctx, issueKey, nil)
+		s.settleCheckDefectsOf(store.AsideFromRequest(ctx), issueKey, nil)
 		return read, nil
 	}
-	settleCtx := ctx
+	settleCtx := store.AsideFromRequest(ctx)
 	ctx, reader, release, err := s.VerifiedCloseReader(ctx, issueKey, inputs)
 	defer release()
 	if err != nil {

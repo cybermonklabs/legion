@@ -92,7 +92,9 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 			if err := run.Authority(step.Key)(ctx); err != nil {
 				return err
 			}
-			run.Server.SettleIssueBeforeClose(run.Outliving, step.Key)
+			if err := run.Server.SettleIssueBeforeClose(run.Outliving, step.Key); err != nil {
+				return err
+			}
 			run.Settled[step.Key] = true
 		}
 		run.closing = append(run.closing, step.Key)

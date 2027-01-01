@@ -484,7 +484,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			if call.closeRetry.ctx != nil {
 				settleCtx = ctx
 			}
-			s.SettleIssueBeforeClose(settleCtx, call.Key)
+			if err := s.SettleIssueBeforeClose(settleCtx, call.Key); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 		if call.CloseRead == nil {
 			closeSharedOf(ctx).answersOf(call.Key).startAttempt()
@@ -509,19 +511,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, write issueWriteRead, authorize CloseAuthority) (*VerifiedCloseCheckRead, error) {
 	if call.Close != nil {
-		ctx = withCloseOf(ctx, call.Key)
-		call.Close.cancelled, call.Close.Record = false, nil
-		read, err := s.readVerifiedCloseChecks(ctx, call.Key, authorize, call.Close)
-		if err != nil || !read.readsExactBranches() {
-			return read, err
+		read, err := s.readChecksOfVerifiedClose(ctx, call, authorize)
+		if refused := FenceRefusal(ctx); refused != nil {
+			return nil, refused
 		}
-		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
-			return nil, err
-		}
-		if call.closeRetry.ctx == nil {
-			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
-		}
-		return read, nil
+		return read, err
 	}
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
@@ -542,10 +536,28 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 		if err := authorize(ctx); err != nil {
 			return nil, err
 		}
-		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
+			return nil, err
+		}
 		s.Hooks.afterCloseSettlement(ctx, call.Key)
 	}
 	return nil, nil
+}
+
+func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *IssueWriteCall, authorize CloseAuthority) (*VerifiedCloseCheckRead, error) {
+	ctx = withCloseOf(ctx, call.Key)
+	call.Close.cancelled, call.Close.Record = false, nil
+	read, err := s.readVerifiedCloseChecks(ctx, call.Key, authorize, call.Close)
+	if err != nil || !read.readsExactBranches() {
+		return read, err
+	}
+	if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+		return nil, err
+	}
+	if call.closeRetry.ctx == nil {
+		call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
+	}
+	return read, nil
 }
 
 func (s *Server) writeIssueTransaction(
