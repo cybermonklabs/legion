@@ -55,11 +55,12 @@ The bot reads `main`'s runs at the base only at that decision, and takes exactly
 Nobody holds merges to `main` for a rehearsal: the bot stages at whatever head `main` has, so the base is known only when the staging appears.
 So start the run at the staging's `base_sha` the moment the staging appears, or keep one started at each new head of `main` while the rehearsal waits for its groups.
 
-- The release that holds `t-build-cache` serves `t-main-full-run`'s recovery start, the operator route `POST /api/v2/merge-bot/main-run-recovery` with the repository and the commit; the plan puts `t-build-cache` in the same release as `t-second-run-build`.
-An operator session calls it with the staging's `base_sha`, and Dispatch writes an audit row with the caller and the commit.
+The run starts only through `t-main-full-run`'s recovery start, the operator route `POST /api/v2/merge-bot/main-run-recovery` with the repository and the commit, which the plan puts in the release that holds `t-build-cache`, the same release as `t-second-run-build`.
+BOT makes that call, with the staging's `base_sha`, using the credential kind that the route's `CallerRule` names, taken from the secrets broker (`skill://agent-secrets`); Dispatch writes an audit row with the caller and the commit.
+An agent session cannot make it: `dispatch api` takes only `/api/v1` paths, and `dispatch proxy` forwards only reads and issue comments.
+On 2027-01-01 no branch held the route yet (checked: `origin/main` `7c025339` and the heads of #15158, #17621, #19260, #19423 and #19911), so its `CallerRule` could not be read; read it in the release under test before the rehearsal.
 
-- In a release without that route, BOT's fallback is the train's full workflow at `base_sha`.
-On 2027-01-01 that path had two gaps: `.github/workflows/ci-full.yaml` at `origin/main` `7c025339` starts only on `pull_request`, with no `workflow_dispatch`, and the judge counts only a `main` run of the build service with a result in Dispatch's staging answer, not a GitHub run.
+The train's full workflow is no fallback (BOT, 2027-01-01): `.github/workflows/ci-full.yaml` at `origin/main` `7c025339` starts only on `pull_request`, with no `workflow_dispatch`, and the judge counts only a `main` run of the build service with a result in Dispatch's staging answer, not a GitHub run.
 
 If the judge reads UNKNOWN for the base, the rehearsal takes the next group of the same kind.
 
