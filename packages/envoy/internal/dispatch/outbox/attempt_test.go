@@ -261,8 +261,8 @@ func TestAFormerPublisherCannotSettleAReturnedArchitectFact(t *testing.T) {
 	former := holding(t, deps).instance
 	current := holding(t, deps)
 	_, err = database.Pool.Exec(ctx, `
-		insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject)
-		values ('stream', 6, $1, $2)
+		insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, returned_at)
+		values ('stream', 6, $1, $2, now())
 	`, event.ID, returned)
 	if err != nil {
 		t.Fatal(err)
@@ -281,6 +281,52 @@ func TestAFormerPublisherCannotSettleAReturnedArchitectFact(t *testing.T) {
 	`, event.ID).Scan(&destinations, &unpublished)
 	if err != nil || !unpublished || len(destinations) != 1 || destinations[0] != retained {
 		t.Fatalf("after the late record: destinations %v, unpublished %t, error %v", destinations, unpublished, err)
+	}
+}
+
+func TestAnAcceptedArchitectCopyIsNeverReopened(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	accepted := seedRoutedCommentReply(t, database, broker)
+	returned := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0b6d1f52-5c1e-4f55-9d55-3a0c1f8e7a21", IssueKey: new("T-1"), Body: "Returned"}},
+	})
+	const subject = "notifications.agent.architect"
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`update events set published_at = now(), published_destinations = array[$3::text] where id in ($1, $2)`, accepted.ID, returned.ID, subject)
+	exec(`insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, message_id, accepted_at)
+		values ('stream', 6, $1, $2, 'accepted-copy', now())`, accepted.ID, subject)
+	exec(`insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, returned_at)
+		values ('stream', 9, $1, $2, now())`, returned.ID, subject)
+	current := holding(t, Deps{Store: database, ControllerDeliveryGate: true})
+	if count, held, err := current.reopenArchitectReturns(ctx, unfenced{}); count != 1 || !held || err != nil {
+		t.Fatalf("reopen the returned copy beside an accepted one: count %d, held %t, error %v", count, held, err)
+	}
+	read := func(id int64) (published bool, destinations []string, processed bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select e.published_at is not null, e.published_destinations, r.processed_at is not null
+			from events e join outbox_architect_returns r on r.event_id = e.id where e.id = $1
+		`, id).Scan(&published, &destinations, &processed); err != nil {
+			t.Fatal(err)
+		}
+		return published, destinations, processed
+	}
+	if published, destinations, processed := read(accepted.ID); !published || !slices.Equal(destinations, []string{subject}) || processed {
+		t.Errorf("the accepted copy's event: published %t, destinations %v, row processed %t; want it published to %s and its row untouched",
+			published, destinations, processed, subject)
+	}
+	if published, destinations, processed := read(returned.ID); published || len(destinations) != 0 || !processed {
+		t.Errorf("the returned copy's event: published %t, destinations %v, row processed %t; want it reopened without %s",
+			published, destinations, processed, subject)
 	}
 }
 
