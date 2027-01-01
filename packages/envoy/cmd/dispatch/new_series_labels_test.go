@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -206,14 +207,18 @@ func awaitDatabaseReads(t *testing.T, process *dispatchProcess) {
 	})
 }
 
+// awaitOutbox waits until the outbox has tried every event and delivery it owes and /metrics
+// counts them. The committed counter counts the events a write appends; the controller feeds the
+// database's trigger writes in the same commits are rows no writer appended, so the count it is
+// held to leaves them out, while the published and untried counts hold every event.
 func awaitOutbox(t *testing.T, ctx context.Context, process *dispatchProcess, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "the outbox to have tried all it owes and /metrics to count it", func() (string, bool) {
 		var written, published, untried int
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*), count(published_at), count(*) filter (where published_at is null and next_attempt_at is null)
+			select count(*) filter (where type <> $1), count(published_at), count(*) filter (where published_at is null and next_attempt_at is null)
 				+ (select count(*) from delivery_intents where state = 'pending' and attempt_count = 0)
-			from events`).Scan(&written, &published, &untried); err != nil {
+			from events`, model.ControllerFeedEventType).Scan(&written, &published, &untried); err != nil {
 			return err.Error(), false
 		}
 		text := scrapeMetrics(t, process)
