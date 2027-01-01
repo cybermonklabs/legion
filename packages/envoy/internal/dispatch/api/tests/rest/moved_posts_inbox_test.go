@@ -248,11 +248,13 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 }
 
 // GET /api/v1/issues/{key}/comments?order=activity&person=none answers the agents' threads: each
-// thread in which no person wrote and that is on no text, a thread the release before this one
-// wrote as messages among them. person=in answers the threads a person wrote in. Neither answers a
-// thread whose root the issue project's daemon wrote on no text, also once a person replied in it,
+// thread in which no person wrote and that is on no text, a message that an agent wrote to another
+// among them. person=in answers the threads a person wrote in, and each thread whose root was a
+// message that an agent wrote to nobody, also once an edit mentions an agent in it. Neither answers
+// a thread whose root the issue project's daemon wrote on no text, also once a person replied in it,
 // so each other thread is on one of the two pages. Production change that fails it: the route
-// refusing person=none (parseThreadPage taking "in" alone), which answers 400 INVALID_QUERY.
+// refusing person=none (parseThreadPage taking "in" alone), which answers 400 INVALID_QUERY, or
+// commentThreadsWith reading no mention of a moved root, or one that an edit added.
 func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -292,6 +294,22 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		[]any{`insert into messages (id, issue_key, author, body, in_reply_to, created_at)
 		       values ($1, $2, '{"kind":"session","id":"s-beta"}', 'The base''s reply.', $3, now() - interval '1 minute')`, movedIssueReply, key, movedIssueRoot},
 	)
+	const (
+		addressed  = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a05"
+		editedNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a06"
+		daemonNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a07"
+	)
+	execAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
+		[]any{`insert into messages (id, issue_key, author, body, target) values
+		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', 'role:reviewer'),
+		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', null),
+		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', null)`,
+			addressed, editedNote, daemonNote, key, core.LegionDaemonSessionOfForTest(key)},
+		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		       values ($1, 1, 'btw', '', 'sent')`, addressed},
+		[]any{`insert into comment_mentions (comment_id, target, delivery, added_at)
+		       values ($1, 'role:reviewer', 'steer', now())`, editedNote},
+	)
 	listed := func(person string) []string {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments?order=activity&person="+person, nil, "alice")
@@ -315,13 +333,13 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		person string
 		want   []string
 	}{
-		{"none", []string{agents, movedIssueRoot}},
-		{"in", []string{people}},
+		{"none", []string{agents, addressed}},
+		{"in", []string{people, movedIssueRoot, editedNote}},
 	} {
 		slices.Sort(page.want)
 		if got := listed(page.person); !slices.Equal(got, page.want) {
-			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's %s, the person's %s, the daemon's %s and %s, which a person answered)",
-				page.person, got, page.want, agents, movedIssueRoot, people, daemon, answeredDaemon)
+			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's note %s, its edited note %s and its message to an agent %s, the person's %s, the daemon's %s, its message %s, and %s, which a person answered)",
+				page.person, got, page.want, agents, movedIssueRoot, editedNote, addressed, people, daemon, daemonNote, answeredDaemon)
 		}
 	}
 }

@@ -34,7 +34,9 @@ var commentThreadsWith = `
    and ($2 = '' or bool_or(` + threadpage.AuthorMatches("author") + `))
    and ($9 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $9))
    and ($10 = '' or ($10 = 'in') = bool_or(author->>'kind' = 'user' or
-    (reply_to is null and anchor is not null) or replies_to_quote is not null))
+    (reply_to is null and anchor is not null) or replies_to_quote is not null or
+    (reply_to is null and moved and author->>'kind' = 'session' and not exists (
+     select from comment_mentions where comment_id = comments.id and added_at is null offset 0))))
    and ($10 = '' or not bool_or(reply_to is null and anchor is null and author->>'kind' = 'session' and author->>'id' = $11))
  )`
 

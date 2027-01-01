@@ -145,7 +145,9 @@ import {
   waitingPages,
 } from "./issue-page-threads";
 import { isLiveSocket } from "./live-socket-watch";
+import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
+import { sqlLiteral } from "./seed";
 import { settingsDrawn } from "./settings-drawn";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
@@ -1540,6 +1542,7 @@ test("/threads and /threads/<id> open Threads, a message's address opens where t
   test.setTimeout(300_000);
   await phase(browser, seedWithSecond, async (page, seed) => {
     const key = seed.key;
+    await sql(`UPDATE comments SET moved = true WHERE id = ${sqlLiteral(seed.messages.note)}`);
     const reads = await watchLoad(page);
     const [allFirst, agentsFirst] = await Promise.all([allPages(key), agentsPages(key)]);
     const heldRows = {
@@ -1569,7 +1572,7 @@ test("/threads and /threads/<id> open Threads, a message's address opens where t
         record: seed.messages.agents,
         under: "agents",
       },
-      { path: threadsPath(key, seed.messages.note), record: seed.messages.note, under: "agents" },
+      { path: threadsPath(key, seed.messages.note), record: seed.messages.note, under: "all" },
     ];
     for (const address of addresses) {
       await gotoIssue(page, address.path);
@@ -3019,20 +3022,21 @@ test("a late text comment position answer keeps the Focus branch choice from Con
 });
 
 // SLOW(>=2s): the whole seed, then every page of each choice drawn, and the outline read.
-test("an agent's note and a thread between agents are drawn under Agents in Threads, in no other choice and not in the outline", async ({
+test("an agent's note is drawn under All in Threads and a thread between agents under Agents, each in no other choice and not in the outline", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const { messages, comments } = seed;
+    await sql(`UPDATE comments SET moved = true WHERE id = ${sqlLiteral(messages.note)}`);
     await loadThreads(page, key);
     const drawn: Record<Choice, string[]> = { agents: [], all: [], mine: [], waiting: [] };
     for (const choice of CHOICE_ORDER) {
       await pickChoice(page, choice);
       drawn[choice] = (await drawEveryPage(page, CHOICES[choice])).pages.flat();
     }
-    expect(drawn.agents, "Agents draws no row of the agent's note").toContain(messages.note);
+    expect(drawn.all, "All draws no row of the agent's note").toContain(messages.note);
     expect(drawn.agents, "Agents draws no row of the thread between agents").toContain(
       messages.agents
     );
@@ -3040,9 +3044,13 @@ test("an agent's note and a thread between agents are drawn under Agents in Thre
       expect(drawn[choice], `${CHOICES[choice]} draws the Legion daemon's thread`).not.toContain(
         messages.daemon
       );
+      if (choice !== "all") {
+        expect(drawn[choice], `${CHOICES[choice]} draws the agent's note`).not.toContain(
+          messages.note
+        );
+      }
       if (choice === "agents") continue;
       for (const [id, what] of [
-        [messages.note, "the agent's note"],
         [messages.agents, "the thread between agents"],
         [comments.agentsTalk, "the agents' comments to each other"],
         [comments.status, "the agent's status note"],
@@ -3949,12 +3957,13 @@ test("Threads localizes the stored session reply and keeps the human message as 
     await expect(rootBody.locator(stamp)).toHaveCount(0);
 
     await loadThreads(page, issue.key);
-    const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
     const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
-    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
-    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
     await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
     await expect(humanLine.locator(stamp)).toHaveCount(0);
+    await pickChoice(page, "agents");
+    const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
+    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
     await expectHeadlineCopy(sessionLine.locator(stamp), utc);
 
     const pinnedSession = conversationItemId("comment", sessionRoot.id);

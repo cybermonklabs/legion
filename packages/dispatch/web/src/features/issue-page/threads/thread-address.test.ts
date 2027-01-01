@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import { movedMessage, movedThreadPage } from "../../../__tests__/comment-fixture";
 import type { CommentWithTrees, MessageRead } from "../../../api/types";
 import messagesBareBody from "./fixtures/messages-bare.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
@@ -58,8 +58,29 @@ describe("the choice a record opens under", () => {
     expect(records.map((record) => recordChoice(record, PROJECT))).toEqual(["agents"]);
   });
 
-  test("an agent's note opens under Agents, and a thread a person wrote in under All", () => {
-    expect(choicesOf(NOTE)).toEqual(["agents"]);
+  test("an agent's note that was a message opens under All, and its comment to nobody under Agents", () => {
+    const note = movedMessage(NOTE.message);
+    const choiceOf = (comment: CommentWithTrees) =>
+      threadRecords({ comment, replies: [] }).map((record) => recordChoice(record, PROJECT));
+    expect(choiceOf(note)).toEqual(["all"]);
+    expect(
+      choiceOf({
+        ...note,
+        mentions: [
+          {
+            added_at: note.created_at,
+            delivery: "steer",
+            session_id: null,
+            target: "role:reviewer",
+          },
+        ],
+      }),
+      "a mention that an edit added"
+    ).toEqual(["all"]);
+    expect(choiceOf({ ...note, moved: false })).toEqual(["agents"]);
+  });
+
+  test("a thread a person wrote in opens under All", () => {
     expect(choicesOf(PERSON)).toEqual(["all"]);
   });
 
