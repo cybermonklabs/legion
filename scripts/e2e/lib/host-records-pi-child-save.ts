@@ -976,6 +976,7 @@ async function startChildren(
     ...["default", "smol", "slow", "task", "tiny"].map((role) => `  ${role}: ${MODEL}`),
     "tools:",
     "  xdev: false",
+    "  commands: false",
     "task:",
     `  agentIdleTtlMs: ${idleTtlMs}`,
     "",
