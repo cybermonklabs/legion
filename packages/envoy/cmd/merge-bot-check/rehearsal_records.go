@@ -73,6 +73,7 @@ type rehearsalEntry struct {
 	PostedAt      *time.Time       `json:"posted_at"`
 	ConfirmedAt   *time.Time       `json:"confirmed_at"`
 	RefusedAt     *time.Time       `json:"refused_at"`
+	FailureAt     *time.Time       `json:"failure_posted_at,omitempty"`
 }
 
 func (e rehearsalEntry) sent() time.Time {
@@ -278,15 +279,15 @@ type rehearsalAlert struct {
 	Name      string                 `json:"name"`
 	OpenTime  time.Time              `json:"openTime"`
 	CloseTime *time.Time             `json:"closeTime,omitempty"`
-	Resource  rehearsalAlertResource `json:"resource"`
+	Resource  rehearsalAlertResource `json:"resource,omitempty"`
 	Log       *rehearsalAlertLog     `json:"log,omitempty"`
 	Policy    rehearsalAlertPolicy   `json:"policy"`
 }
 
 type rehearsalAlertResource struct {
 	openObject
-	Type   string            `json:"type"`
-	Labels map[string]string `json:"labels"`
+	Type   string            `json:"type,omitempty"`
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 type rehearsalAlertLog struct {
@@ -505,7 +506,7 @@ func (v *rehearsalView) unlisted() ([]string, error) {
 	named := map[string]bool{}
 	journal, journalErr := v.journal()
 	for _, e := range journal {
-		times := []*time.Time{&e.IntendedAt, e.PostedAt, e.ConfirmedAt, e.RefusedAt}
+		times := []*time.Time{&e.IntendedAt, e.PostedAt, e.ConfirmedAt, e.RefusedAt, e.FailureAt}
 		for _, layer := range e.Layers {
 			times = append(times, layer.LandedAt)
 		}
@@ -658,11 +659,17 @@ func (v *rehearsalView) departedAt(st rehearsalStaging, l rehearsalLeft) (from, 
 		by = *st.EndedAt
 	}
 	if l.Comment != "" {
-		if c, _, found, err := v.departureComment(l); err == nil && found && (by.IsZero() || c.CreatedAt.Before(by)) {
+		c, _, found, err := v.departureComment(l)
+		if err == nil && found && c.Author.Kind == mergeBotKind && c.Author.ID == mergeBotID && c.DeletedAt == nil &&
+			strings.HasPrefix(c.Body, v.departureHeader(l, st)) && (by.IsZero() || c.CreatedAt.Before(by)) {
 			by = c.CreatedAt
 		}
 	}
 	return from, by
+}
+
+func (v *rehearsalView) departureHeader(l rehearsalLeft, st rehearsalStaging) string {
+	return fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\n", l.Number, l.Head, st.ID, v.repo)
 }
 
 func departedText(from, by time.Time) string {
@@ -832,7 +839,7 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 	pod := line.labels["pod_name"]
 	until := line.at.Add(pageWait)
 	var undelivered *rehearsalPage
-	var unsure, open []string
+	var unsure []string
 	otherLine := func(a rehearsalAlert) (rehearsalLine, bool, bool) {
 		if a.OpenTime.Add(-pageWait).Before(v.since) || a.OpenTime.After(v.until) {
 			return rehearsalLine{}, false, false
@@ -847,6 +854,14 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 		return lines[i], true, true
 	}
 	for _, a := range alerts.Alerts {
+		id := a.Name[strings.LastIndex(a.Name, "/")+1:]
+		same := a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] == value })
+		otherValue := !same && a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] != "" })
+		if matching[a.Policy.Name] && !otherValue && a.OpenTime.Before(line.at) && (a.CloseTime == nil || a.CloseTime.After(line.at)) {
+			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s, before the line, and was open at it; Cloud Monitoring sends an additional notification of an open alert when a log entry matches it again, unless the policy's notification rate limit holds it back, and the check reads no notification, so whether the line paged is unknown",
+				id, a.Policy.Name, utcText(a.OpenTime)))
+			continue
+		}
 		var missing []string
 		switch a.Resource.Type {
 		case "":
@@ -855,7 +870,7 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 		default:
 			continue
 		}
-		elsewhere := false
+		elsewhere := otherValue
 		for _, label := range [][2]string{{"project_id", v.log.Project}, {"cluster_name", v.log.Cluster}, {"namespace_name", v.log.Namespace}, {"container_name", v.log.Container}, {"pod_name", pod}} {
 			switch got := a.Resource.Labels[label[0]]; got {
 			case "":
@@ -865,19 +880,15 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 				elsewhere = true
 			}
 		}
-		switch {
-		case elsewhere:
+		if elsewhere {
 			continue
-		case a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] == value }):
-		case a.Log != nil && slices.ContainsFunc(labels, func(label string) bool { _, ok := a.Log.ExtractedLabels[label]; return ok }):
-			continue
-		default:
+		}
+		if !same {
 			missing = append(missing, strings.Join(labels, " or "))
 		}
 		if len(missing) > 0 && !matching[a.Policy.Name] {
 			continue
 		}
-		id := a.Name[strings.LastIndex(a.Name, "/")+1:]
 		opened := !a.OpenTime.Before(line.at) && !a.OpenTime.After(until)
 		late := a.OpenTime.After(until) && !a.OpenTime.After(line.at.Add(pageLate))
 		switch {
@@ -904,11 +915,9 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 				unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s from the line's pod for %s, %s after the line, past the %s the check allows a page, so whether it is the line's page is unknown",
 					id, a.Policy.Name, utcText(a.OpenTime), value, a.OpenTime.Sub(line.at), pageWait))
 			}
-		case opened && !known[a.Policy.Name]:
+		case (opened || late) && !known[a.Policy.Name]:
 			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s, from the line's pod for %s, and the policy's condition does not match the line now, or the policy no longer exists, so whether it is the line's page is unknown",
 				id, a.Policy.Name, utcText(a.OpenTime), value))
-		case matching[a.Policy.Name] && a.OpenTime.Before(line.at) && (a.CloseTime == nil || a.CloseTime.After(line.at)):
-			open = append(open, fmt.Sprintf("; alert %s, which opened at %s before the line, was open, and Cloud Monitoring does not page again for a line of an open alert", id, utcText(a.OpenTime)))
 		}
 	}
 	switch {
@@ -916,16 +925,16 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 		return rehearsalPage{}, errors.New(unsure[0])
 	case undelivered != nil:
 		return *undelivered, nil
-	case len(names) == 0:
-		return rehearsalPage{none: fmt.Sprintf("no alert policy's log condition is the production filter of %q from the bot's container", line.message)}, nil
 	case alerts.ReadAt == nil:
 		return rehearsalPage{}, fmt.Errorf("%s names no time the alerts were read at, so whether an alert opened for the line by %s is unknown", rehearsalAlertsKey, utcText(line.at.Add(pageLate)))
 	case alerts.ReadAt.Before(line.at.Add(pageLate)):
 		return rehearsalPage{}, fmt.Errorf("the alerts of Cloud Monitoring were read at %s, before %s, when an alert for the line at %s could still open, so whether one opened is unknown",
 			utcText(*alerts.ReadAt), utcText(line.at.Add(pageLate)), utcText(line.at))
+	case len(names) == 0:
+		return rehearsalPage{none: fmt.Sprintf("no alert policy's log condition is the production filter of %q from the bot's container, and Cloud Monitoring opened no alert from the line's pod %s for it from %s to %s", line.message, pod, utcText(line.at), utcText(line.at.Add(pageLate)))}, nil
 	}
-	return rehearsalPage{none: fmt.Sprintf("Cloud Monitoring opened no alert of %s from the line's pod %s for it from %s to %s%s",
-		strings.Join(names, ", "), pod, utcText(line.at), utcText(line.at.Add(pageLate)), strings.Join(open, ""))}, nil
+	return rehearsalPage{none: fmt.Sprintf("Cloud Monitoring opened no alert of %s from the line's pod %s for it from %s to %s, and none was open at the line",
+		strings.Join(names, ", "), pod, utcText(line.at), utcText(line.at.Add(pageLate)))}, nil
 }
 
 func productionFilter(line rehearsalLine) string {

@@ -20,7 +20,9 @@ The other commands default to `cybermonklabs/legion` and accept `--repo` to sele
 and Cloud Monitoring's log of failed notification deliveries (`notification_channel_events`, which logs no delivery that succeeds),
 with the token that `--google-token-command` prints (default `gcloud auth print-access-token`).
 The record of the alerts holds the time the check asked for them (`read_at`): an alert can open up to 5 minutes after its line, an alert that opens 5 to 10 minutes after it reads UNKNOWN, and a later one is not the line's page.
-The check reads the alerts that opened up to 10 minutes after `--until`, and finds a line has no page only where `read_at` is 10 minutes or more after the line.
+The check reads the alerts in three lists: those that opened from 12 minutes before `--since` to 10 minutes after `--until`, those that opened before and are still open, and those that opened before and closed after that start.
+An alert of the policy that was open at the line reads UNKNOWN, as Cloud Monitoring can notify again for an open alert and the check reads no notification.
+The check finds a line has no page only where `read_at` is 10 minutes or more after the line.
 From the bot's log it reads each process's start, its `dispatch: merge window on` and `dispatch: shutting down` lines, the merge window's pass lines, the two lines that page, and each member's departure line.
 From Dispatch it reads the stagings by the day each started, from the day before the window, and by the day each ended (`by=ended`).
 From GitHub it reads each staging's chain of commits and their trees for the planted file, and each pull request's issue events (base branch changes) and comments.

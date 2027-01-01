@@ -34,22 +34,25 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               in one comment of the bot's on its Dispatch issue, and the others ran again at their heads
               and merged after their run at its staging commit passed; a comment in the window on the pull
               request that tells the departure with a reason reads UNKNOWN, as no merge bot code writes one
-  second-run  the failed job ran once more at the same staging commit and its rerun ended before the split;
-              the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
+  second-run  the failed job ran once more at the same staging commit and its rerun ended before the split,
+              and no later attempt of the run started before the split; the bot's record of both runs is
+              t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
               the bot made no third call; a call is in the window where its status post is
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
               with a WARN line for which Cloud Monitoring opened an alert of the production policy from
               the line's pod in 5 minutes, and the others merged from the same staging after it left; an
-              alert 5 to 10 minutes after the line, or one that does not name the bot's container and the
-              line's pod, reads UNKNOWN
+              alert 5 to 10 minutes after the line, one that does not name the bot's container, the line's
+              pod, the repository and the resource type, and an alert of the policy that was open at the
+              line (Cloud Monitoring can notify again for it) read UNKNOWN
   restart     the bot restarted during a landing: each process that ran the merge window when the
-              landing began stopped, and a process that started after it started the merge bot for the
-              repository and ended a merge-window pass in the minute after the next merge; a process
-              whose start the log does not hold and whose first line is after the landing began reads
-              UNKNOWN; no member had a merge
-              call after it merged, no member merged twice, and each member that remained then merged
-              once, at its tested head
+              landing began stopped, and a process that started after it logged the merge window on for
+              the repository by the journal's first merge intent of a member that remained; an intent
+              written before one of those processes could last write the journal (its last line, and 30
+              seconds after its shutdown line, as a merge unit it began before then runs on), or a process
+              whose start the log does not hold and whose first line is after the landing began, reads
+              UNKNOWN; no member had a merge call after it merged, no member merged twice, and each
+              member that remained then merged once, at its tested head
 A step that lacks its part of the rehearsal reads UNKNOWN where the journal or the bot's log names a
 staging in the window that Dispatch's staging routes do not list.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
@@ -599,8 +602,41 @@ func (g *googleClient) alertPolicies(ctx context.Context) (json.RawMessage, erro
 }
 
 func (g *googleClient) alerts(ctx context.Context, since, until time.Time) (json.RawMessage, error) {
-	filter := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
-	return g.monitoringList(ctx, "Cloud Monitoring alerts.list", "alerts", "alerts", filter)
+	const name = "Cloud Monitoring alerts.list"
+	from, to := since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano)
+	alerts := []json.RawMessage{}
+	at := map[string]int{}
+	for _, filter := range []string{
+		fmt.Sprintf(`open_time >= %q AND open_time <= %q`, from, to),
+		fmt.Sprintf(`open_time < %q AND state=open`, from),
+		fmt.Sprintf(`open_time < %q AND close_time >= %q`, from, from),
+	} {
+		answer, err := g.monitoringList(ctx, name, "alerts", "alerts", filter)
+		if err != nil {
+			return nil, err
+		}
+		var list struct {
+			Alerts []json.RawMessage `json:"alerts"`
+		}
+		if err := json.Unmarshal(answer, &list); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, raw := range list.Alerts {
+			var alert struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(raw, &alert); err != nil || alert.Name == "" {
+				return nil, fmt.Errorf("%s: an alert has no name", name)
+			}
+			if i, seen := at[alert.Name]; seen {
+				alerts[i] = raw
+				continue
+			}
+			at[alert.Name] = len(alerts)
+			alerts = append(alerts, raw)
+		}
+	}
+	return json.Marshal(map[string][]json.RawMessage{"alerts": alerts})
 }
 
 func gapError(g gaps) error {

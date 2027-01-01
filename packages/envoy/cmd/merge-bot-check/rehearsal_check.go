@@ -18,10 +18,10 @@ const (
 	landingWaitLimit         = 10 * time.Minute
 	landingWaitSlack         = 2 * time.Minute
 	mergeCallWait            = time.Minute
-	landingPassLimit         = time.Minute
 	pageWait                 = 5 * time.Minute
 	pageLate                 = 10 * time.Minute
 	warnSkew                 = 2 * time.Second
+	landUnitBudget           = 30 * time.Second
 	unansweredRead           = "GitHub does not answer the merge bot's read of "
 	mergeBotKind, mergeBotID = "system", "merge-bot"
 )
@@ -378,10 +378,9 @@ func (v *rehearsalView) chain(st rehearsalStaging) (map[int]chainLink, error) {
 
 func (v *rehearsalView) tree(s rehearsalStep) {
 	judged, unread := 0, len(s.out.unknown)
-	stagings, err := v.stagings()
-	if err != nil {
-		s.unread(err)
-		return
+	stagings, stagingsErr := v.stagings()
+	if stagingsErr != nil {
+		s.unread(stagingsErr)
 	}
 	journal, err := v.journal()
 	if err != nil {
@@ -431,7 +430,7 @@ func (v *rehearsalView) tree(s rehearsalStep) {
 			s.fail("#%d's merge commit %s %s", number, commit, why)
 		}
 		if !m.listed {
-			if !unlisted[m.row] {
+			if stagingsErr == nil && !unlisted[m.row] {
 				unlisted[m.row] = true
 				s.unread(fmt.Errorf("journal row %d records a merge from staging %s, which Dispatch's staging route does not list in the window", m.row, m.staging))
 			}
@@ -792,7 +791,7 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		s.fail("#%d left staging %s at %s, which is not its staged head %s", n, from.ID, l.Head, p.member.Head)
 		return
 	}
-	header := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\n", n, l.Head, from.ID, v.repo)
+	header := v.departureHeader(l, from)
 	told := v.issueTold(l, from, header)
 	if told.err == nil && told.count > 1 {
 		s.fail("#%d left with its reason in %d comments on Dispatch's issue %s, not one", n, told.count, told.issue)
@@ -1080,9 +1079,7 @@ func (v *rehearsalView) secondRunOf(s rehearsalStep, first rehearsalStaging, sta
 	}
 	if split.IsZero() {
 		v.lacks(s, "the planted group did not split: no later staging of group %s holds part of staging %s", first.GroupID, first.ID)
-		return
-	}
-	if first.EndedAt != nil && first.EndedAt.Before(split) {
+	} else if first.EndedAt != nil && first.EndedAt.Before(split) {
 		split = *first.EndedAt
 	}
 	v.retried(s, first, runID, split)
@@ -1095,13 +1092,20 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 		s.unread(err)
 		return
 	}
-	switch {
-	case run.RunAttempt < 2:
+	if run.RunAttempt < 2 {
 		s.fail("no second run: run %d of staging %s has %d attempt", runID, first.ID, run.RunAttempt)
 		return
-	case run.RunAttempt > 2:
-		s.fail("run %d of staging %s has %d attempts, not 2: the failed job ran more than once more", runID, first.ID, run.RunAttempt)
-		return
+	}
+	for n := 3; n <= run.RunAttempt; n++ {
+		later, err := v.attempt(runID, n)
+		switch {
+		case err != nil:
+			s.unread(err)
+		case split.IsZero():
+			s.unread(fmt.Errorf("run %d attempt %d started at %s, and the time the group split is unknown, so whether the run ran a third time before the split is unknown", runID, n, utcText(later.RunStartedAt)))
+		case later.RunStartedAt.Before(split):
+			s.fail("run %d attempt %d started at %s, before the group split at %s: the run ran a third time before the split, not once more", runID, n, utcText(later.RunStartedAt), utcText(split))
+		}
 	}
 	one, oneErr := v.attempt(runID, 1)
 	two, twoErr := v.attempt(runID, 2)
@@ -1125,7 +1129,7 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 	switch {
 	case two.HeadSHA != first.SHA:
 		s.fail("attempt 2 of run %d ran at another staging commit, %s, not %s", runID, two.HeadSHA, first.SHA)
-	case !two.RunStartedAt.Before(split):
+	case !split.IsZero() && !two.RunStartedAt.Before(split):
 		s.fail("attempt 2 of run %d started at %s, after the group split at %s", runID, utcText(two.RunStartedAt), utcText(split))
 	}
 	failedNames := map[string]int{}
@@ -1172,7 +1176,7 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 		rerun := reruns[0]
 		switch {
 		case rerun.Status != "completed":
-			s.fail("attempt 2 of run %d lists job %s as %s, not completed, and the group split at %s", runID, name, rerun.Status, utcText(split))
+			s.fail("attempt 2 of run %d lists job %s as %s, not completed", runID, name, rerun.Status)
 		case rerun.Conclusion == nil:
 			unsure = true
 			s.unread(fmt.Errorf("attempt 2 of run %d lists job %s as completed with no conclusion, so whether it ran again is unknown", runID, name))
@@ -1181,7 +1185,7 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 		case rerun.CompletedAt == nil:
 			unsure = true
 			s.unread(fmt.Errorf("attempt 2 of run %d lists job %s as completed with no completion time", runID, name))
-		case !rerun.CompletedAt.Before(split):
+		case !split.IsZero() && !rerun.CompletedAt.Before(split):
 			s.fail("attempt 2 of run %d ended job %s at %s, after the group split at %s", runID, name, utcText(*rerun.CompletedAt), utcText(split))
 		case rerun.CompletedAt.After(ended):
 			ended = *rerun.CompletedAt
@@ -1191,7 +1195,7 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 		s.unread(fmt.Errorf("attempt 1 of run %d failed, and its jobs list no failed job", runID))
 		return
 	}
-	if s.failed() == before && !unsure && !ended.IsZero() {
+	if s.failed() == before && !unsure && !ended.IsZero() && !split.IsZero() {
 		s.note("run %d ran its failed jobs again at staging commit %s, attempt 2 from %s, the last of them ending at %s, before the split at %s", runID, first.SHA, utcText(two.RunStartedAt), utcText(ended), utcText(split))
 	}
 }
@@ -1761,25 +1765,19 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 			continue
 		}
 		merges, _ := v.mergesFrom(journal, st.ID)
-		var firstMerge time.Time
-		first := 0
+		var firstIntent time.Time
+		first, row := 0, int64(0)
 		for _, m := range remaining {
 			for _, found := range merges[m.Number] {
-				if firstMerge.IsZero() || found.layer.LandedAt.Before(firstMerge) {
-					firstMerge, first = *found.layer.LandedAt, m.Number
+				if firstIntent.IsZero() || found.row.IntendedAt.Before(firstIntent) {
+					firstIntent, first, row = found.row.IntendedAt, m.Number, found.row.ID
 				}
 			}
-		}
-		if i := slices.IndexFunc(old, func(p rehearsalProcess) bool { return !p.shutdown && !firstMerge.IsZero() && !firstMerge.After(p.next) }); i >= 0 {
-			judged = true
-			s.unread(fmt.Errorf("#%d merged at %s, before pod %s started again at %s: the pod's old process, which ran when the landing of staging %s began, logged last at %s and no shutdown, so whether it made the merge is unknown",
-				first, utcText(firstMerge), old[i].pod, utcText(old[i].next), st.ID, utcText(old[i].lines[len(old[i].lines)-1].at)))
-			continue
 		}
 		var on []rehearsalProcess
 		for _, p := range processes {
 			if p.started.After(began) && slices.ContainsFunc(p.lines, func(l rehearsalLine) bool {
-				return l.message == rehearsalWindowOn && (firstMerge.IsZero() || !l.at.After(firstMerge)) &&
+				return l.message == rehearsalWindowOn && (firstIntent.IsZero() || !l.at.After(firstIntent)) &&
 					slices.ContainsFunc(windowRepositories(l.fields["repositories"]), func(repo string) bool { return strings.EqualFold(repo, v.repo) })
 			}) {
 				on = append(on, p)
@@ -1787,22 +1785,30 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		}
 		if len(on) == 0 {
 			by := ""
-			if !firstMerge.IsZero() {
-				by = " by " + utcText(firstMerge) + ", the first merge of a member that remained"
+			if !firstIntent.IsZero() {
+				by = " by " + utcText(firstIntent) + ", when journal row " + strconv.FormatInt(row, 10) + " intended the first merge of a member that remained"
 			}
 			details = append(details, fmt.Sprintf("staging %s: no process that started after its landing began at %s logged %q for %s%s", st.ID, utcText(began), rehearsalWindowOn, v.repo, by))
 			continue
 		}
 		judged = true
-		if !firstMerge.IsZero() && !slices.ContainsFunc(on, func(p rehearsalProcess) bool {
-			return slices.ContainsFunc(p.lines, func(l rehearsalLine) bool {
-				return l.fields["lease"] == rehearsalWindowLease && l.message != rehearsalPassSkipped && slices.Contains(rehearsalPassLines, l.message) &&
-					!l.at.Before(firstMerge) && !l.at.After(firstMerge.Add(landingPassLimit))
-			})
-		}) {
-			s.unread(fmt.Errorf("no process that started after the landing of staging %s began at %s and logged %q for %s logged the end of a merge-window pass that ran from %s to %s, the %s a landing pass may last, when #%d merged, so whether a new process ran the landing is unknown",
-				st.ID, utcText(began), rehearsalWindowOn, v.repo, utcText(firstMerge), utcText(firstMerge.Add(landingPassLimit)), landingPassLimit, first))
-			continue
+		var stop time.Time
+		stopPod, stopWhy := "", ""
+		for _, p := range old {
+			at, why := p.lines[len(p.lines)-1].at, "its last line"
+			switch {
+			case p.shutdown && p.shutAt.Add(landUnitBudget).After(at):
+				at, why = p.shutAt.Add(landUnitBudget), fmt.Sprintf("%s after its line %q at %s: a merge unit it began before it shut down writes the journal for up to %s", landUnitBudget, rehearsalShuttingDown, utcText(p.shutAt), landUnitBudget)
+			case !p.shutdown && p.next.After(at):
+				at, why = p.next, "its pod's next start"
+			}
+			if at.After(stop) {
+				stop, stopPod, stopWhy = at, p.pod, why
+			}
+		}
+		if !firstIntent.IsZero() && !firstIntent.After(stop) {
+			s.unread(fmt.Errorf("journal row %d intended #%d's merge at %s, and the process of pod %s, which ran when the landing of staging %s began, could write the journal until %s (%s), so whether a process that started after the restart made the merge is unknown",
+				row, first, utcText(firstIntent), stopPod, st.ID, utcText(stop), stopWhy))
 		}
 		v.restartedLanding(s, st, last, journal, remaining)
 	}
@@ -1823,6 +1829,7 @@ type rehearsalProcess struct {
 	lines    []rehearsalLine
 	stopped  bool
 	shutdown bool
+	shutAt   time.Time
 }
 
 func (v *rehearsalView) processes(lines []rehearsalLine) []rehearsalProcess {
@@ -1851,6 +1858,9 @@ func (v *rehearsalView) processes(lines []rehearsalLine) []rehearsalProcess {
 		if line.message == rehearsalShuttingDown {
 			out[i].stopped = true
 			out[i].shutdown = true
+			if out[i].shutAt.IsZero() {
+				out[i].shutAt = line.at
+			}
 		}
 	}
 	return out
