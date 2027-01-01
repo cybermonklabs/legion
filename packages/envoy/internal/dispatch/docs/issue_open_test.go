@@ -2896,6 +2896,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsService(t, database)
 	service.storeDelivery = time.Hour
+	service.srv.OnLastPeer = nil
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
 	settleCurrentGeneration(t, service, artifactID)
