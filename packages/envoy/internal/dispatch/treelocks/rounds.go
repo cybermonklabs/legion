@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -163,7 +164,7 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 // without the locks of trees. The same trees are a TooManyError, and other trees are a miss.
 func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
 	if !write.TreesAlone {
-		if _, err := advisorystore.LockDeploymentIssueDependencies(deploymentMode).Exec(ctx, tx); err != nil {
+		if err := store.LockDependencyGraph(ctx, tx, deploymentMode); err != nil {
 			return nil, err
 		}
 	}
@@ -290,16 +291,12 @@ func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
 			trees.absent[issue] = struct{}{}
 		}
 	}
-	var takes advisorystore.Batch
-	batch := &pgx.Batch{}
+	takes := make([]store.DependencyTree, 0, len(locks))
 	for _, id := range slices.Sorted(maps.Keys(locks)) {
-		takes.Queue(batch, advisorystore.LockDependencyTree(locks[id].root, locks[id].mode))
+		takes = append(takes, store.DependencyTree{ID: id, Root: locks[id].root, Mode: locks[id].mode})
 		trees.held[id] = locks[id].mode
 	}
-	if batch.Len() == 0 {
-		return trees, nil
-	}
-	return trees, takes.Send(ctx, tx, batch).Close()
+	return trees, store.LockDependencyTrees(ctx, tx, takes)
 }
 
 type misses struct {
