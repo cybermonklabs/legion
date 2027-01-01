@@ -316,6 +316,9 @@ func init() {
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
 	maps.Copy(contentInstalledRegistry, droppedTables)
 	markOnePlan(RowSecurityClasses, true)
+	addressed := RowSecurityClasses["messages"]
+	addressed.reachesUnseen = true
+	RowSecurityClasses["messages"] = addressed
 	markPrimaryKeyRead(RowSecurityClasses)
 }
 

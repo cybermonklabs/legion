@@ -178,9 +178,9 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 	ctx := context.Background()
 	database := storetest.Open(t)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	restatement := graphEdgesStatement + viewText(t, kindsRestatement)
+	restatement := graphEdgesStatement + viewText(t, newestRestatement)
 	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", kindsRestatement, blockRefProbeKindTest, count)
+		t.Fatalf("%s holds %q %d times, not once", newestRestatement, blockRefProbeKindTest, count)
 	}
 	readers := []model.Actor{model.ServerReader}
 	for _, who := range append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor) {

@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 const DefaultListenerPort = 9020
@@ -256,6 +258,43 @@ func (c ListenerConfig) Check() error {
 	return CheckConsumerNames("consumerNames", c.ConsumerNames)
 }
 
+func checkNATSURLs(input, setting string, urls []string) error {
+	for i, u := range urls {
+		if bus.HoldsSeed(u) {
+			return InputErrorf(input, "%w", SeedRefusal(fmt.Sprintf("%s[%d]", input, i)))
+		}
+		if strings.TrimSpace(u) == "" {
+			return InputErrorf(input, "%s[%d] is empty", input, i)
+		}
+		if strings.Contains(u, ",") {
+			return InputErrorf(input, "%s[%d] contains a comma, which separates URLs in %s", input, i, setting)
+		}
+		if strings.ContainsFunc(u, unicode.IsControl) {
+			return InputErrorf(input, "%s[%d] contains a control character", input, i)
+		}
+	}
+	return nil
+}
+
+// DispatchNativeNATSURLs is the value of EnvDispatchNativeNATSURLs for a component's nativeNatsUrls, and empty
+// where that input is. It refuses a list that Dispatch would refuse at its start, and a server of the
+// container's own.
+func DispatchNativeNATSURLs(urls []string) (string, error) {
+	const input = "nativeNatsUrls"
+	if err := checkNATSURLs(input, EnvDispatchNativeNATSURLs, urls); err != nil {
+		return "", err
+	}
+	for i, u := range urls {
+		if bus.LocalNATSURL(u) {
+			return "", InputErrorf(input, "%s[%d] names a local NATS server, which Dispatch's container would look for in itself", input, i)
+		}
+	}
+	if _, position, why := natsurl.Check(urls); why != "" {
+		return "", InputErrorf(input, "%s[%d] cannot be read: %s", input, position-1, why)
+	}
+	return strings.Join(urls, ","), nil
+}
+
 func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if err := c.Check(); err != nil {
 		return nil, err
@@ -263,20 +302,10 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if len(natsURLs) == 0 {
 		return nil, InputErrorf("natsUrls", "natsUrls needs at least one URL")
 	}
-	remote := false
+	if err := checkNATSURLs("natsUrls", EnvNATSURLs, natsURLs); err != nil {
+		return nil, err
+	}
 	for i, u := range natsURLs {
-		if bus.HoldsSeed(u) {
-			return nil, InputErrorf("natsUrls", "%w", SeedRefusal(fmt.Sprintf("natsUrls[%d]", i)))
-		}
-		if strings.TrimSpace(u) == "" {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] is empty", i)
-		}
-		if strings.Contains(u, ",") {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a comma, which separates URLs in NATS_URLS", i)
-		}
-		if strings.ContainsFunc(u, unicode.IsControl) {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a control character", i)
-		}
 		if c.NATSServiceTokenFile != "" {
 			address := u
 			if !strings.Contains(address, "://") {
@@ -287,10 +316,8 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 				return nil, InputErrorf("natsUrls", "natsUrls[%d] must name a NATS server without URL credentials when a service token file is set", i)
 			}
 		}
-		if !bus.LocalNATSURL(u) {
-			remote = true
-		}
 	}
+	remote := slices.ContainsFunc(natsURLs, func(u string) bool { return !bus.LocalNATSURL(u) })
 	env := []string{"PORT=" + strconv.Itoa(c.Port)}
 	if c.ListenHost != "" {
 		env = append(env, "ENVOY_LISTEN_HOST="+c.ListenHost)
