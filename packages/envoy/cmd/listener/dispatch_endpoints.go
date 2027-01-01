@@ -45,7 +45,9 @@ const (
 	dispatchEndpointSecondsMetric  = "envoy_dispatch_endpoint_duration_seconds"
 )
 
-const dispatchEndpointsInFlight = 64
+// dispatchEndpointsInFlight has room for two broadcasts beside the other requests. A broadcast asks for each of
+// its recipients at once (contracts.MaxBroadcastRecipients), and one answer that says busy fails all of it.
+const dispatchEndpointsInFlight = 256
 
 const dispatchEndpointsRenewInterval = 5 * time.Second
 
@@ -59,6 +61,7 @@ var dispatchEndpointOutcomes = map[string][]string{
 		listenerwire.DispatchOutcomeHandedOff, listenerwire.DispatchOutcomeUnknown, listenerwire.DispatchOutcomeRefused,
 		listenerwire.DispatchOutcomeOutsideProjects, listenerwire.DispatchOutcomeSession,
 		listenerwire.DispatchOutcomeRegistration, listenerwire.DispatchOutcomeOwner, listenerwire.DispatchOutcomeNotFound,
+		listenerwire.DispatchOutcomeStoppedRegistration, listenerwire.DispatchOutcomeStillRegistered,
 	},
 	native.DispatchEndpointSessionsSuccessors: {listenerwire.DispatchOutcomeSuccessors},
 	native.DispatchEndpointSessionsRoles:      {listenerwire.DispatchOutcomeRoles},
@@ -208,7 +211,7 @@ func (e *dispatchEndpoints) serve(msg *nats.Msg, received time.Time, endpoint st
 		if panicked := recover(); panicked != nil {
 			e.logger.Error("listener panicked on a request to an endpoint for Dispatch",
 				append(call.named(), slog.String("panic", fmt.Sprintf("%T", panicked)), slog.String("stack", string(debug.Stack())))...)
-			e.answer(msg, received, call.unavailable(listenerwire.DispatchUnavailableFailed, errEndpointPanicked))
+			e.answer(msg, received, call.failed(errEndpointPanicked))
 		}
 	}()
 	ctx, cancel := clock.WithShownTimeout(e.d.clk(), context.Background(), listenerSendRequestBudget)
@@ -252,6 +255,7 @@ func respond(msg *nats.Msg, body any) error {
 
 type endpointCall struct {
 	endpoint, requestID, sessionID, asker string
+	acts                                  bool
 
 	outcome, reason, failure string
 	body                     any
@@ -259,7 +263,7 @@ type endpointCall struct {
 
 func newEndpointCall(endpoint string, request []byte) endpointCall {
 	names := listenerwire.ReadDispatchRequestNames(request)
-	return endpointCall{endpoint: endpoint, requestID: names.RequestID, sessionID: names.SessionID, asker: names.Asker}
+	return endpointCall{endpoint: endpoint, requestID: names.RequestID, sessionID: names.SessionID, asker: names.Asker, acts: names.Acts}
 }
 
 func (c endpointCall) named() []slog.Attr {
@@ -284,6 +288,14 @@ func (c endpointCall) badRequest(err error) endpointCall {
 	return c.with(listenerwire.DispatchOutcomeBadRequest, listenerwire.DispatchBadRequest{
 		RequestID: c.requestID, Outcome: listenerwire.DispatchOutcomeBadRequest, Error: c.failure,
 	})
+}
+
+// failed answers a request whose duty ended with no word on what it did.
+func (c endpointCall) failed(err error) endpointCall {
+	if c.acts {
+		return c.unavailable(listenerwire.DispatchUnavailableMaybeStored, err)
+	}
+	return c.unavailable(listenerwire.DispatchUnavailableFailed, err)
 }
 
 func (c endpointCall) unavailable(reason string, err error) endpointCall {

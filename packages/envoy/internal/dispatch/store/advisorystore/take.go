@@ -398,8 +398,8 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 }
 
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
-// repos[i] in one statement, each key once and in the order of the keys, as the walk of stored
-// merged pull requests does before it locks their head rows.
+// repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
+// tasks to pull requests does before it reads them.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
@@ -517,11 +517,6 @@ func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive,
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
-}
-
-// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
-func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
 }
 
 // LockSessionMoves takes the lock of the moves of session, a session id.

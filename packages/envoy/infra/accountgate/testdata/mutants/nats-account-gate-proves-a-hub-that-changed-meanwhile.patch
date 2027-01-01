@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareRunsOneJobOfItsOwn
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -213,7 +213,7 @@
+@@ -228,7 +228,7 @@
  	if err != nil {
- 		return err
+ 		return Passed{}, err
  	}
 -	if !now.sees(after) {
 +	if after == nil {
- 		return fmt.Errorf("%s changed while its servers were compared", g.name())
+ 		return Passed{}, fmt.Errorf("%s changed while its servers were compared", g.name())
  	}
- 	return natsproof.Write(ctx, g.proofs, version, digest)
+ 	return now, natsproof.Write(ctx, g.proofs, run, digest)

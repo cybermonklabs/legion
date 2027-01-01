@@ -221,21 +221,24 @@ func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool,
 	return false, nil
 }
 
+// holdWindowFacts locks the facts of a pull request, and makes their row where there is none. It
+// answers whether it made the row or, with touch, dated it.
+func holdWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int, head string, touch bool) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
+		on conflict (repo, number) do update set updated_at = clock_timestamp() where $5::boolean`,
+		repo, number, head, windowNames(mergewindow.UnreadState), touch)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
 func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	onConflict := "do update set updated_at = pull_request_window_facts.updated_at where false"
-	if touch {
-		onConflict = "do update set updated_at = clock_timestamp()"
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) `+onConflict,
-		repo, number, head, windowNames(mergewindow.UnreadState)); err != nil {
+	if _, err := holdWindowFacts(ctx, tx, repo, number, head, touch); err != nil {
 		return false, err
 	}
 	wrote, err := write(tx)
@@ -343,8 +346,47 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 		if err != nil {
 			return false, err
 		}
+		repositoryCross := cross
+		if repositoryCross == nil && e.p["head_repo_deleted"] == "true" {
+			repositoryCross = new(true)
+		}
+		if tag.RowsAffected() > 0 && repositoryCross != nil {
+			if err := recordWindowRepositoryObservation(ctx, tx, e.repo, number, head, envelopePullIdentity(e.p),
+				eventAt, receivedAt(ctx), *repositoryCross); err != nil {
+				return false, err
+			}
+		}
 		return requested || tag.RowsAffected() > 0, nil
 	})
+}
+
+func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross bool) error {
+	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
+		return nil
+	}
+	var stamp *time.Time
+	if !observed.IsZero() {
+		stamp = &observed
+	}
+	_, err := tx.Exec(ctx, `
+		with observation as materialized (select coalesce($7::timestamptz, clock_timestamp()) as received_at)
+		update pull_request_window_facts f
+		set verified_repository_head_sha = $3, verified_pull_repository_id = $4, verified_pull_request_id = $5,
+		    verified_repository_event_at = $6, verified_repository_received_at = observation.received_at,
+		    verified_cross_repository = $8
+		from observation where f.repo = $1 and f.number = $2
+		    and case when f.verified_cross_repository is not null
+		             and f.verified_cross_repository <> $8
+		             and (f.verified_repository_head_sha, f.verified_pull_repository_id,
+		                  f.verified_pull_request_id, f.verified_repository_event_at)
+		                 is not distinct from ($3, $4, $5, $6)
+		        then $8
+		        else f.verified_repository_received_at is null
+		          or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
+		             > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at)
+		    end`,
+		repo, number, head, ids.repositoryID, ids.pullID, eventAt, stamp, cross)
+	return err
 }
 
 func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {

@@ -34,7 +34,6 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('project-artifacts:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('lens-kind:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`,
-		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ci-merged-head:' OPERATOR(pg_catalog.||) pg_catalog.lower($1::pg_catalog.text) OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ci_lane_controls'))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('delivery-session-groups'))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('search-coverage-counts'))`,
@@ -62,7 +61,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		}
 	}
 	for _, sql := range []string{
-		ownerLock, PullRequestHeadsLock, PullRequestHeadRowsLock, SessionOwnersLock,
+		ownerLock, PullRequestHeadsLock, SessionOwnersLock,
 		`select pg_catalog.pg_advisory_lock($1)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`,
 		`select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`,

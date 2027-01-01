@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerconn"
@@ -1381,6 +1382,10 @@ func main() {
 			delivery.interestRowHeld = interestRowHeld
 			delivery.consumerCounts = deliverySeries.consumers
 			delivery.outcomes = deliverySeries.outcomes
+			if !cfg.HostListener {
+				delivery.paths = sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()})
+			}
+			delivery.handedOver.ctx = passesCtx
 			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 			if err != nil {
 				delivery.close()
@@ -1391,6 +1396,7 @@ func main() {
 		})
 	observeSessionConsumers(delivery.consumers)
 	serveInterestRowsHeld(met, delivery)
+	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
@@ -1413,7 +1419,7 @@ func main() {
 			return connectRelaySockets(cfg, edge, start)
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
-		sockets.records = records
+		sockets.records, sockets.delivery = records, delivery
 	}
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
@@ -1610,6 +1616,7 @@ func main() {
 		startListenerReadyReports(passesCtx, wakes, logger, listenerReadyInterval)
 	}
 
+	kvLoopsDone = append(kvLoopsDone, delivery.startFollowingPaths(passesCtx))
 	startLegacySubjectsLog(passesCtx, logger, met, legacySubjectsLogInterval)
 
 	kvLoopsDone = append(kvLoopsDone, startPresenceObserver(passesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger))
