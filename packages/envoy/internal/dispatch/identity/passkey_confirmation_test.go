@@ -231,7 +231,12 @@ func TestPasskeySweepChecksOnlyDueCredentialsAndSkipsFailedReads(t *testing.T) {
 	database := storetest.Open(t)
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	pool := fixedDatabaseClock(t, database, now)
-	old, cutoff, fresh := now.Add(-2*MembershipMaxAge), now.Add(-MembershipMaxAge), now.Add(-MembershipMaxAge+time.Second)
+	const interval = time.Minute
+	dueAge := SweepDueAge(interval)
+	if dueAge+2*interval >= MembershipMaxAge {
+		t.Fatalf("a sweep every %s checks accounts %s old, which leaves no two passes before the hour", interval, dueAge)
+	}
+	old, cutoff, fresh := now.Add(-2*MembershipMaxAge), now.Add(-dueAge), now.Add(-dueAge+time.Second)
 	rows := []struct {
 		email          string
 		at             *time.Time
@@ -263,7 +268,7 @@ func TestPasskeySweepChecksOnlyDueCredentialsAndSkipsFailedReads(t *testing.T) {
 		}
 		return listed(ctx, q, email)
 	}
-	if err := p.SweepUninvited(t.Context()); err != nil {
+	if err := p.SweepUninvited(t.Context(), interval); err != nil {
 		t.Fatal(err)
 	}
 	wantRead := []string{rows[0].email, rows[1].email, rows[2].email, rows[3].email}
@@ -293,7 +298,7 @@ func TestPasskeySweepChecksOnlyDueCredentialsAndSkipsFailedReads(t *testing.T) {
 	}
 	ended := passkeyState(t, pool, rows[1].email)
 	read = nil
-	if err := p.SweepUninvited(t.Context()); err != nil {
+	if err := p.SweepUninvited(t.Context(), interval); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(read, []string{rows[0].email}) || passkeyState(t, pool, rows[1].email) != ended {

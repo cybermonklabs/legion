@@ -40,7 +40,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	runner.startJob(jobDeliveryResume, func() {
 		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], func(ctx context.Context) error {
 			if state.passkeys != nil {
-				if err := state.passkeys.SweepUninvited(ctx); err != nil {
+				if err := state.passkeys.SweepUninvited(ctx, maintenanceInterval); err != nil {
 					slog.Warn("dispatch: passkey access recheck failed", "error", err)
 				}
 			}

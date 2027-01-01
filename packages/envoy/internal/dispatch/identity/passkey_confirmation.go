@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -100,19 +101,30 @@ func (p *Passkeys) end(ctx context.Context, email string) error {
 	return err
 }
 
-// SweepUninvited checks only due accounts that still hold a passkey, including people with no
-// session. Each account is locked before its invitation is read. A failed account changes
+// SweepDueAge is how old a passkey confirmation is when a sweep that passes every interval checks
+// it again. It leaves three intervals before MembershipMaxAge, so a pass that runs late still
+// checks the account before its hour ends. An account whose invitation went is then ended within
+// that hour, and with its generation every session, command-bar grant and push subscription it
+// signed in, whatever another sign-in method of the same address confirms. An interval too long to
+// keep that bound checks accounts half an hour old.
+func SweepDueAge(interval time.Duration) time.Duration {
+	return MembershipMaxAge - min(3*interval, MembershipMaxAge/2)
+}
+
+// SweepUninvited checks only due accounts (SweepDueAge) that still hold a passkey, including people
+// with no session. Each account is locked before its invitation is read. A failed account changes
 // nothing, is logged, and does not stop the next account. An ended account is never selected
 // again; an invited one gets a fresh confirmation even if its previous confirmation was null.
-func (p *Passkeys) SweepUninvited(ctx context.Context) error {
-	emails, err := p.store.AccountsDueForSweep(ctx, MembershipMaxAge)
+func (p *Passkeys) SweepUninvited(ctx context.Context, interval time.Duration) error {
+	dueAge := SweepDueAge(interval)
+	emails, err := p.store.AccountsDueForSweep(ctx, dueAge)
 	if err != nil {
 		return err
 	}
 	for _, email := range emails {
 		var ended bool
 		err := pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
-			due, err := p.store.LockAccountDueForSweepTx(ctx, tx, email, MembershipMaxAge)
+			due, err := p.store.LockAccountDueForSweepTx(ctx, tx, email, dueAge)
 			if err != nil || !due {
 				return err
 			}
