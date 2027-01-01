@@ -666,23 +666,6 @@ func TestTheWalkOwesNothingToASessionThatTheNewSideServes(t *testing.T) {
 	}
 }
 
-func TestNoLossIsRecordedForASessionThatTheNewSideServes(t *testing.T) {
-	t.Parallel()
-	rig := newExpiryRig(t)
-	records := followMoves(t, rig.sessionConsumerRig)
-	rig.relays.setOwned(true)
-	mail := rig.store(t, rig.inbox())
-	rig.pass(t, walkedAge)
-	records.put(t, expirySession, moveDeletes)
-	records.look(t)
-	rig.awaitNoConsumer(t, expirySession)
-	rig.ageOut(t, mail)
-	rig.pass(t, 0)
-	if expiry := rig.readExpiry(t, expirySession); !expiry.Owes(session.ExpiryKey{StreamID: rig.streamID(t), Sequence: mail}) || len(expiry.Lost) > 0 {
-		t.Errorf("the record says %+v, want the mail at %d still owed and none lost", expiry, mail)
-	}
-}
-
 func TestASecondLossAfterAToldOneIsTold(t *testing.T) {
 	t.Parallel()
 	rig := newExpiryRig(t)

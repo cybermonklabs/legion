@@ -104,8 +104,9 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	passes := func(recipient expiryRecipient) bool {
 		return m.expiry.floors[recipient.record.SessionID].floor >= c.next.Sequence
 	}
+	moved := func(recipient expiryRecipient) bool { return m.delivery.hasMoved(recipient.record.SessionID) }
 	reaches := func(recipient expiryRecipient) bool {
-		return expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
+		return !moved(recipient) && expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
 	}
 	var beaten []error
 	owe := func(owed []expiryRecipient) (bool, error) {
@@ -124,9 +125,8 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		}
 		return true, nil
 	}
-	moved := func(recipient expiryRecipient) bool { return m.delivery.hasMoved(recipient.record.SessionID) }
 	var unread, passed []expiryRecipient
-	for _, recipient := range slices.DeleteFunc(recipients, moved) {
+	for _, recipient := range recipients {
 		if passes(recipient) {
 			passed = append(passed, recipient)
 		} else if reaches(recipient) {
@@ -470,7 +470,7 @@ func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string, s
 	slices.Sort(judged)
 	running := slices.DeleteFunc(slices.Compact(judged), func(sessionID string) bool {
 		entry, state := m.sessions.Lookup(sessionID)
-		return state != session.Live || entry.MachineID != m.machineID || m.expiryStarting(sessionID) || m.delivery.hasMoved(sessionID)
+		return state != session.Live || entry.MachineID != m.machineID || m.expiryStarting(sessionID)
 	})
 	var failed []error
 	for window := range slices.Chunk(running, expiryPositionReadsAtOnce) {

@@ -27,8 +27,8 @@ const (
 // Answer is what the listener goes by for one act. Unread says that Side comes from the proof that the
 // session never moved, and not from a record. NoPlace says that the last move ended on the old side and
 // that nobody knows the session's place. Delete says that the session's open record permits the delete
-// of the old consumer. HandedOver says so too, and also that the last move ended on the new side: the
-// listener then has no consumer that tells what the session has read, and the move cannot go back. Word
+// of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
+// side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
 // Lack says what is missing where Side is NotKnown.
 type Answer struct {
