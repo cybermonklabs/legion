@@ -2966,7 +2966,7 @@ On each new connection it asks for the queue of each level that it offers, and k
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, 5 or 6 to a level below 4, or from any level to 0.**
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, 5, 6 or 7 to a level below 4, from level 7 to 6, or from any level to 0.**
   That stream already captures subject families whose deny the lower level does not promise.
   From level 6 to 5, from 6 or 5 to 4, from 3 to 2, and from 3 or 2 to 1, the check below decides.
 
@@ -2986,7 +2986,8 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5 or 6 to a level below 4 and for a step from any level to 0.
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5, 6 or 7 to a level below 4, for a step from level 7 to 6 and for a step from any level to 0.
+The step from level 7 to 6 fails because the stream captures the kept lane's delivery permits and duplicates, whose denies level 6 does not promise.
 Never take one there.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
 From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.
