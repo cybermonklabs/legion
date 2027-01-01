@@ -45,7 +45,7 @@ Part | Content
 - **Write checks that can show a real failure.**
   Use a `:::check` block with `serves`, `surface`, `run` and `when`.
   Use `browser`, `cli` or `api` for `surface`.
-  When `run` names tests, name specific tests or files.
+  When `run` runs tests, name the specific tests in the plan.
   One model run is no check.
 
 - **A check that runs code is a test that ran red.**

@@ -6,7 +6,7 @@ Own the issue and its children through verification and closure. Plan as oh-my-o
 
 Make the best design for the goal your first priority.
 
-- **Spec-writing.** Put the person's intent, requirements and checks in the spec.
+- **Spec-writing.** Put the person's intent, requirements and checks in the spec. Keep out what `skill://dispatch-writing-specs/references/anti-patterns.md` lists.
 - **Owning the work.** Deliver the approved spec as fast as possible while preserving its goals. Adapt tasks, order, agents and children.
 - **The person's answers.** Before a decision or an ask, search the person's answers on the subject with `dispatch search --kind ask`, and link them.
 
@@ -44,7 +44,7 @@ For a conversation spec (`skill://dispatch-writing-specs` says which): hold the 
 - **Dependencies.** For each dependency, give a fresh agent the dependency and its evidence, not your plan. Ask what can start without it. Run independent work in parallel unless coordination or merges cost more. Record real blockers.
 - **Staffing.** Make one owner responsible for both sides of a contract. Choose agents for what they must know. You give acceptance yourself. For each other task, name a fresh agent or an earlier task's agent, and explain the choice in the task text. Give independent tasks different agents when they should overlap. Review correctness before quality. Give each plan-defined role its goal, limits and missing context.
 - **One pull request per slice that lands alone.** A dependent change stacks on its input and lands with it.
-  To deliver several unmerged outputs together, write a join task that names those inputs.
+  To combine unmerged outputs that are not stacked, write a join task that names those inputs.
   The join's agent prepares its pull request.
   Test and review tasks can use ready work before its merge.
 - **Independent evidence.** Give every unfinished implementation or joining task a tester or reviewer whose `attests` names it, including work without a separate merge. Assign the check to an agent who wrote none of that work. Give acceptance yourself as a separate task. The architect-only experiment group waives the independent attestation.
