@@ -25,17 +25,17 @@ func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) 
 	var answer error
 	noting := func(ctx context.Context) (T, error) {
 		value, err := ask(ctx)
-		if ended := ctx.Err(); ended != nil && errors.Is(err, bus.ErrPublishUnconfirmed) {
-			err = fmt.Errorf("%w: %w", ended, err)
-		}
 		if err != nil && !bus.BucketMissing(err) && !Silent(err) {
 			answer = err
 		}
 		return value, err
 	}
 	value, err := bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, noting) })
-	if answer != nil && Silent(err) {
+	switch {
+	case answer != nil && Silent(err):
 		err = fmt.Errorf("%w, though %w: %w", err, errAnswered, answer)
+	case answer == nil && !Silent(err) && errors.Is(err, context.DeadlineExceeded):
+		err = fmt.Errorf("the time ended between two questions, and %w: %w", bus.ErrUnanswered, err)
 	}
 	return value, err
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,25 +37,25 @@ func TestALookAtAHubWithoutARoleServiceWritesNoErrorLine(t *testing.T) {
 	}
 }
 
-func TestOnlyThreeThingsAreSilence(t *testing.T) {
+func unanswered(cause error) error { return fmt.Errorf("%w: %w", bus.ErrUnanswered, cause) }
+
+func TestOnlyAMissingWordOfTheHubAndAMissingMetaLeaderAreSilence(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
 		err  error
 		want bool
 	}{
-		{"the time ran out", context.DeadlineExceeded, true},
-		{"the client's time ran out", nats.ErrTimeout, true},
+		{"nobody answered in time", unanswered(context.DeadlineExceeded), true},
+		{"nobody answered before the connection was lost", unanswered(bus.ErrRequestLostWithConnection), true},
+		{"nobody answered, and the bus ended the wait", unanswered(context.Canceled), true},
+		{"nobody answered, for a reason that nobody has thought of", unanswered(errors.New("the moon is in the way")), true},
 		{"no meta leader", &nats.APIError{Code: 503, ErrorCode: 10008}, true},
 		{"no meta leader, in the newer client", &jetstream.APIError{Code: 503, ErrorCode: 10008}, true},
-		{"the connection is being made again", bus.ErrReconnecting, true},
-		{"the question went down with the connection", bus.ErrRequestLostWithConnection, true},
-		{"the connection is closed", nats.ErrConnectionClosed, true},
-		{"the server went away", nats.ErrDisconnected, true},
-		{"the time ran out before the question was seen to go out", bus.ErrWindowElapsed, true},
-		{"the connection names no server", bus.ErrNoServerVersion, true},
 		{"no error", nil, false},
+		{"no connection", nats.ErrInvalidConnection, false},
 		{"the caller left", context.Canceled, false},
+		{"a time that ran out, and nobody says at which question", context.DeadlineExceeded, false},
 		{"no responders", nats.ErrNoResponders, false},
 		{"a refusal", bus.ErrPublishDenied, false},
 		{"another server than the leader", bus.ErrNotFromLeader, false},
@@ -62,13 +63,12 @@ func TestOnlyThreeThingsAreSilence(t *testing.T) {
 		{"the answer to another question", bus.ErrOtherAnswer, false},
 		{"an offline stream", &jetstream.APIError{Code: 500, ErrorCode: 10118}, false},
 		{"a missing stream", nats.ErrStreamNotFound, false},
-		{"a store that answered its first question, and then the end of the time", fmt.Errorf("%w: %w", bus.ErrBucketAnswered, context.DeadlineExceeded), false},
 		{"records that are not written yet", rolestore.ErrGroupsUnwritten, false},
 		{"an error that nobody has thought of", errors.New("the moon is in the way"), false},
 		{"no responders, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, nats.ErrNoResponders), false},
 		{"a refusal, and then the end of the time", fmt.Errorf("%w: %w", bus.ErrPublishDenied, context.DeadlineExceeded), false},
 		{"the answer to another question, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, bus.ErrOtherAnswer), false},
-		{"an offline stream, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, &jetstream.APIError{Code: 500, ErrorCode: 10118}), false},
+		{"an offline stream, and then nobody", unanswered(&jetstream.APIError{Code: 500, ErrorCode: 10118}), false},
 	} {
 		err := row.err
 		if err != nil {
@@ -84,21 +84,42 @@ func TestAnAnswerBeforeTheEndOfTheTimeIsNoSilence(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]error{
 		"a server that is not the leader": bus.ErrNotFromLeader,
-		"an answer that nobody can read":  &jetstream.APIError{Code: 503, ErrorCode: 10008},
+		"a server without a meta leader":  &jetstream.APIError{Code: 503, ErrorCode: 10008},
 	} {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 300*time.Millisecond)
-		asked := 0
-		_, err := rolestore.AtLeader(ctx, func(ctx context.Context) (int, error) {
-			if asked++; asked == 1 {
-				return 0, answer
+		for when, row := range map[string]struct {
+			wait  time.Duration
+			asked int
+		}{"while the second question waits": {300 * time.Millisecond, 2}, "between two questions": {10 * time.Millisecond, 1}} {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), row.wait)
+			asked := 0
+			_, err := rolestore.AtLeader(ctx, func(ctx context.Context) (int, error) {
+				if asked++; asked == 1 {
+					return 0, answer
+				}
+				<-ctx.Done()
+				return 0, unanswered(ctx.Err())
+			})
+			cancel()
+			if asked != row.asked {
+				t.Fatalf("UNKNOWN: %s, %s: %d questions went out, want %d", name, when, asked, row.asked)
 			}
-			<-ctx.Done()
-			return 0, ctx.Err()
-		})
-		cancel()
-		if !errors.Is(err, context.DeadlineExceeded) || rolestore.Silent(err) != rolestore.Silent(answer) {
-			t.Errorf("%s: after it and the end of the time the read says %v, which is silence: %t, want %t", name, err, rolestore.Silent(err), rolestore.Silent(answer))
+			if !errors.Is(err, context.DeadlineExceeded) || rolestore.Silent(err) != rolestore.Silent(answer) {
+				t.Errorf("%s answers, and the time ends %s: the read says %v, which is silence: %t, want %t", name, when, err, rolestore.Silent(err), rolestore.Silent(answer))
+			}
 		}
+	}
+}
+
+func TestAnAskerWhoLeavesBetweenTwoQuestionsHearsNoSilence(t *testing.T) {
+	t.Parallel()
+	ctx, leave := context.WithCancel(testwait.Context(t))
+	defer leave()
+	_, err := rolestore.AtLeader(ctx, func(context.Context) (int, error) {
+		leave()
+		return 0, &jetstream.APIError{Code: 503, ErrorCode: 10008}
+	})
+	if rolestore.Silent(err) || !errors.Is(err, context.Canceled) {
+		t.Errorf("the read of an asker who left says %v, want his own cancel alone", err)
 	}
 }
 
@@ -116,7 +137,7 @@ func TestAnAnswerAtTheEndOfATryIsNoSilence(t *testing.T) {
 				if tries == 1 {
 					return 0, answer
 				}
-				return 0, ctx.Err()
+				return 0, unanswered(ctx.Err())
 			})
 			if tries < 2 {
 				t.Fatalf("UNKNOWN: the question went out %d times, want it repeated after the first try's end", tries)
@@ -242,14 +263,134 @@ func TestAStoreThatIsThereIsNotSilentWhateverItsRecordSays(t *testing.T) {
 	}
 	infos.Arm(0)
 	rolestoretest.Make(t, &testnats.Cluster{Servers: []*testnats.Server{server}}, testnats.Connect(t, url), rolestoretest.Configs()["KV_"+bus.RoleGroupsBucket])
-	infos.PassThenDrop(1, 1<<30)
-	if why := first(); rolestore.Silent(why) {
-		t.Errorf("a store that answers its first question and then nothing says %v, want an answer", why)
+	for _, answers := range []int{1, 2, 3} {
+		infos.PassThenDrop(answers, 1<<30)
+		if why := first(); rolestore.Silent(why) || !errors.Is(why, context.DeadlineExceeded) {
+			t.Errorf("a store that answers %d of its questions and then none says %v, want an answer that ran out of time", answers, why)
+		}
 	}
 	infos.Arm(0)
 	records.Arm(1 << 30)
 	if why := first(); rolestore.Silent(why) || !errors.Is(why, context.DeadlineExceeded) {
 		t.Errorf("a store that is there and does not give its record says %v, want an answer that ran out of time", why)
+	}
+}
+
+func TestALostConnectionIsSilenceAtEveryStepOfALook(t *testing.T) {
+	t.Parallel()
+	const (
+		questions    = 9
+		noMetaLeader = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
+	)
+	type hub struct {
+		relay *testnats.UnansweredRelay
+		conn  *nats.Conn
+		asked atomic.Int32
+		look  func(wait time.Duration) []error
+	}
+	start := func(t *testing.T, answer string) *hub {
+		t.Helper()
+		_, url := testnats.StartConfig(t, "", nil, true)
+		h := &hub{relay: testnats.StartUnansweredRelayOn(t, url, "test.none")}
+		connect := func(url string, options ...nats.Option) *nats.Conn {
+			t.Helper()
+			conn, err := nats.Connect(url, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(conn.Close)
+			return conn
+		}
+		stands := connect(url)
+		if _, err := stands.Subscribe("$JS.API.STREAM.INFO.*", func(question *nats.Msg) {
+			h.asked.Add(1)
+			if answer != "" {
+				_ = question.Respond([]byte(answer))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := stands.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		h.conn = connect(h.relay.URL(), nats.MaxReconnects(-1), nats.ReconnectWait(5*time.Millisecond))
+		reader := rolestore.NewGroupReader(func() *nats.Conn { return h.conn })
+		h.look = func(wait time.Duration) []error {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), wait)
+			defer cancel()
+			var others error
+			var read rolestore.GroupRead
+			var both sync.WaitGroup
+			both.Go(func() { _, others = rolestore.HasOtherStores(ctx, h.conn) })
+			both.Go(func() { read, _ = reader.ReadGroup(ctx, bus.RoleGroupSmall) })
+			both.Wait()
+			return []error{others, read.Stores[0].Why, read.Stores[1].Why}
+		}
+		return h
+	}
+	lostIn := func(t *testing.T, said []error) (lost int) {
+		t.Helper()
+		for _, err := range said {
+			if !rolestore.Silent(err) {
+				t.Errorf("a lost connection counts as an answer: %v", err)
+			}
+			if errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrReconnecting) {
+				lost++
+			}
+		}
+		return lost
+	}
+	for name, answer := range map[string]string{"while each question waits": "", "between two questions": noMetaLeader} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, said := start(t, answer), make(chan []error, 1)
+			go func() { said <- h.look(2 * time.Second) }()
+			testwait.Eventually(t, "each first question to reach the hub", func() bool { return h.asked.Load() == questions })
+			h.relay.Cut()
+			if lostIn(t, testwait.Receive(t, "the end of the look", said)) == 0 {
+				t.Error("UNKNOWN: no question of the look was lost with the connection")
+			}
+		})
+	}
+	t.Run("before it asks", func(t *testing.T) {
+		t.Parallel()
+		h := start(t, "")
+		h.relay.Cut()
+		testwait.Eventually(t, "the connection to be away", func() bool { return !h.conn.IsConnected() })
+		if lostIn(t, h.look(100*time.Millisecond)) == 0 {
+			t.Error("UNKNOWN: no question of the look met the lost connection")
+		}
+	})
+	t.Run("at any moment of the first 3 ms", func(t *testing.T) {
+		t.Parallel()
+		h, lost := start(t, ""), 0
+		for after := time.Duration(0); after < 3*time.Millisecond && !t.Failed(); after += 20 * time.Microsecond {
+			var cut sync.WaitGroup
+			cut.Go(func() {
+				testwait.Pause(after)
+				h.relay.Cut()
+			})
+			lost += lostIn(t, h.look(200*time.Millisecond))
+			cut.Wait()
+			h.relay.Restore()
+			testwait.Eventually(t, "the connection to be back", h.conn.IsConnected)
+		}
+		if lost == 0 {
+			t.Error("UNKNOWN: no question was lost with the connection")
+		}
+	})
+}
+
+func TestAReaderWithoutAConnectionHearsNoSilence(t *testing.T) {
+	t.Parallel()
+	read, err := rolestore.NewGroupReader(func() *nats.Conn { return nil }).ReadGroup(testwait.Context(t), bus.RoleGroupSmall)
+	if err == nil {
+		t.Fatalf("UNKNOWN: a reader without a connection finds %+v", read)
+	}
+	for i, store := range read.Stores {
+		if rolestore.Silent(store.Why) || !errors.Is(store.Why, nats.ErrInvalidConnection) {
+			t.Errorf("store %d says %v, want that there is no connection, which is a sign", i, store.Why)
+		}
 	}
 }
 

@@ -82,10 +82,6 @@ func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
 	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
 }
 
-// ErrBucketAnswered is wrapped by the error of an open that failed after the bucket's stream had answered its first
-// question, so the bucket is there, whatever became of the second one.
-var ErrBucketAnswered = errors.New("the bucket's stream has answered")
-
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	return openExisting(ctx, conn, js, bucket)
 }
@@ -108,10 +104,7 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	}
 	handle, err := wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 	eventline.APIError("openExisting", "STREAM.INFO", err)
-	if err != nil {
-		return KeyValue{}, fmt.Errorf("%w, and then: %w", ErrBucketAnswered, err)
-	}
-	return handle, nil
+	return handle, err
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
@@ -718,11 +711,14 @@ func (w connWatch) takenOver(taken connWatch) (connWatch, bool) {
 	return taken, true
 }
 
-var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+var (
+	wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+	markOnly  = reflect.TypeFor[noWord]()
+)
 
 func endedOnly(err, ended error) bool {
 	for err != ended {
-		if reflect.TypeOf(err) != wordsOnly {
+		if kind := reflect.TypeOf(err); kind != wordsOnly && kind != markOnly {
 			return false
 		}
 		err = errors.Unwrap(err)

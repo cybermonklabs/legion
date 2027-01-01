@@ -177,13 +177,7 @@ func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
 	return err
 }
 
-// ErrWindowElapsed is wrapped by the error of a request whose time ran out before anybody could see whether the server
-// had taken its publish. Nobody answered it.
-var ErrWindowElapsed = errors.New("the request's time ran out before its publish was seen to go out")
-
 type windowElapsed struct{ subject string }
-
-func (e windowElapsed) Is(target error) bool { return target == ErrWindowElapsed }
 
 func (e windowElapsed) Error() string {
 	return fmt.Sprintf("bus: window elapsed before the publish to %q was flushed", e.subject)

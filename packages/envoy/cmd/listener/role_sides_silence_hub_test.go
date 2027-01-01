@@ -402,7 +402,7 @@ func TestARecordThatWasReadBeforeItsStoreWentAwayStopsTheListener(t *testing.T) 
 		testnats.CreateStreamOn(t, admin, rolestoretest.Configs()["KV_"+bucket])
 	}
 	rolestoretest.Serve(t, admin, onListener(), onService())
-	first.Misdirect(2, 1<<30, "test.no-such-stream")
+	first.Misdirect(3, 1<<30, "test.no-such-stream")
 	_ = sides.look(testwait.Context(t), bus.RoleGroupRest)
 	if rest := sides.now().rest; rest.remembered == 0 || !bus.BucketMissing(rest.stores[0].Why) {
 		t.Fatalf("UNKNOWN: the look gives %+v, want a record that was read and a store that is missing", rest)

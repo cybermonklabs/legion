@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -30,22 +30,23 @@ var (
 
 var errAnswered = errors.New("the hub has answered")
 
-// Silent says whether err, the Why of one store or the error of HasOtherStores, holds no answer at all: the time ran
-// out, JetStream has no meta leader (error 10008), or the asker's own connection is down. Every other error is an answer,
-// also one that this package does not know. So is a silence that came after an answer: no responders, a refusal, a server
-// that is not the stream's leader, the answer to another question, or a store that exists and did not give its record.
+func afterAnAnswer(err error) error {
+	return fmt.Errorf("%w for this store, and then: %w", errAnswered, err)
+}
+
+// Silent says whether err, the Why of one store or the error of HasOtherStores, holds no word of the hub at all
+// (bus.ErrUnanswered), or only its word that JetStream has no meta leader (error 10008). Every other error is a sign,
+// also one that this package does not know and that of a reader without any connection. So is a silence that came after
+// an answer: no responders, a refusal, a server that is not the stream's leader, the answer to another question, or a
+// store that exists and did not give its record.
 func Silent(err error) bool {
-	is := func(known error) bool { return errors.Is(err, known) }
-	if slices.ContainsFunc([]error{errAnswered, bus.ErrBucketAnswered, bus.ErrPublishDenied, bus.ErrNotFromLeader, bus.ErrOtherAnswer, nats.ErrNoResponders}, is) {
+	if errors.Is(err, errAnswered) {
 		return false
 	}
 	if code, answered := bus.APIErrorCode(err); answered {
 		return code == int(nats.JSErrCodeJetStreamNotAvailable)
 	}
-	return slices.ContainsFunc([]error{
-		context.DeadlineExceeded, nats.ErrTimeout, bus.ErrWindowElapsed,
-		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, nats.ErrConnectionClosed, nats.ErrDisconnected, bus.ErrNoServerVersion,
-	}, is)
+	return errors.Is(err, bus.ErrUnanswered)
 }
 
 // GroupRead is what both stores say of a group. AskedAt is a moment before the first of them was asked.
@@ -150,7 +151,31 @@ func (r *GroupReader) groupsOn(conn *nats.Conn) groups {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.on != conn || r.groups.seen == nil {
-		r.on, r.groups = conn, looksAt(conn, r.seen, nil, slog.New(slog.DiscardHandler))
+		r.on, r.groups = conn, asksFirst(conn, looksAt(conn, r.seen, nil, slog.New(slog.DiscardHandler)))
 	}
 	return r.groups
+}
+
+func asksFirst(conn *nats.Conn, g groups) groups {
+	if conn == nil {
+		return g
+	}
+	for _, store := range g.stores {
+		open := store.open
+		store.open = func(ctx context.Context) (*Bucket, error) {
+			_, err := askStreamInfo(ctx, conn, "KV_"+store.name, "")
+			if !bus.BucketMissing(err) {
+				eventline.APIError("asksFirst", "STREAM.INFO", err)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("open bucket %s: %w", store.name, err)
+			}
+			bucket, err := open(ctx)
+			if err != nil {
+				err = afterAnAnswer(err)
+			}
+			return bucket, err
+		}
+	}
+	return g
 }

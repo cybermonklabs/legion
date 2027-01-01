@@ -21,13 +21,17 @@ import (
 const silenceLook = 2 * time.Second
 
 var (
-	errStoreTimedOut    = fmt.Errorf("open a bucket: %w", context.DeadlineExceeded)
+	errStoreTimedOut    = nobodyAnswered(context.DeadlineExceeded)
 	errStoreUnavailable = fmt.Errorf("open a bucket: %w", &natsgo.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"})
 	errStoreMissing     = fmt.Errorf("open a bucket: %w", natsgo.ErrStreamNotFound)
 	errStoreUnwritten   = fmt.Errorf("the first store: %w", rolestore.ErrGroupsUnwritten)
 	errStoreNobody      = fmt.Errorf("open a bucket: %w", natsgo.ErrNoResponders)
 	errStoreOffline     = fmt.Errorf("open a bucket: %w", &jetstream.APIError{Code: 500, ErrorCode: 10118, Description: "stream is offline"})
 )
+
+func nobodyAnswered(cause error) error {
+	return fmt.Errorf("open a bucket: %w: %w", bus.ErrUnanswered, cause)
+}
 
 func storesSay(first, second error) keyAnswer {
 	read := nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread)
@@ -140,12 +144,12 @@ func TestAMinuteOfSilenceStopsNoRoleOnAHubWithoutARoleService(t *testing.T) {
 		others error
 	}{
 		{"neither store answers in time", silence, nil},
-		{"the NATS client gives up", storesSay(natsgo.ErrTimeout, natsgo.ErrTimeout), nil},
+		{"the bus ends the wait and does not say why", storesSay(nobodyAnswered(context.Canceled), nobodyAnswered(context.Canceled)), nil},
 		{"each server answers that it knows no meta leader", storesSay(errStoreUnavailable, errStoreUnavailable), nil},
 		{"the same answer in the other client's form", storesSay(&jetstream.APIError{Code: 503, ErrorCode: 10008}, &jetstream.APIError{Code: 503, ErrorCode: 10008}), nil},
-		{"the listener's own connection is down", storesSay(fmt.Errorf("bus: %w", bus.ErrReconnecting), fmt.Errorf("bus: %w", bus.ErrReconnecting)), nil},
-		{"the question went down with the connection", storesSay(bus.ErrRequestLostWithConnection, bus.ErrRequestLostWithConnection), nil},
-		{"the connection is closed", storesSay(natsgo.ErrConnectionClosed, natsgo.ErrConnectionClosed), nil},
+		{"the listener's own connection is down", storesSay(nobodyAnswered(bus.ErrReconnecting), nobodyAnswered(bus.ErrReconnecting)), nil},
+		{"the question went down with the connection", storesSay(nobodyAnswered(bus.ErrRequestLostWithConnection), nobodyAnswered(bus.ErrRequestLostWithConnection)), nil},
+		{"the connection is closed", storesSay(nobodyAnswered(natsgo.ErrConnectionClosed), nobodyAnswered(natsgo.ErrConnectionClosed)), nil},
 		{"one store is missing and the other one does not answer", storesSay(errStoreMissing, errStoreTimedOut), nil},
 		{"one store does not answer and the other one is missing", storesSay(errStoreUnavailable, errStoreMissing), nil},
 		{"both are missing and the other stores do not answer", noSuchStore, errStoreTimedOut},
@@ -206,6 +210,8 @@ func TestSilenceAfterAnyOtherSignStopsEachRoleTenSecondsAfterTheLastAnswer(t *te
 		{name: "a store with wrong settings", hears: storesSay(errors.New("the bucket lets a message end before its time"), errStoreMissing)},
 		{name: "stores without a record", hears: keyAnswer{read: nobodyRead(roles.StopMissing, roles.GroupAbsent, roles.GroupAbsent)}},
 		{name: "an error that nobody has thought of", hears: storesSay(errors.New("the moon is in the way"), errors.New("the moon is in the way"))},
+		{name: "no connection at all", hears: storesSay(natsgo.ErrInvalidConnection, natsgo.ErrInvalidConnection)},
+		{name: "a time that ran out, and nobody says at which question", hears: storesSay(context.DeadlineExceeded, errStoreTimedOut)},
 		{name: "a store that gives no answer and no reason", hears: storesSay(nil, errStoreTimedOut)},
 		{name: "a store whose records are not written yet", hears: noRoleService(errStoreUnwritten, errStoreMissing), answers: true},
 	} {
