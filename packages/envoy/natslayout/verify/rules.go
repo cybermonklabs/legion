@@ -64,6 +64,7 @@ var rules = []func(*judge){
 	callerShared,
 	writesAndAnswers,
 	sessionServerCall,
+	sessionHearing,
 	sessionAnswer,
 	sessionService,
 	liveMailSender,
