@@ -57,6 +57,7 @@ test("a follow that is made again while an earlier follow of its topic is saved 
     began: () => undefined,
     ended: () => undefined,
     asked: () => [],
+    asks: () => undefined,
     pathMoved: () => undefined,
     tell: async () => undefined,
     tellUntold: () => undefined,
@@ -68,7 +69,7 @@ test("a follow that is made again while an earlier follow of its topic is saved 
   const release = Promise.withResolvers<void>()
   free = release.promise
   channel.changed([TOPIC], "follow")
-  const registering = channel.register([TOPIC])
+  const registering = channel.register(() => [TOPIC])
   await asked.promise
   channel.changed([TOPIC], "unfollow")
   channel.changed([TOPIC], "follow")
