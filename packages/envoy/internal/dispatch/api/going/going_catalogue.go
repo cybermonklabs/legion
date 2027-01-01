@@ -67,7 +67,9 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, table map[string][]goingtools.Route, refusals []string) (core.GoingCatalogue, error) {
+func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
+	version := core.ApiV2
+	var refusals []string
 	mutating := mutatingRoutes(routes, version)
 	served := make(map[string]bool, len(routes))
 	for _, route := range routes {
@@ -168,26 +170,5 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 		sort.Strings(refusals)
 		return core.GoingCatalogue{}, fmt.Errorf("%d catalogue entry problem(s):\n%s", len(refusals), strings.Join(refusals, "\n"))
 	}
-	if version == core.ApiV2 {
-		catalogue.ActionsV2 = goingActionsV2(catalogue)
-	}
 	return catalogue, nil
-}
-
-func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
-	actions := make([]core.GoingActionV2, len(catalogue.ActionsForAPI))
-	for index, action := range catalogue.ActionsForAPI {
-		routes := make([]core.GoingRouteV2, len(action.Routes))
-		for at, route := range action.Routes {
-			routes[at] = core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
-			if route.State != "" {
-				routes[at].Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
-			}
-		}
-		actions[index] = core.GoingActionV2{
-			Action: action.Action, Description: action.Description, Routes: routes,
-			Relations: action.Relations, Request: action.Request, Example: action.Example,
-		}
-	}
-	return actions
 }
