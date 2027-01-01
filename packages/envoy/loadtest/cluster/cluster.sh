@@ -613,7 +613,7 @@ valid() {
     offset) re='^(0|[1-9][0-9]*(s|m|h))$' ;;
     step) re='^[A-Za-z0-9._-]{1,63}$' ;;
     factor) re='^[0-9]+(\.[0-9]+)?$' ;;
-    issue) re='^[A-Z][A-Z0-9]*-[0-9]+$' ;;
+    issue) re='^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' ;;
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
@@ -633,7 +633,7 @@ valid() {
     switch) re='^[01]$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
     multiple) re='^([1-9][0-9]?|100)$' ;;
-    project) re='^[A-Z][A-Z0-9]{0,15}$' ;;
+    project) re='^[A-Z][A-Z0-9]{1,9}$' ;;
     gcp_project) re='^[a-z][-a-z0-9]{4,28}[a-z0-9]$' ;;
     *) die "valid: no kind $1" ;;
   esac
@@ -1745,7 +1745,7 @@ nats_provision() {
   kill "$pf" 2>/dev/null || true
   wait "$pf" 2>/dev/null || true
   ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
-  note "the copy's NATS holds the buckets a listener copies, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+  note "the copy's NATS holds the operator-managed buckets, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
 start_copy() {
@@ -2003,12 +2003,12 @@ build_at_commit() {
 stored_order_entry() {
   local table
   table=$(git -C "$REPO_DIR" cat-file -p "$1:$STORED_ORDER_REGISTRY" 2>/dev/null) || return 1
-  awk '/^\t\{"stored-order", func\(/ { n++; on = 1 } on { print } on && $0 == "\t}}," { on = 0; closed++ }
+  awk '/^\t\{(name: )?"stored-order", (run: )?func\(/ { n++; on = 1 } on { print } on && $0 == "\t}}," { on = 0; closed++ }
     END { exit !(n == 1 && closed == 1) }' <<<"$table"
 }
 
 stored_order_register() {
-  local file=$1 entry=$2 commit=$3 n opener=$'^\t{"stored-order", func('
+  local file=$1 entry=$2 commit=$3 n opener=$'^\t\\{(name: )?"stored-order", (run: )?func\\('
   if [ ! -f "$file" ]; then
     printf 'the overlay: dispatch commit %s has no %s, the subcommand table that registers stored-order\n' "$commit" "$STORED_ORDER_REGISTRY" >&2
     return 1
@@ -2019,13 +2019,13 @@ stored_order_register() {
       "$commit" "$STORED_ORDER_REGISTRY" "$STORED_ORDER_ANCHOR" "$n" >&2
     return 1
   fi
-  if grep -q -- "$opener" "$file"; then
+  if grep -qE -- "$opener" "$file"; then
     printf "the overlay: dispatch commit %s's %s registers stored-order already\n" "$commit" "$STORED_ORDER_REGISTRY" >&2
     return 1
   fi
   ENTRY=$entry awk -v anchor="$STORED_ORDER_ANCHOR" '{ print } $0 == anchor { print ENVIRON["ENTRY"] }' "$file" >"$file.tmp" &&
     mv -- "$file.tmp" "$file" || return 1
-  n=$(grep -c -- "$opener" "$file") || true
+  n=$(grep -cE -- "$opener" "$file") || true
   if ((n != 1)); then
     printf "the overlay: dispatch commit %s's %s registers stored-order on %s lines after the edit, not 1\n" "$commit" "$STORED_ORDER_REGISTRY" "$n" >&2
     return 1
@@ -2071,7 +2071,7 @@ stored_order_args() {
       commit_source stored-order-source "$source" "$f" "so it lacks INFRA-707's stored-order command"
     done
     stored_order_entry "$source" >/dev/null ||
-      die "up: --stored-order-source $source's $STORED_ORDER_REGISTRY holds no single stored-order entry (a line starting {\"stored-order\", func( and the }}, that closes it); name a commit that registers the command"
+      die "up: --stored-order-source $source's $STORED_ORDER_REGISTRY holds no single stored-order entry (a line starting {name: \"stored-order\", run: func( or {\"stored-order\", func( and the }}, that closes it); name a commit that registers the command"
   fi
 }
 

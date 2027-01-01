@@ -223,7 +223,7 @@ type replayFindings struct {
 	misnamed           []string
 }
 
-func replayUpload(t *testing.T, binary string, input replayInput) replayFindings {
+func replayUpload(t *testing.T, build dispatchOptions, input replayInput) replayFindings {
 	t.Helper()
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -232,7 +232,8 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer func() { _ = database.Close(ctx) }()
-	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	build.SigningKey, build.SettleDelay = previousBuildSigningKey, oneAnswerSettleDelay
+	p := startDispatchProcessWith(t, databaseURL, build)
 	defer stopProcess(t, p)
 	p.waitHealthy(t)
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"RPLY","name":"Upload replay"}`, http.StatusCreated)
@@ -342,7 +343,7 @@ func TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 
-	atHead := replayUpload(t, head, input)
+	atHead := replayUpload(t, dispatchOptions{Binary: head}, input)
 	t.Logf("this head: %d blocks both texts hold, %d repeated blocks held in place, %d took another id, %d comments name another block",
 		atHead.kept, atHead.keptRepeated, len(atHead.lost), len(atHead.misnamed))
 	if atHead.kept == 0 || atHead.keptRepeated == 0 {
@@ -355,7 +356,7 @@ func TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		t.Errorf("this head: %s", misnamed)
 	}
 
-	atBase := replayUpload(t, base, input)
+	atBase := replayUpload(t, dispatchOptions{Binary: base, EarlierBuild: true}, input)
 	t.Logf("the base release: %d blocks both texts hold, %d repeated blocks held in place, %d took another id, %d comments name another block",
 		atBase.kept, atBase.keptRepeated, len(atBase.lost), len(atBase.misnamed))
 	for _, misnamed := range atBase.misnamed {

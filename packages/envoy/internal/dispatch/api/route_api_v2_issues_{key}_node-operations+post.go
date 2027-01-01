@@ -3,8 +3,10 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -78,13 +80,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: nodeOperationsWritten{},
+			Status: http.StatusOK, Response: core.NodeOperationsWritten{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.NodeChangedBody{}},
 				{Status: http.StatusConflict, Body: core.RequirementHasChecksBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Replay: core.ReplayKeptOrRecovered(s, (&server{Server: s}).replayNodeOperations),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
@@ -117,17 +120,11 @@ type nodeOperationsInput struct {
 	Ops   []conversationnodes.NodeOperation `json:"ops" required:"true"`
 }
 
-type nodeOperationWritten struct {
-	Address  string `json:"address"`
-	State    string `json:"state" enum:"proposed,settled,gone,live"`
-	Revision string `json:"revision"`
-}
-
-type nodeOperationsWritten struct {
-	Nodes []nodeOperationWritten `json:"nodes" nullable:"false"`
-}
-
 func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.writeNodeOperations)
+		return
+	}
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
@@ -154,8 +151,16 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	written, changed, err := s.applyNodeOperations(ctx, tx, writer, key, input.Ops)
+	written, changed, err := (&apiissues.Server{Server: s.Server}).ApplyNodeOperations(ctx, tx, writer, key, input.Ops)
 	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer := core.NodeOperationsWritten{Nodes: make([]core.NodeOperationWritten, len(written))}
+	for index, node := range written {
+		answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
+	}
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -164,9 +169,27 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, changed...)
-	answer := nodeOperationsWritten{Nodes: make([]nodeOperationWritten, len(written))}
-	for index, node := range written {
-		answer.Nodes[index] = nodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
-	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) replayNodeOperations(w http.ResponseWriter, r *http.Request, point core.NodeOperationsRecovery, _ []byte) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	proving, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	var err error
+	if proving.Credential.Holds(model.ScopePerson) {
+		_, err = core.ActingPersonOf(r.Context(), s.Database(), proving, core.RequestSessionSent(r))
+	} else {
+		_, _, err = s.ResolveRecordedActor(r, proving, human, core.V2Body[nodeOperationsInput](r).Actor)
+	}
+	if err != nil {
+		w.Header().Del(contracts.IdempotencyReplayedHeader)
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, point.Answer)
 }

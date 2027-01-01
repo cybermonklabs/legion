@@ -111,6 +111,9 @@ func (r *preparedResults) Close() error {
 }
 
 func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
+	if turn, ok := tx.(*turnTx); ok {
+		tx = turn.Tx
+	}
 	if tracked, ok := tx.(*trackedTx); ok {
 		tx = tracked.Tx
 	}

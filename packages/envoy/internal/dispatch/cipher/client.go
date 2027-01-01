@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 const CallTimeout = 5 * time.Second
@@ -247,7 +248,7 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		if served, read := c.metadata.last(); read {
 			return served
 		}
-		slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", "error", err)
+		slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", apirefusal.LogFields(err)...)
 		return unreadCapabilities
 	}
 	return answer.(Capabilities)

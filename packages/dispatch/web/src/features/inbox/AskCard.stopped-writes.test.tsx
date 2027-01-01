@@ -207,9 +207,13 @@ function nextQuestion(overrides: Partial<Ask> = {}): Ask {
 }
 
 async function retryTheRefusal() {
-  await userOnFakeClock().click(
-    within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })
-  );
+  await userOnFakeClock().pointer([
+    {
+      coords: { clientX: 300, clientY: 200 },
+      keys: "[MouseLeft]",
+      target: within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }),
+    },
+  ]);
   await tick(1_000);
 }
 

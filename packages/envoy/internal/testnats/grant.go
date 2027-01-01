@@ -66,9 +66,12 @@ func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Gran
 	return grant
 }
 
+// GrantedUser logs in with the nkey whose public half is Public, or with User and Password where it
+// names a User, as a service logs in through the auth service.
 type GrantedUser struct {
-	Public string
-	Grant  Grant
+	Public         string
+	User, Password string
+	Grant          Grant
 }
 
 const grantedAdmin = "admin"
@@ -115,7 +118,11 @@ func grantedConfig(users []GrantedUser) string { return nkeyConfig(grantedEntrie
 func grantedEntries(users []GrantedUser) string {
 	entries := []string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}
 	for _, user := range users {
-		entries = append(entries, fmt.Sprintf("{ nkey: %q, permissions: %s }", user.Public, user.Grant.Config()))
+		login := fmt.Sprintf("nkey: %q", user.Public)
+		if user.User != "" {
+			login = fmt.Sprintf("user: %q, password: %q", user.User, user.Password)
+		}
+		entries = append(entries, fmt.Sprintf("{ %s, permissions: %s }", login, user.Grant.Config()))
 	}
 	return strings.Join(entries, ", ")
 }

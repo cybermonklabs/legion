@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -429,9 +430,29 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, contracts.SearchKindDepth)
+	})
+}
+
+// TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList pages the deeper list that a search
+// of every project reads with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		options.SearchOneKeywordList = true
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, core.SearchKeywordListRows)
+	})
+}
+
+func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions, depth int) {
+	t.Helper()
+	if options.MeaningVectorArms {
+		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
+	}
+	handler, database, _ := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	seeded := seedSearchMessages(t, database, issue.Key, depth+1)
 	var noded int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
@@ -445,11 +466,11 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := apitest.SearchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
-		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
+		if body.Total != depth+1 || body.Reachable != depth ||
 			body.Limit != 50 || body.Offset != offset {
 			t.Fatalf("offset %d: total=%d reachable=%d limit=%d offset=%d, want %d, %d, 50, %d",
 				offset, body.Total, body.Reachable, body.Limit, body.Offset,
-				contracts.SearchKindDepth+1, contracts.SearchKindDepth, offset)
+				depth+1, depth, offset)
 		}
 		return body
 	}
@@ -476,8 +497,8 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 		}
 		seen[id] = true
 	}
-	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
-		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
+	if past := page(depth); len(past.Results) != 0 {
+		t.Fatalf("offset %d results = %#v, want none", depth, past.Results)
 	}
 }
 
@@ -841,7 +862,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := api.FirstTermForTest(query); got != want {
+			if got := apiMoveSearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

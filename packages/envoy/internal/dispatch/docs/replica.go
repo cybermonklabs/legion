@@ -108,6 +108,10 @@ func (l *layoutRendering) madeUnder(schema pmdoc.Schema) bool {
 	return l != nil && l.schema == schema
 }
 
+func (l *layoutRendering) of(tree *pmdoc.Node) *pmdoc.RenderedDocument {
+	return &pmdoc.RenderedDocument{Tree: tree, Markdown: l.markdown, Offsets: l.offsets, Layout: l.layout, Schema: l.schema}
+}
+
 type renderPathCounts struct {
 	noteReused         atomic.Uint64
 	noteRendered       atomic.Uint64
@@ -256,7 +260,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
 		r.scratch.clear()
-		r.noted(note)
+		r.notes.keep(r, note)
 		value = note
 	}()
 	root := crdt.SharedType(fragment)
@@ -568,7 +572,7 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 		}
 		return r.readBlock(view, blocks, index)
 	}
-	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read)
+	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read, nil)
 	if !ok {
 		return nil
 	}
@@ -726,8 +730,8 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 }
 
 type pointRead struct {
-	mark     forkReadMark
-	markdown *string
+	mark      forkReadMark
+	rendering *layoutRendering
 }
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {

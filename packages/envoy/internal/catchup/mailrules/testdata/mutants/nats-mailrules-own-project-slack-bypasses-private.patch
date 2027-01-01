@@ -1,0 +1,10 @@
+# nats-mailrules-own-project-slack-bypasses-private: a channel match bypasses a closed private project.
+# package: ./internal/catchup/mailrules/
+# must fail: TestLimitedMemberCanFollowSlackOfAnOwnProject
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -60,3 +60,3 @@
+-	if f.ProjectAccess == "closed" {
++	if f.ProjectAccess == "closed" && !f.SlackInSessionProject {
+ 		out.Reason = "private_project"
+ 		return out

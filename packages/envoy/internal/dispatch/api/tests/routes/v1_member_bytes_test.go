@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -316,7 +317,6 @@ func v1MemberReadOperations() []string {
 		"GET /api/v1/messages/{id}",
 		"GET /api/v1/messages/{id}/blocks",
 		"GET /api/v1/people/{login}/nodes",
-		"GET /api/v1/reference-rows",
 		"GET /api/v1/references",
 		"GET /api/v1/search",
 		"GET /api/v1/search/results",
@@ -350,8 +350,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 28 || len(writes) != 20 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 28 and 20", len(reads), len(writes))
+	if len(reads) != 27 || len(writes) != 20 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 20", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -727,6 +727,7 @@ func v1MemberSeedGraph(t *testing.T, f *v1MemberFixture) {
 
 func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 	t.Helper()
+	facts.LetRowsDiffer(t, f.database.Pool)
 	for nth := 1; nth <= 2; nth++ {
 		comment := f.bind(apitest.ChosenID("c7292001", nth), fmt.Sprintf("PREFIX_COMMENT_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous comment", `
@@ -776,10 +777,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 	refs := func(ref string) string {
 		return "/api/v1/references?" + url.Values{"to": {ref}, "kind": {"mentions"}}.Encode()
 	}
-	referenceRows := func(surface string) string {
-		return "/api/v1/reference-rows?" + url.Values{"to": {"dispatch://" + f.issue}, "surface": {surface},
-			"kind": {"attached_to,mentions"}, "node_kind": {"artifact,block"}}.Encode()
-	}
 	return []v1MemberReadCase{
 		{name: "agent-messages", operation: "GET /api/v1/agents/{session_id}/messages", target: "/api/v1/agents/" + v1MemberSession + "/messages"},
 		{name: "artifact-asks", operation: "GET /api/v1/artifacts/{id}/asks", target: artifact + "/asks?state=all"},
@@ -806,7 +803,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "message", operation: "GET /api/v1/messages/{id}", target: "/api/v1/messages/" + f.message},
 		{name: "message-blocks", operation: "GET /api/v1/messages/{id}/blocks", target: "/api/v1/messages/" + f.message + "/blocks"},
 		{name: "person-nodes", operation: "GET /api/v1/people/{login}/nodes", target: "/api/v1/people/alice/nodes?limit=100"},
-		{name: "reference-rows-header", operation: "GET /api/v1/reference-rows", target: referenceRows("header")},
 		{name: "references", operation: "GET /api/v1/references", target: refs(graphRef)},
 		{name: "search", operation: "GET /api/v1/search", target: "/api/v1/search?q=quillwortbyteproof&kind=comment&limit=50"},
 		{name: "search-results", operation: "GET /api/v1/search/results", target: "/api/v1/search/results?q=quillwortbyteproof&kind=comment&limit=50"},
@@ -822,7 +818,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "references-document-parent", operation: "GET /api/v1/references", target: refs(specRef + "#b-kept")},
 		{name: "references-block-parent", operation: "GET /api/v1/references", target: refs("dispatch://" + f.issue + "/comment/" + f.commentReply)},
 		{name: "references-moved-ask", operation: "GET /api/v1/references", target: refs(f.movedReference)},
-		{name: "reference-rows-details", operation: "GET /api/v1/reference-rows", target: referenceRows("details")},
 	}
 }
 
@@ -871,8 +866,8 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 			driven[read.operation] = true
 		}
 	}
-	if len(driven) != 28 || conflicts != 6 {
-		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 28 and 6", len(driven), conflicts)
+	if len(driven) != 27 || conflicts != 6 {
+		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 27 and 6", len(driven), conflicts)
 	}
 	for _, operation := range v1MemberReadOperations() {
 		if !driven[operation] {
@@ -945,9 +940,6 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 				if read.operation == "GET /api/v1/references" {
 					v1MemberGraphKinds(t, raw, graphKinds["references"])
 					v1MemberRequireReference(t, f, read.name, strict, raw)
-				}
-				if read.operation == "GET /api/v1/reference-rows" {
-					v1MemberRequireReferenceRows(t, f, strict, raw)
 				}
 				keep(t, v1MemberCapture{name: name, operation: read.operation, status: status, body: raw}, true)
 			})
@@ -1253,34 +1245,6 @@ func v1MemberRequireReference(t *testing.T, f *v1MemberFixture, name string, str
 	default:
 		t.Fatalf("no graph assertion for %s", name)
 	}
-}
-
-func v1MemberRequireReferenceRows(t *testing.T, f *v1MemberFixture, strict bool, raw []byte) {
-	t.Helper()
-	var answer struct {
-		Node  struct{ Kind, ID string } `json:"node"`
-		Items []struct {
-			Kind string          `json:"kind"`
-			Node json.RawMessage `json:"node"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		t.Fatal(err)
-	}
-	if answer.Node.Kind != "issue" || answer.Node.ID != f.issue {
-		t.Fatalf("reference-rows node is not the fixture's issue %s: %s", f.issue, raw)
-	}
-	for _, item := range answer.Items {
-		var node struct{ Kind, ID string }
-		if err := json.Unmarshal(item.Node, &node); err != nil {
-			t.Fatal(err)
-		}
-		if item.Kind == "attached_to" && node.Kind == "artifact" && node.ID == f.spec {
-			v1MemberRequireNode(t, f, item.Node, "artifact", f.spec, "issue", f.issue, strict)
-			return
-		}
-	}
-	t.Fatalf("reference-rows holds no attached_to row of the issue's spec %s: %s", f.spec, raw)
 }
 
 func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
