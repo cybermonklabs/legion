@@ -148,7 +148,8 @@ function bulletColour(row: Row): { fill: string; ring: string } {
       return { fill: "bg-page-check", ring: "border-page-check" };
     case "constraint":
       return { fill: "bg-page-step", ring: "border-page-step" };
-    default:
+    case "answer":
+    case "post":
       return row.person
         ? { fill: "bg-page-person", ring: "border-page-person" }
         : { fill: "bg-page-bullet", ring: "border-page-bullet" };
@@ -214,8 +215,7 @@ function overflows(line: HTMLElement): boolean {
   return false;
 }
 
-function useFitSteps(line: RefObject<HTMLElement | null>, drawn: string): void {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `drawn` is the trigger: each commit of other status words fits the line again, which the effect reads from the line itself
+function useFitSteps(line: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const element = line.current;
     const holder = element?.closest<HTMLElement>("[data-tree-field]");
@@ -243,7 +243,7 @@ function useFitSteps(line: RefObject<HTMLElement | null>, drawn: string): void {
       watch.disconnect();
       words.disconnect();
     };
-  }, [drawn, line]);
+  }, [line]);
 }
 
 function Who({ actor }: { readonly actor: Actor }): ReactNode {
@@ -300,7 +300,7 @@ function ByLine({
   const line = useRef<HTMLSpanElement | null>(null);
   const open = isOpenQuestion(row);
   const askedBack = useAskedBack(issueKey, open ? row.node.id : undefined);
-  useFitSteps(line, `${row.state}|${note ?? ""}|${askedBack}`);
+  useFitSteps(line);
   return (
     <span
       className="group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted"
@@ -358,7 +358,7 @@ function closedWord(kind: string): string {
 
 function ClosedLine({ closed }: { readonly closed: NodeResolution }): ReactNode {
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${closed.kind}|${closed.at}`);
+  useFitSteps(line);
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -439,7 +439,11 @@ function removalOf(row: Row): { readonly by?: Actor; readonly at?: string } {
       return { at: row.node.withdrawn_at, by: row.node.withdrawn_by };
     case "deleted":
       return { at: row.node.deleted_at, by: row.node.deleted_by };
-    default:
+    case "gone":
+    case "live":
+    case "overtaken":
+    case "proposed":
+    case "settled":
       return {};
   }
 }
@@ -523,7 +527,7 @@ function StatusLine({
 }): ReactNode {
   const waits = row.state === "proposed" && maySettle;
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${unsaved}|${note ?? ""}`);
+  useFitSteps(line);
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
