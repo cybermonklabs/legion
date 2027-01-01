@@ -280,6 +280,7 @@ type fakeCampaignCluster struct {
 	clock            *fakeCampaignClock
 	polls            int
 	outcomes         map[string][]string
+	givenFlags       func() (*productionFlags, error)
 	attempts         map[string]int
 	jobs             map[string]*fakeCampaignJob
 	creates          []string
@@ -524,6 +525,16 @@ func (f *fakeCampaignCluster) swapping(j *fakeCampaignJob) bool {
 		return true
 	}
 	return false
+}
+
+func (f *fakeCampaignCluster) GivenFlags(_ context.Context, configMap string) (*productionFlags, error) {
+	if st, err := readCampaignState(f.state); err != nil || configMap != st.ID+"-production-flags" {
+		f.t.Errorf("the flags are read from the ConfigMap %s, want <campaign>-production-flags of the state (%v)", configMap, err)
+	}
+	if f.givenFlags == nil {
+		return nil, nil
+	}
+	return f.givenFlags()
 }
 
 func (f *fakeCampaignCluster) SwapAsked(_ context.Context, name string) (bool, error) {

@@ -212,6 +212,34 @@ done
 printf '%s\n' "$found"
 `
 
+func TestCampaignReadsTheFlagsThatAConfigMapGives(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	k := kubeCampaignCluster{cfg: campaignConfig{Namespace: "example"}}
+	for _, c := range []struct{ name, answer, wrong string }{
+		{"given", `{"data":{"production-flags.json":"{\"instance\":\"example-prod\",\"read_at\":\"2026-12-18T06:10:00Z\",\"flags\":{\"max_connections\":\"500\"}}"}}`, ""},
+		{"absent", "", ""},
+		{"another key", `{"data":{"flags":"{}"}}`, "production-flags.json"},
+		{"no flag", `{"data":{"production-flags.json":"{\"read_at\":\"2026-12-18T06:10:00Z\"}"}}`, "holds no read_at or no flag"},
+	} {
+		script := "#!/bin/sh\n[ \"$*\" = '-n example get configmap c1a2c-production-flags --ignore-not-found -o json' ] || { echo \"$*\" >&2; exit 1; }\ncat <<'EOF'\n" + c.answer + "\nEOF\n"
+		if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		given, err := k.GivenFlags(t.Context(), "c1a2c-production-flags")
+		switch {
+		case c.wrong != "":
+			if err == nil || !strings.Contains(err.Error(), c.wrong) {
+				t.Errorf("%s: the flags are %+v with %v, want an error with %q", c.name, given, err, c.wrong)
+			}
+		case err != nil || (given != nil) != (c.answer != ""):
+			t.Errorf("%s: the flags are %+v with %v", c.name, given, err)
+		case given != nil && (given.Instance != "example-prod" || given.Flags["max_connections"] != "500" || given.ReadAt.IsZero()):
+			t.Errorf("%s: the flags are %+v", c.name, given)
+		}
+	}
+}
+
 // Each object of a run's copy carries the id cluster.sh drew in the Job as its run label, and the
 // Job's own name only ahead of its name, so the campaign finds a run's runner and claims by name.
 func TestCampaignFindsARunsRunnerAndClaimsByTheNameItGaveTheJob(t *testing.T) {
