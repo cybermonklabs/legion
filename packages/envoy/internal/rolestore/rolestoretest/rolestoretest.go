@@ -39,11 +39,8 @@ func Configs() map[string]nats.StreamConfig {
 			Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
 		},
 		bus.Stream: {
-			Subjects: []string{
-				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", "private.*." + bus.LegionWakeTopic,
-			},
-			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
+			Subjects: append(bus.StreamCarriedSubjects(), bus.RoleNoticeSubjects),
+			MaxAge:   72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
 	}
 	for _, bucket := range Buckets() {
