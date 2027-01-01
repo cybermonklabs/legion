@@ -62,7 +62,6 @@ export function NewThread({
           {THREADS_WORDS.chooser}
         </span>
         <SearchBox
-          className="w-full"
           combobox={{ controls: listId, expanded: true }}
           label={THREADS_WORDS.chooser_filter}
           maxLength={null}

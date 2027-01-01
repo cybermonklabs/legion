@@ -9,7 +9,7 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
     "max-h-[calc(100dvh_-_var(--spacing)*24)] border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
   left: "max-h-dvh border-r inset-y-0 left-0 w-full shadow-2xl",
   right: "max-h-dvh border-l inset-y-0 right-0 w-full shadow-2xl",
-  bottom: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg",
+  bottom: "max-h-dvh border inset-x-0 top-14 bottom-0 rounded-t-lg shadow-lg",
 };
 
 export type DialogWidth = "sm" | "md" | "lg" | "2xl";

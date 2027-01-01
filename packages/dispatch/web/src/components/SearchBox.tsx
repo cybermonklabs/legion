@@ -9,7 +9,6 @@ import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
   readonly beside?: boolean;
-  readonly className?: string;
   readonly combobox?: {
     readonly activeId?: string;
     readonly controls: string;
@@ -18,7 +17,6 @@ export interface SearchBoxProps {
   readonly "data-testid"?: string;
   readonly hidden?: boolean;
   readonly hint?: string;
-  readonly inBar?: boolean;
   readonly label: string;
   readonly maxLength?: number | null;
   readonly onBlur?: () => void;
@@ -29,6 +27,10 @@ export interface SearchBoxProps {
   readonly size?: ControlSize;
   readonly value: string;
 }
+
+type SearchBoxPlace =
+  | { readonly className?: string; readonly inBar: true }
+  | { readonly className?: never; readonly hint?: never; readonly inBar?: false };
 
 export const SEARCH_HINT_ROOM = "pr-8";
 
@@ -49,7 +51,7 @@ export function SearchBox({
   ref,
   size = "comfortable",
   value,
-}: SearchBoxProps): ReactNode {
+}: SearchBoxProps & SearchBoxPlace): ReactNode {
   const tooltips = useTooltips();
   const drives =
     combobox === undefined

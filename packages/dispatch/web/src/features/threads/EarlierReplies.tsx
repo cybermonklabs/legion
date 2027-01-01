@@ -6,18 +6,17 @@ import { textPrimaryOnSurface } from "../../theme/classes";
 import { earlierRepliesLabel } from "./thread-layout";
 
 export function EarlierReplies({
+  children,
   count,
   framed = false,
   onToggle,
   open,
-  replies,
 }: {
+  children: (id: string) => ReactNode;
   count: number;
   framed?: boolean;
   onToggle: () => void;
   open: boolean;
-  // biome-ignore lint/plugin/free-element-prop: a render callback, so the replies are built only while they are shown, under the id that the button names (aria-controls)
-  replies: (id: string) => ReactNode;
 }): ReactNode {
   const foldId = useId();
   if (count === 0) {
@@ -50,7 +49,7 @@ export function EarlierReplies({
           </Button>
         </div>
       )}
-      {open ? replies(foldId) : null}
+      {open ? children(foldId) : null}
     </>
   );
 }
