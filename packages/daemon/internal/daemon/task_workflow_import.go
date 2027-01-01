@@ -1057,17 +1057,28 @@ type workflowSnapshotClient interface {
 	WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 }
 
+const inputWaitNoticeAfter = 10 * time.Minute
+
 func (w *workflowRuntime) tellOfStaleContinuation(ctx context.Context, issue string, stage store.TaskWorkflowImportStage, next dispatch.TaskImportContinuation, refused *dispatch.Error) error {
-	describe := func(ctx context.Context) string {
+	now := w.clockNow()
+	client, read := w.dispatch.(workflowSnapshotClient)
+	read = read && len(next.Attempt.Inputs) > 0
+	var snapshot dispatch.WorkflowSnapshot
+	var unread error
+	if read {
+		snapshot, unread = client.WorkflowSnapshot(ctx, issue)
+		if unread == nil && inputWaitsForChecks(snapshot, next.Attempt.Inputs, now) {
+			return nil
+		}
+	}
+	describe := func(context.Context) string {
 		reason := fmt.Sprintf("The task workflow import of %s cannot continue task %s (attempt %s), which the release before started: "+
 			"Dispatch refuses it as stale (%s: %s), and the daemon tries again.", issue, next.Attempt.Task, next.Attempt.ID, refused.Code, refused.Message)
-		client, ok := w.dispatch.(workflowSnapshotClient)
-		if !ok || len(next.Attempt.Inputs) == 0 {
+		if !read {
 			return reason
 		}
-		snapshot, err := client.WorkflowSnapshot(ctx, issue)
-		if err != nil {
-			return reason + fmt.Sprintf(" Dispatch's workflow of %s could not be read: %v.", issue, err)
+		if unread != nil {
+			return reason + fmt.Sprintf(" Dispatch's workflow of %s could not be read: %v.", issue, unread)
 		}
 		var start string
 		if n := len(next.Attempt.Launches); n > 0 && next.Attempt.Launches[n-1].Placement != nil {
@@ -1089,7 +1100,22 @@ func (w *workflowRuntime) tellOfStaleContinuation(ctx context.Context, issue str
 		return reason
 	}
 	return api.KeepStaleContinuationNotice(ctx, w.pool, w.records, issue, stage.PendingRun, stage.ID+"/"+stage.PendingRun+"/continuation",
-		describe, w.clockNow(), scheduledRetry(ctx))
+		describe, now, scheduledRetry(ctx))
+}
+
+func inputWaitsForChecks(snapshot dispatch.WorkflowSnapshot, inputs []dispatch.WorkflowInput, now time.Time) bool {
+	for _, input := range inputs {
+		i := slices.IndexFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == input.Attempt })
+		if i < 0 {
+			continue
+		}
+		attempt := snapshot.Attempts[i]
+		if attempt.Decision == string(report.TaskWaiting) && attempt.Report != nil && attempt.ReportReceivedAt != nil &&
+			now.Sub(*attempt.ReportReceivedAt) < inputWaitNoticeAfter {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *workflowRuntime) forwardEndedImportedRuns(ctx context.Context, issue string, stage store.TaskWorkflowImportStage) error {

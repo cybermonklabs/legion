@@ -26,7 +26,9 @@ body: |-
   at a retry that the daemon scheduled after that refusal, the issue's architect gets one notice
   that names the refusal and what Dispatch holds of the run's inputs. Another read of the issue that
   comes at once after the first refusal tells nothing. A refusal after the run
-  ended, or after the issue moved to another generation, tells nothing.
+  ended, or after the issue moved to another generation, tells nothing. A refusal while an input of
+  the run waits for its checks in Dispatch, and Dispatch received its report less than 10 minutes
+  before, counts for nothing: Dispatch itself tells the architect of that wait after 10 minutes.
   The import of an issue that the release before re-admitted with its run at a new generation now
   counts the runs that the new generation carried from the earlier one: a carried step keeps its own
   attempt and pass, and the import makes up no run in its place.
