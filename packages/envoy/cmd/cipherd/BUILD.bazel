@@ -241,6 +241,7 @@ _NATS_SETS_LIVE_TESTS = [
 ]
 
 _NATS_SETS_BOTH_CUT_TESTS = [
+    "TestAServerThatItsSettingLacksIsToldWithTheSetting",
     "TestAnEndClosesTheConnectionsOnBothSets",
     "TestAnEndStaysOpenWhileOneServerIsSilent",
     "TestAnotherListWaitsForTheNewSet",

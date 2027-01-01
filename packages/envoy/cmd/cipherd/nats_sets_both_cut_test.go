@@ -12,6 +12,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -272,4 +273,13 @@ func TestAnotherListWaitsForTheNewSet(t *testing.T) {
 		t.Errorf("the other list got in %s after the first one's connection closed, once the first one was over by itself", now.Sub(closed))
 	}
 	s.requireNothingCut(t)
+}
+
+func TestAServerThatItsSettingLacksIsToldWithTheSetting(t *testing.T) {
+	t.Parallel()
+	s := newBothSetsStand(t)
+	s.start(t, append(s.knowingBoth(), "BROKER_NATS_SERVER_NAMES=n1,n2,no-server", "BROKER_NATIVE_NATS_SERVER_NAMES=m1,m2,no-new-server"))
+	for setting, server := range map[string]string{config.NATSServerNamesVariable: "n3", config.NativeNATSServerNamesVariable: "m3"} {
+		s.brokers[0].AwaitRecord(t, cutUnnamed, map[string]any{"setting": setting, "server": server})
+	}
 }

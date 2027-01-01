@@ -30,6 +30,7 @@ type cuts struct {
 	mu       sync.Mutex
 	seen     []Cut
 	signedIn []string
+	unnamed  []string
 }
 
 func (c *cuts) keep(server string) {
@@ -42,6 +43,18 @@ func (c *cuts) kept() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.signedIn)
+}
+
+func (c *cuts) meet(unnamed string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unnamed = append(c.unnamed, unnamed)
+}
+
+func (c *cuts) met() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.unnamed)
 }
 
 func (c *cuts) add(cut Cut) {
@@ -71,7 +84,7 @@ func (c *cuts) of(t testing.TB, server string, connection uint64) Cut {
 func startCloser(t *testing.T, h *hub, d *door, on clock.Clock, servers []string, services ...string) (*Closer, *cuts) {
 	t.Helper()
 	seen := &cuts{}
-	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, SignedIn: seen.keep, Cut: seen.add})
+	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, SignedIn: seen.keep, Unnamed: seen.meet, Cut: seen.add})
 	require.NoError(t, err)
 	run(t, c)
 	return c, seen
@@ -171,9 +184,10 @@ func TestALookCutsWhatARowNamesAndNothingElse(t *testing.T) {
 func TestAServerThatTheSettingDoesNotNameHoldsARowOpen(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	d := startDoor(t, h, func(dial int) string { return []string{"n3", "n1", "n2"}[dial%3] })
-	c, _ := startCloser(t, h, d, patient(t), []string{"n1", "n2"})
+	d := startDoor(t, h, func(dial int) string { return []string{"n3", "n3", "n1", "n2"}[dial%4] })
+	c, seen := startCloser(t, h, d, patient(t), []string{"n1", "n2"})
 	awaitHeld(t, c)
+	require.Equal(t, []string{"n3"}, seen.met(), "the servers outside the setting that are told of")
 	session := h.connect(t, "n1", login{name: "session/one", labels: []string{endedPath}})
 
 	report := lookOver(t, c, Row{Label: endedPath, Age: 0})
@@ -520,12 +534,39 @@ func TestAnEndedConnectionIsGoneWithinTenSecondsOfTheHubsReturn(t *testing.T) {
 	s.passWait(t)
 	fake.Advance(s.pause(t))
 	awaitHeld(t, c)
-	const untilTheNextLook, hangingDial, dial = 2 * time.Second, nats.DefaultTimeout, nats.DefaultTimeout
-	require.LessOrEqual(t, fake.Now().Sub(back)+hangingDial+dial+untilTheNextLook, 10*time.Second, "the hub's return until the look that cuts")
+	const toOpen, toSignIn, untilTheNextLook = nats.DefaultTimeout, nats.DefaultTimeout, 2 * time.Second
+	restOfTheDialUnderWay := max(toOpen, toSignIn)
+	require.LessOrEqual(t, restOfTheDialUnderWay+fake.Now().Sub(back)+toOpen+toSignIn+untilTheNextLook, 10*time.Second, "the hub's return until the look that cuts")
 
 	s.passWait(t)
 	s.look(t, Row{Label: endedPath, Age: 0}, nil, [2]int{3, 0})
 	session.awaitCut(t)
+}
+
+func TestACloserWithoutAConnectionTriesOnceInTwoSecondsAndIsInOnceItIsAdmitted(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	d := startDoor(t, h, eachTwice(h))
+	h.refuse(true)
+	fake := clocktest.New(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
+	c, seen := startCloser(t, h, d, fake, h.names)
+	s := &stepped{Closer: c, fake: fake, door: d, seen: seen}
+	const pauses = 10
+	began := fake.Now()
+	for range pauses {
+		s.passWait(t)
+		fake.Advance(s.pause(t))
+	}
+	fake.AwaitArmedAt(t, "the try after the last pause to be refused", fake.Now().Add(redialWait))
+	require.Equal(t, pauses*2*time.Second, fake.Now().Sub(began), "the time of %d pauses", pauses)
+	tries := d.dialled()
+	require.Equal(t, 1+pauses, tries, "the sign-ins that the hub refused")
+
+	h.refuse(false)
+	d.land(func(dial int) string { return []string{"n1", "", "n2", "n3"}[(dial-tries)%4] })
+	s.passWait(t)
+	fake.Advance(s.pause(t))
+	awaitHeld(t, c)
 }
 
 func (s *stepped) connectionTo(server string) *nats.Conn {
