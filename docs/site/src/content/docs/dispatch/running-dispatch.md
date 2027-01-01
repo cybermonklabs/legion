@@ -1996,7 +1996,7 @@ Before you upgrade a database with events, run an earlier release that has the t
 select seeded from event_delivery_rollout;
 ```
 
-Where that copy has not ended, as after an upgrade straight from a release without the table, the migration `20270101103000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
+Where that copy has not ended, as after an upgrade straight from a release without the table, the migration `20270101170000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
 Start such an earlier release, wait for the query, and upgrade again.
 Going back to an earlier release that has the table needs no step.
 Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.

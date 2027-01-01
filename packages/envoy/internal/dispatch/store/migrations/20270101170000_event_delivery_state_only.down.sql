@@ -1,4 +1,4 @@
--- 20270101103000_event_delivery_state_only.down.sql: the delivery of an event is mirrored into events again.
+-- 20270101170000_event_delivery_state_only.down.sql: the delivery of an event is mirrored into events again.
 -- Going back to the release before needs no run of this file: that release works while legacy_writes is off.
 -- Run it only to go further back, as "Event delivery state" in the store's README says: no process of any release may
 -- be serving, and the eight values of every event are copied into events first. It refuses, and changes nothing, while
@@ -209,4 +209,4 @@ revoke all on function public.dispatch_person_words_form_event_keys(text[], time
 grant execute on function public.dispatch_person_words_form_event_keys(text[], timestamptz, timestamptz) to dispatch_app;
 
 update event_delivery_rollout set legacy_writes = true where one;
-delete from schema_migrations where version = 20270101103000;
+delete from schema_migrations where version = 20270101170000;

@@ -1,4 +1,4 @@
--- 20270101103000_event_delivery_state_only.up.sql: the delivery of an event stands in event_delivery_state alone.
+-- 20270101170000_event_delivery_state_only.up.sql: the delivery of an event stands in event_delivery_state alone.
 --
 -- It turns event_delivery_rollout.legacy_writes off, and takes the eight delivery columns of events out of the views
 -- event_delivery, event_delivery_outstanding and event_delivery_published and out of the functions

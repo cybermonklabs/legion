@@ -1459,7 +1459,7 @@ The outbox's two owed reads, of the oldest owed event and of the count by destin
 Migration `20261229085819` creates the tables and the bridge, the triggers on `events` that give an event its state row.
 The release that first carries it copies the older events' values into the state while it serves, in its boot repair `seed-event-delivery-state`, and sets `seeded` once every event at or below `event_delivery_rollout.through_id` has its row.
 
-Migration `20270101103000` sets `legacy_writes = false`.
+Migration `20270101170000` sets `legacy_writes = false`.
 Where `seeded` is true it asks nothing more.
 Otherwise it looks for an event at or below `through_id` without a state row, and refuses with SQLSTATE `55000` where it finds one: start the release before, wait until `seeded` is true, and migrate again.
 Where there is none, as in a new database, it sets `seeded` itself.
@@ -1497,7 +1497,7 @@ A return to a build from before the state tables needs the old columns to hold w
 
 3. Copy the eight values of `event_delivery_state` into `events`, in pages by event id, and update only the rows whose values differ.
 
-4. Run `20270101103000_event_delivery_state_only.down.sql`.
+4. Run `20270101170000_event_delivery_state_only.down.sql`.
    It compares the eight values of every event under an `access exclusive` lock, refuses with SQLSTATE `55000` while an event and its state differ, and puts back the functions and views that mirror.
 
 5. Start the older build.
@@ -1563,4 +1563,4 @@ It proves that a retry stores a lost copy once and in order, that a resend after
 It requires each committed event row unchanged after each fault.
 `outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record.
 `outbox/delivery_state_release_before_test.go` runs the statements of the release before that ask `legacy_writes`, and holds each to a change of the state alone.
-`store/delivery_state_only_migration_test.go` holds migration `20270101103000` to its refusal of an event without state.
+`store/delivery_state_only_migration_test.go` holds migration `20270101170000` to its refusal of an event without state.
