@@ -1769,8 +1769,7 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 }
 
 // The operator signs in to CLIENTS, so each of its calls for the check of a slice's note reaches the
-// account that holds the store, and of fan-out's bucket and the mailboxes only the read service's reader of
-// old mail does beside them.
+// account that holds the store, and no other call of fan-out's bucket or the mailboxes crosses.
 func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
 	t.Parallel()
 	const fanout, mailboxes = "KV_envoy_fanout", "ENVOY_MAILBOXES"
@@ -1804,10 +1803,8 @@ func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, []string{
-		"$JS.FC.KV_envoy_fanout.>", "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*", "$KV.envoy_fanout.sign.*",
-		"$JS.FC.ENVOY_MAILBOXES.>", "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
-		"$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail",
-		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*", "$KV.envoy_fanout.sign.*",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
 	}, crossed, "CLIENTS' imports that reach %s and %s after the containment cut", fanout, mailboxes)
 }
 
