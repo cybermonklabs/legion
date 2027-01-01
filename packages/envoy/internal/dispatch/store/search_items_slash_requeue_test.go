@@ -200,19 +200,18 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	}
 	receipts := hold(`lock table release_pass_receipts in access exclusive mode`)
 	queue := hold(`lock table search_items_queue in share mode`)
-	receiptsHolder := receipts.Conn().PgConn().PID()
+	receiptsHolder := BackendPID(receipts)
 	released, returned := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(released)
 		unheld := context.WithoutCancel(ctx)
 		defer queue.Rollback(unheld)
 		defer receipts.Rollback(unheld)
-		var waits, early bool
+		var waits bool
 		var unread error
 		if err := testwait.InHelper(t.Name(), "the requeue to wait for the receipt's lock", func() bool {
 			select {
 			case <-returned:
-				early = true
 				return true
 			default:
 			}
@@ -222,7 +221,7 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 			t.Errorf("the requeue was never seen waiting for the receipt's lock: %v", errors.Join(err, unread))
 			return
 		}
-		if early {
+		if !waits {
 			t.Error("the requeue returned while the receipt's lock was held, and was never seen waiting for it")
 			return
 		}

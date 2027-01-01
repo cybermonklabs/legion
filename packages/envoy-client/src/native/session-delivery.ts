@@ -1,18 +1,22 @@
 import type {
   SessionLiveCopy,
   SessionMailCopy,
+  SessionMailPage,
   SessionMailPageGap,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
-import { underLog } from "./follows";
+import { underLiveLog } from "./follows";
 import type { HostWord } from "./host";
+import { withOwnStart } from "./list-row";
 import {
   complete,
+  completeByHost,
   endWait,
   hasPassed,
   hasSavedGap,
   isComplete,
   isNext,
+  leavePassedNumbers,
   otherMailbox,
   reread,
   saveGap,
@@ -67,15 +71,15 @@ export function movedStore(turn: Turn): void {
 
 export function countAtHost(
   turn: Turn,
-  copies: readonly { readonly message_id: string; readonly seq: bigint }[]
+  copies: readonly { readonly message_id?: string; readonly seq: bigint }[]
 ): void {
   const { mailbox, putAside, row } = turn.state;
   const isAtHost = (id: string): boolean =>
     mailbox.identities.get(id)?.completed === "host" ||
     putAside.has(id) ||
     row.entries.some(({ key, since }) => key === id && since !== undefined);
-  for (const { message_id, seq } of copies)
-    if (seq > turn.state.atHost && isAtHost(message_id)) update(turn, { atHost: seq });
+  for (const { message_id: id, seq } of copies)
+    if (seq > turn.state.atHost && id !== undefined && isAtHost(id)) update(turn, { atHost: seq });
 }
 
 export function restore(turn: Turn, store: string, pages: number): void {
@@ -97,7 +101,10 @@ function refuse(
     if (shownAt(mailbox, mail.message_id) !== undefined && mailbox.store !== undefined)
       refusals = seen(refusals, mail.message_id, mailbox.store, turn.now);
   }
-  update(turn, { refusals });
+  update(turn, {
+    refusals,
+    mailbox: leavePassedNumbers(mailbox, (id) => id === mail.message_id),
+  });
 }
 
 function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
@@ -171,7 +178,7 @@ function turnAway(
 }
 
 function turnsAway(turn: Turn, item: Queued): boolean {
-  if (!("mail" in item) || item.mail.kind === "project_removed") return false;
+  if (!("mail" in item) || !item.isOnlyLive || item.mail.kind === "project_removed") return false;
   const reading = readSessionCopy(turn.state.name, item.mail, turn.state.capabilities);
   if (reading.kind !== "refused") return false;
   turnAway(turn, item.mail, item.store, reading.reason);
@@ -184,7 +191,32 @@ export function takeCapabilities(turn: Turn, capabilities: readonly string[]): v
     if (place.kind === "waiting" || place.kind === "put-off") turnsAway(turn, item);
 }
 
-export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
+function shownByPage(turn: Turn, copies: readonly SessionMailCopy[]): void {
+  const shown = new Set(copies.map(({ message_id }) => message_id));
+  const { row } = turn.state;
+  const entries = row.entries.map((entry) => {
+    if (!("mail" in entry.item) || !entry.item.isOnlyLive || !shown.has(entry.key)) return entry;
+    const { isOnlyLive, ...item } = entry.item;
+    return { ...entry, item };
+  });
+  update(turn, { row: { ...row, entries } });
+}
+
+export function ingestPage(
+  turn: Turn,
+  page: SessionMailPage,
+  copies: readonly SessionMailCopy[]
+): void {
+  shownByPage(turn, page.copies);
+  ingest(turn, copies, page.mailbox_id, "any");
+}
+
+function ingest(
+  turn: Turn,
+  copies: readonly SessionMailCopy[],
+  store: string,
+  modes: readonly string[] | "any"
+): void {
   const items: Extract<Queued, { readonly mail: unknown }>[] = [];
   for (const mail of copies) {
     if (turn.state.refusals.reasons.has(mail.message_id)) {
@@ -200,12 +232,12 @@ export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: st
       });
       continue;
     }
-    const item = readSessionCopy(turn.state.name, mail, turn.state.capabilities);
+    const item = readSessionCopy(turn.state.name, mail, modes);
     if (item.kind === "refused") {
       turnAway(turn, mail, store, item.reason);
-    } else items.push({ store, mail, item });
+    } else items.push({ store, mail, item, ...(modes === "any" ? {} : { isOnlyLive: true }) });
   }
-  queue(turn, items);
+  if (turn.state.end === undefined) queue(turn, items);
 }
 
 function isLiveHeard({ state }: Turn, connection = state.version): boolean {
@@ -222,7 +254,11 @@ function hearLive(turn: Turn, copy: Parameters<typeof isNext>[1], isKnown: boole
     hasWaiting: hasWaiting(turn.state),
   });
   update(turn, { mailbox: next.state });
-  if ("log_id" in copy.copy) update(turn, { follows: underLog(follows, copy.copy.log_id) });
+  if ("log_id" in copy.copy) {
+    const named = underLiveLog(follows, copy.copy.log_id);
+    const listRow = withOwnStart(turn.state.listRow, follows.debts, named.debts);
+    update(turn, { follows: named, listRow });
+  }
   if (mailbox.store !== next.state.store) movedStore(turn);
   return next;
 }
@@ -263,12 +299,27 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
       turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
   const next = hearLive(turn, copy, known);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
-    ingest(turn, [copy.copy], copy.mailbox_id);
+    forgetPassed(turn, copy.mailbox_id, copy.copy);
+    ingest(turn, [copy.copy], copy.mailbox_id, turn.state.capabilities);
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });
   } else if (next.kind === "known" && copy.copy.kind !== "gap") {
     countAtHost(turn, [copy.copy]);
     reapply(turn, copy.copy, copy.mailbox_id);
   } else countDropped(turn);
+}
+
+/** @internal A live copy that goes over the number of a message that the library no longer holds does not wait for it. */
+function forgetPassed(turn: Turn, store: string, { message_id, seq }: SessionMailCopy): void {
+  const { row } = turn.state;
+  const entries = row.entries.filter(
+    ({ item, key, place }) =>
+      place.kind !== "gone" ||
+      !("mail" in item) ||
+      key === message_id ||
+      item.store !== store ||
+      item.mail.seq > seq
+  );
+  update(turn, { row: { ...row, entries } });
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {
@@ -288,7 +339,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
     else if (item.item.kind === "unreadable")
       refuse(turn, item.mail, item.store, refusalOf(item.item.reason));
     else if (answer === "handled" || answer === "handled-before")
-      update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, true) });
+      update(turn, { mailbox: completeByHost(turn.state.mailbox, item.mail) });
     else
       refuse(
         turn,
@@ -302,7 +353,13 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
   else if (!turnsAway(turn, item)) {
     const { mailbox, putAside, hostPause } = turn.state;
     const id = item.mail.message_id;
-    const held = [...putAside].filter(([, since]) => turn.now < since + PUT_OFF_MS);
+    const isUnfinished = (key: string): boolean => {
+      const known = mailbox.identities.get(key);
+      return known !== undefined && known.completed === undefined;
+    };
+    const held = [...putAside].filter(
+      ([key, since]) => turn.now < since + PUT_OFF_MS || isUnfinished(key)
+    );
     update(turn, {
       putAside: new Map(held).set(id, turn.now),
       row: putBefore(result.row, result.taken.index, (other) => "gap" in other),
@@ -338,5 +395,11 @@ export function give(turn: Turn): void {
         ? { kind: "gap", gap: item.gap, ...(item.followsSlept ? { followsSlept: true } : {}) }
         : item.item,
   });
-  if ("mail" in item && item.mail.seq > turn.state.atHost) update(turn, { atHost: item.mail.seq });
+  if ("mail" in item) {
+    const { message_id: id } = item.mail;
+    countAtHost(
+      turn,
+      turn.state.mailbox.passed.filter(({ message_id }) => message_id === id)
+    );
+  }
 }

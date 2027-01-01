@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -97,7 +97,7 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 			world.recordPhase(t, "reviewing")
 			requireIssueDelta(t, "alice's delta", world.alice, "reviewing", []string{"VAULT-1"})
 			world.hub.Settle(t)
-			world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+			world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 			world.bob.Refusal(t, "", "INVALID_FRAME")
 		})
 	}
@@ -191,11 +191,7 @@ func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *tes
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
 	world.hub.Settle(t)
 
-	lost := make(chan struct{})
-	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
-		_ = conn.Close(ctx)
-		close(lost)
-	})
+	lost := testserver.LoseNextAccessCheck(gate)
 	mark := world.hub.Mark()
 	world.writeGroup(t)
 	testwait.Receive(t, "the check to lose its connection", lost)
@@ -474,7 +470,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	mark := world.hub.Mark()
 	held.Let()
 	world.hub.WaitFor(t, mark, "the held check to end", testserver.NoteIs("access checked"))
-	second.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	second.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	second.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")

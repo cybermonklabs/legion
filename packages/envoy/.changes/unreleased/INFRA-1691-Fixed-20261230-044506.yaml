@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch shows after-merge results on the recorded delivery branch and keeps the exact merge after a squash or branch deletion.
+  A later side-branch merge preserves the protected landing for after-merge and default-branch checks, including verified close.
+time: 2026-12-30T04:45:06Z
+custom:
+  Issue: INFRA-1691

@@ -16,7 +16,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
 			"does not emit is listed in unknown_kinds beside the page rather than refused. dependency_kind=build or runtime " +
 			"keeps the depends_on edges of that kind alone, and each depends_on edge between components answers its kind as " +
-			"dependency_kind. With no kind, an ask's backlinks " +
+			"dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +
+			"or a message of it, or at a block of one, and at names the node such an edge ends at, left out where it ends at the issue itself. " +
+			"It takes kind=prevented_by,part_of or one of the two, where part_of is the place of a lens or a constraint and not that of a " +
+			"block in its document; no kind, another kind, from, or a to that is no issue is 400 INVALID_REFERENCE. " +
+			"With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
 			"Position: source_seq, the mention's publication position in events.id. A late block index publishes an unlisted " +
 			"mention at the references.published event its own transaction appends; published mentions keep their positions. " +
@@ -41,6 +45,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 			core.RefPrefixAmbiguousRefusal, core.DocumentDeletedRefusal, core.DocumentServiceDownRefusal),
-		RefusalForm: core.RefusalProblem,
 	}
 })

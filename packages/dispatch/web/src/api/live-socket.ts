@@ -1,9 +1,6 @@
 import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import {
-  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts/dispatch-api-limits";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
@@ -11,11 +8,12 @@ import { useSyncExternalStore } from "react";
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import { noteLiveFrame } from "../lib/read-observation";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
+import { backgroundRead, readingAs } from "./read-purpose";
+import { webSocketParameters } from "./request-context";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -76,6 +74,8 @@ export interface LiveSocketState {
 
 export interface EventsHandlers {
   since(): string | null;
+  /** Called once when the feed loses continuity, before a replacement feed starts. */
+  onGap?(): void;
   onStart(since: string, afterGap: boolean, replayComplete: boolean): void;
   onEvent(id: string, event: unknown): void;
 }
@@ -177,10 +177,7 @@ type Subscription = DeliverySubscription | EventsSubscription | AgentSubscriptio
 
 function liveSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const build = runningBuild();
-  const query =
-    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`;
-  return `${protocol}//${window.location.host}/ws/live${query}`;
+  return `${protocol}//${window.location.host}/ws/live?${new URLSearchParams(webSocketParameters())}`;
 }
 
 function after(ms: number, fn: () => void): () => void {
@@ -324,11 +321,17 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
   };
 
+  const markEventGap = (sub: EventsSubscription) => {
+    if (sub.gap) return;
+    sub.gap = true;
+    sub.handlers.onGap?.();
+  };
+
   const onEnded = (frame: LiveEnded) => {
     const sub = subs.get(frame.sub);
     if (sub === undefined) return;
     if (sub.kind === "events") {
-      sub.gap = true;
+      markEventGap(sub);
       if (!sub.started) return resendLater(sub);
     }
     if (sub.kind === "agent") sub.handlers.onEnded(frame.reason);
@@ -383,7 +386,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         break;
       case "events":
         console.error("live socket: Dispatch refused the event feed", frame);
-        sub.gap = true;
+        markEventGap(sub);
         resendLater(sub);
         break;
     }
@@ -446,14 +449,15 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const markGap = () => {
-    for (const sub of subs.values()) if (sub.kind === "events") sub.gap = true;
+    for (const sub of subs.values()) if (sub.kind === "events") markEventGap(sub);
   };
 
-  const checkSignIn = () => {
+  const checkSignIn = (callerGone: boolean) => {
     const now = Date.now();
     if (now - signInCheckedAt < SIGN_IN_CHECK_MS) return;
     signInCheckedAt = now;
-    void askSignInAgain(queryClient);
+    const ask = () => askSignInAgain(queryClient);
+    void (callerGone ? ask() : readingAs(backgroundRead(), ask));
   };
 
   const reconnecting = () => {
@@ -556,7 +560,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
     unreachable();
     markGap();
-    if (!wasOpen || code === CALLER_GONE) checkSignIn();
+    if (!wasOpen || code === CALLER_GONE) checkSignIn(code === CALLER_GONE);
     reconnecting();
     if (wasOpen && code === SERVICE_RESTART) attempt = 0;
     retryLater();

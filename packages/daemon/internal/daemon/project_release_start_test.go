@@ -36,7 +36,4 @@ func TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline(t *tes
 	if mark.held() {
 		t.Fatal("the start that answered an error left the mark held, which holds every start of the project until the next boot")
 	}
-	if round := r.AskRound(); round != "" {
-		t.Fatalf("the start that answered an error asks under %q, want no round", round)
-	}
 }

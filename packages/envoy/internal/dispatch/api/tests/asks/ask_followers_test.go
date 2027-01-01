@@ -15,12 +15,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -42,7 +45,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	commentID := apitest.DecodeBody[core.CommentWriteResponseForTest](t, comment).ID
+	commentID := apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, comment).ID
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Follower notes", "# Notes")
 	const sessionA, sessionB = "session-follower-a", "session-follower-b"
 	callerA, callerB := testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t)
@@ -141,7 +144,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
 				}
 			case http.StatusAccepted:
-				apitest.DecodeBody[core.UnsubscribeAnswer](t, success)
+				apitest.DecodeBody[conversationkit.UnsubscribeAnswer](t, success)
 			}
 			wrong := send(callerA, "follower-a", heldKey)
 			refused("another proved session with its owner's held key", wrong)
@@ -247,6 +250,7 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Person, answer.Session = "bob", "session-reader"
+	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.Broker.Says("hidden-subscription-reader", answer)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
 	for _, version := range []string{"v1", "v2"} {
@@ -293,11 +297,11 @@ func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 		t.Fatalf("followers after human and repeat replies = %v, want [s1 s2]", got)
 	}
 
-	listed := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID+"/followers", nil)
+	listed := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil)
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list followers: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	if got := apitest.FollowerSessions(apitest.DecodeBody[askroutes.AskFollowersRead](t, listed).Followers); strings.Join(got, ",") != "s1,s2" {
+	if got := apitest.FollowerSessions(apitest.DecodeBody[displaymodel.AskV2](t, listed).Thread.Followers); strings.Join(got, ",") != "s1,s2" {
 		t.Fatalf("listed followers = %v, want [s1 s2]", got)
 	}
 }
@@ -335,9 +339,9 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask sessions", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
-	if followed := followerRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/followers/s3", map[string]any{
+	if followed := followerRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/followers/s3", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s3"},
-	}); followed.Code != http.StatusNoContent {
+	}); followed.Code != http.StatusOK {
 		t.Fatalf("s3 following: status=%d body=%s", followed.Code, followed.Body.String())
 	}
 	apitest.ReplyToAskAs(t, handler, issue.Key, askID, "s2", "I would hold.")
@@ -345,7 +349,7 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 		t.Fatalf("s2's reply ask_sessions = %v (present %v), want [s1 s3 s2]: the asker, then each follower once, the replier among them", got, present)
 	}
 
-	if left := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
+	if left := followerRequest(t, handler, http.MethodDelete, "/api/v2/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	}); left.Code != http.StatusNoContent {
 		t.Fatalf("s1 leaving its ask: status=%d body=%s", left.Code, left.Body.String())
@@ -390,7 +394,7 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 		t.Fatalf("the ask's node is followed by %v, want s2 and s3, and s4 and s5, which spelled the ask's id in other ways", followers)
 	}
 
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which region first?",
 	}, "alice")
 	if asked.Code != http.StatusCreated {
@@ -503,11 +507,7 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	askID := testwait.UntilPolling(t, 10*time.Millisecond, "the typed ask block to settle into the inbox", func() (string, bool) {
-		inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-		if inbox.Code != http.StatusOK {
-			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
-		}
-		for _, ask := range apitest.DecodeBody[[]model.Ask](t, inbox) {
+		for _, ask := range inboxAsks[model.Ask](t, handler, "alice") {
 			if ask.BlockID != nil && *ask.BlockID == "block-ask" {
 				return ask.ID, true
 			}
@@ -538,25 +538,25 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 	askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
 	apitest.ReplyToAskAs(t, handler, issue.Key, askID, "s2", "Hold.")
 
-	forbidden := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s2", map[string]any{
+	forbidden := followerRequest(t, handler, http.MethodDelete, "/api/v2/asks/"+askID+"/followers/s2", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), `"code":"FOLLOWER_FORBIDDEN"`) {
 		t.Fatalf("s1 removing s2: status=%d body=%s", forbidden.Code, forbidden.Body.String())
 	}
-	noBody := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", nil)
-	if noBody.Code != http.StatusUnsupportedMediaType {
+	noBody := followerRequest(t, handler, http.MethodDelete, "/api/v2/asks/"+askID+"/followers/s1", nil)
+	if noBody.Code != http.StatusBadRequest || !strings.Contains(noBody.Body.String(), `"code":"ACTOR_KIND"`) {
 		t.Fatalf("bearer without a body: status=%d body=%s", noBody.Code, noBody.Body.String())
 	}
 
-	padded := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
+	padded := followerRequest(t, handler, http.MethodDelete, "/api/v2/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": " s1"},
 	})
 	if padded.Code != http.StatusForbidden || !strings.Contains(padded.Body.String(), `"code":"FOLLOWER_FORBIDDEN"`) {
 		t.Fatalf("a body naming %q on s1's row: status=%d body=%s", " s1", padded.Code, padded.Body.String())
 	}
 
-	removed := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
+	removed := followerRequest(t, handler, http.MethodDelete, "/api/v2/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if removed.Code != http.StatusNoContent {
@@ -565,26 +565,26 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2" {
 		t.Fatalf("followers after s1 left = %v, want [s2]", got)
 	}
-	missing := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
+	missing := followerRequest(t, handler, http.MethodDelete, "/api/v2/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	})
 	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"FOLLOWER_NOT_FOUND"`) {
 		t.Fatalf("unfollowing twice: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 
-	added := followerRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
+	added := followerRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	})
-	if added.Code != http.StatusNoContent {
+	if added.Code != http.StatusOK {
 		t.Fatalf("s1 following again: status=%d body=%s", added.Code, added.Body.String())
 	}
 	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2,s1" {
 		t.Fatalf("followers after s1 rejoined = %v, want [s2 s1]", got)
 	}
-	again := followerRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
+	again := followerRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	})
-	if again.Code != http.StatusNoContent {
+	if again.Code != http.StatusOK {
 		t.Fatalf("following twice: status=%d body=%s", again.Code, again.Body.String())
 	}
 	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2,s1" {
@@ -671,7 +671,7 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
 	apitest.ReplyToAskAs(t, handler, issue.Key, askID, "s2", "Hold.")
 
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s2", nil)
+	request := httptest.NewRequest(http.MethodDelete, "/api/v2/asks/"+askID+"/followers/s2", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	removed := httptest.NewRecorder()
 	handler.ServeHTTP(removed, request)
@@ -682,11 +682,11 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 		t.Fatalf("followers after human removed s2 = %v, want [s1]", got)
 	}
 
-	request = httptest.NewRequest(http.MethodPut, "/api/v1/asks/"+askID+"/followers/s3", nil)
+	request = httptest.NewRequest(http.MethodPut, "/api/v2/asks/"+askID+"/followers/s3", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	added := httptest.NewRecorder()
 	handler.ServeHTTP(added, request)
-	if added.Code != http.StatusNoContent {
+	if added.Code != http.StatusOK {
 		t.Fatalf("human adding s3: status=%d body=%s", added.Code, added.Body.String())
 	}
 	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1,s3" {
@@ -715,18 +715,18 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 		t.Fatalf("follower events = %v", seen)
 	}
 
-	unknown := httptest.NewRequest(http.MethodDelete, "/api/v1/asks/"+askID+"/followers/nobody", nil)
+	unknown := httptest.NewRequest(http.MethodDelete, "/api/v2/asks/"+askID+"/followers/nobody", nil)
 	unknown.Header.Set("X-Dispatch-User", "alice")
 	notFound := httptest.NewRecorder()
 	handler.ServeHTTP(notFound, unknown)
 	if notFound.Code != http.StatusNotFound || !strings.Contains(notFound.Body.String(), `"code":"FOLLOWER_NOT_FOUND"`) {
 		t.Fatalf("human removing a non-follower: status=%d body=%s", notFound.Code, notFound.Body.String())
 	}
-	badAsk := httptest.NewRequest(http.MethodGet, "/api/v1/asks/not-a-uuid/followers", nil)
+	badAsk := httptest.NewRequest(http.MethodGet, "/api/v2/asks/not-a-uuid?include=thread", nil)
 	badAsk.Header.Set("X-Dispatch-User", "alice")
 	badID := httptest.NewRecorder()
 	handler.ServeHTTP(badID, badAsk)
-	if badID.Code != http.StatusBadRequest || !strings.Contains(badID.Body.String(), `"code":"ASK_ID_INPUT"`) {
+	if badID.Code != http.StatusNotFound || !strings.Contains(badID.Body.String(), `"code":"ASK_NOT_FOUND"`) {
 		t.Fatalf("followers of a malformed ask id: status=%d body=%s", badID.Code, badID.Body.String())
 	}
 }
@@ -758,11 +758,11 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 			retried.Code, retried.Body.String(), apitest.Replayed(retried))
 	}
 	answered := apitest.DecodeBody[model.AskFollower](t, retried)
-	fresh := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID+"/followers", nil)
+	fresh := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil)
 	if fresh.Code != http.StatusOK {
 		t.Fatalf("read the followers: %d %s", fresh.Code, fresh.Body.String())
 	}
-	for _, follower := range apitest.DecodeBody[askroutes.AskFollowersRead](t, fresh).Followers {
+	for _, follower := range apitest.DecodeBody[displaymodel.AskV2](t, fresh).Thread.Followers {
 		if follower.SessionID == "session-follower" {
 			if !follower.Since.Equal(answered.Since) {
 				t.Fatalf("the follow answered since %v, and a fresh read holds %v", answered.Since, follower.Since)
@@ -795,7 +795,7 @@ func TestAFollowApprovedInAPlanIsRefusedOnceTheFollowingMoved(t *testing.T) {
 				}})
 			request := apitest.NewDispatchRequest(t, row.method, "/api/v2/asks/"+askID+"/followers/"+row.session, nil, "alice")
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request.WithContext(core.WithGoingMutationForTest(request.Context(), approved)))
+			handler.ServeHTTP(response, request.WithContext(going.WithGoingMutationForTest(request.Context(), approved)))
 			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CHANGED"`) || kept {
 				t.Errorf("the approved row answered %d %s and was recorded as applied: %t, want 409 ISSUE_CHANGED and no record", response.Code, response.Body.String(), kept)
 			}

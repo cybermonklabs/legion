@@ -575,13 +575,15 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           <span className="block">
             {item === undefined ? "Version" : "Revision"} {pin.version}
           </span>
-          <span className="block">
-            {pin.state === "changed"
-              ? `Changed in ${unit} ${node.changed_version}`
-              : pin.state === "removed"
-                ? `Removed in ${unit} ${pin.removed_version}`
-                : `Unchanged since ${unit} ${pin.version}`}
-          </span>
+          {pin.state === "saved" ? null : (
+            <span className="block">
+              {pin.state === "changed"
+                ? `Changed in ${unit} ${node.changed_version}`
+                : pin.state === "removed"
+                  ? `Removed in ${unit} ${pin.removed_version}`
+                  : `Unchanged since ${unit} ${pin.version}`}
+            </span>
+          )}
         </span>
       )}
       {blockDeletion !== null ? (
@@ -735,8 +737,7 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
   });
   return (
     <div
-      // biome-ignore lint/plugin: the preview keeps its 12 px corner; the scale has no such step
-      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
+      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-lg border p-3 text-sm shadow-lg ${card}`}
       id={REF_PREVIEW_CARD_ID}
       ref={element}
       role="tooltip"

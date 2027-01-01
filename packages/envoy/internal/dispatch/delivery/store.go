@@ -248,7 +248,7 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 	return pr, nil
 }
 
-func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
+func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		sessions = []string{}
@@ -260,7 +260,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
-	_, err := q.Exec(ctx, `
+	if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
@@ -303,7 +306,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
 		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt,
-	)
+	); err != nil {
+		return err
+	}
+	_, err := writeAttributions(ctx, tx, deployOfAnotherMergeQuery, pr.Repo, pr.Number)
 	return err
 }
 
@@ -436,13 +442,32 @@ func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, e
 	return count, err
 }
 
-func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
+func ListUnfetchablePullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
+	return listPullRequests(ctx, pool, `select `+PullRequestColumns+` from delivery_pull_requests where unfetchable_at is not null`)
+}
+
+// ListPartialPullRequests lists the partial rows the repair may read at now: each row that is not
+// unfetchable and whose back-off (backOffPartialPullRequest) has ended.
+func ListPartialPullRequests(ctx context.Context, pool *store.Pool, now time.Time) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
 		where partial and unfetchable_at is null
+			and (attribution_retry_after is null or attribution_retry_after <= $1)
 		order by repo, number
-	`)
+	`, now)
+}
+
+const partialBackOff = `
+	update delivery_pull_requests
+	set attribution_gone_since = coalesce(attribution_gone_since, $3),
+		attribution_retry_after = $3::timestamptz + least(interval '1 day',
+			greatest(interval '15 minutes', $3::timestamptz - coalesce(attribution_gone_since, $3)))
+	where repo = $1 and number = $2 and partial and unfetchable_at is null`
+
+func backOffPartialPullRequest(ctx context.Context, pool *store.Pool, repo string, number int, now time.Time) error {
+	_, err := pool.Exec(ctx, partialBackOff, repo, number, now)
+	return err
 }
 
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`

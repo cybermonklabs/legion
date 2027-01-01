@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
 var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
@@ -40,13 +41,13 @@ var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 		"a former address. The options and dry run still apply in a project that " +
 		"DISPATCH_PARENT_STATUS_RULE_PROJECTS does not list. A conflicting entry’s status is the value the planned writes " +
 		"would leave. The error text names the visible conflicting issues and " +
-		"their statuses. The planner makes at most " + core.CountInWords(core.ParentLockAttempts, "attempt") + " to lock the affected issues. " +
-		"If every attempt finds that the issues changed, it applies nothing." + closeBasisPreviewText + core.IssueCloseChecksText,
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).ChangeIssueStatus(arg0, arg1)
+		"their statuses. The planner makes at most " + core.CountInWords(issuekit.ParentLockAttempts, "attempt") + " to lock the affected issues. " +
+		"If every attempt finds that the issues changed, it applies nothing." + closeBasisPreviewText + issuekit.IssueCloseChecksText,
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).ChangeIssueStatus(arg0, arg1)
 	},
-	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
-		return statusChangeReplay((&Server{Server: apiMoveServer}).Server)
+	Replay: func(s *core.Server) core.KeyedReplay {
+		return statusChangeReplay((&Server{Server: s}).Server)
 	},
 	Resumes:          true,
 	RefuseKey:        RefuseStatusChangeKeyOf,
@@ -54,7 +55,7 @@ var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 	Successor:        core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass:       core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.StatusChangeAnswer{}, Request: core.StatusChangeInput{},
+		Status: http.StatusOK, Response: core.StatusChangeAnswer{}, Request: issuekit.StatusChangeInput{},
 		Refusals: []core.RouteAnswer{
 			{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
 			{Status: http.StatusConflict, Body: core.StatusChangeRefusal{}},

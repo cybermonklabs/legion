@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -22,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"handoff has, and for a handoff of an issue the caller cannot see.",
 		Handler:  (&Server{Server: s}).getHandoffV2,
 		Resource: "handoffs", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.HandoffRead{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: documentkit.HandoffRead{}},
 		IDs:         &core.IdRoute{Reason: "a handoff id: one phase's record on an issue"},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, handoffMissingRefusal},
 		RefusalForm: core.RefusalProblem,

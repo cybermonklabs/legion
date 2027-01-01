@@ -18,6 +18,7 @@ import {
   type UploadImplementation,
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
+import { webSocketParameters } from "./request-context";
 import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
@@ -103,6 +104,47 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits).toHaveLength(1);
   expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
+});
+
+const RUN_STREAM = "/api/v2/asks/a/rewrites/stream?at=2026-12-30T03%3A17%3A43.824174Z";
+
+test("a Rewrite stream refused by the old server retries with the same run selector", async () => {
+  const frame = 'event: draft\ndata: {"body":"Read the second run."}\n\n';
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "at" },
+        { status: 400 }
+      ),
+    () => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+
+  const response = await api.readStream(RUN_STREAM, new AbortController().signal);
+  expect(await response.text()).toBe(frame);
+  expect(stub.requests.map(({ path }) => path)).toEqual([RUN_STREAM, RUN_STREAM]);
+  expect(wait.waits).toHaveLength(1);
+});
+
+test("a Rewrite stream that refuses another query key fails without a retry", async () => {
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "unknown" },
+        { status: 400 }
+      ),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+  const path = `${RUN_STREAM}&unknown=1`;
+
+  await expect(api.readStream(path, new AbortController().signal)).rejects.toMatchObject({
+    code: "QUERY_KEY_UNKNOWN",
+    status: 400,
+  });
+  expect(stub.requests.map((request) => request.path)).toEqual([path]);
+  expect(wait.waits).toEqual([]);
 });
 
 function problem(
@@ -455,7 +497,7 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
 
 const CAPABILITIES = "document-delete,send-at-commit,unsubscribe-request";
 
-test("every request names the page build and each web capability", async () => {
+test("every request names the page build, its browser, its tab, its purpose and each web capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -482,14 +524,20 @@ test("every request names the page build and each web capability", async () => {
     expect(
       [...stub.requests.map((request) => request.init), ...uploads].map((init) => {
         const headers = new Headers(init?.headers);
-        return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
+        return [
+          ...["Build", "Browser", "Tab", "Read"].map((name) => headers.get(`Dispatch-Web-${name}`)),
+          headers.get("Dispatch-Web-Capabilities"),
+        ];
       })
-    ).toEqual([
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-    ]);
+    ).toEqual(
+      ["initial", "write", "write", "write"].map((read) => [
+        "/assets/index-current.js",
+        webSocketParameters().web_browser,
+        webSocketParameters().web_tab,
+        read,
+        CAPABILITIES,
+      ])
+    );
   } finally {
     script.remove();
   }

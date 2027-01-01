@@ -14,9 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func TestV2Refusals(t *testing.T) {
-	t.Parallel()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+func v2Refusals(t *testing.T, table []core.ApiRouteForTest) {
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 
 	t.Run("a missing issue's comments", func(t *testing.T) {
 		response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/NOPE-9/comments", nil, "alice")

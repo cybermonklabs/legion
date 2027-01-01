@@ -45,7 +45,7 @@ if (
   (pin !== undefined &&
     !reported.split(/[\s/@]+/).some((word) => word === pin || word === `v${pin}`))
 )
-  throw new Error(`The omp executable is not the pinned release ${pin}: ${reported}`);
+  throw new Error(`The omp executable is not the pinned build ${pin}: ${reported}`);
 
 const bundle = readFileSync(plugin, "utf8");
 const operations = [

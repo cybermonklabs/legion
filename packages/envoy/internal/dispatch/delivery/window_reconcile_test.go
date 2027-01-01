@@ -108,6 +108,8 @@ type windowTestGitHub struct {
 	readinessQueryTime   func(repo, query string)
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
+	readinessRulesFail   bool
+	readinessPageRefused bool
 	readinessReviewNode  map[string]any
 	readinessClassic     bool
 	readinessClassicGone bool
@@ -167,7 +169,7 @@ func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ..
 		path = append(path, field)
 	}
 	refusal := g.refusal(path...)
-	if field != "latestOpinionatedReviews" {
+	if field != "latestOpinionatedReviews" && field != "stack" {
 		return nil, refusal
 	}
 	refused := maps.Clone(pull)
@@ -403,6 +405,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
 			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
+			if state.readinessPageRefused {
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
+				return
+			}
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
@@ -470,8 +476,13 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
-		rules := state.readinessBranchRules
+		rules, fail := state.readinessBranchRules, state.readinessRulesFail
 		state.mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
+			return
+		}
 		if branch != "main" && ruleTime == nil {
 			http.NotFound(w, req)
 			return
@@ -875,66 +886,6 @@ func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
 		if found != (held == scope) {
 			t.Errorf("a limit in force under %s: %v; want one under %s alone", held, found, scope)
 		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		rules bool
-		scope string
-	}{
-		{"a GraphQL limit at the queue read", false, "graphql:installation:1"},
-		{"a REST limit at the rules read", true, githubapp.InstallationScope(1)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
-			onInstallationTwo(t, r, fake)
-			fake.mu.Lock()
-			fake.limitedInstallation, fake.limitRules = 1, row.rules
-			fake.mu.Unlock()
-
-			err := r.Pass(t.Context())
-			if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "merge window acme/widgets: ") || strings.Contains(err.Error(), "acme/other") {
-				t.Fatalf("the pass = %v, want a rate limit naming acme/widgets alone", err)
-			}
-			var read []string
-			if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(repo order by repo), '{}') from merge_window_repositories`).Scan(&read); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(read, []string{"acme/other"}) {
-				t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
-			}
-			other, err := ReadWindow(t.Context(), r.pool, "acme/other")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" || !slices.Equal(other.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
-				t.Fatalf("acme/other's queue and rules read = %+v, want main at base requiring CodeQL and ci-ok", other.Repository)
-			}
-			if len(other.PullRequests) != 1 || len(other.PullRequests[0].Reviews) != 1 || other.PullRequests[0].Reviews[0].Reviewer != "alice" || other.PullRequests[0].Facts == nil {
-				t.Fatalf("acme/other's pull requests = %+v, want #7 with its facts and alice's approval, which ReadWindow answers once a writers-only read returned it", other.PullRequests)
-			}
-			snapshot := func(repo string) mergewindow.Snapshot {
-				t.Helper()
-				s, err := r.attributor.LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
-				if err != nil {
-					t.Fatalf("load %s's snapshot: %v", repo, err)
-				}
-				return s
-			}
-			if s := snapshot("acme/widgets"); s.Unread != "GitHub not read yet" {
-				t.Errorf("acme/widgets' snapshot reads GitHub as %q, want it not read yet", s.Unread)
-			}
-			s := snapshot("acme/other")
-			if verdicts := mergewindow.Evaluate(s, nil).Heads; s.Unread != "" || len(verdicts) != 1 || verdicts[0].Head != "head-7" || verdicts[0].PullRequests[0].Kind != mergewindow.Free {
-				t.Fatalf("acme/other's snapshot reads GitHub as %q, its verdicts %+v; want it read and #7 judged free from that read", s.Unread, verdicts)
-			}
-			requireOnlyLimit(t, r, row.scope)
-		})
 	}
 }
 

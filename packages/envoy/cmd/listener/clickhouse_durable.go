@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"log/slog"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type clickHouseDurableCreator interface {
@@ -13,7 +15,9 @@ func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edg
 	if edge != nil || host {
 		return false, false
 	}
-	held, err := holds(ctx)
+	asking, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	held, err := holds(asking)
 	if err != nil {
 		logger.Warn("ClickHouse's durable was not created: the session consumers' grant could not be read at start; the next start tries again", "error", err)
 		return false, true

@@ -13,7 +13,7 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 		Clock: func() time.Time { return now }}, nil, testCore)
 	root, revived, finished := "LEGION-208", "LEGION-210", "LEGION-211"
 	rootKey := root

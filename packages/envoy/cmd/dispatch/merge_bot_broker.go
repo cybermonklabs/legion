@@ -64,6 +64,18 @@ func mergeBotNeedsAppKey(boot bootConfig, app *auth.AppConfig) error {
 	return fmt.Errorf("the merge bot of %s runs only in the merge window, which needs the GitHub App private key: set the key, or set the repository's mode to off or print", strings.Join(writing, ", "))
 }
 
+func writingMergeBotRepos(modes mergebot.Modes, repos []string) []string {
+	return slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return mergeBotModeProfiles(modes.Of(repo)) == nil })
+}
+
+func mergeBotWithoutBroker(modes mergebot.Modes, repos []string) error {
+	writing := writingMergeBotRepos(modes, repos)
+	if len(writing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles: set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE and DISPATCH_BROKER_SERVICE_ACCOUNT", strings.Join(writing, ", "))
+}
+
 func openBroker(boot bootConfig, log *slog.Logger) (*brokertokens.Client, error) {
 	if boot.MergeBotBroker == (brokertokens.Config{}) {
 		return nil, nil
@@ -81,10 +93,12 @@ const (
 	brokerWaitMost  = time.Minute
 )
 
+func brokerBackoff() *duty.Backoff { return &duty.Backoff{First: brokerWaitFirst, Max: brokerWaitMost} }
+
 var errStartStopped = errors.New("the start stopped while it asked the secrets broker")
 
-func askProfile(ctx context.Context, broker *brokertokens.Client, apiBase string, repos []string, profile string, wait bool, log *slog.Logger) error {
-	backoff := duty.Backoff{First: brokerWaitFirst, Max: brokerWaitMost}
+func askProfile(ctx context.Context, c clock.Clock, broker *brokertokens.Client, apiBase string, repos []string, profile string, wait bool, log *slog.Logger) error {
+	backoff := brokerBackoff()
 	for {
 		err := broker.Probe(ctx, apiBase, repos, []string{profile})[profile]
 		if ctx.Err() != nil {
@@ -96,29 +110,24 @@ func askProfile(ctx context.Context, broker *brokertokens.Client, apiBase string
 		pause := duty.JitteredWithin(backoff.Next())
 		log.WarnContext(ctx, "dispatch: the secrets broker does not answer; the start waits and asks again",
 			"repositories", repos, "profile", profile, "retry_in", pause, "error", err)
-		_ = clock.Real().Sleep(ctx, pause)
+		_ = c.Sleep(ctx, pause)
 	}
 }
 
-func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
-	var writing []string
-	for _, repo := range repos {
-		if mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil {
-			writing = append(writing, repo)
-		}
+func openMergeBotWriter(ctx context.Context, c clock.Clock, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
+	if broker == nil {
+		return mergeBotWriter{}, mergeBotWithoutBroker(boot.MergeBotModes, repos)
 	}
+	writing := writingMergeBotRepos(boot.MergeBotModes, repos)
 	if len(writing) == 0 {
 		return mergeBotWriter{}, nil
-	}
-	if broker == nil {
-		return mergeBotWriter{}, fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles: set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE and DISPATCH_BROKER_SERVICE_ACCOUNT", strings.Join(writing, ", "))
 	}
 	var refusals []string
 	for _, repo := range writing {
 		mode := boot.MergeBotModes.Of(repo)
 		for _, profile := range brokertokens.Profiles {
 			needed := slices.Contains(mergeBotModeProfiles(mode), profile)
-			err := askProfile(ctx, broker, boot.GitHubAPIBase, []string{repo}, profile, needed && len(refusals) == 0, log)
+			err := askProfile(ctx, c, broker, boot.GitHubAPIBase, []string{repo}, profile, needed && len(refusals) == 0, log)
 			if errors.Is(err, errStartStopped) {
 				return mergeBotWriter{}, err
 			}

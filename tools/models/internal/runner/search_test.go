@@ -250,7 +250,7 @@ func withSampleMiss(t *testing.T) *session {
 }
 
 func selected(m manifest.Model, stages ...string) selection.Model {
-	return selection.Model{Model: m, Stages: stages}
+	return selection.Model{Model: m, Unfiltered: m, Stages: stages}
 }
 func (s *session) runSearchForTest(t *testing.T, m manifest.Model, stages []string) {
 	t.Helper()

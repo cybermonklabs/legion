@@ -28,10 +28,7 @@
     "number": 53,
     "parent": null,
     "status": "done",
-    "changed": [
-      "status",
-      "closed_at"
-    ],
+    "changed": ["status", "closed_at"],
     "project": "ACME",
     "assignee": null,
     "last_seq": 8,

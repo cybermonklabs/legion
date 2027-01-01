@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -33,6 +35,7 @@ type storedMessages struct {
 	sent   []notify.Message
 	tries  []string
 	refuse error
+	loses  int
 }
 
 func (s *storedMessages) send(_ context.Context, msg notify.Message) error {
@@ -41,6 +44,10 @@ func (s *storedMessages) send(_ context.Context, msg notify.Message) error {
 		return s.refuse
 	}
 	s.sent = append(s.sent, msg)
+	if s.loses > 0 {
+		s.loses--
+		return errors.New("the answer of Envoy was lost")
+	}
 	return nil
 }
 
@@ -49,7 +56,11 @@ type commandArchitect struct {
 	storedMessages
 	registry *taskway.Registry
 	ahead    time.Duration
+	// settingEnds takes the role out of the setting: 0 leaves it there, and n takes it out after n-1 answers.
+	settingEnds atomic.Int32
 }
+
+const aFactOfTheTree = "that is a fact of the same tree"
 
 func newCommandArchitect(t *testing.T) *commandArchitect {
 	t.Helper()
@@ -63,7 +74,24 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		}
 		p.agentRuns.serve(taskway.NewAgents(), r.registry, rig.sup.post, rig.trees, time.Now, quietLogger())
 		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
-			return supervise.TaskByCommand(c, p.agentProgramRole(c.Role), p.agentRuns.ordered(c.Token, c.Generation))
+			configured := p.agentProgramRole(c.Role)
+			switch left := r.settingEnds.Load(); left {
+			case 0:
+			case 1:
+				configured = false
+			default:
+				r.settingEnds.Store(left - 1)
+			}
+			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
+		}
+		checks := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatchProject: heldTaskProject,
+			gatedSteps: rig.engine.GatedSteps()}
+		rig.sup.deps.StepStands, rig.sup.deps.LookHolds = checks.stepStands, checks.lookHolds
+		rig.sup.deps.RetroWakeHolds, rig.sup.deps.RetroAfterCloseHolds = checks.retroWakeHolds, checks.retroAfterCloseHolds
+		rig.sup.deps.DesignNews = checks.designNews
+		rig.sup.deps.StopRow = outboxStopRow(rig.trees)
+		rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
+			return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
 		}
 	})
 	r.approvalRuns = &approvalRuns{heldTaskRig: rig, step: record.DesignStepSpec, notices: &noticesDuring{}}
@@ -223,8 +251,8 @@ func rowUnder(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, strin
 	t.Helper()
 	row := record.OutboxRow{ID: id}
 	var kept *string
-	err := pool.QueryRow(context.Background(), "select kind, issue, payload, created_at, next_at, last_error from outbox where id = $1", id).
-		Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.NextAt, &kept)
+	err := pool.QueryRow(context.Background(), "select kind, issue, payload, created_at, next_at, last_error, first_publish from outbox where id = $1", id).
+		Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &row.NextAt, &kept, &row.FirstPublish)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, "", false
 	}
@@ -454,36 +482,42 @@ func TestAnOpeningOfTheGateAfterItsNewsWasReadStaysOwed(t *testing.T) {
 		return owed
 	}
 	moves(true)
+	first := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(first)
 	r.runner.failFinish = func(record.OutboxRow) error {
 		r.runner.failFinish = nil
 		moves(false, true)
 		return nil
 	}
-	r.run(r.architectStart(record.SuperviseRequest{News: true}))
-	if !owed() {
-		t.Fatal("the gate opened again after the start read its news, and nothing owes the architect that opening")
+	r.run(first)
+	if len(r.sent) != 1 || !owed() {
+		t.Fatalf("the gate opened again after the words of the start read its news, and %d messages leave the architect owed that opening=%t, want one and owed",
+			len(r.sent), owed())
 	}
-	r.run(r.architectStart(record.SuperviseRequest{News: true}))
+	second := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(second)
+	r.run(second)
 	if owed() {
 		t.Fatal("the next start said the opening, and it is still owed")
 	}
 }
 
-func TestTheEndOfAStartThatTellsOfTheDesignWaitsForAPassBeforeItsFirstRow(t *testing.T) {
+func TestTheTextOfAStartAndTheEndOfItsRowWaitForAPassBeforeTheirFirstRow(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		start  func(*commandArchitect) record.SuperviseRequest
-		passes []string
+		start   func(*commandArchitect) record.SuperviseRequest
+		message bool
+		passes  []string
 	}{
-		"it names no kept decision": {func(*commandArchitect) record.SuperviseRequest {
+		"a message that tells of the design": {func(*commandArchitect) record.SuperviseRequest {
 			return record.SuperviseRequest{News: true}
-		}, []string{"under the tree lock"}},
-		"it also names a kept approval": {func(r *commandArchitect) record.SuperviseRequest {
+		}, true, []string{"under the tree lock", aFactOfTheTree}},
+		"a start that names a kept approval": {func(r *commandArchitect) record.SuperviseRequest {
 			r.owe(1)
 			r.keepTheApproval()
 			return record.SuperviseRequest{Entry: 1, Task: "Start the tree.", Kept: &record.KeptDecisions{KeptApproval: record.KeptApproval{Step: r.step,
 				Artifact: "artifact-" + string(r.step), Approved: keptApprovedVersion, Latest: keptLatestVersion}}}
-		}, slices.Collect(maps.Keys(longPasses))},
+		}, false, slices.Collect(maps.Keys(longPasses))},
 	} {
 		for _, held := range tc.passes {
 			t.Run(name+", during a pass "+held, func(t *testing.T) {
@@ -492,21 +526,32 @@ func TestTheEndOfAStartThatTellsOfTheDesignWaitsForAPassBeforeItsFirstRow(t *tes
 				r.takeTheImplementersTask()
 				r.startTheImplementersProcess()
 				r.changeTheDesign()
-				row := claimedRow(t, r.runner, r.architectStart(tc.start(r)))
-				ended := r.runner.execute(r.ctx, row)
-				testwait.Returns(t, "the architect's machine's decisions in flight to end", r.architect().Wait)
-				var finished *finishedWith
-				if !errors.As(ended, &finished) || finished.told == nil || record.NamesKept(row) != (len(tc.passes) > 1) {
-					t.Fatalf("UNKNOWN: the start ended with %v and names kept decisions: %t, want one that tells of the design", ended, record.NamesKept(row))
+				id := r.architectStart(tc.start(r))
+				if tc.message {
+					r.run(id)
 				}
-				if err := duringAPass(t, r.pool, longPasses[held], func() error {
-					r.runner.settle(r.ctx, row, ended)
-					return nil
-				}); err != nil {
-					t.Fatalf("end the start: %v", err)
+				row := claimedRow(t, r.runner, id)
+				var ended error
+				writes := func() error { ended = r.runner.execute(r.ctx, row); return ended }
+				if !tc.message {
+					var finished *finishedWith
+					if err := writes(); !errors.As(err, &finished) || !record.NamesKept(row) {
+						t.Fatalf("UNKNOWN: the row %s ended with %v and names kept decisions: %t", row.Kind, err, record.NamesKept(row))
+					}
+					testwait.Returns(t, "the architect's machine's decisions in flight to end", r.architect().Wait)
+					writes = func() error { r.runner.settle(r.ctx, row, ended); return nil }
 				}
-				if told := r.toldVersion(); told != 5 {
-					t.Fatalf("the start ended, and the architect counts as told of version %d, want 5", told)
+				pass := longPasses[held]
+				if held == aFactOfTheTree {
+					pass = func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error {
+						return store.TransactScoped(ctx, pool, held, treelock.ForTrees(r.root.Tree), write)
+					}
+				}
+				if err := duringAPass(t, r.pool, pass, writes); err != nil {
+					t.Fatalf("write the text or the end of the row: %v", err)
+				}
+				if told := r.toldVersion(); (told == 5) != tc.message {
+					t.Fatalf("the row was written, and the architect counts as told of version %d", told)
 				}
 			})
 		}
@@ -515,11 +560,15 @@ func TestTheEndOfAStartThatTellsOfTheDesignWaitsForAPassBeforeItsFirstRow(t *tes
 
 func TestAStartEndsOnlyWhenItsWordsAreStored(t *testing.T) {
 	t.Parallel()
-	for name, refused := range map[string]string{
-		"the message":                       "before insert on outbox for each row when (new.kind = 'agent_message')",
-		"that the design change is told of": "before insert or update on design_news_told for each row",
+	for _, tc := range []struct {
+		name, refused string
+		runs          int
+		kind          record.OutboxKind
+	}{
+		{"the message", "before insert on outbox for each row when (new.kind = 'agent_message')", 1, record.OutboxKindSupervise},
+		{"that the design change is told of", "before insert or update on design_news_told for each row", 2, record.OutboxKindAgentMessage},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newCommandArchitect(t)
 			r.takeTheImplementersTask()
@@ -533,14 +582,16 @@ func TestAStartEndsOnlyWhenItsWordsAreStored(t *testing.T) {
 				}
 			}
 			exec("create function refuse_words() returns trigger language plpgsql as $$ begin raise exception 'the disk is full'; end $$")
-			exec("create trigger refuse_words " + refused + " execute function refuse_words()")
-			r.run(id)
+			exec("create trigger refuse_words " + tc.refused + " execute function refuse_words()")
+			for range tc.runs {
+				r.run(id)
+			}
 			row, _, held := rowUnder(t, r.pool, id)
-			if !held || row.Kind != record.OutboxKindSupervise {
-				t.Fatalf("the store refused %s, and the start is held=%t as %s, want it kept", name, held, row.Kind)
+			if !held || row.Kind != tc.kind {
+				t.Fatalf("the store refused %s, and the row is held=%t as %s, want it kept as %s", tc.name, held, row.Kind, tc.kind)
 			}
 			if told := r.toldVersion(); told != 4 {
-				t.Fatalf("the store refused %s, and the architect counts as told of version %d, want 4", name, told)
+				t.Fatalf("the store refused %s, and the architect counts as told of version %d, want 4", tc.name, told)
 			}
 			exec("drop function refuse_words cascade")
 			r.run(id)
@@ -570,10 +621,6 @@ func TestWhatOnlyAStartRowSaysReachesAWorkerByCommand(t *testing.T) {
 			r.openRetroAfterClose(root, mustClaimToken(r.t, root.Key, claim.RoleImplementer))
 			return record.SuperviseRequest{WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}
 		}, retroWakeTask},
-		{"a look of a production check", checkRoot, claim.RoleImplementer, func(r *retroOutboxRig, root record.Issue, _ claim.Token) record.SuperviseRequest {
-			putProductionCheck(r.t, r.pool, r.records, openCheck(root, "a1b2c3d4"))
-			return record.SuperviseRequest{CheckLook: 1, LookID: checkLookID, Task: "Production check of " + root.Key}
-		}, "Production check of LEGION-208"},
 		{"the time of a wait it declared", func() record.Issue {
 			root := checkRoot()
 			root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
@@ -601,6 +648,7 @@ func TestWhatOnlyAStartRowSaysReachesAWorkerByCommand(t *testing.T) {
 			t.Parallel()
 			root := tc.root()
 			r := newRetroOutboxRig(t, []record.Issue{root})
+			wireTheChecks(r)
 			told := &storedMessages{}
 			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			r.runner.reportSender = told.send
@@ -632,6 +680,7 @@ func TestAWorkersStepSaysNothingBesideItsTask(t *testing.T) {
 			root := checkRoot()
 			root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
 			r := newRetroOutboxRig(t, []record.Issue{root})
+			wireTheChecks(r)
 			told := &storedMessages{}
 			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			r.runner.reportSender = told.send

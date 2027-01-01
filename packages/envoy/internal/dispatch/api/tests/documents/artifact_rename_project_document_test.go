@@ -39,7 +39,7 @@ func TestARenameOfAProjectDocumentBesideACommentOnItBothSucceed(t *testing.T) {
 
 	commented := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		commented <- apitest.SessionRequest(t, fixture.Handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+		commented <- apitest.SessionRequest(t, fixture.Handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 			"body":   "Does this still hold once the outbox is sharded?",
 			"anchor": map[string]any{"artifact": document.Slug, "quote": quote}, "actor": apitest.SessionActor(),
 		})

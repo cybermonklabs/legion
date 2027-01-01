@@ -14,6 +14,7 @@ import (
 )
 
 func TestTaskCIFailureReassignsAReportedFixWhileItsReviewIsOwed(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
@@ -84,6 +85,7 @@ func TestTaskReviewFailureAfterCIReportReopensTheFinishedFix(t *testing.T) {
 }
 
 func TestTaskRetakeTransfersActiveCIFixAndItsFindings(t *testing.T) {
+	t.Parallel()
 	contributor := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	joinTask := apitest.JoinedTask()
 	joinTask["needs"] = []string{"work"}

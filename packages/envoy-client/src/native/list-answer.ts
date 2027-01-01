@@ -11,6 +11,7 @@ import {
   isRecoveryOpen,
   type ListCall,
   owe,
+  paysSignIn,
   signIn,
   type TakenList,
   tell,
@@ -20,7 +21,7 @@ import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./rem
 import { chain, ownFollow, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
 import { isOwnName } from "./session-names";
 import {
-  endsMark,
+  isMarkedAfter,
   isOfKnownTopic,
   isSameBase,
   listAt,
@@ -94,12 +95,13 @@ function counted(state: Follows, call: ListCall): Follows {
   return {
     ...rest,
     answeredCall: state.calls,
+    changedCall: state.calls,
     trying: new Set(),
     wordsOut: countTries(state.wordsOut, call, -1),
   };
 }
 
-function partsOf({ changes, notices }: ListCall): Follows["split"] {
+function partsOf({ changes, notices }: ListCall): readonly (readonly string[])[] {
   const idsOf = (kind: TopicChange["kind"]) =>
     changes.filter((word) => word.kind === kind).map(({ id }) => id);
   const ends = idsOf("unfollow");
@@ -112,12 +114,15 @@ function partsOf({ changes, notices }: ListCall): Follows["split"] {
 function takeTooLarge(state: Follows, call: ListCall): Follows {
   const [word] = call.changes;
   const parts = partsOf(call);
+  const next = { ...counted(state, call), changedCall: state.changedCall };
   if (parts.length === 0 && call.notices.size > 1)
-    return { ...counted(state, call), mostNotices: Math.ceil(call.notices.size / 2) };
+    return { ...next, mostNotices: Math.ceil(call.notices.size / 2) };
   const isAlone = parts.length === 1 && call.notices.size === 0;
   if (call.whole || word === undefined || (isAlone && word.kind === "unfollow")) return state;
-  const next = counted(state, call);
-  if (!isAlone) return { ...next, split: [...parts, ...state.split] };
+  if (!isAlone) {
+    const isApart = call.notices.size > 0;
+    return { ...next, split: [...parts.map((ids) => ({ ids, isApart })), ...state.split] };
+  }
   if (!isLeft(state, word)) return next;
   return queueNews(
     next,
@@ -151,7 +156,7 @@ function askWhole(
     news: withoutEnd(state, saving),
   };
   const isMarked = next.news.reduce(
-    (stands, { news }) => news.listWasAsked ?? (stands && !endsMark(news)),
+    (stands, { news }) => isMarkedAfter(stands, news),
     next.listWasAsked
   );
   if (state.isNew || isMarked) return next;
@@ -232,7 +237,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
   const topics = isKnown ? words.map(({ topic }) => topic) : [];
   const named: Follows = {
     ...state,
-    ...(isKnown ? { changes: withWhole(state, words) } : {}),
+    ...(isKnown ? withWhole(state, words) : {}),
     refusals: withoutTopics(state.refusals, topics),
   };
   if (!isHostAsked(state)) return named;
@@ -268,10 +273,7 @@ function takeStored(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts:
-          state.debts.start === undefined || state.debts.start === call.debts.start
-            ? {}
-            : { start: state.debts.start },
+        debts: paysSignIn(state, call) ? {} : { start: state.debts.start },
         changes,
         saved: new Map(
           [...adopted.saved].filter(
@@ -311,6 +313,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   return {
     ...rest,
     wordsOut: new Map(),
+    askedLogs: new Set([...state.askedLogs].filter((log) => log !== log_id)),
     refusals: withoutTopics(state.refusals, list.topics),
     base,
     ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
@@ -372,7 +375,7 @@ function newRefusals(
 
 function comparable(state: Follows, stay: bigint | undefined): readonly string[] | undefined {
   const { lostList } = state;
-  if (lostList?.isGone) return lostList.cameBy === stay ? [] : undefined;
+  if (lostList?.isGone && lostList.cameBy === stay) return [];
   const saved = listOnceSaved(state);
   return saved?.at.cameBy === stay ? saved?.topics : undefined;
 }

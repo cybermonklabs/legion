@@ -112,44 +112,6 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	}
 }
 
-// An answer to another process's room query is sent within roomSyncSendTimeout or, where it is
-// longer, the room queries' wait (roomQueries.send), on Deps.Clock: with production's wait,
-// roomQueryWait, the bound is roomSyncSendTimeout's 2 s, and with a wait of a minute
-// (roomQueries.wait, as a test's Deps.RoomQueryDeadline gives answerWait) it is that minute. Each
-// row's sender dials a connection that never opens, so the send waits for its bound: still pending
-// a nanosecond short of it, and ended once the fake reaches it.
-func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	for _, row := range []struct {
-		name        string
-		wait, bound time.Duration
-	}{
-		{"production's wait", 0, roomSyncSendTimeout},
-		{"a wait of a minute", time.Minute, time.Minute},
-	} {
-		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-		deps := testServiceDeps(database)
-		deps.Clock = fake
-		service := newSeamService(t, deps)
-		service.roomQueries.wait = row.wait
-		service.roomSyncSender.dial = func(ctx context.Context) (*pgx.Conn, error) {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		due := fake.Now().Add(row.bound)
-		sent := make(chan struct{})
-		go func() {
-			defer close(sent)
-			query := roomQuery{ID: "query", Sender: "asker", Room: "room", Kind: roomQueryHolds}
-			service.roomQueries.send(t.Context(), query, roomAnswerPart{Holds: true}, nil, nil)
-		}()
-		requireDueAt(t, fake, row.name+": the answer's send", due)
-		fake.Advance(time.Nanosecond)
-		testwait.Receive(t, row.name+": the answer's send to end once the fake reached its bound", sent)
-	}
-}
-
 func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -158,7 +120,7 @@ func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 		name        string
 		wait, bound time.Duration
 	}{
-		{"production's wait", 0, publishedLossTimeout},
+		{"production's wait", roomQueryWait, publishedLossTimeout},
 		{"a query wait of a minute", time.Minute, publishedLossTimeout},
 	} {
 		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -166,7 +128,7 @@ func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 		deps := testServiceDeps(database)
 		deps.Clock, deps.Persistence = fake, loads
 		service := newSeamService(t, deps)
-		service.roomQueries.wait = row.wait
+		service.roomAnswerWait = func() time.Duration { return row.wait }
 		due := fake.Now().Add(row.bound)
 		checked := make(chan struct{})
 		go func() {

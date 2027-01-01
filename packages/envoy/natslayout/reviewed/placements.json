@@ -21,8 +21,10 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "first-hold", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
+  { "step": "first-hold", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
@@ -111,8 +113,10 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "containment", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "containment", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
+  { "step": "containment", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },

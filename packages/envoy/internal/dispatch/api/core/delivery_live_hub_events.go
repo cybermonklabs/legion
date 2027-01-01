@@ -3,8 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,14 +43,18 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 	}
 	h.mu.Unlock()
 	newest, _ := log.taken.Newest()
-	h.note(deliveryHubNote{what: "events seeded", eventID: newest})
+	h.hooks.note(deliveryHubNote{what: "events seeded", eventID: newest})
 	return true
 }
 
 func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[string]struct{}, error) {
-	pool := h.Server.Deps.Store.Pool
+	pool, horizon := h.Server.Deps.Store.Pool, h.Server.Horizon()
 	var log hubEventLog
-	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, h.Server.Horizon(), h.Server.BootMark)
+	began, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands before its start is read: %w", err)
+	}
+	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, horizon, h.Server.BootMark)
 	if err != nil {
 		return log, nil, err
 	}
@@ -66,6 +73,16 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 		}
 		log.taken.Reached(id, at)
 	}
+	if _, err := horizon.Safe(ctx); err != nil {
+		return log, nil, err
+	}
+	ended, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands after its start was read: %w", err)
+	}
+	if ended != began {
+		return log, nil, errors.New("the event log was reset while its start was read")
+	}
 	log.passTo(floor)
 	p0, err := delivery.OpenP0Keys(ctx, pool)
 	return log, p0, err
@@ -73,7 +90,7 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 
 func (h *DeliveryHub) readEvents(g *hubGeneration) {
 	if err := h.takeEvents(g); err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, func(heard *hubHeard) { heard.events = true })
+		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, &g.inbox.heard.events)
 	}
 }
 
@@ -102,7 +119,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 		if len(page) < deliveryLivePage {
 			g.log.passTo(safe)
 			newest, _ := g.log.taken.Newest()
-			h.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
+			h.hooks.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
 			break
 		}
 	}
@@ -116,7 +133,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	newest, _ := g.log.taken.Newest()
 	slog.Warn("dispatch: the event log was reset; the delivery live hub forgot its horizon and reads every view again", "newest_taken", newest)
-	h.Server.EventMarks.LogWasReset(h.Server.Horizon())
+	h.Server.Horizon().Reset()
 	if !h.untilRead(g, h.seedEvents) {
 		return
 	}
@@ -126,16 +143,23 @@ func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	h.dirtyAllLocked(g, now, deliveryMarkEventsReset)
 }
 
+var hubPayloadEvents = map[string]func(h *DeliveryHub, g *hubGeneration, event model.Event, payload json.RawMessage, now time.Time){
+	"issue.created":          (*DeliveryHub).applyIssueLocked,
+	"issue.updated":          (*DeliveryHub).applyIssueLocked,
+	"issue.closed":           (*DeliveryHub).applyIssueLocked,
+	"project.access_changed": (*DeliveryHub).applyAccessLocked,
+}
+
 func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.Event, error) {
 	newest, newestAt := log.taken.Newest()
 	rows, err := h.Server.Deps.Store.Pool.Query(ctx, `
-		select id, created_at, type, issue_key, actor, case when type like 'issue.%' or type = 'project.access_changed' then payload end
+		select id, created_at, type, issue_key, actor, case when type = any($6) then payload end
 		from events
 		where id > $1 and id not in (select unnest($2::bigint[]))
 		  and ($3::bigint = 0 or exists (select from events newest where newest.id = $3 and newest.created_at = $4))
 		order by id
 		limit $5
-	`, log.position, log.taken.IDs(), newest, newestAt, deliveryLivePage)
+	`, log.position, log.taken.IDs(), newest, newestAt, deliveryLivePage, slices.Collect(maps.Keys(hubPayloadEvents)))
 	if err != nil {
 		return nil, fmt.Errorf("read the events above %d: %w", log.position, err)
 	}
@@ -162,50 +186,56 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.mu.Lock()
 	h.applyEventLocked(g, event, now)
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "event", eventID: event.ID})
+	h.hooks.note(deliveryHubNote{what: "event", eventID: event.ID})
+}
+
+func (h *DeliveryHub) applyIssueLocked(g *hubGeneration, event model.Event, payload json.RawMessage, now time.Time) {
+	key, after, decided := issueEventP0(event.Type, payload)
+	if key == "" && event.IssueKey != nil {
+		key = *event.IssueKey
+	}
+	_, before := g.p0[key]
+	if !decided {
+		after = before
+	}
+	if after {
+		g.p0[key] = struct{}{}
+	} else {
+		delete(g.p0, key)
+	}
+	if decided {
+		for _, view := range g.views {
+			if view.p0Heard != nil {
+				view.p0Heard[key] = after
+			}
+		}
+	}
+	h.dirtyIssueLocked(g, key, before || after, now)
+}
+
+func (h *DeliveryHub) applyAccessLocked(g *hubGeneration, _ model.Event, payload json.RawMessage, now time.Time) {
+	var access model.ProjectAccessEventPayload
+	if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
+		h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
+		h.dirtyBoardsShowingLocked(g, access.Project, now)
+	}
 }
 
 func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
-	var issueKey string
-	if event.IssueKey != nil {
-		issueKey = *event.IssueKey
+	if apply := hubPayloadEvents[event.Type]; apply != nil {
+		payload, _ := event.Payload.(json.RawMessage)
+		apply(h, g, event, payload, now)
 	}
 	switch event.Type {
-	case "issue.created", "issue.updated", "issue.closed":
-		stored, _ := event.Payload.(json.RawMessage)
-		key, after, decided := issueEventP0(event.Type, stored)
-		if key == "" {
-			key = issueKey
-		}
-		_, before := g.p0[key]
-		if !decided {
-			after = before
-		}
-		if after {
-			g.p0[key] = struct{}{}
-		} else {
-			delete(g.p0, key)
-		}
-		if decided {
-			for _, view := range g.views {
-				if view.p0Heard != nil {
-					view.p0Heard[key] = after
-				}
-			}
-		}
-		h.dirtyIssueLocked(g, key, before || after, now)
 	case "issue.claimed", "issue.released":
-		_, p0 := g.p0[issueKey]
-		h.dirtyIssueLocked(g, issueKey, p0, now)
+		var key string
+		if event.IssueKey != nil {
+			key = *event.IssueKey
+		}
+		_, p0 := g.p0[key]
+		h.dirtyIssueLocked(g, key, p0, now)
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now, deliveryMarkEvent)
-	case "project.access_changed":
-		var access model.ProjectAccessEventPayload
-		payload, _ := event.Payload.(json.RawMessage)
-		if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
-			h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
-			h.dirtyBoardsShowingLocked(g, access.Project, now)
-		}
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
@@ -240,7 +270,7 @@ func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, dec
 	case issue.Status == "done":
 		return issue.Key, false, true
 	case !issue.NoResolvedPriority:
-		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
+		return issue.Key, IsPriorityZero(issue.ResolvedPriority), true
 	case issue.Priority != nil:
 		return issue.Key, *issue.Priority == 0, true
 	default:

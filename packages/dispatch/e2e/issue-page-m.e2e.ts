@@ -191,6 +191,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
+import { viewButton } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -4749,26 +4750,30 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
       await expect(drawn.locator("table"), "the turn's table is not drawn").toHaveCount(1);
       await expect(drawn.locator("pre"), "the turn's code is not drawn").toHaveCount(1);
       await nextFrames(page);
-      const widths = await drawn.evaluate((item) => {
-        let box = item.parentElement;
-        while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
-          box = box.parentElement;
-        }
-        const table = item.querySelector("table");
-        return {
-          client: box?.clientWidth ?? 0,
-          scroll: box?.scrollWidth ?? 0,
-          table: table?.scrollWidth ?? 0,
-        };
-      });
+      const readWidths = () =>
+        drawn.evaluate((item) => {
+          let box = item.parentElement;
+          while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
+            box = box.parentElement;
+          }
+          const table = item.querySelector("table");
+          return {
+            client: box?.clientWidth ?? 0,
+            scroll: box?.scrollWidth ?? 0,
+            table: table?.scrollWidth ?? 0,
+          };
+        });
+      await expect
+        .poll(async () => {
+          const { client, table } = await readWidths();
+          return table - client;
+        }, `at ${size.width} px the table is no wider than Details, so the row proves nothing`)
+        .toBeGreaterThan(0);
+      const widths = await readWidths();
       expect(
         widths.client,
         `at ${size.width} px the history has no box it scrolls in`
       ).toBeGreaterThan(0);
-      expect(
-        widths.table,
-        `at ${size.width} px the table is no wider than Details, so the row proves nothing`
-      ).toBeGreaterThan(widths.client);
       readings.push({ client: widths.client, scroll: widths.scroll, width: size.width });
     } finally {
       await context.close();
@@ -7894,8 +7899,8 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 
     await page.goto(`/issues/${issue.key}`);
     await expect(
-      page.getByRole("tab", { exact: true, name: "Spec" }),
-      "the address without the parameter drew no tab of today's page"
+      viewButton(page, "Spec"),
+      "the address without the parameter drew no view of today's page"
     ).toBeVisible();
     await expect(
       issuePage(page),

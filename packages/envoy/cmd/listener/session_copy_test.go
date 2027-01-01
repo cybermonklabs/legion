@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
@@ -45,6 +46,13 @@ func connectOwner(t *testing.T, server *testnats.Granted) *bus.Client {
 	return owner
 }
 
+func grantsBesideDispatch(machine string) map[string]natsgrant.Permissions {
+	return map[string]natsgrant.Permissions{
+		natsgrant.KindDispatch:         natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch),
+		natsgrant.KindDispatchListener: natsgrant.FamilyDeny(natsgrant.DispatchListener(machine, storeWords), natsgrant.FamilyGrantDispatchListener),
+	}
+}
+
 // newDispatchSendRig serves the send route on a NATS user that holds grant and nothing more. The rig's
 // own stores and its reads of the stream use the server's admin.
 func newDispatchSendRig(t *testing.T, grant natsgrant.Permissions) *senderLimitRig {
@@ -59,7 +67,21 @@ func newDispatchSendRig(t *testing.T, grant natsgrant.Permissions) *senderLimitR
 	rig := newSenderLimitRigOn(t, owner, server.AdminURL)
 	useDispatchPrincipal(rig.deps, testDispatchPrincipal)
 	rig.deps.client = granted
+	rig.deps.delivery.client, rig.deps.delivery.keepPublish = granted, granted.PublishStoredAckKeptFor
+	rig.deps.consumers.relay = &originRelay{origins: &sessionRelays{
+		ctx: t.Context(), cfg: listenerDeliveryHandlerConfig{client: granted}, logger: rig.harness.config.logger,
+	}}
 	return rig
+}
+
+// originRelay runs no relay, and writes a direct Send's origin with the listener's own code.
+type originRelay struct {
+	recordingRelay
+	origins *sessionRelays
+}
+
+func (r *originRelay) recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{} {
+	return r.origins.recordDirectSendOrigin(attempt, publication)
 }
 
 func (rig *senderLimitRig) sendAs(t *testing.T, principal, target string, fields map[string]any) limitedAnswer {
@@ -112,70 +134,82 @@ func decodeStored(t *testing.T, msg *natsgo.RawStreamMsg) contracts.Envelope {
 // that it has on the agent subject.
 func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 	t.Parallel()
-	t.Run("the send route, for Dispatch", func(t *testing.T) {
-		t.Parallel()
-		rig := newDispatchSendRig(t, natsgrant.Dispatch("form-dispatch", storeWords))
-		const role = "form-marked"
-		for _, row := range []struct {
-			name, target, project string
-			enrolled, marked      bool
-			unkeyed               bool
-		}{
-			{name: "a direct message for a project", target: "ses_form_project", project: formProject},
-			{name: "a direct message without a project", target: "ses_form_projectless", project: contracts.NoProject},
-			{name: "a message without an idempotency key", target: "ses_form_unkeyed", project: formProject, unkeyed: true},
-			{name: "an enrolled direct send", target: "ses_form_enrolled", project: formProject, enrolled: true},
-			{name: "a send marked with a role that its target holds", target: "ses_form_marked", project: formProject, marked: true},
-			{name: "a direct message that names no project", target: "ses_form_absent"},
-			{name: "an enrolled direct send that names no project", target: "ses_form_absent_enrolled", enrolled: true},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				agent, key := contracts.LegacyAgentSubject(row.target), uuid.NewString()
-				subject, topic, epoch, wantOrigins := agent, agent, "", 0
-				fields := map[string]any{"idempotency_key": key}
-				if row.project != "" {
-					fields["project"] = row.project
-					subject, topic = "notifications.dispatch.agent."+row.project+"."+row.target, "notifications.agent."+row.project+"."+row.target
-				}
-				if row.unkeyed {
-					fields["idempotency_key"] = nil
-				}
-				switch {
-				case row.enrolled:
-					fields["direct_send"], epoch, wantOrigins = rig.enroll(t, row.target), formEpoch, 1
-				case row.marked:
-					fields["role"] = role
-					claimRole(t, rig.deps, row.target, role)
-				default:
-					rig.live(t, row.target, nil)
-				}
+	for kind, grant := range grantsBesideDispatch("form-dispatch") {
+		t.Run("the send route, for Dispatch, as "+kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newDispatchSendRig(t, grant)
+			for _, row := range []struct {
+				name, target, project string
+				enrolled, marked      bool
+				unkeyed               bool
+				keepFor               string
+			}{
+				{name: "a direct message for a project", target: "ses_form_project", project: formProject},
+				{name: "a direct message without a project", target: "ses_form_projectless", project: contracts.NoProject},
+				{name: "a message without an idempotency key", target: "ses_form_unkeyed", project: formProject, unkeyed: true},
+				{name: "an enrolled direct send", target: "ses_form_enrolled", project: formProject, enrolled: true},
+				{name: "a send marked with a role that its target holds", target: "ses_form_marked", project: formProject, marked: true},
+				{name: "a marked send with a keep time", target: "ses_form_timed", project: formProject, marked: true, keepFor: "1h"},
+				{name: "a direct message that names no project", target: "ses_form_absent"},
+				{name: "an enrolled direct send that names no project", target: "ses_form_absent_enrolled", enrolled: true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					agent, key := contracts.LegacyAgentSubject(row.target), uuid.NewString()
+					subject, topic, epoch, wantOrigins := agent, agent, "", 0
+					fields := map[string]any{"idempotency_key": key}
+					if row.project != "" {
+						fields["project"] = row.project
+						subject, topic = "notifications.dispatch.agent."+row.project+"."+row.target, "notifications.agent."+row.project+"."+row.target
+					}
+					if row.unkeyed {
+						fields["idempotency_key"] = nil
+					}
+					if row.keepFor != "" {
+						fields["keep_for"] = row.keepFor
+					}
+					switch {
+					case row.enrolled:
+						fields["direct_send"], epoch, wantOrigins = rig.enroll(t, row.target), formEpoch, 1
+					case row.marked:
+						fields["role"] = row.target
+						claimRole(t, rig.deps, row.target, row.target)
+					default:
+						rig.live(t, row.target, nil)
+					}
 
-				var answer limitedAnswer
-				stored, origins := rig.storedBy(t, func() { answer = rig.sendAs(t, testDispatchPrincipal, row.target, fields) })
+					var answer limitedAnswer
+					stored, origins := rig.storedBy(t, func() { answer = rig.sendAs(t, testDispatchPrincipal, row.target, fields) })
 
-				answer.requireStatus(t, row.name, http.StatusOK)
-				if len(stored) != 1 || stored[0].Subject != subject {
-					t.Fatalf("the send stored %d messages, the first on %s; want one, on %s", len(stored), firstSubject(stored), subject)
-				}
-				item := decodeStored(t, stored[0])
-				if item.EventID != answer.EventID || item.Topic != topic {
-					t.Errorf("the copy is event %s with the topic %s, want the answer's %s with %s", item.EventID, item.Topic, answer.EventID, topic)
-				}
-				if want := "agent." + row.target + "." + key; !row.unkeyed && item.DedupeKey != want {
-					t.Errorf("the copy's dedupe key is %q, want %q", item.DedupeKey, want)
-				}
-				if got, want := stored[0].Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(item, agent); got != want {
-					t.Errorf("the copy's message id is %q, want %q, which its agent subject gives it", got, want)
-				}
-				if got := stored[0].Header.Get(bus.FirstHandlingHeader); got != epoch || origins != wantOrigins {
-					t.Errorf("the copy is enrolled under %q with %d origin records, want %q with %d", got, origins, epoch, wantOrigins)
-				}
-				if got := stored[0].Header.Values(native.HeaderOriginSubject); len(got) != 0 {
-					t.Errorf("the copy names %q as an earlier subject, want none: it was first published on this one", got)
-				}
+					answer.requireStatus(t, row.name, http.StatusOK)
+					if len(stored) != 1 || stored[0].Subject != subject {
+						t.Fatalf("the send stored %d messages, the first on %s; want one, on %s", len(stored), firstSubject(stored), subject)
+					}
+					item := decodeStored(t, stored[0])
+					if item.EventID != answer.EventID || item.Topic != topic {
+						t.Errorf("the copy is event %s with the topic %s, want the answer's %s with %s", item.EventID, item.Topic, answer.EventID, topic)
+					}
+					if want := "agent." + row.target + "." + key; !row.unkeyed && item.DedupeKey != want {
+						t.Errorf("the copy's dedupe key is %q, want %q", item.DedupeKey, want)
+					}
+					if got, want := stored[0].Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(item, agent); got != want {
+						t.Errorf("the copy's message id is %q, want %q, which its agent subject gives it", got, want)
+					}
+					if got := stored[0].Header.Get(bus.FirstHandlingHeader); got != epoch || origins != wantOrigins {
+						t.Errorf("the copy is enrolled under %q with %d origin records, want %q with %d", got, origins, epoch, wantOrigins)
+					}
+					if got := stored[0].Header.Values(native.HeaderOriginSubject); len(got) != 0 {
+						t.Errorf("the copy names %q as an earlier subject, want none: it was first published on this one", got)
+					}
+				})
+			}
+			t.Run("a send marked with a role that nobody holds, which is kept", func(t *testing.T) {
+				const target, role = "ses_form_kept", "form-unheld"
+				answer := rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "role": role, "keep_for": "1h"})
+				answer.requireStatus(t, "the send", http.StatusAccepted)
+				requireOrigin(t, "the copy on the role's kept lane", originsOf(t, rig.harness.client, bus.KeptRoleForSubject(time.Hour, role), answer.EventID), formSubject(t, formProject, target))
 			})
-		}
-	})
+		})
+	}
 
 	for _, row := range []struct {
 		name, subject string
@@ -254,43 +288,48 @@ func seedConflict(t *testing.T, owner *bus.Client, pull mergestate.PullRequest, 
 // listener reads the first copy where it lies and answers the repeat as its duplicate.
 func TestARepeatedSendIsStoredOnceWhicheverSubjectHoldsIt(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-repeats", storeWords))
-	for _, row := range []struct {
-		name, target, first, repeat string
-		enrolled                    bool
-	}{
-		{name: "first before the deploy", target: "ses_form_before", repeat: formProject},
-		{name: "first after the deploy", target: "ses_form_after", first: formProject},
-		{name: "an enrolled one, first before the deploy", target: "ses_form_enrolled_before", repeat: formProject, enrolled: true},
-		{name: "an enrolled one, first after the deploy", target: "ses_form_enrolled_after", first: formProject, enrolled: true},
-		{name: "after a move to another project", target: "ses_form_moved", first: formProject, repeat: "PRIV"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fields := map[string]any{"idempotency_key": uuid.NewString()}
-			if row.enrolled {
-				fields["direct_send"] = rig.enroll(t, row.target)
-			} else {
-				rig.live(t, row.target, nil)
-			}
-			subject := contracts.LegacyAgentSubject(row.target)
-			if row.first != "" {
-				subject = formSubject(t, row.first, row.target)
-			}
+	for kind, grant := range grantsBesideDispatch("form-repeats") {
+		t.Run("as "+kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newDispatchSendRig(t, grant)
+			for _, row := range []struct {
+				name, target, first, repeat string
+				enrolled                    bool
+			}{
+				{name: "first before the deploy", target: "ses_form_before", repeat: formProject},
+				{name: "first after the deploy", target: "ses_form_after", first: formProject},
+				{name: "an enrolled one, first before the deploy", target: "ses_form_enrolled_before", repeat: formProject, enrolled: true},
+				{name: "an enrolled one, first after the deploy", target: "ses_form_enrolled_after", first: formProject, enrolled: true},
+				{name: "after a move to another project", target: "ses_form_moved", first: formProject, repeat: "PRIV"},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					fields := map[string]any{"idempotency_key": uuid.NewString()}
+					if row.enrolled {
+						fields["direct_send"] = rig.enroll(t, row.target)
+					} else {
+						rig.live(t, row.target, nil)
+					}
+					subject := contracts.LegacyAgentSubject(row.target)
+					if row.first != "" {
+						subject = formSubject(t, row.first, row.target)
+					}
 
-			stored, _ := rig.storedBy(t, func() {
-				fields["project"] = row.first
-				first := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
-				held(t, first).requireHeld(t, "the first send", heldCopy(t, rig.harness.client, subject), false)
-				fields["project"] = row.repeat
-				repeat := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
-				repeat.requireStatus(t, "the repeat", http.StatusOK)
-				if !repeat.Duplicate || repeat.line["event_id"] != first.EventID {
-					t.Errorf("the repeat answered %s and its line names event %v, want a duplicate of event %s", repeat.raw, repeat.line["event_id"], first.EventID)
-				}
-			})
+					stored, _ := rig.storedBy(t, func() {
+						fields["project"] = row.first
+						first := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
+						held(t, first).requireHeld(t, "the first send", heldCopy(t, rig.harness.client, subject), false)
+						fields["project"] = row.repeat
+						repeat := rig.sendAs(t, testDispatchPrincipal, row.target, fields)
+						repeat.requireStatus(t, "the repeat", http.StatusOK)
+						if !repeat.Duplicate || repeat.line["event_id"] != first.EventID {
+							t.Errorf("the repeat answered %s and its line names event %v, want a duplicate of event %s", repeat.raw, repeat.line["event_id"], first.EventID)
+						}
+					})
 
-			if len(stored) != 1 || stored[0].Subject != subject {
-				t.Fatalf("the two sends stored %d messages, the first on %s; want one, on %s", len(stored), firstSubject(stored), subject)
+					if len(stored) != 1 || stored[0].Subject != subject {
+						t.Fatalf("the two sends stored %d messages, the first on %s; want one, on %s", len(stored), firstSubject(stored), subject)
+					}
+				})
 			}
 		})
 	}
