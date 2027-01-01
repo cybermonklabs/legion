@@ -4,6 +4,7 @@ interface RetiredRead {
   readonly name: string;
   readonly path: string;
   readonly method?: undefined;
+  readonly rule?: undefined;
 }
 
 interface RetiredWrite {
@@ -12,6 +13,7 @@ interface RetiredWrite {
   readonly method: DispatchApiMethod;
   readonly body: Readonly<Record<string, unknown>>;
   readonly comment?: string;
+  readonly rule?: string;
 }
 
 export type RetiredCommand = RetiredRead | RetiredWrite;
@@ -26,6 +28,9 @@ function nodePath(address: string): string {
 
 const COST = "A second region doubles the cost of the write path.";
 const LOCK = "The migration locks the table for minutes.";
+
+const MOVE_RULE =
+  "Only a person or the node's author can move a node into or out of proposed or settled.";
 
 const RETIRED_COMMANDS: readonly RetiredCommand[] = [
   {
@@ -74,12 +79,14 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     method: "PUT",
     path: `${nodePath(`${SPEC}#b-r-cache`)}/state`,
     body: { state: "proposed" },
+    rule: MOVE_RULE,
   },
   {
     name: "settle",
     method: "PUT",
     path: `${nodePath(`${SPEC}#b-r-cache`)}/state`,
     body: { state: "settled" },
+    rule: MOVE_RULE,
   },
   { name: "proposed", path: `${ISSUE}/nodes?state=proposed` },
   {

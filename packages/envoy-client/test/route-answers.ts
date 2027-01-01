@@ -15,6 +15,7 @@ interface OpenApiDocument {
             readonly parameters?: readonly { readonly in: string; readonly name: string }[];
             readonly responses: Readonly<Record<string, Schema>>;
             readonly requestBody?: Schema;
+            readonly "x-refusal-codes"?: Readonly<Record<string, unknown>>;
           }
         >
       >
@@ -272,6 +273,11 @@ function schemaErrors(route: string, part: string, value: unknown): string[] {
 export function answerErrors(route: string, status: number, body: unknown): string[] {
   answerSchema(route, status);
   return schemaErrors(route, `responses/${status}`, body);
+}
+
+export function refusesWith(route: string, codes: readonly string[]): boolean {
+  const refusals = operationOf(route).operation["x-refusal-codes"] ?? {};
+  return codes.some((code) => code in refusals);
 }
 
 export function requestErrors(

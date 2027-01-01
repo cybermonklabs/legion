@@ -944,7 +944,8 @@ export function retiredCommandRefusal(
   session: string | undefined
 ): string {
   const call = commandLine("dispatch_api", retiredCommandCall(command, session));
-  return `dispatch ${command.name} was not called: this command is gone. With your own values in it, this call does the job: ${call}`;
+  const rule = command.rule === undefined ? "" : `${command.rule} `;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

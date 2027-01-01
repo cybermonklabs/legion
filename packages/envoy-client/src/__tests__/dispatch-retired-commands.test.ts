@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { requestErrors, routeOf } from "../../test/route-answers";
+import { refusesWith, requestErrors, routeOf } from "../../test/route-answers";
 import { shellWords } from "../../test/shell-words";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandsHelp, parseCommand } from "../dispatch-command";
@@ -117,6 +117,19 @@ describe("a command that went", () => {
     expect(method).toBe(route.startsWith("GET ") ? undefined : route.split(" ")[0]);
     expect(requestErrors(route, query, body)).toEqual([]);
   });
+
+  test.each(names)(
+    "%s says who may make its call exactly where the server refuses others",
+    async (name) => {
+      const { output } = await dispatch([name], AGENT);
+      const before = output.slice(0, output.indexOf("With your own values"));
+      const ruled = refusesWith(REMOVED[name] as string, [
+        "STATE_NOT_PERMITTED",
+        "SETTLE_NOT_PERMITTED",
+      ]);
+      expect({ name, ruled: /\bperson\b.*\bauthor\b/.test(before) }).toEqual({ name, ruled });
+    }
+  );
 
   test("a write is the calling session's, and names no actor where there is no session", async () => {
     const callers: { env: Record<string, string>; actor: unknown }[] = [
