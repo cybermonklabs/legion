@@ -146,12 +146,16 @@ func skippedPath(path string) bool {
 }
 
 type formCheck struct {
-	root  *cobra.Command
-	table []clikit.MigrationRow
+	root *cobra.Command
+	// program is the envoy program whose command tree root is. The check asks its refusal of an old
+	// form for the new forms to name.
+	program *clikit.Program
+	table   []clikit.MigrationRow
 }
 
 func newFormCheck(table []clikit.MigrationRow) formCheck {
-	return formCheck{root: newProgram(table).Root, table: table}
+	program := newProgram(table)
+	return formCheck{root: program.Root, program: program, table: table}
 }
 
 // oldCommand gives the word after envoy in the old form of a row of the migration table, or "" for
@@ -164,21 +168,64 @@ func oldCommand(row clikit.MigrationRow) string {
 	return words[1]
 }
 
-// oldRow is what the check says of an old command: its class and the new forms of the first row of
-// the migration table that retires or splits it.
-type oldRow struct {
-	command      string
-	class        clikit.MigrationClass
-	replacements []string
+// retires says whether a row of the migration table retires or splits the old command.
+func (c formCheck) retires(command string) bool {
+	return command != "" && slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool {
+		return oldCommand(row) == command && row.Class != unchanged
+	})
 }
 
-func (c formCheck) row(command string) (oldRow, bool) {
-	for _, row := range c.table {
-		if command != "" && oldCommand(row) == command && row.Class != unchanged {
-			return oldRow{command: command, class: row.Class, replacements: row.New}, true
+// tableRefusal gives the lines of the program's own refusal of args by its migration table, in the
+// order it prints them: refuseOldForm through Before, or, for a word that a group does not know,
+// groupRefusal through GroupError, which the program reaches only once the group's flags parse. It
+// gives nil where the program refuses nothing by the table.
+func (c formCheck) tableRefusal(args []string) []string {
+	if c.program == nil {
+		return nil
+	}
+	_, err := c.program.Before(args)
+	if err == nil && c.program.GroupError != nil {
+		if cmd, rest, found := c.root.Find(args); found == nil && cmd.HasSubCommands() {
+			flags := flagsOf(cmd)
+			if flags.Parse(rest) == nil && flags.NArg() > 0 {
+				err = c.program.GroupError(cmd, flags.Args())
+			}
 		}
 	}
-	return oldRow{}, false
+	var refusal *clikit.CommandError
+	if !errors.As(err, &refusal) {
+		return nil
+	}
+	return refusal.Problem.Problems
+}
+
+// newPath says whether a line of the program's refusal is a new form: its command path, as the
+// program's splitForm reads it, is the command path of a new form of the table.
+func (c formCheck) newPath(line string) bool {
+	path, _ := splitForm(line)
+	return slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool {
+		return slices.ContainsFunc(row.New, func(form string) bool {
+			formPath, _ := splitForm(form)
+			return formPath == path
+		})
+	})
+}
+
+// paths gives the command path of each new form of the rows that retire or split the old command,
+// each path once, in the order of the table.
+func (c formCheck) paths(command string) []string {
+	var paths []string
+	for _, row := range c.table {
+		if oldCommand(row) != command || row.Class == unchanged {
+			continue
+		}
+		for _, form := range row.New {
+			if path, _ := splitForm(form); !slices.Contains(paths, path) {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
 }
 
 // executableRow gives the row of the migration table whose old form runs the retired executable.
@@ -191,8 +238,27 @@ func (c formCheck) executableRow() (clikit.MigrationRow, bool) {
 	return clikit.MigrationRow{}, false
 }
 
-func oldForm(row oldRow) verdict {
-	return verdict{problem: fmt.Sprintf("envoy %s is %s: use %s", row.command, row.class, strings.Join(row.replacements, " or ")), replacements: row.replacements, row: true}
+// oldForm is what the check says of a call of an old command whose words after envoy are args: what
+// the program's own refusal of the same words says (tableRefusal). It names the new forms of the
+// rows that the program picks for those words, and calls the old command split when they are more
+// than one (a split row names each new form, a retired row its one). A refusal that names no new
+// form, such as that of a --source other than envoy, is quoted. Where the program refuses nothing
+// by the table, as envoy role --json with no ROLE, the check names the command path of each new
+// form of the command's rows.
+func (c formCheck) oldForm(command string, args []string) verdict {
+	lines := c.tableRefusal(args)
+	forms := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !c.newPath(line) })
+	switch {
+	case len(forms) == 0 && len(lines) > 0:
+		return verdict{problem: fmt.Sprintf("envoy %s is refused: %s", command, strings.Join(lines, " ")), row: true}
+	case len(forms) == 0:
+		forms = c.paths(command)
+	}
+	class := retired
+	if len(forms) > 1 {
+		class = split
+	}
+	return verdict{problem: fmt.Sprintf("envoy %s is %s: use %s", command, class, strings.Join(forms, " or ")), replacements: forms, row: true}
 }
 
 func trimmed(token string) string {
@@ -310,10 +376,10 @@ type verdict struct {
 // problem judges the words after envoy as the program's own parser reads them: cobra's Find gives
 // the command, and pflag, on a copy of that command's flags, gives its positional words and its
 // first unknown flag. Then the contract's policy: a placeholder where a subcommand goes passes, a
-// retired form fails with its row of the migration table, an unknown first word fails only where
-// the text shows a command (decision 78), an unknown path fails with --help too, and a leaf's
-// operands and the flags' values are not judged. Of an unknown path and an unknown flag, it names
-// the one that the text writes first.
+// retired form fails with the new forms that the program's own refusal of the same words names
+// (oldForm), an unknown first word fails only where the text shows a command (decision 78), an
+// unknown path fails with --help too, and a leaf's operands and the flags' values are not judged.
+// Of an unknown path and an unknown flag, it names the one that the text writes first.
 func (c formCheck) problem(words []word, p place) verdict {
 	first := showsCommand(words, p)
 	if first && len(words) > 1 && words[0].text == "--" && !words[0].quoted {
@@ -332,8 +398,8 @@ func (c formCheck) problem(words []word, p place) verdict {
 	strict := flagsOf(cmd)
 	unknown := unknownFlagName(strict.Parse(rest))
 	retiredGroup := func() (verdict, bool) {
-		if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root && cmd.HasSubCommands() {
-			return oldForm(row), true
+		if c.retires(cmd.Name()) && cmd.Parent() == c.root && cmd.HasSubCommands() {
+			return c.oldForm(cmd.Name(), args), true
 		}
 		return verdict{}, false
 	}
@@ -354,8 +420,8 @@ func (c formCheck) problem(words []word, p place) verdict {
 			}
 			return verdict{}
 		case cmd == c.root:
-			if row, ok := c.row(next); ok {
-				return oldForm(row)
+			if c.retires(next) {
+				return c.oldForm(next, args)
 			}
 			if flagFirst {
 				return noFlag()
