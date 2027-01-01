@@ -200,6 +200,8 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b mergebot.GroupRun) int { return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Attempt, b.Attempt)) })
+	slices.SortFunc(out, func(a, b mergebot.GroupRun) int {
+		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Attempt, b.Attempt))
+	})
 	return out, nil
 }
