@@ -1344,6 +1344,36 @@ Until both ends are answered the connection stays for 30 seconds at most, and th
 It stays as long for a sign-in that was out: if the service takes that one after the ends, the session has a list and a presence again, and its mail would not come to the next one.
 So both ends go once more, the one of the list with the name from that late answer.
 
+### Mail given again
+
+An operator can give handled messages again, and a server can bring a copy late that the session was told to be lost.
+Both come in `given_again` of a page, beside the ordinary copies, and each carries the time at which it was given (`given-again.ts`).
+A message counts once for each such time: that pair is its key, so it goes to the host although its ordinary copy is known, handled or still open.
+It stands outside the row (`session-again.ts`).
+It is given where the ordinary mail has nothing to give, it takes one of the 16 calls of the host, and no place, number or refusal changes by it.
+One that the host puts off comes again after five seconds and holds back nothing else.
+One that this host cannot be shown is finished without a word to anybody, since its sender has had an answer before.
+
+What was given at one time out of one mailbox is a stretch, for which the service keeps one number.
+A receipt names the last copy of a stretch before the first one that is not finished, among those that pages have brought.
+So a finished copy waits for each lower one, or a crash would lose what the host has put off.
+A message that leaves the memory unfinished, as at a lost connection, goes on holding its stretch.
+The page of a later read ends that: it brings the message again, or it names a higher copy of the stretch without it, and then the service has passed it over.
+The pair of a finished message stays known while the program runs, without its text, so another number of it is confirmed and not shown.
+
+Two things start a read for such mail (`owed`):
+
+- The flag `given_again` of a heartbeat, where nothing of it is known or something has left the memory.
+  Else the flag says only what the host already has.
+
+- The answer to a receipt that named some of it.
+  The read goes out after that answer, because one that was out before can bring the same copies once more: those are passed over by the number that the receipt has confirmed.
+
+Both wait for what each read waits for: a free call of the host, the sign-in, and the wait that the service has named.
+A stretch ends where its mailbox is no longer read, and with another `mailbox_id`: then no receipt names it, and a page can begin it again.
+The ids that a replaced session passes on at its end name what was given again too, each with its time, where no answered receipt covers it.
+For the bound of the calls a page counts as progress where a stretch has gone further, and not where each page names a new time.
+
 ### The connection of a session
 
 `openSessionMail` (`mail-open.ts`) is what the package exports of all this, with `openRoleMail` for role mail alone, `brokerSignIn` and the types of the host.
@@ -1416,6 +1446,7 @@ A longer order that no start stands for and no walk met has not been played.
 The host saves three things, and each of them is one write:
 
 - What it was given and has handled goes to disk by its id, with the newest `status().listConfirmedAt`, before the host answers `handled`: a message and one that cannot be read by the message's id, and a gap by its `gap_id`.
+  A message with `givenAgain` goes there by its id and `givenAt` together.
 
 - The news of a `save` goes to disk whole, before its promise resolves.
 
@@ -1442,6 +1473,7 @@ This is what the library promises about one message:
 | The host has answered `not-now` | It comes again, after five seconds at the earliest |
 | The program starts again | It comes again if the service has not taken its receipt, so the host looks for its `message_id` in the record and answers `handled-before` |
 | New rights bring a message that the old ones hid | It comes late, after newer ones |
+| An operator gives a message again, or a server brings it late | It comes with `givenAgain`, once for each `givenAt`, in no order with the ordinary mail |
 | The message cannot be read | It comes as `unreadable`, without its content |
 | Mail can be missing | A `gap` says so, and it comes again until the host has answered that it is handled; one that a list brings comes in a `save` instead, and once that is saved it is told |
 

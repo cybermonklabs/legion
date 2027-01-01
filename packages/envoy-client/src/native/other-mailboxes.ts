@@ -218,7 +218,9 @@ export function readOfAll(state: Mailboxes, wish: ReadWish): ReadCall | undefine
   const others = othersOf(state);
   const all = { ...wish, isBehind: others.some(({ reading }) => reading === "stands") };
   const why = [mailbox, ...others]
-    .map((one) => whyRead(one, one === mailbox ? all : { ...all, gaps: false }))
+    .map((one) =>
+      whyRead(one, one === mailbox ? all : { ...all, gaps: false, givenAgain: false })
+    )
     .find((reason) => reason !== undefined);
   if (why === undefined) return undefined;
   const call = readCall(mailbox, why);

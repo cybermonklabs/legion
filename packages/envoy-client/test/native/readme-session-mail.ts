@@ -47,8 +47,13 @@ export function openMail(
 
 function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
   switch (item.kind) {
-    case "message":
-      return { id: item.mail.message_id, text: item.envelope.payload_summary };
+    case "message": {
+      const { message_id: id } = item.mail;
+      return {
+        id: item.givenAgain ? `${id} ${item.givenAt}` : id,
+        text: item.envelope.payload_summary,
+      };
+    }
     case "copy":
       return { id: item.mail.copy, text: item.envelope.payload_summary };
     case "gap": {
