@@ -125,23 +125,24 @@ func ForgetPodFailures(ctx context.Context, tx pgx.Tx, issue string) error {
 		insert into processed_events (source, event_id) values ($1, $3)`, PodRoundSource, issue, fmt.Sprintf("%s/%d", issue, round+1)); err != nil {
 		return fmt.Errorf("start the count of the failures of the pod of %s over: %w", issue, err)
 	}
-	return dropPodFailures(ctx, tx, issue)
+	return dropPodFailures(ctx, tx, issue, nil)
 }
 
 // ForgetPodFailuresBefore ends the stop of the issue's pod because an agent was ready then. The round goes on,
-// because a start from after then can be in it.
+// because a start from after then can be in it, and a notice that the controller got after then stays told.
 func ForgetPodFailuresBefore(ctx context.Context, tx pgx.Tx, issue string, ready time.Time) error {
 	if err := markPod(ctx, tx, PodCountSinceSource, issue, ready); err != nil {
 		return err
 	}
-	return dropPodFailures(ctx, tx, issue)
+	return dropPodFailures(ctx, tx, issue, &ready)
 }
 
-func dropPodFailures(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, `delete from processed_events where source in ($2, $3) and event_id = $1
+func dropPodFailures(ctx context.Context, tx pgx.Tx, issue string, toldUntil *time.Time) error {
+	tag, err := tx.Exec(ctx, `delete from processed_events where source = $2 and event_id = $1
+		or source = $3 and event_id = $1 and ($8::timestamptz is null or processed_at <= $8)
 		or source in ($4, $5, $6, $7) and starts_with(event_id, $1 || '/')`, issue,
 		PodTriesStoppedSource, PodTroubleToldSource,
-		PodStartFailedSource, PodFrozeSource, PodFrozeLaterSource, PodUpdateFailedSource)
+		PodStartFailedSource, PodFrozeSource, PodFrozeLaterSource, PodUpdateFailedSource, toldUntil)
 	if err != nil {
 		return fmt.Errorf("forget the failures of the pod of %s: %w", issue, err)
 	}

@@ -88,11 +88,6 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		if err := record.ForgetPodFailuresBefore(ctx, tx, f.Issue, ready); err != nil {
 			return err
 		}
-		if told.After(ready) {
-			if _, err := record.PodTroubleTold(ctx, tx, f.Issue, told, nil); err != nil {
-				return err
-			}
-		}
 		stopped, since = ready, ready
 	}
 	if !f.At.After(since) {
