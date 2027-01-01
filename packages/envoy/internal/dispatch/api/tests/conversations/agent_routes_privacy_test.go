@@ -599,22 +599,22 @@ func TestARepeatToAnAgentThatTurnedPrivateHoldsBackWhatTheAgentSaid(t *testing.T
 	f := newAgentRoutesFixture(t)
 	f.stream.SetAnswer(publicAgent, &agentstream.Refused{Reason: plantedWord + " reason"})
 	f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
-	stop, setting := map[string]any{"turn_id": "t1"}, map[string]any{"setting": "model", "value": "opus"}
+	stop, setting := map[string]any{"turn_id": "t1"}, map[string]any{"model": "opus"}
 	asked := func() int { return len(f.stream.Interrupts(publicAgent)) + len(f.stream.Sets(publicAgent)) }
 	type request struct {
-		name, agent, path string
-		body              map[string]any
-		status            int
+		name, method, agent, path string
+		body                      map[string]any
+		status                    int
 	}
 	send := func(q request) *httptest.ResponseRecorder {
 		t.Helper()
-		return f.post(t, fmt.Sprintf(q.path, q.agent), apitest.SightOutsider, keyFor(strings.ReplaceAll(q.name, " ", "."), q.agent), q.body)
+		return apitest.KeyedRequest(t, f.Rig.Handler, q.method, fmt.Sprintf(q.path, q.agent), q.body, apitest.SightOutsider, keyFor(strings.ReplaceAll(q.name, " ", "."), q.agent))
 	}
 	requests := []request{
-		{"a stop on v1", publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
-		{"a stop on v2", publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
-		{"a setting", publicAgent, "/api/v2/agents/%s/settings", setting, http.StatusOK},
-		{"a stop without a turn", publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
+		{"a stop on v1", http.MethodPost, publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
+		{"a stop on v2", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
+		{"a setting", http.MethodPatch, publicAgent, "/api/v2/agents/%s", setting, http.StatusOK},
+		{"a stop without a turn", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
 	}
 	first := map[string]string{}
 	for _, q := range requests {

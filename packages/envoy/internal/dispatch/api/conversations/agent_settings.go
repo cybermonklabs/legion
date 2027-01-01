@@ -42,8 +42,16 @@ func (input *agentSettingInput) ValidateJSONBody(body []byte) error {
 	case 2:
 		return core.Errorf(apicode.SettingInput, "The body names both model and thinking. Give one of them in each request.")
 	}
-	if setting, value := input.setting(); setting != names[0] || value == "" {
-		return core.Errorf(apicode.SettingInput, "The new value of %s is empty.", names[0])
+	// The raw member, not the decoded field: the decoder keeps a string under a repeated name that is null.
+	var value *string
+	if err := json.Unmarshal(members[names[0]], &value); err != nil || value == nil || *value == "" {
+		return core.Errorf(apicode.SettingInput, "The new value of %s is empty or null.", names[0])
+	}
+	*input = agentSettingInput{}
+	if names[0] == agentstream.Thinking {
+		input.Thinking = *value
+	} else {
+		input.Model = *value
 	}
 	return nil
 }

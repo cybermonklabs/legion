@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -140,6 +141,8 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 		{map[string]any{"model": "opus", "thinking": "high"}, "names both model and thinking"},
 		{map[string]any{"model": ""}, "new value of model is empty"},
 		{map[string]any{"thinking": nil}, "new value of thinking is empty"},
+		{json.RawMessage(`{"thinking":"high","thinking":null}`), "new value of thinking is empty"},
+		{json.RawMessage(`{"model":"opus","model":null}`), "new value of model is empty"},
 		{map[string]any{"effort": "high"}, `names "effort"`},
 		{map[string]any{"model": "opus", "stop_turn": true}, `names "stop_turn"`},
 		{map[string]any{"setting": "model", "value": "opus"}, `names "setting"`},
@@ -149,6 +152,9 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 	for _, id := range []string{"%3E", "a.b", "not-a-uuid"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/agents/"+id, map[string]string{"model": "opus"}, "alice")
 		expectSettingRefusal(t, response, http.StatusBadRequest, "SESSION_ID_INPUT", "session uuid")
+	}
+	if old := apitest.DispatchRequest(t, handler, http.MethodPost, agentPath+"/settings", map[string]string{"setting": "model", "value": "opus"}, "alice"); old.Code < 400 || old.Code >= 500 {
+		t.Errorf("the POST of the settings that the PATCH replaced answers %d %s, want a refusal", old.Code, old.Body)
 	}
 	if got := stream.Sets(apitest.InterruptTestSession); len(got) != 0 {
 		t.Errorf("the agent was asked for %+v", got)
