@@ -18,6 +18,13 @@
     "reachable": {
       "type": "integer"
     },
+    "rerank_fallback": {
+      "enum": [
+        "timed_out",
+        "failed"
+      ],
+      "type": "string"
+    },
     "results": {
       "items": {
         "$ref": "#/components/schemas/SearchResult"
