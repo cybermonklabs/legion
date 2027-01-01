@@ -41,8 +41,11 @@ type mailbox struct {
 	old     fromOld
 	expired int
 
+	replayHeld holdup
+
 	move       moveRecord
 	moveJudged bool
+	moveWaits  string
 }
 
 const (
