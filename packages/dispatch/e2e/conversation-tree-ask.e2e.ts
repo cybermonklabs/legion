@@ -1,6 +1,6 @@
 /** @stack real a question in the Conversation outline is answered with the Inbox's own ask
  *  component: an answer worded as a question gets the Inbox's choice and sends, a digit picks
- *  an option, Reply and Decline are there, the question's earlier replies show, Define takes
+ *  an option, Reply and Decline are in its menu, the question's earlier replies show, Define takes
  *  words of the question its row draws, and one press of Rewrite sends one request */
 
 import { setLiveSessions } from "./agents";
@@ -140,12 +140,17 @@ test("tree-ask-inbox: a digit picks an option, Reply and Decline work, and earli
 
   await question.locator("[data-ask-menu-button]").click();
   await expect(page.locator('[data-ask-menu] [data-ask-menu-item="decline"]')).toBeVisible();
-  await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toHaveCount(0);
+  await expect(page.locator('[data-ask-menu] [data-ask-menu-item="reply"]')).toBeVisible();
   await page.keyboard.press("Escape");
+  await expect(
+    question.locator("[data-ask-reply]"),
+    "the row keeps no room for a Reply button: Reply is in More actions"
+  ).toHaveCount(0);
 
   const words = "Does a pause mean five seconds?";
   await question.locator("[data-ask-answer]").fill(words);
-  await question.locator("[data-ask-reply]").click();
+  await question.locator("[data-ask-menu-button]").click();
+  await page.locator('[data-ask-menu] [data-ask-menu-item="reply"]').click();
   await expect.poll(() => replies(id)).toContain(words);
   await expect(replyRow(words), "the person's reply stands in its own row").toHaveCount(1);
   await expect(page.getByText(words), "the person's reply is drawn once").toHaveCount(1);

@@ -17,14 +17,21 @@ import {
   seedSurface,
   tester,
 } from "./ask-card";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { DONE, inboxRow, openAnswered } from "./inbox-pane";
 import { gotoIssue, openDetails } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const WIDTHS = [1280, 390] as const;
 
-const SURFACES: readonly Surface[] = ["reading pane", "conversation", "decision block"];
+const SURFACES: readonly Surface[] = [
+  "inbox row",
+  "reading pane",
+  "conversation",
+  "decision block",
+];
 
 const WORDS = "Audit first; the mirror is stale.";
 
@@ -33,6 +40,14 @@ const WORDS_AGAIN = "Move first; the audit runs after.";
 const TOOK_BACK = "took back the answer to";
 
 const NO_PICK = "Pick an option first.";
+
+const CLEARED_WORDS = "I need the numbers before I choose.";
+
+const NO_ANSWER_HOLD_MS = 3_000;
+
+const NO_ANSWER_READ_GAP_MS = 250;
+
+const HOLD = `${NO_ANSWER_HOLD_MS / 1000} s`;
 
 const QUOTED_WORDS = [
   "> Then the provider has a request that is not in the log.",
@@ -58,7 +73,12 @@ async function writesOn(askId: string) {
   };
 }
 
-async function expectReplyOnly(askId: string, words: string, how: string): Promise<void> {
+async function expectReplyOnly(
+  page: Page,
+  askId: string,
+  words: string,
+  how: string
+): Promise<void> {
   await expect
     .poll(
       async () => {
@@ -68,11 +88,17 @@ async function expectReplyOnly(askId: string, words: string, how: string): Promi
       { message: `${how} sends a write` }
     )
     .toBeGreaterThan(0);
-  const written = await writesOn(askId);
-  expect(
-    { answer: written.answer, answers: written.answers, state: written.state },
-    `${how} records no answer and leaves the ask open`
-  ).toEqual({ answer: null, answers: 0, state: "open" });
+  const holdsUntil = Date.now() + NO_ANSWER_HOLD_MS;
+  let written = await writesOn(askId);
+  for (let read = 1; ; read += 1) {
+    expect(
+      { answer: written.answer, answers: written.answers, state: written.state },
+      `${how} records no answer and leaves the ask open, at read ${read} in the ${NO_ANSWER_HOLD_MS} ms after the first write`
+    ).toEqual({ answer: null, answers: 0, state: "open" });
+    if (Date.now() >= holdsUntil) break;
+    await page.waitForTimeout(NO_ANSWER_READ_GAP_MS);
+    written = await writesOn(askId);
+  }
   expect(written.replies, `${how} posts the words as the ask's reply`).toEqual([words]);
 }
 
@@ -93,7 +119,7 @@ async function openCard(
   seeded: Seeded,
   width: number
 ): Promise<Locator> {
-  if (surface === "decision block") {
+  if (surface === "decision block" || surface === "inbox row") {
     return (await openSurface(page, surface, seeded, "desktop", { width })).card;
   }
   await page.setViewportSize({ height: 900, width });
@@ -107,7 +133,13 @@ async function openCard(
   return card;
 }
 
-const TAKE_BACK_SURFACES = ["the conversation", "Done", "the tree", "a document block"] as const;
+const TAKE_BACK_SURFACES = [
+  "the conversation",
+  "Done",
+  "the drawer's Done",
+  "the tree",
+  "a document block",
+] as const;
 
 type TakeBackSurface = (typeof TAKE_BACK_SURFACES)[number];
 
@@ -115,6 +147,7 @@ const ANSWERED_ON: Record<Exclude<TakeBackSurface, "the tree">, Surface> = {
   "a document block": "decision block",
   Done: "reading pane",
   "the conversation": "conversation",
+  "the drawer's Done": "inbox row",
 };
 
 async function send(path: string, body: object, as: "agent" | "alice"): Promise<string> {
@@ -181,6 +214,14 @@ async function openTakeBack(
     await openAnswered(page, seeded.askId);
     return page.locator(`[data-answer-card="${seeded.askId}"] >> visible=true`).first();
   }
+  if (where === "the drawer's Done") {
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const done = drawer(page).locator("[data-done-control]");
+    await done.click();
+    await expect(done).toHaveAttribute("aria-pressed", "true");
+    return drawer(page).locator(`[data-answer-card="${seeded.askId}"]`);
+  }
   if (where === "the tree") {
     await page.goto(`/issues/${seeded.issueKey}/conversation?conversation=tree`);
     const answer = treeRow(page, `ask/${seeded.askId}/answer`);
@@ -203,6 +244,8 @@ function askCardIn(page: Page, where: TakeBackSurface, askId: string): Locator {
   switch (where) {
     case "Done":
       return page.locator(`[data-answer-card="${askId}"] >> visible=true`).first();
+    case "the drawer's Done":
+      return drawer(page).locator(`[data-answer-card="${askId}"]`);
     case "the tree":
       return treeRow(page, `ask/${askId}`).locator("[data-tree-answering]");
     case "a document block":
@@ -213,8 +256,10 @@ function askCardIn(page: Page, where: TakeBackSurface, askId: string): Locator {
 }
 
 for (const width of WIDTHS) {
+  const phone = width === 390 ? " @phone" : "";
   for (const surface of SURFACES) {
-    test(`on the ${surface} at ${width} px a picked option clears, and the words then go as a reply with no answer`, async ({
+    // SLOW(>=2s): after the reply lands, the row reads the ask for 3 s to see that no answer follows.
+    test(`on the ${surface} at ${width} px a picked option clears, and the words then go as a reply, with no answer for ${HOLD} after${phone}`, async ({
       browser,
     }, testInfo) => {
       await seedProject();
@@ -226,7 +271,7 @@ for (const width of WIDTHS) {
         const action = card.locator("[data-ask-action]");
         const option = card.getByRole("radio", { name: /^Run it first/ });
         await option.check();
-        await card.locator("[data-ask-answer]").fill("I need the numbers before I choose.");
+        await card.locator("[data-ask-answer]").fill(CLEARED_WORDS);
         await expect(action).toHaveText("Answer");
         await testInfo.attach(`picked-${surface}-${width}`, {
           body: await page.screenshot(),
@@ -246,22 +291,7 @@ for (const width of WIDTHS) {
         });
 
         await card.locator("[data-ask-reply]").click();
-        await expect
-          .poll(async () => {
-            const read = await getAsk(seeded.askId);
-            return {
-              answer: read.ask.answer,
-              answers: (read.answers ?? []).length,
-              last: (read.replies ?? []).at(-1)?.body,
-              state: read.ask.state,
-            };
-          })
-          .toEqual({
-            answer: null,
-            answers: 0,
-            last: "I need the numbers before I choose.",
-            state: "open",
-          });
+        await expectReplyOnly(page, seeded.askId, CLEARED_WORDS, "Reply after Clear selection");
         await testInfo.attach(`replied-${surface}-${width}`, {
           body: await page.screenshot(),
           contentType: "image/png",
@@ -273,7 +303,7 @@ for (const width of WIDTHS) {
   }
 
   for (const where of TAKE_BACK_SURFACES) {
-    test(`in ${where} at ${width} px the answerer takes back an answer, which opens the ask again`, async ({
+    test(`in ${where} at ${width} px the answerer takes back an answer, which opens the ask again${phone}`, async ({
       browser,
     }, testInfo) => {
       await seedProject();
@@ -352,7 +382,8 @@ for (const width of WIDTHS) {
     });
   }
 
-  test(`in the tree at ${width} px a picked option clears, and the words then go as a reply with no answer`, async ({
+  // SLOW(>=2s): after the reply lands, the row reads the ask for 3 s to see that no answer follows.
+  test(`in the tree at ${width} px a picked option clears, and the words then go as a reply, with no answer for ${HOLD} after${phone}`, async ({
     browser,
   }, testInfo) => {
     await seedProject();
@@ -363,8 +394,15 @@ for (const width of WIDTHS) {
       const question = await openQuestion(page, "the tree", seeded, width);
       const action = question.locator("[data-ask-action]");
       const option = question.getByRole("radio", { name: /^Run it first/ });
+      const field = question.locator("[data-ask-answer]");
+      const fieldBefore = await field.boundingBox();
       await option.check();
-      await question.locator("[data-ask-answer]").fill("I need the numbers before I choose.");
+      await expect(question.getByRole("button", { name: "Clear selection" })).toBeVisible();
+      expect(
+        await field.boundingBox(),
+        "Clear selection stands beside the last option, so the pick moves no field"
+      ).toEqual(fieldBefore);
+      await field.fill(CLEARED_WORDS);
       await expect(action).toHaveText("Answer");
 
       await question.getByRole("button", { name: "Clear selection" }).click();
@@ -373,29 +411,18 @@ for (const width of WIDTHS) {
       await expect(question.getByRole("button", { name: "Clear selection" })).toHaveCount(0);
       await expect(action).toHaveText("Answer");
       await expect(action).toHaveAccessibleDescription(NO_PICK);
-      await expect(question.locator("[data-ask-reply]")).toHaveText("Reply");
+      await expect(
+        question.locator("[data-ask-reply]"),
+        "the tree row keeps no room for a Reply button: Reply is in More actions"
+      ).toHaveCount(0);
       await testInfo.attach(`cleared-the-tree-${width}`, {
         body: await page.screenshot(),
         contentType: "image/png",
       });
 
-      await question.locator("[data-ask-reply]").click();
-      await expect
-        .poll(async () => {
-          const read = await getAsk(seeded.askId);
-          return {
-            answer: read.ask.answer,
-            answers: (read.answers ?? []).length,
-            last: (read.replies ?? []).at(-1)?.body,
-            state: read.ask.state,
-          };
-        })
-        .toEqual({
-          answer: null,
-          answers: 0,
-          last: "I need the numbers before I choose.",
-          state: "open",
-        });
+      await question.locator("[data-ask-menu-button]").click();
+      await page.locator('[data-ask-menu] [data-ask-menu-item="reply"]').click();
+      await expectReplyOnly(page, seeded.askId, CLEARED_WORDS, "Reply after Clear selection");
       await testInfo.attach(`replied-the-tree-${width}`, {
         body: await page.screenshot(),
         contentType: "image/png",
@@ -405,7 +432,8 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Ctrl+Enter (Cmd+Enter on macOS) posts words that open with a quoted line as a reply, records no answer, and keeps Other picked`, async ({
+  // SLOW(>=2s): after the reply lands, the row reads the ask for 3 s to see that no answer follows.
+  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Ctrl+Enter (Cmd+Enter on macOS) posts words that open with a quoted line as a reply, records no answer for ${HOLD} after, and keeps Other picked${phone}`, async ({
     browser,
   }, testInfo) => {
     await seedProject();
@@ -419,7 +447,7 @@ for (const width of WIDTHS) {
       const box = card.locator("textarea[data-ask-answer]");
       await box.fill(QUOTED_WORDS);
       await box.press("ControlOrMeta+Enter");
-      await expectReplyOnly(seeded.askId, QUOTED_WORDS, "Ctrl+Enter with Other picked");
+      await expectReplyOnly(page, seeded.askId, QUOTED_WORDS, "Ctrl+Enter with Other picked");
 
       await expect(card).toContainText("Nobody receives the reply.");
       await expect(other).toBeChecked();
@@ -433,7 +461,8 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Reply posts the typed words as a reply and records no answer`, async ({
+  // SLOW(>=2s): after the reply lands, the row reads the ask for 3 s to see that no answer follows.
+  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Reply posts the typed words as a reply and records no answer for ${HOLD} after${phone}`, async ({
     browser,
   }, testInfo) => {
     await seedProject();
@@ -454,14 +483,14 @@ for (const width of WIDTHS) {
       });
 
       await reply.click();
-      await expectReplyOnly(seeded.askId, QUOTED_WORDS, "Reply with Other picked");
+      await expectReplyOnly(page, seeded.askId, QUOTED_WORDS, "Reply with Other picked");
       await expect(other).toBeChecked();
     } finally {
       await alice.close();
     }
   });
 
-  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Answer records the typed words as the answer with no option picked`, async ({
+  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Answer records the typed words as the answer with no option picked${phone}`, async ({
     browser,
   }, testInfo) => {
     await seedProject();
@@ -484,7 +513,8 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`at ${width} px in the Inbox, on a free-text ask, Ctrl+Enter (Cmd+Enter on macOS) posts the typed words as a reply with no answer, and Answer then records the answer`, async ({
+  // SLOW(>=2s): after the reply lands, the row reads the ask for 3 s to see that no answer follows.
+  test(`at ${width} px in the Inbox, on a free-text ask, Ctrl+Enter (Cmd+Enter on macOS) posts the typed words as a reply with no answer for ${HOLD} after, and Answer then records the answer${phone}`, async ({
     browser,
   }, testInfo) => {
     await seedProject();
@@ -496,7 +526,7 @@ for (const width of WIDTHS) {
       const box = card.locator("textarea[data-ask-answer]");
       await box.fill(FREE_REPLY);
       await box.press("ControlOrMeta+Enter");
-      await expectReplyOnly(seeded.askId, FREE_REPLY, "Ctrl+Enter on a free-text ask");
+      await expectReplyOnly(page, seeded.askId, FREE_REPLY, "Ctrl+Enter on a free-text ask");
       await expect(card.locator("[data-ask-reply]")).toHaveText("Reply");
       await testInfo.attach(`free-text-replied-${width}`, {
         body: await page.screenshot(),
@@ -518,7 +548,38 @@ for (const width of WIDTHS) {
     }
   });
 
-  test(`in the conversation at ${width} px an answer taken back shows in History and Activity, and an answer given again stands while the ask's history keeps the one taken back`, async ({
+  // SLOW(>=2s): after the reply lands, the row reads the ask for 3 s to see that no answer follows.
+  test(`in the conversation at ${width} px, on a free-text ask, Ctrl+Enter (Cmd+Enter on macOS) posts a reply, and Ctrl+Shift+Enter (Cmd+Shift+Enter on macOS) then records the new words as the answer${phone}`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("conversation", { options: [] });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const card = await openCard(page, "conversation", seeded, width);
+      const box = card.locator("textarea[data-ask-answer]");
+      await box.fill(FREE_REPLY);
+      await box.press("ControlOrMeta+Enter");
+      await expectReplyOnly(page, seeded.askId, FREE_REPLY, "Ctrl+Enter on a free-text ask");
+
+      await box.fill(FREE_ANSWER);
+      await box.press("ControlOrMeta+Shift+Enter");
+      await expectAnswered(seeded.askId, FREE_ANSWER, "Ctrl+Shift+Enter on a free-text ask");
+      expect(
+        (await writesOn(seeded.askId)).replies,
+        "Ctrl+Shift+Enter posts no second reply"
+      ).toEqual([FREE_REPLY]);
+      await testInfo.attach(`free-text-key-answered-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+
+  test(`in the conversation at ${width} px an answer taken back shows in History and Activity, and an answer given again stands while the ask's history keeps the one taken back${phone}`, async ({
     browser,
   }, testInfo) => {
     await seedProject();
@@ -535,14 +596,22 @@ for (const width of WIDTHS) {
       await answered.getByRole("button", { name: "Take back answer" }).click();
       await expect.poll(async () => (await getAsk(seeded.askId)).ask.state).toBe("open");
 
-      await gotoIssue(page, `/issues/${seeded.issueKey}/conversation`);
-      await openDetails(page);
-      const history = page.locator('[data-testid="issue-history"] >> visible=true').first();
-      await expect(history).toContainText(TOOK_BACK);
-      await testInfo.attach(`history-taken-back-${width}`, {
-        body: await page.screenshot(),
-        contentType: "image/png",
-      });
+      const reader = await asUser(browser, "alice");
+      try {
+        await withIssuePage(reader, "alice");
+        const details = await reader.newPage();
+        await details.setViewportSize({ height: 900, width });
+        await gotoIssue(details, `/issues/${seeded.issueKey}/conversation`);
+        await openDetails(details);
+        const history = details.locator('[data-testid="issue-history"] >> visible=true').first();
+        await expect(history).toContainText(TOOK_BACK);
+        await testInfo.attach(`history-taken-back-${width}`, {
+          body: await details.screenshot(),
+          contentType: "image/png",
+        });
+      } finally {
+        await reader.close();
+      }
 
       await page.goto(`/issues/${seeded.issueKey}/activity`);
       const activity = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");

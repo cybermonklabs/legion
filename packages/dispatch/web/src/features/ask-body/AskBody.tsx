@@ -614,6 +614,7 @@ export function AskBody({
     marks,
     onDeclined: onAnswered,
     palette,
+    replyInMenu: outline,
     rewriting,
     root,
     uploading,
@@ -639,7 +640,7 @@ export function AskBody({
   }: Pick<AskAnswerParts<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
     replyRefusedRef.current = refusedPress.reply;
     answerRefusedRef.current = refusedPress.answer;
-    const replyControl = (look: "card-secondary" | "secondary" | "secondary-small") => (
+    const replyControl = (look: "card-secondary" | "secondary") => (
       <RefusableButton
         busy={askReplyOut ? ASK_FORM_WORDS.sending : uploading ? ASK_FORM_WORDS.reply : undefined}
         held={refusing}
@@ -743,11 +744,7 @@ export function AskBody({
       </div>
     ) : framed ? (
       <div
-        className={
-          approvalFoot === undefined
-            ? "flex flex-wrap items-center gap-x-2 gap-y-3"
-            : "@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
-        }
+        className="@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
         data-ask-box-controls=""
       >
         <AskReaches ask={displayedAsk} thread={threadQuery.data} />
@@ -755,7 +752,7 @@ export function AskBody({
           // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button
             aria-label={ASK_MENU_WORDS.decline}
-            className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`${dsGhostControl} @max-[20rem]/ask-foot:hidden ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
             data-ask-decline=""
             onClick={menu.openDecline}
             title={tooltips ? ASK_MENU_WORDS.decline : undefined}
@@ -871,7 +868,7 @@ export function AskBody({
     ) : (
       <div className="flex gap-2">
         {/* The tree draws these buttons outside the form (AnswerActionsSlot), so the action names it. */}
-        {replyControl(outline ? "secondary-small" : "secondary")}
+        {outline ? null : replyControl("secondary")}
         <AskMenuButton
           form={formId}
           menu={menu}
@@ -1056,7 +1053,7 @@ export function AskBody({
     (displayedAsk.options ?? []).length === 0 ? null : (
       <fieldset
         aria-disabled={refusing || undefined}
-        className={outline ? "min-w-0" : "min-w-0 space-y-2"}
+        className={outline ? "relative min-w-0" : "min-w-0 space-y-2"}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
       >
@@ -1108,6 +1105,7 @@ export function AskBody({
         )}
         {displayedAsk.multiple || changing ? null : (
           <ClearSelection
+            beside={outline}
             held={refusing}
             marks={marks}
             onClear={clearChoice}

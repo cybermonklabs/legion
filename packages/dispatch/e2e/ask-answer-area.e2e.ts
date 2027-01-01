@@ -970,6 +970,8 @@ function openedFresh(page: Page, id: string): () => Promise<Locator> {
   };
 }
 
+const AFTER_THE_REPLY_HOLD_MS = 1_100;
+
 async function sendFromOwnBox(
   page: Page,
   outer: Locator,
@@ -991,6 +993,8 @@ async function sendFromOwnBox(
       { message: `${where}: the check sees Ctrl+Enter send the opened decision's words as a reply` }
     )
     .toEqual({ last: words, state: "open" });
+  await expect(box, `${where}: the reply that landed empties the box`).toHaveValue("");
+  await page.waitForTimeout(AFTER_THE_REPLY_HOLD_MS);
   await box.focus();
   await page.keyboard.press("ControlOrMeta+Shift+Enter");
   await expect

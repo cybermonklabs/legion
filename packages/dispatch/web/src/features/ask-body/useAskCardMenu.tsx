@@ -102,6 +102,7 @@ export function useAskCardMenu({
   marks,
   onDeclined,
   palette,
+  replyInMenu = false,
   rewriting,
   root,
   uploading,
@@ -115,6 +116,7 @@ export function useAskCardMenu({
   marks?: TextMarks;
   onDeclined?: (id: string) => void;
   palette: AskPalette;
+  replyInMenu?: boolean;
   rewriting: AskRewrite;
   root: HTMLElement | null;
   uploading: boolean;
@@ -267,6 +269,21 @@ export function useAskCardMenu({
                   run: rewriting.startWithInstructions,
                 },
               ]),
+          ...(replyInMenu && replies
+            ? [
+                {
+                  hotkey: "b",
+                  id: "reply",
+                  label: ASK_MENU_WORDS.reply,
+                  refused: refusing
+                    ? ASK_MENU_WORDS.reply_held
+                    : uploading
+                      ? ASK_MENU_WORDS.reply_uploading
+                      : (clarificationRefusal ?? undefined),
+                  run: () => replyNow(),
+                },
+              ]
+            : []),
           {
             hotkey: "a",
             id: "hand-on",

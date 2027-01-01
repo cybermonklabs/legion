@@ -5,13 +5,14 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { DisplayTree, IssueAskRow } from "../../api/types";
+import type { Comment, CreateCommentInput, DisplayTree, IssueAskRow } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -83,6 +84,33 @@ interface Server {
   refuseRead?: Error;
   refuseAsks?: boolean;
   asksHeld?: Promise<void>;
+  write?: (request: WriteCall) => Promise<unknown>;
+}
+
+interface WriteCall {
+  readonly body: unknown;
+  readonly method: string;
+  readonly path: string;
+}
+
+function treeReply(input: CreateCommentInput): Comment {
+  return {
+    anchor: null,
+    ask_id: input.ask_id ?? null,
+    author: { kind: "user", id: "alice" },
+    body: input.body ?? "",
+    created_at: "2026-12-22T09:05:00Z",
+    edited_at: null,
+    id: `reply-${(input.body ?? "").length}`,
+    issue_key: KEY,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: "agent",
+    ...commentDeliveryFields(),
+  };
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -173,8 +201,12 @@ async function withTree(
     if (given.refuseRead !== undefined) throw given.refuseRead;
     return given.page;
   }) as never);
-  const send = spyOn(api, "send").mockImplementation((async (request: { body: unknown }) => {
-    const { ops } = request.body as { ops: NodeOperation[] };
+  const send = spyOn(api, "send").mockImplementation((async (request: WriteCall) => {
+    const { ops } = request.body as { ops?: NodeOperation[] };
+    if (ops === undefined) {
+      if (given.write === undefined) throw new Error(`the tree test answers no ${request.path}`);
+      return given.write(request);
+    }
     given.sent.push(ops);
     const refusal = given.refuse?.(ops);
     await given.answerAfter;
@@ -1012,7 +1044,7 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
   }
 });
 
-test("an open question's Answer button stands in the place its row keeps for it, outside the answer box: Tab reaches Reply after the field and it after Reply, the tree's keys leave it alone, a refused press says why, and a click sends the answer once however often it is pressed on the way", async () => {
+test("an open question's Answer button stands in the place its row keeps for it, outside the answer box: Tab reaches it after the field, the row keeps no room for a Reply button, the tree's keys leave it alone, a refused press says why, and a click sends the answer once however often it is pressed on the way", async () => {
   const given = server();
   given.asks = sampleAsks(given.page.nodes).map((ask) =>
     ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
@@ -1049,12 +1081,12 @@ test("an open question's Answer button stands in the place its row keeps for it,
       await waitFor(() => expect(document.activeElement).toBe(field));
       await waitFor(() => expect(place.className).not.toContain("invisible"));
       const press = within(place).getByRole("button", { name: "Answer" });
+      expect(
+        within(place).queryByRole("button", { name: "Reply" }),
+        "Reply stands in More actions, so the row's place holds no Reply button"
+      ).toBeNull();
       await user.tab();
-      expect(document.activeElement, "Tab goes from the field to Reply").toBe(
-        within(place).getByRole("button", { name: "Reply" })
-      );
-      await user.tab();
-      expect(document.activeElement, "and then to Answer").toBe(press);
+      expect(document.activeElement, "Tab goes from the field to Answer").toBe(press);
       await user.keyboard("j");
       expect(document.activeElement, "a tree key pressed on Answer moves no selection").toBe(press);
       await user.keyboard("{Enter}");
@@ -1086,6 +1118,55 @@ test("an open question's Answer button stands in the place its row keeps for it,
       reply.resolve({ ...asked, state: "answered" });
       await waitFor(() => expect(q2.querySelector("[data-tree-answering]")).toBeNull());
       expect(answers).toHaveLength(1);
+    });
+  } finally {
+    answer.mockRestore();
+  }
+});
+
+test("an open question's More actions holds Reply, which posts the words as a reply with no answer, as Ctrl+Enter in its field does", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
+  );
+  const answers: unknown[][] = [];
+  const answer = spyOn(api, "answerAsk").mockImplementation((async (...call: unknown[]) => {
+    answers.push(call);
+    return new Promise(() => {});
+  }) as never);
+  const replies: CreateCommentInput[] = [];
+  given.write = async (request) => {
+    if (request.method !== "POST" || request.path !== `/api/v1/issues/${KEY}/comments`) {
+      throw new Error(`the tree test answers no ${request.method} ${request.path}`);
+    }
+    const input = request.body as CreateCommentInput;
+    replies.push(input);
+    return treeReply(input);
+  };
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const q2 = row(`ask/${IDS.q2}`);
+      await user.click(await within(q2).findByRole("radio", { name: "One way" }));
+      const field = q2.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      if (field === null) throw new Error("the question draws no answer field");
+      await user.click(field);
+      await user.keyboard("Which way reads well?");
+      const place = q2.querySelector<HTMLElement>("[data-tree-answer-actions]");
+      if (place === null) throw new Error("the row keeps no place for the Answer button");
+      await user.click(within(place).getByRole("button", { name: "More actions" }));
+      await user.click(within(document.body).getByRole("menuitem", { name: /^Reply/ }));
+      await waitFor(() =>
+        expect(replies).toEqual([{ ask_id: IDS.q2, body: "Which way reads well?" }])
+      );
+      await waitFor(() => expect(field.value).toBe(""));
+      expect(within(q2).getByRole("radio", { name: "One way" })).toBeChecked();
+
+      await user.click(field);
+      await user.keyboard("And the other way?");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await waitFor(() => expect(replies).toHaveLength(2));
+      expect(replies[1]).toEqual({ ask_id: IDS.q2, body: "And the other way?" });
+      expect(answers, "Reply and Ctrl+Enter record no answer").toEqual([]);
     });
   } finally {
     answer.mockRestore();

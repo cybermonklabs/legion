@@ -112,21 +112,21 @@ func TestAskReplyTurnDecidesWhoTheAskWaitsOn(t *testing.T) {
 func TestWithdrawAnswerReturnsTheTurnToThePerson(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Withdraw after Ask back", "A spec.")
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Withdraw after a reply", "A spec.")
 	apitest.AssignIssue(t, handler, issue.Key, "alice")
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
 	v1Path := "/api/v1/asks/" + ask.ID
 	v2Path := "/api/v2/asks/" + ask.ID
 
-	askBack := func(body string) model.Comment {
+	replyOnAsk := func(body string) model.Comment {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 			"body": body, "ask_id": ask.ID, "turn": "agent",
 		}, "alice")
-		apitest.RequireTaken(t, "Ask back", response, http.StatusCreated)
+		apitest.RequireTaken(t, "Reply on the ask", response, http.StatusCreated)
 		reply := apitest.DecodeBody[model.Comment](t, response)
 		if reply.ID == "" || reply.Turn == nil || *reply.Turn != "agent" {
-			t.Fatalf("Ask back response = %+v, want a saved reply with turn agent", reply)
+			t.Fatalf("reply on the ask response = %+v, want a saved reply with turn agent", reply)
 		}
 		return reply
 	}
@@ -158,7 +158,7 @@ func TestWithdrawAnswerReturnsTheTurnToThePerson(t *testing.T) {
 		}
 	}
 
-	reply := askBack("Which release would this ship in?")
+	reply := replyOnAsk("Which release would this ship in?")
 	checkV1(t, "agent", reply)
 	checkInboxCount(t, 0)
 	answered := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
@@ -179,7 +179,7 @@ func TestWithdrawAnswerReturnsTheTurnToThePerson(t *testing.T) {
 			t.Errorf("waiting_on = %q, want human", waitingOn)
 		}
 		if last == nil || last.Author.Kind != "user" || last.Author.ID != "alice" || last.CreatedAt != apiform.Timestamp(reply.CreatedAt) {
-			t.Errorf("last_reply = %+v, want Alice's Ask back at %s", last, apiform.Timestamp(reply.CreatedAt))
+			t.Errorf("last_reply = %+v, want Alice's reply at %s", last, apiform.Timestamp(reply.CreatedAt))
 		}
 	}
 	t.Run("v1 ask", func(t *testing.T) {
@@ -219,7 +219,7 @@ func TestWithdrawAnswerReturnsTheTurnToThePerson(t *testing.T) {
 		}
 	})
 
-	newReply := askBack("Can this wait for the next release?")
+	newReply := replyOnAsk("Can this wait for the next release?")
 	checkV1(t, "agent", newReply)
 	checkInboxCount(t, 0)
 }
