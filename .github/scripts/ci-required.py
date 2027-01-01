@@ -149,9 +149,12 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
-# legion-store-check refuses each daemon migration that its reviewed.json does not list with that migration's sha256,
-# and the migrations are the only store it reads, so a change to them runs the check before the merge.
-STORE_MIGRATIONS = 'packages/daemon/internal/store/migrations'
+# legion-store-check refuses each daemon migration whose SQL, as store.Migrations gives it, its reviewed.json does not
+# list with the sha256 of that SQL without its comment lines. The migrations package holds that SQL, and the store
+# package changes the SQL of one and opens the store that the check reads, so a change to either runs the check before
+# the merge.
+STORE = 'packages/daemon/internal/store'
+STORE_INPUTS = {STORE, STORE + '/migrations'}
 STORE_CHECK = 'packages/daemon/cmd/legion-store-check'
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
@@ -508,7 +511,7 @@ def related_targets(changed, definitions, script_tests, census):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if STORE_MIGRATIONS in changed:
+    if changed & STORE_INPUTS:
         targets[STORE_CHECK] = RELATED_TESTS[STORE_CHECK]
     return labels_in(targets, definitions)
 
@@ -652,9 +655,10 @@ def route_tests(commit, definitions):
 
 
 def public_test(label):
-    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name> and
-    <name>_shard_<n> (bazel/go/defs.bzl), so a selection that takes the test takes each of its shards."""
-    return re.sub(r'_shard_[0-9]+$', '', label)
+    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name>, which runs
+    shard 1, and <name>_shard_<n> from n = 2 (bazel/go/defs.bzl), so a selection that takes the test takes each
+    of its shards."""
+    return re.sub(r'_shard_(?:[2-9]|[1-9][0-9]+)$', '', label)
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
