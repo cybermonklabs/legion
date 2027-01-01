@@ -1127,31 +1127,6 @@ type callerDealt struct {
 	mounts []callerMount
 }
 
-// TestEveryPartOfTheWriteWalkIsInAGroup holds the tests that walk the writes of callerParts to the
-// groups caller_writes_1, caller_writes_2 and so on, each test in one of them. A part whose test no
-// group holds would run in the package's own shards, among its other tests and under the race detector.
-func TestEveryPartOfTheWriteWalkIsInAGroup(t *testing.T) {
-	t.Parallel()
-	var want, held []string
-	for _, part := range callerParts() {
-		if part.deal == callerWritesAlone {
-			want = append(want, part.Name())
-		}
-	}
-	markers, err := filepath.Glob("test_membership/caller_writes_*/*")
-	if err != nil {
-		t.Fatalf("list the walk's groups: %v", err)
-	}
-	for _, marker := range markers {
-		held = append(held, filepath.Base(marker))
-	}
-	slices.Sort(want)
-	slices.Sort(held)
-	if !slices.Equal(held, want) {
-		t.Errorf("the groups caller_writes_* hold the tests\n%s\nwant each test that walks writes, once:\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
-	}
-}
-
 func dealtCallerParts(mounts []callerMount) []callerDealt {
 	var dealt []callerDealt
 	for _, part := range callerParts() {
@@ -1251,6 +1226,31 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 	}
 	slices.Sort(problems)
 	return problems
+}
+
+// TestEveryPartOfTheWriteWalkIsInAGroup holds the tests that walk the writes of callerParts to the
+// groups caller_writes_1, caller_writes_2 and so on, each test in one of them. A part whose test no
+// group holds would run in the package's own shards, among its other tests and under the race detector.
+func TestEveryPartOfTheWriteWalkIsInAGroup(t *testing.T) {
+	t.Parallel()
+	var want, held []string
+	for _, part := range callerParts() {
+		if part.deal == callerWritesAlone {
+			want = append(want, part.Name())
+		}
+	}
+	markers, err := filepath.Glob("test_membership/caller_writes_*/*")
+	if err != nil {
+		t.Fatalf("list the walk's groups: %v", err)
+	}
+	for _, marker := range markers {
+		held = append(held, filepath.Base(marker))
+	}
+	slices.Sort(want)
+	slices.Sort(held)
+	if !slices.Equal(held, want) {
+		t.Errorf("the groups caller_writes_* hold the tests\n%s\nwant each test that walks writes, once:\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
