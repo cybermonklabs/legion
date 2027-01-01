@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The daemon recovers a child’s missed Todo after a verified close and carries the failed check into the next run.
+  A later Stop from a different holder can stop the run opened by an ordinary Todo.
+time: 2027-01-01T00:38:33Z
+custom:
+    Issue: INFRA-3570

@@ -75,12 +75,11 @@ type IssueWriteCall struct {
 }
 
 type IssueWriteCallStep struct {
-	Named       string                                                                 `json:"-" dispatch:"private"`
-	Fence       *IssueWriteFence                                                       `json:"-" dispatch:"private"`
-	Claim       *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
-	Leaves      func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
-	Moved       func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
-	SweepsLater bool                                                                   `json:"-" dispatch:"private"`
+	Named  string                                                                 `json:"-" dispatch:"private"`
+	Fence  *IssueWriteFence                                                       `json:"-" dispatch:"private"`
+	Claim  *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
+	Leaves func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
+	Moved  func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
 }
 
 type IssueWriteFence struct {
