@@ -698,6 +698,9 @@ _CONTROLS = [(
     ("probe-carries-the-writes-body", "TestAnInertProbeChangesNoStreamAndNoConsumer", "changed what the server holds"),
     ("probe-never-sent", "TestAProbeOfASubjectTheGrantRefusesIsTheWritesDefiniteRefusal/a_stream_create", "want ErrPublishDenied"),
     ("definite-close-blocks-the-call", "TestADefiniteCallReturnsWithinItsBudgetWhileItsCloseIsHeld", "the definite call has not returned"),
+    ("definite-flush-blocks-the-call", "TestADefiniteCallReturnsWithinItsBudgetWhileItsFallbackFlushIsHeld", "the definite call has not returned"),
+    ("retry-drops-the-callers-context", "TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext", "ran outside its caller's context"),
+    ("role-send-left-behind-ignored", "TestARoleSendIsNotAloneWhileAPublishLeftBehindCanStillGoOut", "a send was alone after another send's verdict"),
 ]]
 
 # keep

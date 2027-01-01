@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -695,7 +695,7 @@ func endedUnanswered(err error) bool {
+ }
+ 
+ func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn) error {
+-	denial, _ := readWithin(ctx, func() error {
++	denial := func() error {
+ 		owner.beforeDefiniteFlushForTest(nc)
+ 		if nc.FlushWithContext(ctx) != nil {
+ 			return nil
+@@ -705,7 +705,7 @@ func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn) error {
+ 			return deniedPublishError(subject, last)
+ 		}
+ 		return nil
+-	})
++	}()
+ 	return denial
+ }
+ 

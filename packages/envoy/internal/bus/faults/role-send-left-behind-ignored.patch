@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/dispatch_requests.go
++++ b/packages/envoy/internal/bus/dispatch_requests.go
+@@ -475,7 +475,7 @@ func (r *EndpointRequester) requestOnItsReply(ctx context.Context, watch connWat
+ 			}
+ 			send := r.sends.begin()
+ 			var left <-chan struct{}
+-			sent := unowned.publishConfirmedOn(ctx, withLeftPublish(requestCtx, &left), watch, message)
++			sent := unowned.publishConfirmedOn(ctx, requestCtx, watch, message)
+ 			denied, unconfirmed := errors.Is(sent, ErrPublishDenied), errors.Is(sent, ErrPublishUnconfirmed)
+ 			if denied || unconfirmed {
+ 				doubt.Store(&sent)
