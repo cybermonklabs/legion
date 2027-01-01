@@ -621,7 +621,7 @@ func (s *cutStand) endMeanwhile(t *testing.T, body map[string]any) <-chan endAns
 	return stored
 }
 
-func (s *cutStand) podToken(t *testing.T, pod string) string {
+func (s *pathStand) podToken(t *testing.T, pod string) string {
 	t.Helper()
 	claims := s.cluster.Claims(cutReader, pathHubAudience)
 	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(10*time.Minute).Unix()
