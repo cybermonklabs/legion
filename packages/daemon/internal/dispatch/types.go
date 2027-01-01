@@ -71,6 +71,20 @@ type RoleHolder struct {
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
+// StepEnd identifies an original step record and its stored time boundary.
+type StepEnd struct {
+	ID         string     `json:"id"`
+	Task       string     `json:"task"`
+	Step       int        `json:"step"`
+	Kind       string     `json:"kind"`
+	Role       string     `json:"role"`
+	Type       string     `json:"type"`
+	Agent      string     `json:"agent"`
+	Generation uint64     `json:"generation"`
+	StartedAt  *time.Time `json:"started_at"`
+	EndedAt    *time.Time `json:"ended_at"`
+}
+
 type PlanDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
