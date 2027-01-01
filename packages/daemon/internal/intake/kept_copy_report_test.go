@@ -16,8 +16,8 @@ func TestTheListenersReportOfAKeptCopyNamesTheDaemonsKeyAndWhatEndedIt(t *testin
 	)
 	report := func(dedupeKey, source, summary string) []byte {
 		t.Helper()
-		body, err := json.Marshal(listenerwire.Envelope{EventID: "event-" + dedupeKey, Source: "envoy", Topic: subject,
-			DedupeKey: dedupeKey, SourceDedupeKey: source, PayloadSummary: summary, Payload: "text"})
+		body, err := json.Marshal(listenerwire.Envelope{EventID: "event-" + dedupeKey, Source: "envoy", SourceEventID: "copy-" + dedupeKey,
+			Topic: subject, DedupeKey: dedupeKey, SourceDedupeKey: source, IssuedAt: 1798800000000, PayloadSummary: summary, Payload: "text"})
 		if err != nil {
 			t.Fatal(err)
 		}
