@@ -5662,12 +5662,12 @@ function installDelivery(
   };
   const saveRepeatedFollows = async (
     saves: FollowSaves,
+    relay: Relay | undefined,
     topics: readonly string[],
     named: readonly string[]
   ): Promise<void> => {
-    const { relay } = vars;
     if (relay === undefined || topics.length === 0) return;
-    if (!ledgerOpen()) {
+    if (vars.relay !== relay || !ledgerOpen()) {
       saves.recordsAreShut();
       return;
     }
@@ -11217,9 +11217,10 @@ function installEnvoyToolExecute(
             ];
             let warnings: readonly string[] = notes;
             let error: string | undefined;
+            const { relay } = vars;
             const saving = (
               isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
-            ).then(() => saveRepeatedFollows(saves, [...followedBefore], named));
+            ).then(() => saveRepeatedFollows(saves, relay, [...followedBefore], named));
             saving.catch(() => undefined);
             try {
               const answer = await registrations.register({

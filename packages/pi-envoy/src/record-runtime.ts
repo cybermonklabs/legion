@@ -393,14 +393,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     async followAlways(topics, named, newest) {
       const saved = await follows.followAlways(topics, named);
       if (saved.length === 0) return;
-      await inOrder(async () => {
-        const { follows: since, ...position } = newest();
-        const times = Object.entries(since).filter(([topic]) => saved.includes(topic));
-        await save(
-          "relay-position",
-          relayPosition({ ...position, follows: Object.fromEntries(times) })
-        );
-      });
+      await inOrder(() => save("relay-position", relayPosition(newest())));
     },
     claimRemoval: follows.claim,
     saveRemoval: (removal) => inOrder(() => save("removal", removal)),

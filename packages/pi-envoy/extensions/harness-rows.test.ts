@@ -1113,6 +1113,53 @@ describe("a follow of a topic that the process follows already", () => {
     }
   });
 
+  test.each(["kill", "shutdown"] as const)(
+    "it keeps the time of a topic that a role left behind, so the role's older mail is shown after a restart by %s",
+    async (end) => {
+      const sessionID = `ses_rows_repeat_beside_an_ended_role_${end}`;
+      const bound = "notifications.team.rows-bound-to-a-role";
+      const label = "rows-ended-role-mail";
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ reviewer: [bound] });
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 221 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const saved = { sessionID, entries };
+      const first = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+      const claim = (role: string) => () => first.tool("envoy_role_set", { role });
+      await acted(scheduler, first, "claim", claim("reviewer"));
+      await acted(scheduler, first, "follow", () => follow(first));
+      await scheduler.advance(20_000);
+      const sentAt = first.process.now();
+      await scheduler.advance(20_000);
+      await acted(scheduler, first, "move", claim("other"));
+      await scheduler.advance(5_000);
+      await acted(scheduler, first, "follow-again", () => follow(first));
+      await scheduler.settle();
+      const { position } = savedIn(entries);
+      if (end === "kill") processes.kill(first.process);
+      else await scheduler.settled("p1's shutdown", first.shutdown());
+      await scheduler.advance(20_000);
+      const next = await opened(processes, processes.start("p2", { offset: 1_000 }), saved);
+      try {
+        await scheduler.settle();
+        mail(next, label, 1, sentAt, bound);
+        await takeFrame(scheduler, next);
+        await scheduler.settle();
+
+        expect({
+          followedAt: position?.follows[bound],
+          endedAt: position?.ended?.[bound],
+          shown: next.fixture.deliveries.filter((delivery) =>
+            JSON.stringify(delivery).includes(label)
+          ).length,
+        }).toEqual({ followedAt: expect.any(Number), endedAt: expect.any(Number), shown: 1 });
+      } finally {
+        await scheduler.settled("p2's shutdown", next.shutdown());
+      }
+    }
+  );
+
   test("a role's topic is not saved as a follow, and its older mail that comes after the repeat is shown once", async () => {
     const sessionID = "ses_rows_repeated_role";
     const topic = "notifications.role.rows-repeated";
