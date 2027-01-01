@@ -178,7 +178,7 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 				}
 				// A daemon-authored todo can resume a stop only after the worker has a stop
 				// to clear and the stored write identifies a person. A stop already selects replay.
-				workerDecides = change.Parked || change.RemovedLabel || change.Resumed || fact.ChildSessionTodo(child)
+				workerDecides = change.Parked || change.RemovedLabel || change.Resumed || fact.ChildSessionTodo(child) || hint.Lifecycle
 			}
 		}
 	}
