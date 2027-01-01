@@ -1995,6 +1995,9 @@ const LONG_SPEC = Array.from({ length: 24 }, (_, n) => `Step ${n + 1}: ${REPLY_W
 );
 const BLOCK = "lease-window";
 const LONG_REPLY = Array.from({ length: 5 }, () => REPLY_WORDS).join(" ");
+const TALL_QUESTION = [QUESTION, ...Array.from({ length: 40 }, (_, n) => `Step ${n + 1}.`)].join(
+  "\n\n"
+);
 
 type CardType = "question" | "decision" | "approval" | "thread";
 const CARD_TYPES: readonly CardType[] = ["question", "decision", "approval", "thread"];
@@ -2072,11 +2075,7 @@ async function seedType(type: CardType): Promise<Seeded> {
     return { card: "article[data-ask-card]", row: ask.id };
   }
   const issue = await createIssue({ project: "HOLD", title: "Lease mirror" });
-  const ask = await createAsk(
-    issue.key,
-    { options: OPTIONS, question: `${QUESTION}\n\n${LONG_SPEC}` },
-    agent
-  );
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: TALL_QUESTION }, agent);
   await seedReplies(issue.key, ask.id);
   return { card: "article[data-ask-card]", row: ask.id };
 }
