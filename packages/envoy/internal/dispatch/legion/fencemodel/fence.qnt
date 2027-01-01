@@ -1,7 +1,8 @@
 // The Legion fence of one Dispatch project: the step that each transaction of a daemon write takes
 // before its COMMIT, and the raise of the fence, as
-// packages/envoy/internal/dispatch/legion/fence.go (TransactionStep, RaiseFence) and
-// packages/envoy/internal/dispatch/api/legion_fence.go (fenceDaemonWrites, putLegionFence) run them.
+// packages/envoy/internal/dispatch/legion/fence.go (TransactionStep, RaiseFence),
+// packages/envoy/internal/dispatch/api/legion/legion_fence.go (FenceDaemonWrites) and
+// packages/envoy/internal/dispatch/api/core/requestkit/legion_fence.go (PutLegionFence) run them.
 module fence {
   // One daemon write at each epoch, and one raise to each epoch.
   pure val EPOCHS = 1.to(3)
@@ -39,7 +40,7 @@ module fence {
   // refuses it (STALE_EPOCH).
   pure def passes(epoch: int, seen: int): bool = epoch >= seen
 
-  // The first check (fenceDaemonWrites, judgeLegionEpoch): the request reads the fence with no lock
+  // The first check (FenceDaemonWrites, JudgeLegionEpoch): the request reads the fence with no lock
   // and passes only at the fence's own epoch.
   action check(w: int): bool = all {
     writes.get(w).phase == "idle",
@@ -83,7 +84,7 @@ module fence {
     raises' = raises,
   }
 
-  // The raise (putLegionFence, legion.RaiseFence) first reads the fence with no lock: a raise to an
+  // The raise (PutLegionFence, legion.RaiseFence) first reads the fence with no lock: a raise to an
   // epoch at or below it returns at once, and any other goes on to wait
   // for the gate. A raise that returned may be sent again, as a daemon repeats a raise, and the
   // fence is at or above its epoch then, so it returns at once.

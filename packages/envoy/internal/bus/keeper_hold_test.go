@@ -73,7 +73,7 @@ func holdKeeperUpdates(t *testing.T, keepers ...*Client) func() {
 	t.Cleanup(open)
 	for _, keeper := range keepers {
 		keeper.mu.Lock()
-		keeper.js = &interleavedJetStream{JetStreamContext: keeper.js, beforeUpdate: func() { <-gate }}
+		keeper.js = plainCalls{&interleavedJetStream{JetStreamContext: keeper.js, beforeUpdate: func() { <-gate }}}
 		keeper.mu.Unlock()
 	}
 	keeperPasses(t, keepers, 1)

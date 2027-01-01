@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -217,7 +218,7 @@ func readFrameActors(t *testing.T, frame []byte) frameActors {
 
 func cutStoredEvent(t *testing.T, rig *testserver.BrokerTokenRig, eventType, id, project string) (stored, shown frameActors, frame []byte) {
 	t.Helper()
-	events, err := rig.Served.ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
+	events, err := access.Of(rig.Served.Server).ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
 		core.EventSelect+` where e.type = $1 and e.payload->>'id' = $2`, eventType, id)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("the stored %s of %s = %+v, %v; want one event", eventType, id, events, err)

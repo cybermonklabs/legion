@@ -35,6 +35,7 @@ go_library(
         "ask_wording.go",
         "awareness_limit.go",
         "awareness_relay.go",
+        "awareness_room.go",
         "block_index.go",
         "block_index_roll.go",
         "block_index_testhooks.go",
@@ -90,6 +91,7 @@ go_library(
         "nohooks_rooms.go",
         "nohooks_task_progress.go",
         "nohooks_transaction.go",
+        "own_places.go",
         "page_update_check.go",
         "parked_appender.go",
         "parked_resync.go",
@@ -102,6 +104,7 @@ go_library(
         "read_cache.go",
         "rebuild.go",
         "rebuild_source.go",
+        "rebuild_waiting.go",
         "reference_excerpts.go",
         "refs_forms.go",
         "refs_one_source_seed.go",
@@ -123,7 +126,6 @@ go_library(
         "room_head_testhooks.go",
         "room_lock_wait.go",
         "room_metrics.go",
-        "room_query.go",
         "room_receiver.go",
         "room_relay.go",
         "room_reread.go",
@@ -133,6 +135,7 @@ go_library(
         "room_sync.go",
         "room_unstored.go",
         "roomcursor.go",
+        "roomlimit.go",
         "roomstate.go",
         "schema_admission.go",
         "schema_pin.go",
@@ -150,12 +153,15 @@ go_library(
         "socket_caller.go",
         "socket_end.go",
         "stored_head.go",
+        "stored_places.go",
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",
         "testhooks_commit.go",
         "testhooks_hold_verdicts.go",
         "testhooks_rooms.go",
+        "testhooks_rooms_outage.go",
+        "testhooks_rooms_outage_disabled.go",
         "testhooks_schema_admission.go",
         "testhooks_task_progress.go",
         "testhooks_transaction.go",
@@ -247,6 +253,13 @@ _DECODE_CAP_REBUILDS = [
 _DECODE_CAP_CHECK = ["TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassTheCap"]
 
 # keep
+_UNLOADABLE_HISTORIES = [
+    "TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge",
+    "TestAnUndecodableHistoryLoadsAsDocumentUnloadable",
+    "TestRebuildDocumentRestoresDocumentThatCannotLoad",
+]
+
+# keep
 _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # keep
@@ -263,6 +276,16 @@ _RENDER_STORMS = [
 ]
 
 # keep
+_LIMIT_HEAP = [
+    "TestDocumentsThatOpenTogetherStayWithinTheLimit",
+    "TestTheChargeCoversPastesThatArriveInOneRelay",
+    "TestTheChargeOfAnOpenDocumentCoversItsHeap",
+]
+
+# keep
+_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
+
+# keep
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
@@ -273,7 +296,6 @@ _EDIT_REBUILD = [
 # keep
 _EDIT_REBUILD_REFUSALS = [
     "TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused",
-    "TestAnEditsRebuildIgnoresASilentLegacyListener",
     "TestAnEditsRebuildPassesARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
@@ -284,7 +306,6 @@ _REBUILD_ONCE = [
     "TestAPageOpenedAfterARebuildIsNeverClosedAsRebuilt",
     "TestAPageThatHoldsBothHistoriesIsClosed",
     "TestARebuildClosesThePageThatAnotherProcessHoldsOpen",
-    "TestARebuildFromGivenTextLogsTheUpdatesThatWaited",
     "TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused",
     "TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself",
     "TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads",
@@ -304,7 +325,7 @@ _REBUILD_ONCE = [
 ]
 
 # keep
-_ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone"]
+_ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsReadsEachOnceAndSendsNoStatementForOne"]
 
 # keep
 _ROOM_BUS_GROUPS = {
@@ -315,15 +336,15 @@ _ROOM_BUS_GROUPS = {
         "TestAFloodAtAStoppedRoomSyncLaneStaysWithinItsLimit",
         "TestAHeadThatAFullLaneDroppedIsRereadOnceTheLaneHasDrained",
         "TestAPageCannotStayInTheRoomThatAGoneDocumentsSettlementLoads",
-        "TestAPayloadPastALaneThatNoRereadRepairsIsDroppedAndCounted",
         "TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes",
+        "TestARelayOverflowReadsTheStore",
         "TestARereadOfUnchangedRoomsQueuesNothing",
         "TestARestoredDocumentWhoseRowStillSaysRemovedIsReread",
         "TestARetiredDocumentSettlesInTheRoomItsSettlementLoads",
         "TestARoomThatNoSocketLoadsAsItsDocumentRetiresCloses",
-        "TestARoomBusThatIsConnectedAgainIsReread",
         "TestASettlementOfARetiredDocumentThatFailsKeepsItsRoomForItsRetry",
         "TestASilentOwnerHoldsUpNoReread",
+        "TestASignalOverflowReadsTheStore",
         "TestAWakeWhoseReadFailedIsReread",
         "TestEachCommittedDocumentChangeSendsItsSignals",
         "TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms",
@@ -347,10 +368,14 @@ _ROOM_BUS_GROUPS = {
         "TestAGuardedOrLandedUpdateIsRelayedAsItsHeadAlone",
         "TestALargeRelayedBatchReachesTheOtherRoomThroughTheStore",
         "TestALostWriteNamesTheParticipantsOfEveryProcess",
+        "TestALostWriteUsesAValidShareAfterAnInvalidShare",
         "TestALostWriteUsesTheShareReceivedBeforeItsOwnerTimesOut",
+        "TestARelayOfADocumentWithNoRoomHereLoadsNothing",
+        "TestARelayedBatchOfTheSecondProcessReachesTheFirstRoomAfterItsCommit",
         "TestARelayedBatchReachesTheOtherRoomOnce",
         "TestARelayedEditAfterADroppedPruneLoadsTheNewGeneration",
         "TestAnUploadsRebuildAsksTheOwner",
+        "TestRoomQueryOverflowKeepsRebuildsAndLossVerdictsSafe",
     ],
     "docs_room_bus_awareness_test": [
         "TestABrowserThatReconnectsToAnotherProcessNeverLeavesTheOthersView",
@@ -387,6 +412,7 @@ go_test(
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",
+        "anchor_refresh_cost_hooks_test.go",
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
         "anchor_spelling_fill_test.go",
@@ -428,6 +454,7 @@ go_test(
         "awareness_limit_socket_test.go",
         "awareness_limit_test.go",
         "awareness_limit_upgrade_test.go",
+        "awareness_outage_test.go",
         "awareness_paths_hooks_test.go",
         "awareness_paths_test.go",
         "awareness_relay_hooks_test.go",
@@ -435,6 +462,8 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "backfill_order_test.go",
+        "batch_cost_hooks_test.go",
+        "batch_generated_test.go",
         "batch_table_read_back_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
@@ -450,10 +479,12 @@ go_test(
         "block_index_replaced_read_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
+        "block_index_unchanged_document_test.go",
         "block_index_writers_hooks_test.go",
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
+        "block_rest_page_test.go",
         "block_text_reads_test.go",
         "caller_content_test.go",
         "check_branches_test.go",
@@ -482,6 +513,7 @@ go_test(
         "compaction_queue_test.go",
         "compaction_rig_test.go",
         "compaction_shutdown_test.go",
+        "compaction_snapshot_test.go",
         "compaction_sweep_hooks_test.go",
         "compaction_sweep_test.go",
         "compaction_test.go",
@@ -625,6 +657,7 @@ go_test(
         "lock_order_test.go",
         "lock_waits_test.go",
         "log_base_test.go",
+        "login_channels_test.go",
         "lone_cr_versions_test.go",
         "lostedit_test.go",
         "margin_equivalence_compare_test.go",
@@ -641,7 +674,13 @@ go_test(
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
         "observer_test.go",
+        "one_place_equal_cells_test.go",
+        "one_place_generated_test.go",
+        "one_place_harness_test.go",
+        "one_place_stored_hooks_test.go",
+        "one_place_stored_test.go",
         "one_place_test.go",
+        "one_place_writes_test.go",
         "open_repair_hooks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
@@ -762,6 +801,7 @@ go_test(
         "room_change_hooks_test.go",
         "room_change_test.go",
         "room_commit_failure_test.go",
+        "room_commit_order_hooks_test.go",
         "room_commit_window_test.go",
         "room_door_hooks_test.go",
         "room_door_test.go",
@@ -776,18 +816,25 @@ go_test(
         "room_handover_test.go",
         "room_head_hooks_test.go",
         "room_head_notification_hooks_test.go",
-        "room_head_notification_test.go",
         "room_head_test.go",
         "room_keeps_marks_test.go",
+        "room_limit_heap_test.go",
+        "room_limit_hooks_test.go",
+        "room_limit_release_hooks_test.go",
+        "room_limit_release_test.go",
+        "room_limit_test.go",
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
         "room_lock_wait_test.go",
+        "room_lock_watch_hooks_test.go",
         "room_memory_hooks_test.go",
         "room_memory_test.go",
         "room_metrics_hooks_test.go",
         "room_metrics_test.go",
+        "room_overflow_recovery_hooks_test.go",
         "room_peers_race_test.go",
         "room_query_hooks_test.go",
+        "room_query_overflow_hooks_test.go",
         "room_query_test.go",
         "room_receiver_hooks_test.go",
         "room_recovery_hooks_test.go",
@@ -809,6 +856,7 @@ go_test(
         "room_signals_test.go",
         "room_state_joined_test.go",
         "room_state_locks_test.go",
+        "room_sync_hooks_test.go",
         "room_sync_lane_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
@@ -899,6 +947,7 @@ go_test(
         "suppress_slot_hooks_test.go",
         "suppress_slot_test.go",
         "swept_preload_test.go",
+        "table_batch_runs_hooks_test.go",
         "table_row_insert_test.go",
         "task_count_tree_hooks_test.go",
         "task_count_tree_test.go",
@@ -923,10 +972,12 @@ go_test(
         "tokens_test.go",
         "touched_blocks_test.go",
         "transaction_schema_test.go",
+        "two_process_measure_test.go",
         "typed_block_anchor_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "unobserved_commit_test.go",
+        "upgrade_write_bound_test.go",
         "upload_after_compaction_test.go",
         "upload_alike_test.go",
         "upload_anchors_test.go",
@@ -940,6 +991,7 @@ go_test(
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
+        "upload_typed_text_test.go",
         "uploaded_document_version_test.go",
         "version_index_bench_test.go",
         "version_line_feeds_test.go",
@@ -948,6 +1000,7 @@ go_test(
         "waits_on_person_test.go",
         "websocket_hooks_test.go",
         "websocket_test.go",
+        "window_block_ids_test.go",
         "window_membership_repair_test.go",
         "window_source_test.go",
         "workspace_room_test.go",
@@ -956,7 +1009,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_HISTORIES + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -972,6 +1025,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:testdata/block-id-corpus.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/loadtest:open-docs-2026-11-30.json",  # keep
     ],  # keep
     deadline = 300,  # keep
     embed = [":docs"],
@@ -1007,6 +1061,8 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/roomwork",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -1021,6 +1077,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/startup",
@@ -1030,8 +1087,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
@@ -1144,6 +1203,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_DECODE_CAP_CHECK),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_unloadable_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_UNLOADABLE_HISTORIES),
         "-test.v",
     ],
     deadline = 60,
@@ -1316,6 +1390,36 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FIFTY_REWRITES_WITH_PAGES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_limit_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_LIMIT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_fold_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FOLD_HEAP),
         "-test.v",
     ],
     deadline = 60,

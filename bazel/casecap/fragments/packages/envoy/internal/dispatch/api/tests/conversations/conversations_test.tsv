@@ -367,7 +367,6 @@
 ["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]	300
 ["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]	300
 ["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]	300
-["TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"]	300
 ["TestDocumentEditExtendsTableAfterCellAnchor"]	300
 ["TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor"]	300
 ["TestDocumentEditMapsMissingAndAmbiguousTargets"]	300
