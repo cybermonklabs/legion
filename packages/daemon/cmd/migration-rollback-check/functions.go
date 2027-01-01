@@ -43,7 +43,7 @@ type schemaFunction struct {
 	queries []*pgquery.Node
 	// unread says why the check cannot read the body, or is "".
 	unread string
-	// labels holds the labels of a PL/pgSQL body's blocks, which can qualify its variables.
+	// labels holds the labels of a PL/pgSQL body's blocks and loops, which can qualify its variables.
 	labels map[string]bool
 }
 
@@ -517,13 +517,14 @@ func (f *schemaFunction) readPlpgsql(text string) {
 			}
 		case map[string]any:
 			for key, item := range value {
-				switch key {
-				case "PLpgSQL_stmt_block":
-					if block, ok := item.(map[string]any); ok {
-						if label, ok := block["label"].(string); ok {
-							f.labels[label] = true
-						}
+				// A block's or a loop's label qualifies its variables. An EXIT or CONTINUE names a
+				// label that a block or loop has.
+				if statement, ok := item.(map[string]any); ok && strings.HasPrefix(key, "PLpgSQL_stmt_") {
+					if label, ok := statement["label"].(string); ok {
+						f.labels[label] = true
 					}
+				}
+				switch key {
 				case "PLpgSQL_var", "PLpgSQL_rec", "PLpgSQL_row":
 					if datum, ok := item.(map[string]any); ok {
 						if name, ok := datum["refname"].(string); ok {
@@ -639,7 +640,7 @@ func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 		return columnChange{column: c, risk: risk, finding: fmt.Sprintf("FUNCTION %s UNREAD FOR %s", f.name, c)}, true
 	}
 	result := bindingStable
-	// The function's name, a block's label or a variable can qualify a parameter or a variable.
+	// The function's name, a block's or a loop's label or a variable can qualify a parameter or a variable.
 	qualifiers := map[string]bool{f.routine: true}
 	maps.Copy(qualifiers, f.variables)
 	maps.Copy(qualifiers, f.labels)
@@ -721,7 +722,7 @@ type nameUse struct {
 	// SQL function.
 	columnFirst bool
 	// qualifiers holds the names that can qualify a parameter or variable of the function: its name,
-	// a PL/pgSQL block's label, or a variable of a row type.
+	// a PL/pgSQL block's or loop's label, or a variable of a row type.
 	qualifiers map[string]bool
 	result     binding
 }
