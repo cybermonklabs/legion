@@ -168,6 +168,10 @@ func readTokenAnswer(r *recordReader) TokenAnswer {
 }
 
 func readProjects(r *recordReader, key string, max int) []string {
+	return readSorted(r, key, max, projectKeyPattern.MatchString)
+}
+
+func readSorted(r *recordReader, key string, max int, valid func(string) bool) []string {
 	if r.failed() != nil {
 		return nil
 	}
@@ -176,21 +180,21 @@ func readProjects(r *recordReader, key string, max int) []string {
 		r.fail("%s is not a list", key)
 		return nil
 	}
-	projects := []string{}
+	items := []string{}
 	for decoder.More() {
-		var project string
+		var item string
 		switch {
-		case len(projects) == max:
+		case len(items) == max:
 			r.fail("%s holds more than %d keys", key, max)
-		case decoder.Decode(&project) != nil || !projectKeyPattern.MatchString(project):
+		case decoder.Decode(&item) != nil || !valid(item):
 			r.fail("%s holds no project key", key)
-		case len(projects) > 0 && projects[len(projects)-1] >= project:
+		case len(items) > 0 && items[len(items)-1] >= item:
 			r.fail("%s is not sorted and unique", key)
 		}
 		if r.failed() != nil {
 			return nil
 		}
-		projects = append(projects, project)
+		items = append(items, item)
 	}
-	return projects
+	return items
 }

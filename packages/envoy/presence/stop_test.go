@@ -176,18 +176,28 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	})
 }
 
-func TestAStopWhoseLookupFailedIsAnOutageAndNotANewerWrite(t *testing.T) {
+func TestAStopThatTheStreamDidNotAnswerIsAnOutageAndNotANewerWrite(t *testing.T) {
 	first, _, _ := instanceVectors(t)
-	s := startStandIn(t)
-	s.serve(t, infoPage(1, 0, subjectsPerPage, "n1", first.Key))
-	testnats.RespondOn(t, s.api, "$KV."+native.PresenceBucket+"."+first.Key, testnats.LookupFailedAnswer)
-	outcome, err := presence.StopIf(testnats.Context(t), s.client, "ses_a", presence.StopConditions{
-		ClientInstanceID: first.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute),
-	})
-	var outage *presence.Outage
-	require.ErrorAs(t, err, &outage, "the stop whose lookup failed answered %+v", outcome)
-	require.ErrorContains(t, err, testnats.LookupFailed)
-	require.Zero(t, outcome)
+	for name, row := range map[string]struct{ answer, says string }{
+		"its lookup failed": {testnats.LookupFailedAnswer, testnats.LookupFailed},
+		"another stream refused it": {
+			`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 8"},"stream":"KV_another","seq":0}`, "KV_another",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startStandIn(t)
+			s.serve(t, infoPage(1, 0, subjectsPerPage, "n1", first.Key))
+			testnats.RespondOn(t, s.api, "$KV."+native.PresenceBucket+"."+first.Key, row.answer)
+			outcome, err := presence.StopIf(testnats.Context(t), s.client, "ses_a", presence.StopConditions{
+				ClientInstanceID: first.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute),
+			})
+			var outage *presence.Outage
+			require.ErrorAs(t, err, &outage, "the stop answered %+v", outcome)
+			require.ErrorContains(t, err, row.says)
+			require.Zero(t, outcome)
+		})
+	}
 }
 
 func TestStopIfNeedsTheStoppedProcessesOwnRecordAlone(t *testing.T) {
