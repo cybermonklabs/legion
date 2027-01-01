@@ -173,15 +173,11 @@ GET /api/v2/agents/{session_id}/messages
 GET /api/v2/agents/{session_id}/stream/history
 GET /api/v2/agents/{session_id}/unsubscribe-requests
 GET /api/v2/artifacts/{id}/asks
-GET /api/v2/artifacts/{id}/blocks/{block_id}
-GET /api/v2/artifacts/{id}/changes
 GET /api/v2/artifacts/{id}/comments
 GET /api/v2/artifacts/{id}/events
 GET /api/v2/artifacts/{id}/references
 GET /api/v2/artifacts/{id}/reviews
-GET /api/v2/artifacts/{id}/spec-form
 GET /api/v2/artifacts/{id}/subscribers
-GET /api/v2/artifacts/{id}/versions/{number}
 GET /api/v2/asks/{id}/rewrites/stream
 GET /api/v2/block-links
 GET /api/v2/block-schema
@@ -406,10 +402,8 @@ POST /api/v2/artifacts/{id}/approval-requests
 POST /api/v2/artifacts/{id}/asks
 POST /api/v2/artifacts/{id}/comments
 POST /api/v2/artifacts/{id}/plan-reviews
-POST /api/v2/artifacts/{id}/rebuilds
 POST /api/v2/artifacts/{id}/restores
 POST /api/v2/artifacts/{id}/reviews
-POST /api/v2/artifacts/{id}/versions
 POST /api/v2/asks/{id}/instructed-rewrites
 POST /api/v2/asks/{id}/rewrites
 POST /api/v2/broadcasts
@@ -446,7 +440,6 @@ POST /api/v2/issues/{key}/tasks/{task}/take
 POST /api/v2/issues/{key}/workflow/prepared-pull-check
 POST /api/v2/machine-login-lookups
 POST /api/v2/markdown-file-round-trips
-POST /api/v2/markdown-round-trips
 POST /api/v2/me/agent-tokens
 POST /api/v2/me/capability-checks
 POST /api/v2/messages/{id}/deliveries
