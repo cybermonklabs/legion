@@ -213,7 +213,6 @@ function RoleDocumentPanel({
   isClosed,
   issueKey,
   onEditorHandle,
-  onOpenStep,
   onVersionChange,
   tab,
   waits = false,
@@ -227,7 +226,6 @@ function RoleDocumentPanel({
   isClosed: boolean;
   issueKey: string;
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
-  onOpenStep?: RoleDocumentTabProps["onOpenStep"];
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
   waits?: boolean;
@@ -247,7 +245,6 @@ function RoleDocumentPanel({
           artifact={artifact}
           documentHasWords={waits ? undefined : documentHasWords}
           issueKey={issueKey}
-          onOpenStep={onOpenStep}
         >
           {artifact === undefined ? null : (
             <ArtifactDocument
@@ -771,7 +768,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         onEditorHandle={(editor) => {
           planEditor.current = editor;
         }}
-        onOpenStep={openPlanStep}
         onVersionChange={selectDocumentVersion}
         tab="plan"
         waits={treeViews !== "today" && drawn.plan !== undefined && knownPlan !== drawn.plan.id}
