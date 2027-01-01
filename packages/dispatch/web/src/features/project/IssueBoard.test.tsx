@@ -1677,8 +1677,10 @@ async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.reso
   await act(async () => answer.resolve({ ...patched, ...picked, key: "CORE-1" }));
   await waitFor(() => expect([...asked].sort()).toEqual(["0", "3"]));
   return {
-    cleanup() {
+    async cleanup() {
       onlineManager.setOnline(true);
+      for (const read of Object.values(reads)) read.resolve();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
       stopFixup();
       cleanup();
       patch.mockRestore();
@@ -1730,7 +1732,7 @@ for (const order of [
       expect(trigger).not.toBeNull();
       expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
     } finally {
-      board.cleanup();
+      await board.cleanup();
     }
   });
 }
@@ -1759,7 +1761,7 @@ for (const order of [
       await waitFor(() => expect(board.triggerInP3()).not.toBeNull());
       expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
     } finally {
-      board.cleanup();
+      await board.cleanup();
     }
   });
 }
@@ -1777,7 +1779,7 @@ test("guard: a reader who moves on before the picked card's lane answers keeps t
     expect(board.triggerInP3()).not.toBeNull();
     expect(document.activeElement === other, `Focus was ${boardFocus()}`).toBe(true);
   } finally {
-    board.cleanup();
+    await board.cleanup();
   }
 });
 
@@ -1796,7 +1798,7 @@ for (const paused of [false, true]) {
       expect(board.triggerInP3() === trigger, "the same control").toBe(true);
       expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
     } finally {
-      board.cleanup();
+      await board.cleanup();
     }
   });
 }
@@ -1840,7 +1842,7 @@ for (const [way, leave] of [
     } finally {
       p1.resolve();
       outside.remove();
-      board.cleanup();
+      await board.cleanup();
     }
   });
 }
