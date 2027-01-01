@@ -118,6 +118,17 @@ export function IssueFootReferences({
   );
   return (
     <div className="space-y-2 pt-6" data-testid="issue-foot-references" hidden={!shown} ref={foot}>
+      {shown ? (
+        <div hidden={!open}>
+        <IssueReferencedBy
+          pages={pages}
+          reference={reference}
+          retried={retried}
+          retryRef={retryRef}
+          toggle={{ id: panel }}
+        />
+        </div>
+      ) : null}
       <ReferencedByToggle
         controls={panel}
         count={listed}
@@ -126,15 +137,6 @@ export function IssueFootReferences({
         page={page}
         ref={control}
       />
-      {open && shown ? (
-        <IssueReferencedBy
-          pages={pages}
-          reference={reference}
-          retried={retried}
-          retryRef={retryRef}
-          toggle={{ id: panel }}
-        />
-      ) : null}
     </div>
   );
 }
