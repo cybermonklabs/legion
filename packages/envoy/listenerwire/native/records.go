@@ -169,6 +169,10 @@ func (r *recordReader) text(key string, max int, nonEmpty bool) string {
 	return value
 }
 
+func (r *recordReader) word(key string, words []string) string {
+	return oneOf(r, key, words)
+}
+
 func (r *recordReader) matching(key string, valid func(string) bool, what string) string {
 	var value string
 	if r.decode(key, &value, what) && !valid(value) {
