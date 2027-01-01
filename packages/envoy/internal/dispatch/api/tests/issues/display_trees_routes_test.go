@@ -660,6 +660,10 @@ var storedTextReads = map[string]storedTextRead{
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
 		why: "the drive reads the whole closure, and a page of one direction alone answers its rows as items"},
+	"GET /api/v2/agents/{session_id}/listed-artifacts": {
+		target: "/api/v2/agents/$session/listed-artifacts?slug=$fileSlug",
+		why:    "at a past time the list of a conversation reads one file, which slug names",
+	},
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
 		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -88,6 +89,15 @@ func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (s
 	return "", false
 }
 
+func outsideItsEnum(route core.ApiRouteForTest, key, value string) bool {
+	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(route.Query))
+	if err != nil {
+		return false
+	}
+	field, held := declared.Field(key)
+	return held && len(field.Enum) > 0 && !slices.Contains(field.Enum, value)
+}
+
 func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
 	sent := func() []string {
 		var values []string
@@ -112,7 +122,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		keys = DeclaredQueryKeys(route)
 	}
 	for _, key := range keys {
-		if value, takes := f.sightQueryValue(key, of); takes {
+		if value, takes := f.sightQueryValue(key, of); takes && !(route.Ref.Entry && outsideItsEnum(route, key, value)) {
 			calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{key: {value}}.Encode(), Sent: append(sent(), value)})
 		}
 	}
