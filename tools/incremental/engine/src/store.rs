@@ -2138,11 +2138,17 @@ impl Store {
         let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
         for Found { at, beside } in away::found(&self.halves(), root)? {
             let is = match beside {
-                Some(beside) => format!("{} now; delete it if you don't need it", shown(&beside)),
-                None => "at its place now".to_owned(),
+                Some(beside) => match moved_on(&beside) {
+                    Some(says) => format!(", {says}"),
+                    None => format!(
+                        ". What was there, or was to come there, is {} now; delete it if you don't need it",
+                        shown(&beside)
+                    ),
+                },
+                None => ". What was there, or was to come there, is at its place now".to_owned(),
             };
             crate::aside::tell(&format!(
-                "{}: a run was stopped while it replaced this or took it away. What was there, or was to come there, is {is}",
+                "{}: a run was stopped while it replaced this or took it away{is}",
                 shown(&at)
             ));
         }
@@ -3458,6 +3464,9 @@ pub fn output(kept: &Kept) -> Answer {
 /// was not as the engine had found it.
 pub fn tell_beside(root: &Path, at: &Path, beside: &Path) {
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
+    if let Some(says) = moved_on(beside) {
+        return crate::aside::tell(&format!("{}: the engine replaced this or took it away, {says}", shown(at)));
+    }
     let whole = if beside.is_dir() && !beside.is_symlink() { ", with all that is in it" } else { "" };
     crate::aside::tell(&format!(
         "{}: somebody saved something here as the engine replaced this or took it away, or it can't be removed. What was here is {} now{whole}; \
@@ -3465,6 +3474,19 @@ pub fn tell_beside(root: &Path, at: &Path, beside: &Path) {
         shown(at),
         shown(beside)
     ));
+}
+
+/// What a line says where nothing is at the path that a thing was moved to: the directory around it can have another name now, or
+/// a link on the way leads elsewhere.
+fn moved_on(to: &Path) -> Option<String> {
+    let is_gone = fs::symlink_metadata(to).is_err_and(|error| error.kind() == ErrorKind::NotFound);
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    is_gone.then(|| {
+        format!(
+            "and what it had moved isn't where it was. If you miss something here, look for a file named {name} in this project; a \
+             directory may have been renamed"
+        )
+    })
 }
 
 /// The stamp of this and of all that is below it.

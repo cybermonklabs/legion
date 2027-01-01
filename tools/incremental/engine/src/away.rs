@@ -138,7 +138,8 @@ pub struct Outcome {
 pub struct Found {
     /// The place that it was taken from, or was to come to.
     pub at: PathBuf,
-    /// Where it lies now, if not there.
+    /// Where it lies now, if not there. Where nothing lies at this path either, it is the one that it was moved to. It never came
+    /// there, or it went from there and only the note was left, or it moved on with a directory: nobody can tell which.
     pub beside: Option<PathBuf>,
 }
 
@@ -369,14 +370,12 @@ pub fn found(notes: &Path, root: &Path) -> Result<Vec<Found>> {
         let last = parts[1..].chunks(3).rfind(|moves| moves.len() == 3);
         match last {
             Some([at, ours, _]) if now.as_ref().is_none_or(|now| now.as_bytes() != *ours) => {
-                if now.is_some() {
-                    let at = path(at);
-                    let beside = give_back(&private, &at);
-                    let is_named = beside.as_ref() != Some(&private);
-                    found.push(Found { at, beside });
-                    if !is_named {
-                        continue;
-                    }
+                let at = path(at);
+                let beside = if now.is_some() { give_back(&private, &at) } else { Some(private.clone()) };
+                let is_left = now.is_some() && beside.as_ref() == Some(&private);
+                found.push(Found { at, beside });
+                if is_left {
+                    continue;
                 }
             }
             _ => remove(&private)?,
