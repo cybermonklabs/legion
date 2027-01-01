@@ -389,8 +389,8 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the removal, so it would end work the removal never reached; that work takes the stop from its own
 // notice, if Dispatch sent it one.
 func (e *Engine) parkedLabelStop(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	walked, removedLabel := stopWalked(ctx, issue.Key)
-	if !walked || (!issue.HandedOver && !removedLabel) {
+	walked, _ := stopWalked(ctx, issue.Key)
+	if !walked || !issue.HandedOver {
 		return nil
 	}
 	if !intake.TaskIssueParked(issue.Status) || fact.Status == record.DoneStatus {
