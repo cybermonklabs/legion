@@ -93,7 +93,7 @@ func TestPrewarmReportTimesTheReadOfSearchItemsFromTheDatabasesStart(t *testing.
 		}
 		r := readPrewarmReport(t, filepath.Join(step, "prewarm-a.json")).SearchRead
 		if r == nil || !r.Expected || r.DatabaseStartedAt == nil || !r.DatabaseStartedAt.Equal(started) || (r.ReadAt == nil) != (c.want == nil) ||
-			(c.want != nil && (*r.SinceDatabaseStartS != *c.want || r.Pod != "dispatch-worker-1")) {
+			(c.want != nil && (*r.SinceDatabaseStartS != *c.want || r.Pod != "dispatch-worker-1" || !strings.HasSuffix(r.Said, " pages=12"))) {
 			t.Errorf("with the line %v from the database's start, the restart's report holds %+v, want %v s", c.at, r, orNull(c.want))
 		}
 	}

@@ -2945,7 +2945,7 @@ case $verb in
           "$at" "$at" "$at" "$([ "${FAKE_DECISIONS_STEP:-done}" = failed ] && echo false || echo true)"
         echo read >>"$FAKE_DIR/server-log-reads"
         if [ -n "${FAKE_SEARCH_READ:-}" ] && [[ ! $FAKE_SEARCH_READ < $since ]] && (($(wc -l <"$FAKE_DIR/server-log-reads") >= ${FAKE_SEARCH_READ_FROM:-1})); then
-          printf '%s time=%s level=INFO msg="%s" pages=12\n' "$FAKE_SEARCH_READ" "$FAKE_SEARCH_READ" "${FAKE_SEARCH_READ_LINE:-}"
+          printf '%s time=%s level=INFO msg="%s" relations=2 bytes=7340032 seconds=288.4 unread=search_items_bm25\n' "$FAKE_SEARCH_READ" "$FAKE_SEARCH_READ" "${FAKE_SEARCH_READ_LINE:-}"
         fi
         ;;
       *" -c envoy-dispatch -since-time="*" -timestamps ")
@@ -4809,6 +4809,7 @@ write_typing_bundle() {
 }
 
 readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-kept campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown start-tables-search-read-kept "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.

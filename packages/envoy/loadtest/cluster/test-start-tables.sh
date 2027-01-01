@@ -100,7 +100,7 @@ search_read_replay() {
   printf '{"version":3,"sample":1}\n' >"$profile"
   printf 'source "%s"\n%s\nmain "$@"\n' "$cluster" "$2" >"$tmp/cluster-short-wait.sh"
   set +e
-  FAKE_SEARCH_READ_LINE=$search_read_line bash "$tmp/cluster-short-wait.sh" replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m \
+  FAKE_SEARCH_READ_LINE=${3:-$search_read_line} bash "$tmp/cluster-short-wait.sh" replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m \
     --search-profile "$profile" --expect-search-read "$search_read_line" >"$tmp/out" 2>&1
   RC=$?
   set -e
@@ -108,19 +108,31 @@ search_read_replay() {
 
 part_start_tables_replay_search_read() {
 local read
-FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-search-read"
+FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-search-read"
 FAKE_SEARCH_READ=2026-12-22T09:05:12.5Z FAKE_SEARCH_READ_FROM=3 search_read_replay warm SEARCH_READ_POLL_SECONDS=1
 ((RC == 0)) || fail "replay-mix --expect-search-read exited $RC: $(cat "$tmp/out")"
 read=$(awk -v b="$base" 'NR > b && index($0, "-since-time=2026-12-22T09:00:00.25Z -timestamps") && ++n == 3 { print NR; exit }' "$fake/kubectl.log")
 in_order "third-read=$read" "roll=$(rline 'rollout status deployment/dispatch ')" "statements=$(rline 'loadgen pg-statements')" "load=$(rline 'run -source mix')"
-jq -e '.expected and .database_started_at == "2026-12-22T09:00:00.25Z" and .read_at == "2026-12-22T09:05:12.5Z" and .pod != null and .limit_s == 1200 and .waited_s >= 1' "$run_dir/steps/warm/search-read.json" >/dev/null ||
-  fail "the run's record does not say when the pages were in memory: $(cat "$run_dir/steps/warm/search-read.json")"
+jq -e '.expected and .database_started_at == "2026-12-22T09:00:00.25Z" and .read_at == "2026-12-22T09:05:12.5Z" and .pod != null and .limit_s == 1200 and .waited_s >= 1
+  and (.said | endswith(" relations=2 bytes=7340032 seconds=288.4 unread=search_items_bm25"))' "$run_dir/steps/warm/search-read.json" >/dev/null ||
+  fail "the run's record does not hold when the pages were in memory and the server's whole line: $(cat "$run_dir/steps/warm/search-read.json")"
 run_cluster down --namespace "$ns"
 pass "with --expect-search-read the servers are rolled and the load starts only after one of them has logged that it read search_items into memory since the database's start"
 }
 
+part_start_tables_replay_search_read_stopped() {
+local stop="dispatch: the pages of search_items cannot be read ahead: pg_prewarm is not installed and this login may not create it"
+FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-search-read-stopped"
+FAKE_SEARCH_READ=2026-12-22T09:00:40Z search_read_replay never 'SEARCH_READ_LIMIT_SECONDS=10 SEARCH_READ_POLL_SECONDS=1' "$stop"
+{ ((RC != 0)) && grep -qE "replay-mix never: dispatch-[^ ]+ logged '$stop' since the database's start at 2026-12-22T09:00:00.25Z" "$tmp/out"; } ||
+  fail "replay-mix waited on after a server said that it will not read, or does not name the line (exit $RC): $(cat "$tmp/out")"
+[ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load that no read will come before"
+run_cluster down --namespace "$ns"
+pass "a server's line that the read of search_items cannot come ends replay-mix at once with that line named, before any load"
+}
+
 part_start_tables_replay_search_read_old() {
-FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-search-read-old"
+FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-search-read-old"
 FAKE_SEARCH_READ=2026-12-22T08:59:59Z search_read_replay cold 'SEARCH_READ_LIMIT_SECONDS=1 SEARCH_READ_POLL_SECONDS=1'
 { ((RC != 0)) && grep -qF "replay-mix cold: no Dispatch server of the run logged '$search_read_line' since the database's start at 2026-12-22T09:00:00.25Z" "$tmp/out"; } ||
   fail "replay-mix took a line from before the database's start, or does not name what was missing (exit $RC): $(cat "$tmp/out")"
@@ -133,10 +145,11 @@ part_start_tables_search_read_kept() {
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
-  RUN_DIR=$tmp/search-read-kept RUNNER_POD=runner db_start=2026-12-22T09:00:00.25Z OPT[expect-search-read]=$search_read_line
+  CMD=shape RUN_DIR=$tmp/search-read-kept RUNNER_POD=runner db_start=2026-12-22T09:00:00.25Z OPT[expect-search-read]=$search_read_line
   # shellcheck disable=SC2034
   PREWARM_REQUESTED_AT=2026-12-22T11:59:30Z PREWARM_ACCEPTING_AT=2026-12-22T12:00:05Z PREWARM_READY_AT=2026-12-22T12:00:06Z
   mkdir -p "$RUN_DIR/tmp" "$RUN_DIR"/steps/{shape,headroom-1.2,prewarm-stop,prewarm-restart}
+  keyword_list_one() { [ -z "${no_list:-}" ]; }
   runner_exec() { [[ $* != *"# database-start"* ]] || echo "$db_start"; }
   runner_put() { :; }
   step_job_files() { :; }
@@ -152,7 +165,9 @@ part_start_tables_search_read_kept() {
   db_start=2026-12-22T12:00:00.5Z
   shape_prewarm_report stop
   replay_search_read prewarm-restart
+  if (no_list=1 && replay_search_read shape); then fail "a run whose servers read nothing ahead took --expect-search-read"; fi
 ) >"$tmp/out" 2>&1 || fail "the steps after the first one's wait ended the run: $(cat "$tmp/out")"
+grep -qF "servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one" "$tmp/out" || fail "--expect-search-read was refused without the missing setting named: $(cat "$tmp/out")"
 [ "$(wc -l <"$tmp/search-read-kept/log-reads")" = 1 ] || fail "a later step read the servers' logs again for a line that comes once after each start of the database: $(cat "$tmp/out")"
 jq -es '[.[] | [.database_started_at, .read_at, .waited_s]] == [["2026-12-22T09:00:00.25Z", "2026-12-22T09:05:00Z", 0], ["2026-12-22T12:00:00.5Z", "2026-12-22T12:04:00Z", 0]]' \
   "$tmp/search-read-kept/steps/headroom-1.2/search-read.json" "$tmp/search-read-kept/steps/prewarm-restart/search-read.json" >/dev/null ||

@@ -39,6 +39,7 @@ CLUSTER_TEST_PARTS = [
     "start-tables-replay-other",
     "start-tables-replay-search-read",
     "start-tables-replay-search-read-old",
+    "start-tables-replay-search-read-stopped",
     "start-tables-search-read-kept",
     "layout-samples",
     "fleet-up",
