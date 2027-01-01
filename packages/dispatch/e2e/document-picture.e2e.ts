@@ -39,7 +39,7 @@ function capturing(source: string): { code: string; rewritten: number } {
   return { code, rewritten };
 }
 
-for (const count of [2000, 5000, 10000]) {
+for (const count of [5000, 10000, 20000]) {
   // SLOW(>=2s): a long document is pasted, stored and opened again.
   test(`measures how long a page takes to open ${count} pasted paragraphs`, async ({ browser }) => {
     test.setTimeout(860_000);
@@ -71,8 +71,11 @@ for (const count of [2000, 5000, 10000]) {
           return `marked ${doc.childCount} blocks in ${Math.round(performance.now() - at)} ms`;
         })
       );
+      told.push(`written with ${await documentEditor(writer).locator("span[data-proof='authored']").count()} marks`);
+      await writer.keyboard.press("Control+End");
+      await writer.keyboard.type(" stored");
       await expect
-        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown.includes(`${last}</span>`), {
+        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown.includes(`${last} stored`), {
           timeout: 240_000,
         })
         .toBe(true);
@@ -81,7 +84,7 @@ for (const count of [2000, 5000, 10000]) {
       began = Date.now();
       await reader.goto(`/issues/${issue.key}/spec`);
       const whole = await expect(documentEditor(reader))
-        .toContainText(last, { timeout: 200_000 })
+        .toContainText(last, { timeout: 300_000 })
         .then(() => true)
         .catch(() => false);
       const paragraphs = await documentEditor(reader).locator("p").count();
