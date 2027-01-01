@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { DeliveryLiveDelta, LegionIssueResponse, LiveSubscribe } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -14,7 +14,6 @@ import planningBody from "../features/dashboard/fixtures/legion-issue/planning.j
 import testingBody from "../features/dashboard/fixtures/legion-issue/testing.json";
 import { legionIssueQuery } from "./legion-issue";
 import { liveSocketFor } from "./live-socket";
-import type { DeliveryLiveDelta, LegionIssueResponse, LiveSubscribe } from "./types";
 
 const PLANNING: LegionIssueResponse = planningBody;
 const TESTING: LegionIssueResponse = testingBody;

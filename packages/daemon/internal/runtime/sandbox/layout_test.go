@@ -118,8 +118,7 @@ func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
 		t.Fatalf("census of a current issue pod and controller pod = %v, want none", err)
 	}
 
-	const layout = "it is of the tree-volume layout before per-issue volumes"
-	const upgrade = `docs/kubernetes/upgrading-a-deployment-with-running-trees.md's "Upgrading a deployment with running trees"`
+	const upgrade = "the header of packages/daemon/internal/store/migrations/0033_tree_lifecycle.up.sql says what to do"
 	controller := map[string]string{labelProject: testProject, labelRole: string(claim.RoleController)}
 	for label, tc := range map[string]struct {
 		object *unstructured.Unstructured
@@ -142,7 +141,7 @@ func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
 			if err == nil {
 				t.Fatalf("census = nil, want a refusal naming %s", tc.object.GetName())
 			}
-			for _, want := range []string{"Sandbox " + tc.object.GetName() + " " + tc.want, layout, upgrade} {
+			for _, want := range []string{"Sandbox " + tc.object.GetName() + " " + tc.want, upgrade} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("census = %q, want it to say %q", err, want)
 				}
