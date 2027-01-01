@@ -99,6 +99,7 @@ LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/" + anchored([
     "level_4_to_5",
     "level_5_to_6",
     "level_7_to_8",
+    "level_8_to_9",
 ])
 
 # keep
@@ -112,6 +113,7 @@ LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-6.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-7.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-8.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-9.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]
@@ -1006,7 +1008,7 @@ go_test_part(
     args = [
         "-test.run",
         LEVEL_ROLLS,
-        "-test.parallel=6",
+        "-test.parallel=7",
     ],
     data = LEVEL_GOLDENS,
     race = "on",
