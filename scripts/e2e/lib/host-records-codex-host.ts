@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { codexLayout, prepareCodexLayout } from "./host-records-codex-layout";
+import { createHash, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { Kvm } from "@nats-io/kv";
+import { codeModeConfig } from "./host-records-codex-code-mode";
 import type { CodexModel } from "./host-records-codex-model";
 import {
   freeze,
@@ -34,6 +36,7 @@ import {
 } from "./host-records-codex-rollout";
 import type { DispatchGate } from "./host-records-dispatch-gate";
 import { newRegistration, type Rig, registeredProcess } from "./host-records-host";
+import { type NativeServers, nativeServersFor } from "./host-records-native-servers";
 import type { Relay } from "./host-records-relay-wire";
 import {
   cleanEnvironment,
@@ -66,7 +69,7 @@ export type CodexInstall = {
 };
 export type QueueExit = {
   code: number | null;
-  signal: string | null;
+  signal: string | number | null;
   stdout: string;
   stderr: string;
 };
@@ -135,6 +138,7 @@ function cacheDirectory(): string {
 
 export class CodexHost {
   readonly rig: Rig;
+  readonly layout = codexLayout();
   readonly root: string;
   readonly ownRoot: boolean;
   readonly tmux: string;
@@ -160,30 +164,36 @@ export class CodexHost {
     this.rig = relay.rig;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.ownRoot = parent === undefined;
-    this.root = parent?.root ?? mkdtempSync(join(cacheDirectory(), "hrc-"));
+    this.root = parent?.root ?? this.layout?.root ?? mkdtempSync(join(cacheDirectory(), "hrc-"));
+    if (this.layout) prepareCodexLayout(this.layout, model.url, install.head.work);
     this.tmux = join(this.root, `t-${this.run.slice(0, 8)}`);
-    this.queues = parent?.queues ?? new QueueWatch(this.root, join(dir, "queue-runs.jsonl"));
+    this.queues = parent?.queues ?? new QueueWatch(this.root, join(dir, "queue-runs.jsonl"), this.codexHome);
     this.group = parent?.group ?? new Set();
     if (parent !== undefined) this.market = parent.market;
-    else this.prepareHome();
+    else if (!this.layout?.restore) this.prepareHome();
+    else {
+      mkdirSync(join(this.home, ".config", "legion"), { recursive: true });
+      this.writeEnvoyConfig(this.rig.dispatch);
+      writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
+    }
   }
   get id(): string {
     return this.podSession ?? this.thread;
   }
   get codexHome(): string {
-    return join(this.root, "c");
+    return this.layout?.codexHome ?? join(this.root, "c");
   }
   get home(): string {
-    return join(this.root, "h");
+    return this.layout?.home ?? join(this.root, "h");
   }
   get cwd(): string {
-    return join(this.root, "w");
+    return this.layout?.cwd ?? join(this.root, "w");
   }
   get tmp(): string {
-    return join(this.root, "t");
+    return this.layout?.tmp ?? join(this.root, "t");
   }
   get proofDir(): string {
-    return join(this.root, "p");
+    return this.layout?.proofDir ?? join(this.root, "p");
   }
   get stateDir(): string {
     assert(this.market !== "", "Plugin marketplace name is not known before install");
@@ -231,6 +241,7 @@ export class CodexHost {
         'trust_level = "trusted"',
         "[tui]",
         "screen_reader_detection_done = true",
+        ...codeModeConfig(),
         "",
       ].join("\n"),
       { mode: 0o600 }
@@ -238,16 +249,28 @@ export class CodexHost {
     this.writeEnvoyConfig(this.rig.dispatch);
     writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
   }
-  private writeEnvoyConfig(dispatch: string): void {
+  /** Sends the host's calls of the listener by the route at `url` from its next start on. */
+  reachListenerBy(url: string): void {
+    this.writeEnvoyConfig(this.rig.dispatch, url);
+  }
+  private namedServers: NativeServers | undefined;
+  /** The session that the broker of Envoy's real services knows this Codex's machine by, since a thread has no name before its first prompt. */
+  readonly machine = randomUUID();
+  private native(): NativeServers {
+    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker, this.rig.realServices, this.machine);
+    return this.namedServers;
+  }
+  private writeEnvoyConfig(dispatch: string, listener = this.rig.listener): void {
     writeFileSync(
       join(this.home, ".config", "legion", "envoy.json"),
       JSON.stringify({
-        envoy: { enabled: true, url: this.rig.listener, natsUrls: [this.natsUrl] },
+        envoy: { enabled: true, url: listener, natsUrls: [this.natsUrl], ...this.native().file },
         dispatch: { enabled: true, serverUrl: dispatch },
       }),
       { mode: 0o600 }
     );
   }
+  /** Sends the host's calls of Dispatch by `gate` from its next start on. */
   reachDispatchBy(gate: DispatchGate): void {
     this.writeEnvoyConfig(gate.url);
   }
@@ -263,7 +286,12 @@ export class CodexHost {
       HOME: this.home,
       CODEX_HOME: this.codexHome,
       XDG_CONFIG_HOME: join(this.home, ".config"),
-      XDG_STATE_HOME: join(this.home, ".local", "state"),
+      XDG_STATE_HOME: this.layout ? process.env.XDG_STATE_HOME : join(this.home, ".local", "state"),
+      ...(this.layout ? {
+        XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      } : {}),
       TMPDIR: this.tmp,
       ENVOY_HEARTBEAT_MS: "5000",
       AGENT_SECRETS_URL: this.rig.accessBroker,
@@ -271,6 +299,7 @@ export class CodexHost {
       AGENT_SECRETS_MACHINE_TOKEN_FILE: this.machineTokenFile,
       DISPATCH_TOKEN_BROKER: "1",
       NATS_AUTH: "broker",
+      ...this.native().environment,
       PERSON_SIGNIN_TRADE: "off",
       LEGION_HOST_RECORDS_PROOF_DIR: this.proofDir,
       HOST_RECORDS_CODEX_RUN: this.run,
@@ -285,7 +314,7 @@ export class CodexHost {
       cleanEnvironment({ TMPDIR: this.tmp })
     );
     this.market = pack.market;
-    await this.trustHooks();
+    await this.trustHooks(pack.version);
   }
   private async withAppServer(
     label: string,
@@ -331,17 +360,31 @@ export class CodexHost {
       if (ended === "still-running") await server.kill();
     }
   }
-  private async trustHooks(): Promise<void> {
+  private async trustHooks(version: string): Promise<void> {
     await this.withAppServer("trust", async (call) => {
       const list = async (): Promise<Json[]> =>
         (await call("hooks/list", { cwds: [this.cwd] })).data
           .flatMap((entry: Json) => entry.hooks)
           .filter((hook: Json) => hook.pluginId?.includes("codex-envoy"));
-      const pluginHooks = await list();
-      assert(
-        pluginHooks.length >= 3,
-        `Codex discovered ${pluginHooks.length} codex-envoy hooks, expected at least 3`
+      const root = join(this.codexHome, "plugins", "cache", this.market, "codex-envoy", version);
+      const declarationsFile = join(root, "hooks", "hooks.json");
+      const declarationBytes = readFileSync(declarationsFile);
+      const declarations = JSON.parse(declarationBytes.toString("utf8")) as Json;
+      const expected = Object.entries(declarations.hooks as Record<string, Json[]>).flatMap(
+        ([event, groups]) => groups.flatMap((group) => (group.hooks as Json[]).map((hook) => {
+          assert.equal(hook.type, "command", `Unsupported declared hook type in ${event}`);
+          const command = String(hook.command)
+            .replaceAll("${PLUGIN_ROOT}", root).replaceAll("${CLAUDE_PLUGIN_ROOT}", root);
+          return { eventName: event[0]!.toLowerCase() + event.slice(1), command, timeoutSec: hook.timeout };
+        }))
       );
+      const describe = (hooks: Json[]): string[] => hooks.map((hook) =>
+        JSON.stringify([hook.eventName, hook.command, hook.timeoutSec])).sort();
+      const pluginHooks = await list();
+      assert.deepEqual(describe(pluginHooks), describe(expected),
+        "Codex did not discover every installed declared hook exactly once");
+      assert(pluginHooks.every((hook) => hook.enabled === true && typeof hook.currentHash === "string"),
+        "Codex discovered a disabled or unhashed plugin hook");
       await call("config/batchWrite", {
         edits: pluginHooks.map((hook) => ({
           keyPath: `hooks.state.${JSON.stringify(hook.key)}.trusted_hash`,
@@ -350,10 +393,29 @@ export class CodexHost {
         })),
       });
       const after = await list();
-      assert(
-        after.every((hook) => hook.trustStatus === "trusted"),
-        `Codex did not trust every codex-envoy hook: ${JSON.stringify(after)}`
-      );
+      assert.deepEqual(describe(after), describe(expected),
+        "Codex changed its discovered hook set while trusting it");
+      assert(after.every((hook) => hook.trustStatus === "trusted" && hook.enabled === true),
+        "Codex did not trust and enable every installed declared hook");
+      const hashes = new Map(pluginHooks.map((hook) => [hook.key, hook.currentHash]));
+      assert(after.every((hook) => hashes.get(hook.key) === hook.currentHash),
+        "Codex changed a declared hook's hash while trusting it");
+      const bundles = [...new Set(expected.flatMap((hook) =>
+        [...hook.command.matchAll(/"([^"]+\/dist\/[^"]+\.js)"/g)].map((match) => match[1]!)))];
+      assert(bundles.length > 0, "The installed hook declarations name no bundles");
+      record(join(this.dir, "declared-hook-bindings.jsonl"), {
+        at: Date.now(), version, declarationsFile,
+        sha256: createHash("sha256").update(declarationBytes).digest("hex"),
+        declared: expected,
+        discovered: after.map((hook) => ({
+          key: hook.key, eventName: hook.eventName, command: hook.command,
+          timeoutSec: hook.timeoutSec, enabled: hook.enabled,
+          trustStatus: hook.trustStatus, currentHash: hook.currentHash,
+        })),
+        bundles: bundles.map((path) => ({
+          path, sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
+        })),
+      });
     });
   }
   async leaveThread(threadId: string, how: "archive" | "delete"): Promise<void> {
@@ -380,6 +442,17 @@ export class CodexHost {
     const line = await this.runTmux(["capture-pane", "-p", "-t", "codex", "-S", row, "-E", row]);
     const match = /^(?:.*│)?[ \t]*›(?:[ \t](.*))?$/.exec(line.trimEnd());
     return match === null ? undefined : (match[1] ?? "");
+  }
+  async emptyComposer(): Promise<void> {
+    await until(
+      "the Codex composer to be empty",
+      async () => {
+        await this.sendKeys("C-u");
+        const held = await this.composerText();
+        return held === "" || held?.startsWith("Ask Codex") ? true : undefined;
+      },
+      30_000
+    );
   }
   private async waitForComposer(): Promise<void> {
     let answeredModel = false;
@@ -418,7 +491,7 @@ export class CodexHost {
     if (this.mode === "custom") {
       this.remoteSocket = join(this.root, `ep-${this.generation}.sock`);
       await this.serve(`unix://${this.remoteSocket}`, this.remoteSocket);
-    } else if (this.mode === "shared" && this.podSession !== undefined) {
+    } else if (this.mode === "shared" && (this.podSession !== undefined || this.layout !== undefined)) {
       const socket = join(this.codexHome, "app-server-control", "app-server-control.sock");
       await this.serve("unix://", socket);
     }
@@ -825,6 +898,7 @@ export class CodexHost {
       (event) => event.binding.sessionId === this.id
     );
   }
+  /** Refuses a schedule that needs a held or refused step, or the plugin's events, on a plugin that is built without them. */
   requireProofHook(): void {
     if (!this.install.head.namesProofVariable)
       throw new Refusal(
@@ -878,6 +952,7 @@ export class CodexHost {
       ({ argv }) => argv[1]?.endsWith("envoy-channel.js") && argv.includes("--host")
     );
   }
+  /** The Codex process that the plugin belongs to. */
   engine(): number {
     const plugin = this.pluginProcesses()[0];
     assert(plugin, "No plugin process names its Codex process");
@@ -887,6 +962,34 @@ export class CodexHost {
     const engine = this.engine();
     await freeze(engine);
     return engine;
+  }
+  /** What the plugin's servers of this Codex have on disk about roles and sessions, and their lines in Codex's own text logs. */
+  pluginState(): Json {
+    const below = (directory: string): string[] =>
+      existsSync(directory)
+        ? readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+            entry.isDirectory() ? below(join(directory, entry.name)) : entry.isFile() ? [join(directory, entry.name)] : []
+          )
+        : [];
+    const files = below(this.stateDir).map((path) => path.slice(this.stateDir.length + 1));
+    const logs = ["log", "logs"].flatMap((name) => below(join(this.codexHome, name)));
+    return {
+      at: Date.now(),
+      files,
+      told: Object.fromEntries(
+        files
+          .filter((name) => /(?:role|codex-sessions|codex-servers)/.test(name) && name.endsWith(".json"))
+          .slice(0, 60)
+          .map((name) => [name, present(join(this.stateDir, name)).slice(0, 1_000)])
+      ),
+      home: readdirSync(this.codexHome),
+      logs: logs.map((path) => path.slice(this.codexHome.length + 1)),
+      said: logs
+        .flatMap((path) => present(path).split("\n"))
+        .filter((line) => /envoy(?:-channel)?:/.test(line))
+        .slice(-200)
+        .map((line) => line.slice(0, 400)),
+    };
   }
   async capture(label: string): Promise<void> {
     const target = join(this.dir, label);
@@ -901,6 +1004,7 @@ export class CodexHost {
       copyFileSync(this.recordsPath, join(target, "records.jsonl"));
     const events = join(this.proofDir, "events.jsonl");
     if (existsSync(events)) copyFileSync(events, join(target, "events.jsonl"));
+    writeFileSync(join(target, "plugin-state.json"), JSON.stringify(this.pluginState(), null, 2), { mode: 0o600 });
     for (const rollout of this.allRollouts())
       copyFileSync(rollout.path, join(target, basename(rollout.path)));
     record(join(this.dir, "captures.jsonl"), {

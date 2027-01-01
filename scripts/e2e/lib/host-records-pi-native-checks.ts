@@ -1,0 +1,105 @@
+import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import type { PiHost } from "./host-records-pi-host";
+import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
+import { piEntries, piRecords } from "./host-records-pi-rows";
+import type { PiScenarios } from "./host-records-pi-scenarios";
+import { type Json, jsonl, Refusal, text, until } from "./host-records-runtime";
+
+const ENDS_MS = 60_000;
+const TURN_MS = 180_000;
+
+/** Ends the program as a person's machine does, so that it can save and sign off, and then clears what the case started beside it. */
+async function stopsInOrder(host: PiHost, log: () => string): Promise<Json> {
+  const launches = readdirSync(host.dir).filter((name) => /^launch-\d+$/.test(name)).map((name) => Number(name.slice(7)));
+  const file = join(host.dir, `launch-${Math.max(...launches)}`, "stdout.log");
+  const said = (): readonly Json[] => jsonl(readFileSync(file, "utf8"));
+  const { pid } = await host.state();
+  if (typeof pid !== "number" || said().find((row) => row.ready === true)?.pid !== pid) throw new Refusal(`The program's process is not known: ${pid} and ${file}`);
+  const from = Date.now();
+  try {
+    process.kill(pid, "SIGTERM");
+    const end = await until("the program to end by itself", () => said().find((row) => "exited" in row), ENDS_MS, log).catch((error: unknown) => {
+      throw new Refusal(`The program did not end at SIGTERM: ${String(error).slice(0, 600)}`);
+    });
+    const ended = { ms: Date.now() - from, exited: end.exited, signal: end.signal };
+    console.log(`native-stop-in-order ${JSON.stringify(ended)}`);
+    if (typeof end.signal === "string") throw new Refusal(`The signal ended the program before it could stop in order: ${JSON.stringify(ended)}`);
+    return ended;
+  } finally {
+    await host.kill();
+  }
+}
+
+/** Oh My Pi's program behind its RPC, with its journal in a file. */
+function piNative(scenarios: PiScenarios, dir: string): NativeSession {
+  servicesOf(scenarios);
+  const { rig, relay, model, door } = scenarios;
+  const host = scenarios.pi(dir);
+  let now = host.id;
+  const log = (): string => host.programLog().slice(-3_000);
+  const journalOf = (session: string): Promise<string> => (session === host.id ? host.journal() : host.journal(session).catch(() => ""));
+  const prompt = async (words: string): Promise<void> => {
+    await host.prompt(words);
+    await until(
+      `the turn of ${words} to end`,
+      async () => {
+        if (door.requests(words).length === 0) return undefined;
+        const { streaming, settled, queued } = await host.state();
+        return streaming === false && settled === true && queued === 0 ? true : undefined;
+      },
+      TURN_MS,
+      log
+    );
+  };
+  return {
+    rig,
+    relay,
+    dir: host.dir,
+    id: () => now,
+    begin: async () => {
+      await host.start(false, undefined, false);
+      await prompt("HOST-RECORDS-START-1");
+    },
+    resume: () => host.start(true, undefined, false),
+    prompt,
+    kill: () => host.kill(),
+    stopInOrder: () => stopsInOrder(host, log),
+    heldTurn: async () => {
+      const busy = marker("holds-the-turn");
+      model.hold(busy);
+      const release = (): void => model.release(busy);
+      try {
+        await host.prompt(busy);
+        await until("the agent to be in a turn", () => (door.requests(busy).length > 0 ? true : undefined), 120_000, log);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      return release;
+    },
+    clear: async () => {
+      const { session, clearedAt, registered, answered } = await clearsAndRegisters(scenarios, host, [now], 0);
+      now = session;
+      return { session, clearedAt, registeredAt: await registered, answeredAfterMs: await answered };
+    },
+    rows: async (session) =>
+      piEntries(await journalOf(session))
+        .filter(({ type, message }) => type === "custom_message" || (type === "message" && message?.role === "user"))
+        .map(({ content, message }) => text(content ?? message?.content ?? "")),
+    records: async (session) => piRecords(await journalOf(session)),
+    requests: (words) => door.requests(words).length,
+    command: { marks: [randomUUID(), randomUUID(), randomUUID()], text: (mark) => door.command(mark), ran: (mark) => door.ran(mark) },
+    log,
+    capture: async (label) => {
+      await host.capture(label);
+      if (now !== host.id) writeFileSync(join(host.dir, "new-conversation-journal.jsonl"), await host.journal(now), { mode: 0o600 });
+    },
+  };
+}
+
+export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
+export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
+export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
