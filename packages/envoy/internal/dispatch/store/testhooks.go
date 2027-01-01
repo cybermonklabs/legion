@@ -310,11 +310,11 @@ var productionPoolSizes = PoolLimits{
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-// minimumPoolSizes holds Leases at 4: beside the two intake take-overs and the connection they
-// wait for, one caller can keep a lease connection for long: a leased pass, such as the key fill,
-// until it ends, or the webhook redelivery gate (redeliveryGate in cmd/dispatch), which holds the
-// earlier sweep's session lock for as long as it runs, so it never takes turns.
-var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+// minimumPoolSizes holds Leases at 5: beside the two intake take-overs and the connection they
+// wait for, two callers can each keep a lease connection for long: the webhook redelivery gate
+// (redeliveryGate in cmd/dispatch), which holds the earlier sweep's session lock for as long as it
+// runs, so it never takes turns, and a leased pass, such as the key fill, until it ends.
+var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
@@ -333,10 +333,11 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
-// 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
+// 2, and the lease pool at 5 below the lease callers its roles declare, whose callers take turns
 // (LeaseCallers.Complete). Three lease connections already avoid a deadlock: each of the two
-// intakes' take-overs holds one and needs a second. The fourth lets them finish while a long leased
-// pass, such as the key fill, or the webhook redelivery gate keeps one (minimumPoolSizes). The
+// intakes' take-overs holds one and needs a second. The webhook redelivery gate keeps a fourth for
+// as long as it runs, and the fifth lets the take-overs finish beside a long leased pass, such as
+// the key fill (minimumPoolSizes). The
 // shared pool's minimum, 3, is the pool its setting's floor opens in every process, and the
 // background index builds' pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {

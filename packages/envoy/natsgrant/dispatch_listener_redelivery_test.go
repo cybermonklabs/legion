@@ -24,11 +24,6 @@ func TestTheListenerBesideDispatchHoldsTheSweepsRedeliveryRightsAlone(t *testing
 	sweepSubscribe := []string{bus.DispatchRedeliveryReplyPrefix + ">"}
 	servedPublish := []string{bus.DispatchRedeliveryReplyPrefix + ">"}
 	servedSubscribe := []string{bus.DispatchRedeliverySubject + " " + bus.DispatchRedeliveryQueue}
-	redelivery := func(entries []string) []string {
-		return slices.DeleteFunc(slices.Clone(entries), func(entry string) bool {
-			return !strings.Contains(entry, "webhook_redelivery") && !strings.Contains(entry, "webhook-redelivery")
-		})
-	}
 
 	dispatch := natsgrant.Dispatch(machine, storeWords)
 	require.Subset(t, dispatch.Publish, sweepPublish, "Dispatch's grant, which the listener signs in under today, publishes what the sweep does")
@@ -37,6 +32,35 @@ func TestTheListenerBesideDispatchHoldsTheSweepsRedeliveryRightsAlone(t *testing
 	require.Subset(t, dispatch.Subscribe, servedSubscribe, "Dispatch serves the sweep's requests")
 
 	listener := natsgrant.DispatchListener(machine, storeWords)
-	require.ElementsMatch(t, sweepPublish, redelivery(listener.Publish), "DispatchListener's redelivery publishes")
-	require.ElementsMatch(t, sweepSubscribe, redelivery(listener.Subscribe), "DispatchListener's redelivery subscribes")
+	require.ElementsMatch(t, sweepPublish, redeliveryEntries(listener.Publish), "DispatchListener's redelivery publishes")
+	require.ElementsMatch(t, sweepSubscribe, redeliveryEntries(listener.Subscribe), "DispatchListener's redelivery subscribes")
+}
+
+// The webhook listener runs the same sweep where no Dispatch is beside it, and its grant
+// (WebhookListener, and WebhookListenerHost on a host) holds the same redelivery rights as
+// DispatchListener: the writes of the sweep's bucket, the request to Dispatch, and the answers on
+// that request's own reply prefix, and no other redelivery entry.
+func TestTheWebhookListenerHoldsTheSweepsRedeliveryRightsAlone(t *testing.T) {
+	t.Parallel()
+	const machine = "example-webhook"
+	sweepPublish := append(natsgrant.KVWrite(bus.WebhookRedeliveryBucket), bus.DispatchRedeliverySubject)
+	sweepSubscribe := []string{bus.DispatchRedeliveryReplyPrefix + ">"}
+	for _, row := range []struct {
+		name  string
+		grant natsgrant.Permissions
+	}{
+		{"WebhookListener", natsgrant.WebhookListener(machine, storeWords)},
+		{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine, storeWords)},
+	} {
+		require.ElementsMatch(t, sweepPublish, redeliveryEntries(row.grant.Publish), row.name+"'s redelivery publishes")
+		require.ElementsMatch(t, sweepSubscribe, redeliveryEntries(row.grant.Subscribe), row.name+"'s redelivery subscribes")
+	}
+}
+
+// redeliveryEntries is each entry of a grant's list that names the webhook redelivery sweep's
+// bucket, request or reply prefix.
+func redeliveryEntries(entries []string) []string {
+	return slices.DeleteFunc(slices.Clone(entries), func(entry string) bool {
+		return !strings.Contains(entry, "webhook_redelivery") && !strings.Contains(entry, "webhook-redelivery")
+	})
 }

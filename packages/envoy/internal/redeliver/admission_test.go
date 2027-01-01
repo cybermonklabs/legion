@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -160,12 +161,12 @@ func TestSweepRecordsListingAndRedeliveryFailures(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		status int
-		want   string
+		want   []string
 		kind   githubreads.Kind
 	}{
-		{"listing refusal", http.StatusUnprocessableEntity, "status 422", githubreads.Refused},
-		{"malformed successful listing", http.StatusOK, "decode webhook deliveries", ""},
-		{"redelivery refusal", 0, "status 422", githubreads.Refused},
+		{"listing refusal", http.StatusUnprocessableEntity, []string{"list webhook deliveries since", "status 422"}, githubreads.Refused},
+		{"malformed successful listing", http.StatusOK, []string{"decode webhook deliveries"}, ""},
+		{"redelivery refusal", 0, []string{"/attempts", "status 422"}, githubreads.Refused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -179,11 +180,169 @@ func TestSweepRecordsListingAndRedeliveryFailures(t *testing.T) {
 			ctx, attempt := githubreads.Begin(t.Context(), githubreads.WebhookRedelivery)
 			_, _ = h.sweeper().Sweep(ctx)
 			sent, failedRead, cause := attempt.Outcome()
-			if !sent || !failedRead || !strings.Contains(cause, row.want) {
+			if !sent || !failedRead {
 				t.Fatalf("read outcome sent=%t failed=%t cause=%q, want a sent, failed read with %q", sent, failedRead, cause, row.want)
+			}
+			for _, text := range row.want {
+				if !strings.Contains(cause, text) {
+					t.Fatalf("the cause %q does not name %q", cause, text)
+				}
 			}
 			if row.kind != "" && attempt.Failure().Kind != row.kind {
 				t.Errorf("the failure %q is of the kind %q, want %q", cause, attempt.Failure().Kind, row.kind)
+			}
+		})
+	}
+}
+
+// attemptReports keeps each attempt at reading GitHub that a sweep reports to Dispatch
+// (bus.RedeliveryAttempt).
+type attemptReports struct {
+	mu       sync.Mutex
+	requests []bus.DispatchRedeliveryRequest
+}
+
+func (r *attemptReports) take() []bus.DispatchRedeliveryRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	taken := r.requests
+	r.requests = nil
+	return taken
+}
+
+// reportingDispatch is a Dispatch that answers each admission with admit and keeps each attempt a
+// sweep reports.
+func reportingDispatch(t *testing.T, admit bus.DispatchRedeliveryAnswer) (*bus.Client, *attemptReports) {
+	t.Helper()
+	reports := &attemptReports{}
+	client := dispatchForRedelivery(t, func(request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+		switch request.Operation {
+		case bus.RedeliveryAttempt:
+			reports.mu.Lock()
+			reports.requests = append(reports.requests, request)
+			reports.mu.Unlock()
+		case bus.RedeliveryAdmit:
+			return admit, nil
+		}
+		return bus.DispatchRedeliveryAnswer{}, nil
+	})
+	return client, reports
+}
+
+// A sweep beside Dispatch reports each pass that asked GitHub something to Dispatch as one attempt
+// of the webhook redelivery read, with the failure's kind and words, and reports nothing of a pass
+// that asked GitHub nothing.
+func TestEachSweepReportsItsAttemptAtReadingGitHubToDispatch(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	dispatch, reports := reportingDispatch(t, bus.DispatchRedeliveryAnswer{})
+	s := h.sweeper()
+	s.Dispatch = dispatch
+
+	h.webhook.Limit(http.MethodGet, http.StatusServiceUnavailable, nil)
+	s.SweepAndReport(t.Context())
+	got := reports.take()
+	if len(got) != 1 || !got[0].Failed || got[0].Kind != string(githubreads.NoAnswer) ||
+		!strings.Contains(got[0].Cause, "/app/hook/deliveries") || !strings.Contains(got[0].Cause, "status 503") {
+		t.Fatalf("the sweep GitHub answered 503 reported %+v, want one failed attempt of the kind %q whose cause is the listing's 503:\n%s", got, githubreads.NoAnswer, h.logs)
+	}
+
+	h.webhook.Limit(http.MethodGet, 0, nil)
+	s.SweepAndReport(t.Context())
+	if got := reports.take(); len(got) != 1 || got[0].Failed || got[0].Kind != "" || got[0].Cause != "" {
+		t.Fatalf("the sweep GitHub answered reported %+v, want one succeeded attempt with no kind and no cause:\n%s", got, h.logs)
+	}
+
+	unconnected := h.sweeper()
+	unconnected.Dispatch = dispatch
+	unconnected.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.KeyValue{}, errors.New("NATS is not connected")
+	}
+	unconnected.SweepAndReport(t.Context())
+	if got := reports.take(); len(got) != 0 {
+		t.Fatalf("a sweep that asked GitHub nothing reported %+v, want nothing", got)
+	}
+	if listings := h.webhook.Listings(); listings != 2 {
+		t.Fatalf("GitHub served %d listings, want the two of the sweeps that opened their state", listings)
+	}
+}
+
+// A sweep beside Dispatch reports a read it gave up on as a failed attempt of the failure's kind,
+// with the failure's words, and a redelivery GitHub no longer has as an attempt that succeeded.
+func TestASweepReportsAReadItGaveUpOnToDispatchAsFailed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		arrange   func(h *harness)
+		held      bool
+		succeeded bool
+		causeHas  []string
+		kind      githubreads.Kind
+	}{{
+		name: "a listing GitHub refuses",
+		arrange: func(h *harness) {
+			h.webhook.Limit(http.MethodGet, http.StatusUnprocessableEntity, nil)
+		},
+		causeHas: []string{"list webhook deliveries since", "status 422"},
+		kind:     githubreads.Refused,
+	}, {
+		name: "a redelivery request GitHub refuses",
+		arrange: func(h *harness) {
+			failed := h.fail("guid-refused", http.StatusServiceUnavailable, time.Minute)
+			h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
+		},
+		causeHas: []string{"/attempts", "status 422"},
+		kind:     githubreads.Refused,
+	}, {
+		name: "a sweep a hold of Dispatch's stops",
+		arrange: func(h *harness) {
+			h.fail("guid-held", http.StatusServiceUnavailable, time.Minute)
+		},
+		held:     true,
+		causeHas: []string{"rate limit stopped the webhook redelivery sweep"},
+		kind:     githubreads.RateLimited,
+	}, {
+		name: "a redelivery GitHub no longer has",
+		arrange: func(h *harness) {
+			failed := h.fail("guid-gone", http.StatusServiceUnavailable, time.Minute)
+			h.webhook.Refuse(failed.ID, http.StatusNotFound)
+		},
+		succeeded: true,
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			row.arrange(h)
+			var admit bus.DispatchRedeliveryAnswer
+			if row.held {
+				admit = bus.DispatchRedeliveryAnswer{Held: true, Wait: 3 * time.Minute, Until: h.clock.Now().Add(3 * time.Minute)}
+			}
+			dispatch, reports := reportingDispatch(t, admit)
+			s := h.sweeper()
+			s.Dispatch = dispatch
+
+			s.SweepAndReport(t.Context())
+
+			got := reports.take()
+			if len(got) != 1 {
+				t.Fatalf("the sweep reported %+v, want one attempt:\n%s", got, h.logs)
+			}
+			if row.succeeded {
+				if got[0].Failed || got[0].Kind != "" || got[0].Cause != "" {
+					t.Fatalf("the sweep reported %+v, want succeeded with no kind and no cause:\n%s", got[0], h.logs)
+				}
+				return
+			}
+			if !got[0].Failed {
+				t.Fatalf("the sweep reported succeeded, want failed:\n%s", h.logs)
+			}
+			if got[0].Kind != string(row.kind) {
+				t.Errorf("the failure %q is reported as %q, want %q", got[0].Cause, got[0].Kind, row.kind)
+			}
+			for _, text := range row.causeHas {
+				if !strings.Contains(got[0].Cause, text) {
+					t.Fatalf("the reported cause %q does not name %q", got[0].Cause, text)
+				}
 			}
 		})
 	}

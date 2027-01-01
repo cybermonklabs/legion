@@ -74,9 +74,9 @@ On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it g
   So at three connections the graphs build one at a time, and no caller waits for them to end: each is served once a caller that asks for no second connection gives its own back.
   The pass's own session, and the sessions and lock watches of the other background index builds, come from a pool of their own in a worker process (`store.IndexBuildConnections`), which no budget scales.
 
-- `Leases` is 4: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, so the two intakes can hold two connections while both wait for a third.
+- `Leases` is 5: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, so the two intakes can hold two connections while both wait for a third.
   Three connections therefore have no deadlock.
-  A leased pass, such as the key fill, keeps one until it ends, and the fourth lets the take-overs finish beside it.
-  The webhook redelivery gate (`redeliveryGate` in `cmd/dispatch`) also keeps one, for as long as it holds the earlier sweep's session lock, so it never takes turns: beside the gate, the fourth is the one the take-overs wait for, and a leased pass beside both makes them late until it ends, and stops none.
+  The webhook redelivery gate (`redeliveryGate` in `cmd/dispatch`) keeps a fourth for as long as it holds the earlier sweep's session lock, so it never takes turns.
+  A leased pass, such as the key fill, keeps one until it ends, and the fifth lets the take-overs finish beside it and the gate.
 
 Every other pool's minimum is 1, because no caller waits for a second connection of the pool while it holds one: its callers take turns, which can make one late but stops none.
