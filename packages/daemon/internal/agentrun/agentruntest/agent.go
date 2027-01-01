@@ -641,6 +641,16 @@ func (t *Turn) Announce(command string) string {
 	return id
 }
 
+// Use starts a call of this tool with this input. Like the adapter of Claude Code, it first tells the client
+// the name of the tool with an empty input, and then the input.
+func (t *Turn) Use(tool, title string, input map[string]any) string {
+	id := callID()
+	meta := map[string]any{"claudeCode": map[string]any{"toolName": tool}}
+	t.live.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "kind": "other", "title": tool, "rawInput": map[string]any{}, "_meta": meta})
+	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "title": title, "rawInput": input, "_meta": meta})
+	return id
+}
+
 func callID() string { return "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "") }
 
 func (t *Turn) announce(id, command string) {

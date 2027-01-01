@@ -77,7 +77,10 @@ func (r *runner) enter() {
 	if t := r.turn; t != nil && t.kind == journal.KindProgram {
 		r.came()
 	}
-	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
+	if r.session == nil && !r.interrupted() {
+		r.calls = nil
+	}
+	r.work, r.moved = &turn{kind: journal.KindProgram, done: make(chan struct{})}, time.Now()
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
 		r.deaf = true
@@ -98,6 +101,9 @@ func (r *runner) leave() {
 	t.over = true
 	if !t.resulted {
 		t.result = &journal.Ending{Reason: launcherwire.EndReasonCompleted}
+		if t.cancelled() {
+			t.result.Reason = launcherwire.EndReasonInterrupted
+		}
 	}
 	t.ending = t.result
 }
@@ -131,7 +137,7 @@ func (r *runner) resulted() {
 	if t == r.prompted() {
 		r.calls = nil
 	}
-	if r.session != nil || !r.owes() {
+	if r.session != nil || !r.interrupted() {
 		r.calls = slices.DeleteFunc(r.calls, func(known call) bool { return !known.owed })
 	}
 	r.countEarly(t)
@@ -178,6 +184,11 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
+	answered := ending.Reason == launcherwire.EndReasonCompleted && t.replied
+	if t.cancelled() && !answered && (ending.Reason != launcherwire.EndReasonInterrupted || t.kind == journal.KindProgram) {
+		ending.Reason = launcherwire.EndReasonInterrupted
+		return &ending
+	}
 	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
@@ -186,6 +197,8 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	}
 	return &ending
 }
+
+func (t *turn) cancelled() bool { return t.overdue != nil && !t.stopped }
 
 func (r *runner) interrupt() {
 	r.reading.Lock()
@@ -358,6 +371,18 @@ func (r *runner) saveEnd(t *turn) error {
 	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
+	}
+	if t.kind == journal.KindWork {
+		r.reopened = false
+	}
+	if t.overdue != nil {
+		r.cancelled = r.running
+	}
+	if end.Overdue != nil {
+		r.calls = slices.DeleteFunc(r.calls, func(known call) bool { return !known.owed || !r.interrupted() })
+	}
+	if r.session != nil {
+		r.addCancelled()
 	}
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t

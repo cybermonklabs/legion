@@ -23,7 +23,7 @@ func fieldsOnClosedIssue(call core.IssueWriteCall, before model.Issue, read core
 		fields |= core.ClosedOther
 	}
 	if input.Labels != nil {
-		if before.Status == "done" && !input.CheckAdmission && input.AdvancesRevision == nil &&
+		if before.Status == "done" && !input.CheckAdmission && !read.AdvancesRevisionProvided &&
 			call.Comment == nil && removesOnlyLabels(before.Labels, read.Labels) {
 			fields |= core.ClosedLabelRemoval
 		} else {

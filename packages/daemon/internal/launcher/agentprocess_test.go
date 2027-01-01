@@ -78,10 +78,14 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	role := generationDir(filepath.Join("/var/run/legion", RolePrivateDir), 7)
 	command := shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(role, "role.md"),
+		CallLimits: shimwire.LauncherCallLimits{ToolSeconds: 120, WaitSeconds: 240, ModelSeconds: 480},
 	}}
 	settings, program, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir, "")
 	if err != nil {
 		t.Fatalf("the launcher does not read the text of the role in its own view: %v", err)
+	}
+	if want := (agentrun.CallLimits{Tool: 2 * time.Minute, Wait: 4 * time.Minute, Model: 8 * time.Minute}); settings.Limits != want {
+		t.Errorf("the limits of the calls are %+v, want %+v", settings.Limits, want)
 	}
 	if settings.Socket != filepath.Join(dir, agentSocketFile) {
 		t.Errorf("the runner listens at %s, want the launcher's own path %s", settings.Socket, filepath.Join(dir, agentSocketFile))
