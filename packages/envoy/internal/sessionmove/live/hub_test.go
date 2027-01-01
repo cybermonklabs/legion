@@ -447,6 +447,58 @@ func TestAChangeOfTheConsumerIsNoPlaceAndNoEnd(t *testing.T) {
 	gone(true, "after its delete")
 }
 
+func TestANameThatNobodyCanReadIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	for what, hide := range map[string]func(t *testing.T, s *livetest.Hub) (url string){
+		"the server lists the record and does not return it": func(t *testing.T, s *livetest.Hub) string {
+			return returnsNone(t, s.URL, "KV_"+consumernames.SessionBucket, func(storedRequest) bool { return true })
+		},
+		"somebody deleted the record": func(t *testing.T, s *livetest.Hub) string {
+			if err := s.Bucket(t, consumernames.SessionBucket).Delete(moved); err != nil {
+				t.Fatal(err)
+			}
+			return s.URL
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			s := livetest.Start(t, "", "_INBOX.>")
+			s.Mail(t, topic, topic)
+			fresh := livetest.FixedName(t) + "-2"
+			s.Put(t, consumernames.SessionBucket, consumernames.Record{Key: moved, Current: fresh})
+			s.Consumer(t, fresh, 1, 1)
+			old := open(t, hide(t, s)).OldSide()
+			state, err := old.Look(testwait.Context(t), moved)
+			if err != nil || state.PlaceErr == nil {
+				t.Errorf("the look gave %q and %v, and the consumer %s stands", placeText(state), err, fresh)
+			}
+			if gone, err := old.Gone(testwait.Context(t), moved); gone || err == nil {
+				t.Errorf("the consumer %s stands, and the command reads gone %t and %v", fresh, gone, err)
+			}
+		})
+	}
+}
+
+type storedRequest struct {
+	Seq   uint64     `json:"seq"`
+	Last  string     `json:"last_by_subj"`
+	Next  string     `json:"next_by_subj"`
+	Since *time.Time `json:"start_time"`
+}
+
+func returnsNone(t *testing.T, target, stream string, of func(storedRequest) bool) (url string) {
+	t.Helper()
+	return testnats.ChangeAnswersOn(t, target, "$JS.API.STREAM.MSG.GET."+stream, func(request []byte, answer map[string]any) error {
+		var asked storedRequest
+		if err := json.Unmarshal(request, &asked); err != nil || !of(asked) {
+			return err
+		}
+		delete(answer, "message")
+		answer["error"] = map[string]any{"code": 404, "err_code": jetstream.JSErrCodeMessageNotFound, "description": "no message found"}
+		return nil
+	})
+}
+
 func TestWhatTheLoginMayNotReadIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	for bucket, of := range map[string]func(sessionmove.OldState) error{
