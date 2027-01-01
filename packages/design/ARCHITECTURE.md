@@ -15,6 +15,7 @@ This package has no `AGENTS.md`.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
   `EarlyDialogPopup` draws the frame of a dialog without Base UI, for an app that opens a dialog before the script that holds `DialogPopup` has come.
   The two take their look from `src/ui/dialog-look.ts`.
+  `EarlyPopoverPopup` is the same for a popover: it draws the frame of `PopoverPopup`, and the app places it and handles its focus and its keys.
   A pending or refused `Button` stays focusable and suppresses activation.
   A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
   A `ChoiceMark` is the browser's own radio or checkbox in the look of `Radio` and `Checkbox`, for a choice whose label its caller draws, such as one with formatted words and a text below.
@@ -107,7 +108,7 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, tabs, menus, popovers and dialogs carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, `ButtonLink`, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, tabs, menus, popovers, dialogs and `Skeleton` carry the name; another control draws in the theme's colours until it carries it too.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.
   Dispatch's pickers of labels, people, status and priority use it, and its Filter and View menus.
