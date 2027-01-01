@@ -2778,5 +2778,17 @@
     "operation": "stored-publish",
     "subject": "notifications.envoy.mailbox.role.hold.barrier",
     "crosses": false
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "crosses": true
   }
 ]

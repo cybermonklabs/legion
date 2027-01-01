@@ -1064,7 +1064,7 @@ func standOutside(t *testing.T, database *Store, lock AdvisoryLock) (release fun
 	if err != nil {
 		t.Fatalf("open the other process's transaction: %v", err)
 	}
-	pid, taken := tx.Conn().PgConn().PID(), make(chan error, 1)
+	pid, taken := BackendPID(tx), make(chan error, 1)
 	release = sync.OnceFunc(func() {
 		if err := testwait.Receive(t, "the other process to get the lock", taken); err != nil {
 			t.Errorf("lock in the other process: %v", err)
