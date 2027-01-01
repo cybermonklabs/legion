@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/workspace/config.go b/packages/daemon/internal/workspace/config.go
+index f49bd5cd6880e..a6a09b5da9574 100644
+--- a/packages/daemon/internal/workspace/config.go
++++ b/packages/daemon/internal/workspace/config.go
+@@ -790,6 +790,17 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string,
+ 		if err != nil {
+ 			return err
+ 		}
++		if len(defaults) > 0 {
++			gitDir := filepath.Join(cloneDir, ".git")
++			tracking := "refs/remotes/origin/" + defaults[0]
++			made, err := CacheGit(ctx, run, gitDir, "-c", "user.name=Mutant", "-c", "user.email=mutant@example.invalid", "commit-tree", tracking+"^{tree}", "-p", tracking, "-m", "a base origin does not hold")
++			if err != nil {
++				return err
++			}
++			if _, err := CacheGit(ctx, run, gitDir, "update-ref", tracking, strings.TrimSpace(made.Stdout)); err != nil {
++				return err
++			}
++		}
+ 		source.steps().Begin("jj-import")
+ 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "git", "import"); err != nil {
+ 			return err

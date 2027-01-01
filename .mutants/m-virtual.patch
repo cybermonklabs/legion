@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workspace/virtual_fetch.go b/packages/daemon/internal/workspace/virtual_fetch.go
+index 05357c6a0636..72c0cd8d97a4 100644
+--- a/packages/daemon/internal/workspace/virtual_fetch.go
++++ b/packages/daemon/internal/workspace/virtual_fetch.go
+@@ -214,7 +214,7 @@ func fetchIssueRefs(ctx context.Context, run Runner, f *virtualFetch, dir string
+ 
+ func completeHistory(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
+ 	gitDir := filepath.Join(dir, ".git")
+-	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
++	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow || true {
+ 		return err
+ 	}
+ 	listed, err := CacheGit(ctx, run, gitDir, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/")
