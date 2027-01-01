@@ -1153,7 +1153,9 @@ test("while the plan lands the row being made carries the moving mark, and once 
     expect(marks()).toEqual(["done", "running", "waiting"]);
     expect(planRowElement(1).querySelector("[data-plan-spinner]")).not.toBeNull();
     expect(planFoot().textContent).toContain("Making the changes…");
-    expect(screen.getByRole("region", { name: "Plan" }).textContent).toContain("1 of 3 made");
+    expect(
+      screen.getByRole("region", { name: "Plan" }).querySelector("[data-plan-header]")?.textContent
+    ).toBe("Applying 2 of 3…");
 
     const landed = landing.map((row) => ({
       ...row,

@@ -31,6 +31,8 @@ import { usersQuery } from "../../../api/queries";
 import type { GoingBlockData } from "../../../api/types";
 import { StatusMark } from "../../../components/list/status";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { copyText } from "../../../lib/clipboard";
+import { clockWords } from "../../../lib/clock-words";
 import {
   badgeHigh,
   diffAddedBg,
@@ -145,6 +147,7 @@ export interface RunModel {
   readonly corrections: readonly string[];
   readonly edits: RowEdits;
   readonly ended: boolean;
+  readonly endedAt?: number;
   readonly enter: () => void;
   readonly enterApproves: boolean;
   readonly failure:
@@ -164,6 +167,7 @@ export interface RunModel {
   readonly blocks: readonly GoingBlockData[];
   readonly reply: string | undefined;
   readonly replaced?: boolean;
+  readonly retry?: RunAction;
   readonly spoken?: string;
   readonly running: readonly RunningStep[];
   readonly status: string;
@@ -1235,15 +1239,39 @@ function undoSentence(rows: readonly PlanRow[]): string {
     : `Undo reverses ${undoes} of the ${made.length} ${what}`;
 }
 
+const FOOT_ROOM_PX = 24;
+
+function useFootRoom(foot: RefObject<HTMLDivElement | null>, now: boolean): void {
+  useLayoutEffect(() => {
+    const node = foot.current;
+    const view = now ? node?.closest<HTMLElement>("[data-plan-scroll]") : null;
+    if (node === null || view === null || view === undefined) return;
+    const fit = () => {
+      view.style.scrollPaddingBottom = `${Math.ceil(node.getBoundingClientRect().height) + FOOT_ROOM_PX}px`;
+    };
+    fit();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit);
+    sizes?.observe(node);
+    return () => {
+      sizes?.disconnect();
+      view.style.scrollPaddingBottom = "";
+    };
+  }, [foot, now]);
+}
+
 function PlanFoot({
   model,
+  now,
   plan,
   rows,
 }: {
   readonly model: RunModel;
+  readonly now: boolean;
   readonly plan: ChangePlan;
   readonly rows: readonly PlanRow[];
 }): ReactNode {
+  const foot = useRef<HTMLDivElement>(null);
+  useFootRoom(foot, now);
   const busy = model.busy !== undefined;
   const notMade = notMadeSentence(rows, plan);
   const words = approveWords(rows, model.ticks);
@@ -1335,6 +1363,7 @@ function PlanFoot({
     <div
       className={`sticky -bottom-3 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 rounded-b-md border-t px-3 py-2 text-sm ${borderDefault} ${surfaceBg}`}
       data-plan-foot=""
+      ref={foot}
     >
       {body}
     </div>
@@ -1384,6 +1413,12 @@ function ApprovalLink({ mode }: { readonly mode: ApprovalMode }): ReactNode {
   );
 }
 
+function appliedWords(made: number, asked: number): string {
+  if (made === 0) return "No changes applied";
+  const noun = asked === 1 ? "change" : "changes";
+  return made === asked ? `Applied ${made} ${noun}` : `Applied ${made} of ${asked} ${noun}`;
+}
+
 export function PlanList({
   model,
   now = false,
@@ -1393,6 +1428,7 @@ export function PlanList({
   readonly now?: boolean;
   readonly plan: ChangePlan;
 }): ReactNode {
+  const [opened, setOpened] = useState(false);
   const rows = plan.rows ?? [];
   const running = runningRow(rows, model.phase === "landing" && !model.waitsForChanges);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -1428,16 +1464,48 @@ export function PlanList({
   const title = planTitle(rows);
   const summary = plan.summary.trim();
   const summaryShown = reviewing && summary !== "" && !sameWords(summary, title);
+  const discarded = model.phase === "rejected" || plan.state === "rejected";
+  const applying = model.phase === "landing" && !model.waitsForChanges;
+  const applied =
+    model.undo === undefined &&
+    (plan.state === "done" || plan.state === "approved") &&
+    model.phase !== "landing" &&
+    !reviewing;
   const header =
     model.undo !== undefined
       ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
-      : model.phase === "rejected" || plan.state === "rejected"
+      : discarded
         ? "Plan · discarded"
-        : model.phase === "landing"
-          ? model.waitsForChanges
+        : applying
+          ? `Applying ${Math.min(made + 1, asked)} of ${asked}…`
+          : model.phase === "landing"
             ? "Plan · approved · waiting"
-            : "Plan · approved · making the changes"
-          : "Plan · approved";
+            : applied
+              ? [
+                  appliedWords(made, asked),
+                  model.endedAt === undefined ? undefined : clockWords(model.endedAt),
+                ]
+                  .filter((part) => part !== undefined)
+                  .join(" · ")
+              : "Plan";
+  if (applied && !now && !opened) {
+    return (
+      <section
+        aria-label="Plan"
+        className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3 py-1 text-sm ${borderDefault}`}
+        data-plan-folded=""
+      >
+        <DisclosureButton onClick={() => setOpened(true)} open={false}>
+          {appliedWords(made, asked)}
+        </DisclosureButton>
+        {model.undoable ? (
+          <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
+            Undo
+          </Button>
+        ) : null}
+      </section>
+    );
+  }
   return (
     <section
       aria-label="Plan"
@@ -1459,12 +1527,12 @@ export function PlanList({
         <header
           className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-t-md border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
         >
-          <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
-          <span className={textMutedOnSurfaceMuted}>
-            {model.phase === "landing" && !model.waitsForChanges
-              ? `${made} of ${asked} made`
-              : planCount(rows)}
+          <span className={`font-semibold ${textSecondaryOnSurface}`} data-plan-header="">
+            {header}
           </span>
+          {applying || applied ? null : (
+            <span className={textMutedOnSurfaceMuted}>{planCount(rows)}</span>
+          )}
         </header>
       )}
       {summaryShown ? (
@@ -1480,7 +1548,7 @@ export function PlanList({
           <PlanRowItem key={row.row} model={model} plan={plan} row={row} running={running} />
         ))}
       </ol>
-      {replaced ? null : <PlanFoot model={model} plan={plan} rows={rows} />}
+      {replaced ? null : <PlanFoot model={model} now={now} plan={plan} rows={rows} />}
     </section>
   );
 }
@@ -1717,11 +1785,46 @@ function RequestHeading({
   );
 }
 
+const COPIED_MS = 2000;
+
+function AnswerActions({ model }: { readonly model: RunModel }): ReactNode {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const text = model.answer ?? model.reply;
+  if (text === undefined && model.retry === undefined) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-3 opacity-0 transition-opacity group-hover/turn:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100"
+      data-run-foot-actions=""
+    >
+      {text === undefined ? null : (
+        <Button
+          aria-label={copied ? "Copied the answer" : "Copy the answer"}
+          onClick={() => void copyText(text).then(setCopied)}
+          variant="link"
+        >
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      )}
+      {model.retry === undefined ? null : (
+        <Button onClick={model.retry.run} variant="link">
+          {model.retry.label}
+        </Button>
+      )}
+    </span>
+  );
+}
+
 function RunFoot({ model }: { readonly model: RunModel }): ReactNode {
   return model.foot === undefined ? null : (
-    <p className={`text-xs ${textMutedOnSurface}`} data-run-foot="">
-      {model.foot}
-    </p>
+    <div className={`flex min-w-0 flex-wrap items-center gap-x-3 text-xs ${textMutedOnSurface}`}>
+      <p data-run-foot="">{model.foot}</p>
+      <AnswerActions model={model} />
+    </div>
   );
 }
 
@@ -1792,7 +1895,7 @@ export function TurnView({
   const replaced = model.replaced === true;
   return (
     <div
-      className={`flex min-w-0 flex-col gap-3 ${replaced ? "opacity-60" : ""}`}
+      className={`group/turn flex min-w-0 flex-col gap-3 ${replaced ? "opacity-60" : ""}`}
       data-plan-earlier={turn}
       data-plan-replaced={replaced ? "" : undefined}
       tabIndex={-1}
@@ -1912,7 +2015,8 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
   const said = saidNow(model);
   return (
     <div
-      className="flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+      className="group/turn flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+      data-plan-scroll=""
       data-testid="plan-run"
       onScroll={onScroll}
       ref={viewRef}
