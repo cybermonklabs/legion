@@ -33,6 +33,97 @@ const reachTimeout = 2 * time.Second
 
 var jobServers = []string{"127.0.0.1:5432", "127.0.0.1:9092"}
 
+var diagCounters = []string{"OutMsgs", "OutDestUnreachs", "OutRateLimitGlobal", "OutRateLimitHost", "InDestUnreachs"}
+
+func icmpStat() map[string]int64 {
+	values := map[string]int64{}
+	data, err := os.ReadFile("/proc/net/snmp")
+	if err != nil {
+		return values
+	}
+	var header []string
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "Icmp:" {
+			continue
+		}
+		if header == nil {
+			header = fields[1:]
+			continue
+		}
+		for i, field := range fields[1:] {
+			if i < len(header) {
+				var v int64
+				_, _ = fmt.Sscan(field, &v)
+				values[header[i]] = v
+			}
+		}
+		break
+	}
+	return values
+}
+
+func icmpDelta(before, after map[string]int64) string {
+	var parts []string
+	for _, name := range diagCounters {
+		if _, known := after[name]; !known {
+			parts = append(parts, name+"=absent")
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s+%d", name, after[name]-before[name]))
+	}
+	return strings.Join(parts, " ")
+}
+
+func diagNow() string { return time.Now().UTC().Format("15:04:05.000") }
+
+func diagSysctl() string {
+	var parts []string
+	for _, path := range []string{"/proc/sys/kernel/osrelease", "/proc/sys/net/ipv4/icmp_ratelimit", "/proc/sys/net/ipv4/icmp_ratemask", "/proc/sys/net/ipv4/icmp_msgs_per_sec", "/proc/sys/net/ipv4/icmp_msgs_burst", "/proc/sys/net/ipv4/ip_forward", "/proc/sys/net/netfilter/nf_conntrack_count", "/proc/sys/net/netfilter/nf_conntrack_max", "/proc/sys/net/ipv4/tcp_syn_retries"} {
+		data, err := os.ReadFile(path)
+		value := strings.TrimSpace(string(data))
+		if err != nil {
+			value = "unreadable"
+		}
+		parts = append(parts, path+"="+value)
+	}
+	return strings.Join(parts, " ")
+}
+
+func TestMain(m *testing.M) {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		last := icmpStat()
+		fmt.Fprintf(os.Stderr, "DIAG %s start %s icmp %v\n", diagNow(), diagSysctl(), last)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			now := icmpStat()
+			changed := false
+			for _, name := range diagCounters {
+				if now[name] != last[name] {
+					changed = true
+				}
+			}
+			if changed {
+				fmt.Fprintf(os.Stderr, "DIAG %s icmp %s\n", diagNow(), icmpDelta(last, now))
+				last = now
+			}
+		}
+	}()
+	code := m.Run()
+	close(stop)
+	<-done
+	os.Exit(code)
+}
+
 func image(t *testing.T, variable string) string {
 	t.Helper()
 	reference := os.Getenv(variable)
@@ -183,13 +274,22 @@ func TestTheTestReachesNothingButItsContainers(t *testing.T) {
 			t.Errorf("%s: this test must reach nothing in none of its inputs, and be told so at once", failure)
 		}
 	}
+	t.Logf("DIAG %s begin lookups", diagNow())
+	lookupBefore, lookupBegan := icmpStat(), time.Now()
 	lookup, cancelLookup := context.WithTimeout(t.Context(), reachTimeout)
 	defer cancelLookup()
 	if addresses, err := net.DefaultResolver.LookupHost(lookup, "example.com"); err == nil {
 		t.Errorf("resolved example.com to %v: this test reaches a resolver", addresses)
 	} else if timedOut(err) {
 		t.Errorf("the lookup of example.com ran out its deadline rather than being refused: %v", err)
+	} else {
+		t.Logf("DIAG lookup refused: %v", err)
 	}
+	t.Logf("DIAG %s lookup took %v; icmp %s", diagNow(), time.Since(lookupBegan), icmpDelta(lookupBefore, icmpStat()))
+	fetchBefore, fetchBegan := icmpStat(), time.Now()
+	defer func() {
+		t.Logf("DIAG %s fetch took %v; icmp %s", diagNow(), time.Since(fetchBegan), icmpDelta(fetchBefore, icmpStat()))
+	}()
 	fetch, cancelFetch := context.WithTimeout(t.Context(), reachTimeout)
 	defer cancelFetch()
 	request, err := http.NewRequestWithContext(fetch, http.MethodGet, "https://example.com", nil)
@@ -221,14 +321,21 @@ func refusedIn(run func(string) (int, string), address string) string {
 func TestAContainerReachesNothingOutside(t *testing.T) {
 	t.Parallel()
 	closed(t)
+	t.Logf("DIAG %s begin", diagNow())
+	defer func() { t.Logf("DIAG %s end", diagNow()) }()
 	started, _ := start(t)
+	t.Logf("DIAG %s started", diagNow())
 	run := shell(t, started)
 	if code, output := run("wget -T 2 -q -O /dev/null http://127.0.0.1/hostname"); code != 0 {
 		t.Fatalf("the container could not fetch from its own server (exit %d), so the refusals below prove nothing\n%s", code, output)
 	}
 	gateway := "$(ip route | awk '/^default/ { print $3 }'):5432"
 	for _, address := range []string{"1.1.1.1:443", gateway} {
-		if failure := refusedIn(run, address); failure != "" {
+		before, began := icmpStat(), time.Now()
+		failure := refusedIn(run, address)
+		t.Logf("DIAG %s %s: %q after %v; icmp %s", diagNow(), address, failure, time.Since(began), icmpDelta(before, icmpStat()))
+		if failure != "" {
+			diagDump(t, started, "ip addr; ip route; cat /proc/net/arp; ip neigh 2>&1; cat /etc/resolv.conf")
 			t.Errorf("%s from the container: a container of this test must reach nothing outside its own networks, and be told so at once", failure)
 		}
 	}
@@ -249,10 +356,23 @@ func TestAHostNetworkContainerReachesNothingOutside(t *testing.T) {
 		t.Fatalf("a container on the runner's network could not fetch from %s, the test's own listener (exit %d), so the refusals below prove nothing\n%s", listener, code, output)
 	}
 	for _, address := range append([]string{"1.1.1.1:443", "8.8.8.8:53"}, jobServers...) {
-		if failure := refusedIn(run, address); failure != "" {
+		before, began := icmpStat(), time.Now()
+		failure := refusedIn(run, address)
+		t.Logf("DIAG %s host %s: %q after %v; icmp %s", diagNow(), address, failure, time.Since(began), icmpDelta(before, icmpStat()))
+		if failure != "" {
 			t.Errorf("%s from a container on the runner's network: its result must be no function of what it reached, and it must be told so at once", failure)
 		}
 	}
+}
+
+func diagDump(t *testing.T, started testcontainers.Container, script string) {
+	code, reader, err := started.Exec(t.Context(), []string{"sh", "-c", script}, tcexec.Multiplexed())
+	if err != nil {
+		t.Logf("DIAG dump: %v", err)
+		return
+	}
+	output, _ := io.ReadAll(reader)
+	t.Logf("DIAG dump (exit %d):\n%s", code, output)
 }
 
 func TestAContainerCannotReachTheJobDocker(t *testing.T) {
