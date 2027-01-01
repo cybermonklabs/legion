@@ -18,6 +18,10 @@ type sessionMoveCurrent struct {
 	Generation time.Time `json:"-" dispatch:"private"`
 }
 
+func (current sessionMoveCurrent) MatchesAssignment(sandbox string, generation time.Time) bool {
+	return current.Sandbox == sandbox && current.Generation.Equal(generation)
+}
+
 func CurrentSessionMove(ctx context.Context, q Queryer, session string) (sessionMoveCurrent, error) {
 	var current sessionMoveCurrent
 	var submicro int16
@@ -38,4 +42,15 @@ func provesBoxSession(actor model.Actor) bool {
 		actor.Credential != nil && actor.ID != "" && actor.Credential.Session == actor.ID && !actor.Credential.Delegated &&
 		!actor.Credential.PersonPod && actor.Credential.BoxMachine != "" &&
 		actor.Credential.Holds(model.ScopePerson)
+}
+
+// SessionMoveLegacy limits legacy moves to one named issuer and subject.
+type SessionMoveLegacy struct {
+	Watch   ServiceSubject
+	Account string
+}
+
+func (c SessionMoveLegacy) Admits(caller model.Actor) bool {
+	return c.Watch.Issuer != "" && c.Account != "" && caller.Service != nil && caller.Credential != nil &&
+		c.Watch == (ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }

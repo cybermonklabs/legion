@@ -27,7 +27,7 @@ Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test`
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
 The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
 `bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch`; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
@@ -246,12 +246,6 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's resolved import map by repository name.
 Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
 Without the patch, a change in insertion order alone would select unrelated Go targets.
-
-## Compiled types for the source walks
-
-`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so the test neither builds nor type-checks those dependencies again.
-Bazel supplies the manifest and archives as runfiles.
-Each test uses those imports to type-check its package's checked-in source and the source with a planted fault.
 
 ## Go module proxy selection
 

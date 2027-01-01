@@ -1,8 +1,17 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+exports_files(
+    ["model-traces.sh"],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
+)
+
 go_library(
     name = "modelreplay",
     srcs = [
+        "archive.go",
         "cache.go",
         "itf.go",
         "quint.go",
@@ -11,6 +20,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay/quintrun",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

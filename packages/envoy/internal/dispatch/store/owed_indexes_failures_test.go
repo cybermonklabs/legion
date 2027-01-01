@@ -48,6 +48,9 @@ func TestAUniqueBuildOverSharedKeysFailsForGoodAndDropsItsIndex(t *testing.T) {
 		!strings.Contains(failure.Err.Error(), "delete or change the rows that share a key") {
 		t.Errorf("the failure's error %v lost the duplicate key's detail or repair", failure.Err)
 	}
+	if !strings.HasPrefix(failure.Err.Error(), "migration 0002_u_k.up.sql: ") {
+		t.Errorf("the failure's error %v does not start with its migration's file", failure.Err)
+	}
 	t.Logf("the failure: %v", err)
 	if _, _, found := indexValidity(t, store, "u_k"); found {
 		t.Fatal("an INVALID u_k stands once the failed call answered, want it dropped at once")

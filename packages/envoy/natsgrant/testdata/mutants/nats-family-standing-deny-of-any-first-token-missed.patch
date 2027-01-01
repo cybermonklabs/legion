@@ -1,0 +1,14 @@
+# nats-family-standing-deny-of-any-first-token-missed: a standing deny whose first token is a wildcard counts for nothing, so each family that it covers is denied a second time.
+# package: ./natsgrant/
+# must fail: TestAStandingDenyOfAnyFirstTokenIsNotAddedAgain
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -257,7 +257,7 @@
+ 	// Most denies of a sign-in's grant are those of protected consumers. All of them lie under $JS., where no
+ 	// family does, so they are left out here once and not compared again for each family.
+ 	compared := p
+-	compared.PublishDeny = slices.DeleteFunc(slices.Clone(p.PublishDeny), func(deny string) bool { return strings.HasPrefix(deny, jetStream) })
++	compared.PublishDeny = slices.DeleteFunc(slices.Clone(p.PublishDeny), func(deny string) bool { return strings.HasPrefix(deny, jetStream) || deny[0] == '*' || deny[0] == '>' })
+ 	for _, family := range sharedFamilies() {
+ 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
+ 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)

@@ -1,10 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
 import type { LedgerState } from "../delivery-ledger";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
-import { EnvoyApiError, expandSubscriptionTopics } from "../transport";
+import { EnvoyApiError } from "../transport";
+import { endedTopics, noLongerFollowed } from "./followed-topics";
 import {
   type Binding,
   type FollowPayload,
@@ -33,8 +35,8 @@ export interface RemovalHost {
   readonly followsBack?: Promise<void>;
   dispatch(timeoutMs: number): Promise<RemovalDispatch | undefined>;
   isFollowed(topic: string): boolean;
-  claim(removal: Removal): Promise<RecordView | undefined>;
-  takeOut(topics: readonly string[]): Promise<void>;
+  claim(request: RemovalRequest): Promise<Removal>;
+  takeOut(topics: readonly string[], named: readonly string[]): Promise<void>;
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
@@ -76,17 +78,14 @@ export function savedRemovals({
 }
 
 export interface RemovalClaim {
-  readonly change: FollowPayload;
   readonly records: readonly HostRecord[];
   readonly may: MayWrite;
 }
 
 export function removalClaim(binding: Binding, removal: Removal, now: number): RemovalClaim {
-  const change = unfollowChange(removal.topics);
   const own = hostRecord(binding, "removal", removal, now);
   return {
-    change,
-    records: [hostRecord(binding, "follow-change", change, now), own],
+    records: [hostRecord(binding, "follow-change", unfollowChange(removal.topics), now), own],
     may: ({ records }) =>
       !records.some(
         ({ record }) =>
@@ -97,15 +96,10 @@ export function removalClaim(binding: Binding, removal: Removal, now: number): R
   };
 }
 
-const unfollowedIn = (
-  topics: readonly string[],
-  isFollowed: (topic: string) => boolean
-): readonly string[] => topics.filter((topic) => !topicForms(topic).some(isFollowed));
-
 function claimedBefore(records: RecordView, removal: Removal): Removal {
   const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
   const followed = new Set(savedFollows(records).state?.topics);
-  return { ...saved, topics: unfollowedIn(saved.topics, (topic) => followed.has(topic)) };
+  return { ...saved, topics: noLongerFollowed(saved.topics, (topic) => followed.has(topic)) };
 }
 
 export interface FollowRecords {
@@ -114,12 +108,12 @@ export interface FollowRecords {
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(): Promise<LedgerState | undefined>;
   append(change: FollowPayload): Promise<unknown>;
-  appendIf(records: readonly HostRecord[], may: MayWrite): Promise<RecordView | undefined>;
+  appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>;
 }
 
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
-  claim(removal: Removal): Promise<RecordView | undefined>;
+  claim(request: RemovalRequest): Promise<Removal>;
   newest(): LedgerState | undefined;
   isSaved(): boolean;
 }
@@ -127,6 +121,48 @@ export interface FollowWriter {
 interface AskedList {
   readonly list: LedgerState;
   readonly known: number;
+}
+
+async function refusedBy(
+  records: FollowRecords,
+  batch: readonly HostRecord[],
+  may: MayWrite
+): Promise<RecordView | undefined> {
+  const asked: RecordView[] = [];
+  const isSaved = await records.appendIf(batch, (view) => {
+    asked[0] = view;
+    return may(view);
+  });
+  return isSaved ? undefined : asked[0];
+}
+
+async function claimIn(
+  records: FollowRecords,
+  { eventId, topics: named }: RemovalRequest,
+  known: LedgerState | undefined,
+  unsaved: FollowPayload | undefined
+): Promise<Removal> {
+  const endedIn = (saved: LedgerState | undefined): readonly string[] => {
+    const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
+    const names = new Set(follows?.asked);
+    const ended = new Set(endedTopics(named, (topic) => names.has(topic)));
+    const stays = new Set(follows?.topics.filter((topic) => !ended.has(topic)));
+    return noLongerFollowed([...ended], (topic) => stays.has(topic));
+  };
+  let saved = known;
+  for (;;) {
+    const topics = endedIn(saved);
+    const removal: Removal = { eventId, topics, state: "taken-out" };
+    const claim = removalClaim(records.binding, removal, records.now());
+    const newer = await refusedBy(
+      records,
+      claim.records,
+      (view) => claim.may(view) && isDeepStrictEqual(endedIn(savedFollows(view).state), topics)
+    );
+    if (newer === undefined) return removal;
+    if (!claim.may(newer)) return claimedBefore(newer, removal);
+    saved = savedFollows(newer).state;
+  }
 }
 
 export function createFollowWriter(records: FollowRecords): FollowWriter {
@@ -149,18 +185,15 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         return next === list ? undefined : next;
       });
     },
-    claim: (removal) =>
+    claim: (request) =>
       records.inOrder(async () => {
         follows ??= await records.saved();
-        const claim = removalClaim(records.binding, removal, records.now());
-        const earlier = await records.appendIf(claim.records, claim.may);
-        const change =
-          earlier === undefined
-            ? claim.change
-            : unfollowChange(claimedBefore(earlier, removal).topics);
+        const unsaved = asked && followChange(follows, withClaims(asked));
+        const removal = await claimIn(records, request, follows, unsaved);
+        const change = unfollowChange(removal.topics);
         unfollows.push(change);
         follows = followsAfter(follows, change);
-        return earlier;
+        return removal;
       }),
     newest: () => (asked === undefined ? follows : withClaims(asked)),
     isSaved: () => asked === undefined,
@@ -232,7 +265,7 @@ export function createRemovals(
   const askListener = (topics: readonly string[]): Promise<ListenerAnswer> =>
     host.inTurn(topics, async () => {
       host.signal.throwIfAborted();
-      const left = unfollowedIn(topics, (topic) => host.isFollowed(topic));
+      const left = noLongerFollowed(topics, (topic) => host.isFollowed(topic));
       return { left, answer: left.length === 0 ? "committed" : await host.unfollow(left) };
     });
 
@@ -298,14 +331,16 @@ export function createRemovals(
     inBackground(settle(removal).finally(() => running.delete(removal.eventId)));
   };
 
-  const takeOut = async (removal: Removal): Promise<void> => {
+  const takeOut = async (eventId: string, named: readonly string[]): Promise<void> => {
     await host.followsBack;
     host.signal.throwIfAborted();
-    const records = await host.claim(removal);
+    const claimed = await host.claim({ eventId, topics: named });
     host.signal.throwIfAborted();
-    const claimed = records === undefined ? removal : claimedBefore(records, removal);
     known.set(claimed.eventId, claimed);
-    const dropped = host.takeOut(claimed.topics);
+    const dropped = host.takeOut(
+      claimed.topics,
+      named.filter((topic) => claimed.topics.includes(topic))
+    );
     if (claimed.state !== "reported") run(claimed);
     await dropped;
   };
@@ -318,12 +353,8 @@ export function createRemovals(
       if (named.length === 0) return;
     }
     if (!known.has(eventId) && !takenOut.has(eventId)) {
-      const removal: Removal = {
-        eventId,
-        topics: expandSubscriptionTopics(named.map(normalizeSubscriptionTopic).flatMap(topicForms)),
-        state: "taken-out",
-      };
-      takenOut.set(eventId, takeOut(removal));
+      const spellings = named.map(normalizeSubscriptionTopic).flatMap(topicForms);
+      takenOut.set(eventId, takeOut(eventId, spellings));
     }
     try {
       await takenOut.get(eventId);

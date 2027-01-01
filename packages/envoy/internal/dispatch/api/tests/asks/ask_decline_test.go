@@ -48,23 +48,25 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	note := "I have no view on this."
 
 	scopeless := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of a scopeless caller?")
-	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+scopeless+"/decline", apitest.DeclineBody(&note))
-	if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.V1Name() {
-		t.Fatalf("a decline by the shared token: status=%d body=%s, want 403 %s", refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	refused := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+scopeless+"/state", map[string]any{"state": "declined", "reason": note})
+	if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("a decline by the shared token: status=%d body=%s, want 403 %s", refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.Name())
 	}
 	apitest.RequireAskState(t, database, "after the shared token's decline", scopeless, "open")
 
 	browser := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of a browser?")
-	if declined := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+browser+"/decline",
-		apitest.DeclineBody(&note), "alice"); declined.Code != http.StatusOK {
+	if declined := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+browser+"/state",
+		map[string]any{"state": "declined", "reason": note}, "alice"); declined.Code != http.StatusOK {
 		t.Fatalf("a person's decline: status=%d body=%s", declined.Code, declined.Body.String())
 	}
 	apitest.RequireAskState(t, database, "after the person's decline", browser, "resolved")
 
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 	byAgent := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of an agent?")
-	if declined := apitest.AgentRequest(t, handler, http.MethodPost,
-		"/api/v1/asks/"+byAgent+"/decline?session="+apitest.ActingSession, apitest.DeclineBody(&note), token.Token); declined.Code != http.StatusOK {
+	if declined := apitest.AgentRequest(t, handler, http.MethodPut,
+		"/api/v2/asks/"+byAgent+"/state", map[string]any{
+			"state": "declined", "reason": note, "actor": map[string]any{"kind": "session", "id": apitest.ActingSession},
+		}, token.Token); declined.Code != http.StatusOK {
 		t.Fatalf("a decline with the person's own token: status=%d body=%s", declined.Code, declined.Body.String())
 	}
 	resolution := apitest.StoredAskResolution(t, database, byAgent)
@@ -96,8 +98,8 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 
 	for _, kind := range []string{"retracted", "resolved"} {
 		ask := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, "+kind+" with no reason?")
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
-			map[string]any{"kind": kind, "reason": "  "}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+			map[string]any{"state": kind, "reason": "  "}, "alice")
 		if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "INVALID_RESOLUTION" {
 			t.Fatalf("a %s with a blank reason: status=%d body=%s, want 400 INVALID_RESOLUTION",
 				kind, response.Code, response.Body.String())
@@ -112,11 +114,11 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 		rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 		fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 
-		refused := rig.Serve(caller.Presenting(t, http.MethodPost,
-			"/api/v1/asks/"+fixture.Ask+"/decline", token, map[string]any{"note": "Not mine to say."}))
-		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.V1Name() {
+		refused := rig.Serve(caller.Presenting(t, http.MethodPut,
+			"/api/v2/asks/"+fixture.Ask+"/state", token, map[string]any{"state": "declined", "reason": "Not mine to say."}))
+		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.Name() {
 			t.Fatalf("a decline by a project-scoped token: status=%d body=%s, want 403 %s",
-				refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
+				refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.Name())
 		}
 		apitest.RequireAskState(t, rig.Database, "after the project-scoped token's decline", fixture.Ask, "open")
 	})
@@ -132,8 +134,8 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 
 	withNote := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined with a note?")
 	before := time.Now().UTC()
-	if declined := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+withNote+"/decline",
-		apitest.DeclineBody(&note), "alice"); declined.Code != http.StatusOK {
+	if declined := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+withNote+"/state",
+		map[string]any{"state": "declined", "reason": note}, "alice"); declined.Code != http.StatusOK {
 		t.Fatalf("decline with a note: status=%d body=%s", declined.Code, declined.Body.String())
 	}
 	after := time.Now().UTC()
@@ -163,8 +165,8 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	}
 
 	withoutNote := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined with no note?")
-	if declined := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+withoutNote+"/decline",
-		apitest.DeclineBody(nil), "alice"); declined.Code != http.StatusOK {
+	if declined := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+withoutNote+"/state",
+		map[string]any{"state": "declined"}, "alice"); declined.Code != http.StatusOK {
 		t.Fatalf("decline with no note: status=%d body=%s", declined.Code, declined.Body.String())
 	}
 	bare := apitest.StoredAskResolution(t, database, withoutNote)
@@ -174,8 +176,8 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 
 	atTheBound := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined at the bound?")
 	longest := strings.Repeat("a", contracts.DispatchEventBodyMax)
-	if declined := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+atTheBound+"/decline",
-		apitest.DeclineBody(&longest), "alice"); declined.Code != http.StatusOK {
+	if declined := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+atTheBound+"/state",
+		map[string]any{"state": "declined", "reason": longest}, "alice"); declined.Code != http.StatusOK {
 		t.Fatalf("decline with a note at the bound: status=%d body=%.200s", declined.Code, declined.Body.String())
 	}
 	if stored := apitest.StoredAskResolution(t, database, atTheBound); stored.Reason != longest {
@@ -183,8 +185,8 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	}
 	overTheBound := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined over the bound?")
 	over := longest + "a"
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+overTheBound+"/decline",
-		apitest.DeclineBody(&over), "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+overTheBound+"/state",
+		map[string]any{"state": "declined", "reason": over}, "alice")
 	testserver.AssertCapExceeded(t, "a decline's note", refused, "note",
 		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
 	apitest.RequireAskState(t, database, "after the note over the bound", overTheBound, "open")
@@ -219,8 +221,8 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		issue, askID := apitest.SeedBlockAsk(t, handler, "Declined block", "decision", apitest.TransportAsk, "Which transport?")
 		testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 		before := apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)
-		if declined := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/decline",
-			map[string]any{"note": "Whoever builds it decides."}, "alice"); declined.Code != http.StatusOK {
+		if declined := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state",
+			map[string]any{"state": "declined", "reason": "Whoever builds it decides."}, "alice"); declined.Code != http.StatusOK {
 			t.Fatalf("decline a block ask: status=%d body=%s", declined.Code, declined.Body.String())
 		}
 		apitest.AwaitTextShows(t, handler, issue.PrimaryArtifactID, `the block reading state="resolved"`,
@@ -234,15 +236,13 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 
 func declinedAskJSON(t *testing.T, handler http.Handler, askID string) string {
 	t.Helper()
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read ask %s: status=%d body=%s", askID, read.Code, read.Body.String())
 	}
 	resolution := apitest.DecodeBody[struct {
-		Ask struct {
-			Resolution json.RawMessage `json:"resolution"`
-		} `json:"ask"`
-	}](t, read).Ask.Resolution
+		Resolution json.RawMessage `json:"resolution"`
+	}](t, read).Resolution
 	if len(resolution) == 0 {
 		t.Fatalf("the served ask %s carries no resolution", askID)
 	}

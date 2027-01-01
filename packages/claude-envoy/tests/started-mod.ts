@@ -21,11 +21,18 @@ import type {
 import type { register } from "../hooks/mod"
 import {
   MOD_PLUGIN_NAME,
+  MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModEvent,
 } from "../hooks/mod-protocol"
-import { type ModLink, type ModLinkOptions, startModLink } from "../src/mod-link"
+import {
+  MOD_APART_READ_MS,
+  MOD_POLL_HOLD_VARIABLE,
+  type ModLinkOptions,
+  type StartedModLink,
+  startModLink,
+} from "../src/mod-link"
 import { writeSessionHandoff } from "../src/session-identity"
 import { modSocketScratch } from "./mod-socket-scratch"
 
@@ -42,12 +49,13 @@ type StepHook = (
   next: (e: TurnStepInput) => HookStream<TurnStepChunk, TurnStepResult>,
 ) => AsyncIterable<TurnStepChunk>
 
-async function fetchOverSocket(url: string, init: HttpInit = {}) {
+async function fetchOverSocket(url: string, init: HttpInit = {}, signal?: AbortSignal) {
   const response = await fetch(url, {
     unix: init.socketPath,
     method: init.method,
     headers: init.headers,
     body: init.body,
+    ...(signal === undefined ? {} : { signal }),
   } as RequestInit)
   return { status: response.status, ok: response.ok, headers: {}, text: await response.text() }
 }
@@ -109,12 +117,47 @@ interface HeldWait extends Wait {
   readonly stop: (error: Error) => void
 }
 
-export function heldClock() {
+interface HeldLook {
+  readonly look: () => void
+  readonly every?: number
+  due: number
+}
+
+export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolean } = {}) {
   let now = Date.now()
   let waits: readonly HeldWait[] = []
-  const time = spyOn(Date, "now").mockImplementation(() => now)
+  const looks = new Map<unknown, HeldLook>()
+  const {
+    clearInterval: stops,
+    clearTimeout: drops,
+    setInterval: starts,
+    setTimeout: waitsFor,
+  } = globalThis
+  const mocks = [
+    spyOn(Date, "now").mockImplementation(() => now),
+    spyOn(globalThis, "setInterval").mockImplementation(((look: () => void, ms?: number) => {
+      if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return starts(look, ms)
+      const timer = starts(() => undefined, ms)
+      looks.set(timer, { look, every: ms, due: now + ms })
+      return timer
+    }) as unknown as typeof setInterval),
+    spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
+      looks.delete(timer)
+      if (typeof timer !== "string") stops(timer)
+    }),
+    spyOn(globalThis, "setTimeout").mockImplementation(((look: () => void, ms?: number) => {
+      if (!holdsLooks || ms !== MOD_APART_READ_MS) return waitsFor(look, ms)
+      const timer = waitsFor(() => undefined, ms)
+      looks.set(timer, { look, due: now + ms })
+      return timer
+    }) as unknown as typeof setTimeout),
+    spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+      looks.delete(timer)
+      if (typeof timer !== "string") drops(timer)
+    }),
+  ]
   onTestFinished(() => {
-    time.mockRestore()
+    for (const mock of mocks) mock.mockRestore()
   })
   const clock: EngineInterface["clock"] = {
     sleep(ms, { signal } = {}) {
@@ -144,6 +187,12 @@ export function heldClock() {
       const over = waits.filter(({ due }) => due <= now)
       waits = waits.filter(({ due }) => due > now)
       for (const { wake } of over) wake()
+      for (const [timer, each] of looks) {
+        if (each.due > now) continue
+        if (each.every === undefined) looks.delete(timer)
+        else each.due = now + each.every
+        each.look()
+      }
     },
     breaks(ms: number): void {
       now += ms
@@ -156,6 +205,21 @@ export function heldClock() {
 
 export const A_SECOND_MS = 1_000
 export const A_MINUTE_MS = 60_000
+
+export async function untilItComes(
+  passes: (ms: number) => void,
+  isThere: () => boolean,
+): Promise<void> {
+  let left = A_MINUTE_MS
+  let looked = performance.now()
+  await until("what the row waits for, while the mod's time passes", () => {
+    const now = performance.now()
+    passes(left > 0 ? A_SECOND_MS : now - looked)
+    left -= A_SECOND_MS
+    looked = now
+    return isThere()
+  })
+}
 
 export async function comesWithinAMinute(
   passes: (ms: number) => void,
@@ -216,7 +280,10 @@ interface ClaudeHooks {
   readonly run: (pattern: string, e: unknown) => Promise<unknown>
 }
 
-interface ModRig extends Pick<ModLinkOptions, "attribute"> {
+interface ModRig extends Pick<ModLinkOptions, "attribute" | "warn"> {
+  readonly beside?: { readonly directory: string; readonly server: StartedModLink }
+  readonly killed?: AbortSignal
+  readonly holdMs?: number
   readonly sessionId?: () => string
   readonly version?: string
   readonly append?: (
@@ -237,23 +304,28 @@ export async function startMod({
   messages = () => Promise.reject(new Error("no call of this test")),
   observe = () => undefined,
   attribute,
+  warn,
+  beside,
+  killed,
+  holdMs = MOD_POLL_HOLD_MS,
   clock = startClock(),
 }: ModRig = {}) {
-  const directory = await modSocketScratch("mod-switch-")
-  const servers: ModLink[] = []
+  const directory = beside?.directory ?? (await modSocketScratch("mod-switch-"))
+  const servers: StartedModLink[] = []
   onTestFinished(async () => {
     for (const each of servers) await each.close()
     await rm(directory, { recursive: true, force: true })
   })
   const events: ModEvent[] = []
-  const handoffFile = join(directory, "session-id")
+  const handoffFile = join(directory, beside === undefined ? "session-id" : "session-id-beside")
   await writeSessionHandoff(handoffFile, STARTED_SESSION)
-  const startServer = async (serves = sessionId(), file = handoffFile): Promise<ModLink> => {
+  const startServer = async (serves = sessionId(), file = handoffFile): Promise<StartedModLink> => {
     const started = await startModLink({
       sessionId: serves,
-      env: { XDG_RUNTIME_DIR: directory },
+      env: { XDG_RUNTIME_DIR: directory, [MOD_POLL_HOLD_VARIABLE]: String(holdMs) },
       handoffFile: file,
       ...(attribute === undefined ? {} : { attribute }),
+      ...(warn === undefined ? {} : { warn }),
     })
     servers.push(started)
     void (async () => {
@@ -264,7 +336,7 @@ export async function startMod({
     })()
     return started
   }
-  const server = await startServer()
+  const server = beside?.server ?? (await startServer())
   const submits: PromptSubmitArgs[] = []
   const aborted: string[] = []
   let box: PromptBox = { text: "", cursor: 0 }
@@ -298,7 +370,7 @@ export async function startMod({
     command: { list: unused, run: unused },
     config: { list: unused, set: unused },
     model: { fork: unused },
-    http: { fetch: fetchOverSocket },
+    http: { fetch: (url, init) => fetchOverSocket(url, init, killed) },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
     clock,
     store: {
@@ -312,11 +384,18 @@ export async function startMod({
     hooks.set(pattern, rest.at(-1))
     return { catch: () => undefined }
   }
-  const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
-  mod.register(collect)
+  const loadsMod = async (): Promise<void> => {
+    const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
+    mod.register(collect)
+  }
+  await loadsMod()
+  let current = engine
+  const runsOn = (its: EngineInterface): void => {
+    current = its
+  }
   const run = async (pattern: string, e: unknown) => {
     const event = pattern === "session.end" ? { sessionId: named, ...(e as object) } : e
-    return await (hooks.get(pattern) as Hook)(engine, event, async (passed) => passed)
+    return await (hooks.get(pattern) as Hook)(current, event, async (passed) => passed)
   }
   const enters: ClaudeHooks["enters"] = async ({
     door = "prompt",
@@ -332,7 +411,7 @@ export async function startMod({
       origin,
       message: { type: "user", role: "user", content: [{ type: "text", text }] },
     }
-    await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (passed) => {
+    await (hooks.get("session.append") as SessionAppendHook)(current, row, async (passed) => {
       kept = passed.message.content.map((block) => String(block["text"])).join("\n")
       await stores?.()
       return passed
@@ -341,7 +420,7 @@ export async function startMod({
   }
   const request = async (turnId: string, pieces = onePiece): Promise<void> => {
     const step = { turnId, index: 0, model: MODEL, messageCount: 1 }
-    const chunks = (hooks.get("turn.step") as StepHook)(engine, step, answering(pieces))
+    const chunks = (hooks.get("turn.step") as StepHook)(current, step, answering(pieces))
     for await (const _ of chunks);
   }
   return {
@@ -352,8 +431,10 @@ export async function startMod({
     events,
     handoffFile,
     hooks,
+    loadsMod,
     request,
     run,
+    runsOn,
     server,
     startServer,
     submits,

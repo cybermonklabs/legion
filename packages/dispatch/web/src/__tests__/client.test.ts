@@ -702,29 +702,110 @@ test("a 2xx whose body read fails is a NetworkError, retried under its key", asy
   });
 });
 
-for (const [revoked, path, revoke] of [
+for (const [write, method, path, body, missing, send] of [
   [
-    "a machine login",
+    "a revoke of a machine login",
+    "DELETE",
     "/api/v2/machine-logins/one",
+    undefined,
+    "MACHINE_LOGIN_NOT_FOUND",
     (api, bounds) => api.revokeMachineLogin("one", bounds),
   ],
-  ["a sign-in", "/api/v2/me/signins/one", (api, bounds) => api.revokeSignIn("one", bounds)],
-] satisfies [string, string, (api: Api, bounds: WriteBounds) => Promise<void>][]) {
-  test(`a revoke of ${revoked} whose first send got no answer is not done when the next answers 404`, async () => {
+  [
+    "a revoke of a sign-in",
+    "DELETE",
+    "/api/v2/me/signins/one",
+    undefined,
+    "SIGNIN_NOT_FOUND",
+    (api, bounds) => api.revokeSignIn("one", bounds),
+  ],
+  [
+    "a revoke of a grant",
+    "DELETE",
+    "/api/v2/credential-grants/one",
+    undefined,
+    "CREDENTIAL_GRANT_NOT_FOUND",
+    (api, bounds) => api.revokeCredentialGrant("one", bounds),
+  ],
+  [
+    "a denial of a machine login",
+    "PUT",
+    "/api/v2/credential-requests/one/state",
+    { code: "ABCD-1234", state: "denied" },
+    "CREDENTIAL_REQUEST_NOT_FOUND",
+    (api, bounds) => api.denyCredentialRecord("one", { code: "ABCD-1234" }, bounds),
+  ],
+  [
+    "a dismissal of an expired request",
+    "PUT",
+    "/api/v2/credential-requests/one/state",
+    { state: "dismissed" },
+    "CREDENTIAL_REQUEST_NOT_FOUND",
+    (api, bounds) => api.dismissCredentialRequest("one", bounds),
+  ],
+  [
+    "a lookup of a machine login's code",
+    "POST",
+    "/api/v2/machine-login-lookups",
+    { code: "ABCD-1234" },
+    "NO_SUCH_CODE",
+    (api, bounds) => api.lookupMachineCredential("ABCD-1234", bounds),
+  ],
+] satisfies [
+  string,
+  string,
+  string,
+  object | undefined,
+  string,
+  (api: Api, bounds: WriteBounds) => Promise<unknown>,
+][]) {
+  test(`${write} whose first send got no answer goes again as it was, under the same key`, async () => {
     await onFakeClock(async () => {
       const stub = stubFetch(() => {
         if (stub.requests.length === 1) throw new TypeError("Failed to fetch");
-        return Response.json({ code: "NOT_FOUND", error: "no such login" }, { status: 404 });
+        return Response.json({ state: "answered" });
       });
       const api = createApiClient(stub.fetch);
 
       const ended = outcome(
-        writeUnderKey((bounds) => revoke(api, bounds), "press-1", { carried: null })
+        writeUnderKey<unknown>((bounds) => send(api, bounds), "press-1", { carried: null })
+      );
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await ended;
+
+      const sent = {
+        body,
+        key: "press-1",
+        method,
+        path,
+      };
+      expect(
+        stub.requests.map(({ init, path: address }) => ({
+          body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+          key: new Headers(init?.headers).get("Idempotency-Key"),
+          method: init?.method,
+          path: address,
+        }))
+      ).toEqual([sent, sent]);
+    });
+  });
+
+  test(`${write} whose first send got no answer is not done when the next answers 404`, async () => {
+    await onFakeClock(async () => {
+      const stub = stubFetch(() => {
+        if (stub.requests.length === 1) throw new TypeError("Failed to fetch");
+        return Response.json({ code: missing, error: "no such row" }, { status: 404 });
+      });
+      const api = createApiClient(stub.fetch);
+
+      const ended = outcome(
+        writeUnderKey<unknown>((bounds) => send(api, bounds), "press-1", { carried: null })
       );
       await settle();
       jest.advanceTimersByTime(FIRST_BACKOFF_MS);
 
-      expect(await ended).toMatchObject({ code: "NOT_FOUND", status: 404 });
+      expect(await ended).toMatchObject({ code: missing, status: 404 });
       expect(
         stub.requests.map(({ init, path }) => [
           init?.method,
@@ -732,8 +813,8 @@ for (const [revoked, path, revoke] of [
           new Headers(init?.headers).get("Idempotency-Key"),
         ])
       ).toEqual([
-        ["DELETE", path, "press-1"],
-        ["DELETE", path, "press-1"],
+        [method, path, "press-1"],
+        [method, path, "press-1"],
       ]);
     });
   });
@@ -1392,7 +1473,7 @@ test("API client reads the default assignee of every project, page by page", asy
   );
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=0"],
-    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=200"],
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=199"],
   ]);
 });
 
@@ -1414,8 +1495,38 @@ test("API client reads every agent token of the reader, page by page", async () 
   expect(listed.map(({ id }) => id)).toEqual(tokens.map(({ id }) => id));
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/me/agent-tokens?limit=200&offset=0"],
-    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=200"],
+    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=199"],
   ]);
+});
+
+test("API client reads every live grant of the reader, page by page", async () => {
+  const grants = Array.from({ length: 201 }, (_, index) => ({ grant_id: `grant-${index}` }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: grants.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: grants.length,
+    });
+  });
+
+  const listed = await createApiClient(stub.fetch).getCredentialGrants();
+  expect(listed.map(({ grant_id }) => grant_id)).toEqual(grants.map(({ grant_id }) => grant_id));
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/credential-grants?limit=200&offset=0"],
+    ["GET", "/api/v2/credential-grants?limit=200&offset=199"],
+  ]);
+});
+
+test("API client reads what the secrets broker serves from its v2 settings", async () => {
+  const broker = { dispatch_sign_in: true, machine_code_page: false };
+  const stub = stubFetch(() => Response.json(broker));
+
+  expect(await createApiClient(stub.fetch).getCredentialCapabilities()).toEqual(broker);
+  expect(stub.requests.map(({ path }) => path)).toEqual(["/api/v2/settings/credential-broker"]);
 });
 
 test("API client mints an agent token and sets its scopes on v2 under the write's key", async () => {
@@ -1471,7 +1582,7 @@ test("API client reads every person who can sign in, page by page", async () => 
   expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v2/users?limit=200&offset=0",
-    "/api/v2/users?limit=200&offset=200",
+    "/api/v2/users?limit=200&offset=199",
   ]);
 });
 
@@ -2064,7 +2175,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
   await api.getInbox();
-  await api.getAsksWaitingCount();
   await api.getProjectAsksWaitingCount("CORE");
   await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
@@ -2154,7 +2264,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],

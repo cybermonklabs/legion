@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,9 +29,13 @@ type row struct {
 	ID        string    `json:"uuid"`
 	Timestamp time.Time `json:"timestamp"`
 	Hidden    bool      `json:"isMeta"`
+	Sidechain bool      `json:"isSidechain"`
+	Failed    bool      `json:"isApiErrorMessage"`
 	Origin    origin    `json:"origin"`
 	Cost      float64   `json:"totalCostUSD"`
 	Message   struct {
+		ID      string          `json:"id"`
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	Attachment json.RawMessage `json:"attachment"`
@@ -50,20 +55,49 @@ type queued struct {
 
 // Shows reads the file in which Claude Code keeps the conversation. The ID that Claude Code gave to
 // a prompt is the ID of the row, or stands in the row of a prompt that went into a running turn.
-func (c *Claude) Shows(id string, sought agentrun.Sought) (bool, error) {
+func (c *Claude) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
-		return false, err
+		return nil, err
 	}
 	if sought.ID != "" {
-		return c.took(path, sought.ID)
+		if took, err := c.took(path, sought.ID); !took || err != nil {
+			return nil, err
+		}
 	}
-	found := false
-	_, err = rows.Read(path, 0, marks, func(line row) bool {
-		found = line.prompt() != "" && line.is(sought)
-		return !found
+	kinds := marks
+	if sought.Seen {
+		kinds = append(slices.Clone(marks), `"type":"assistant"`)
+	}
+	var places []agentrun.Place
+	seen, answer := 0, ""
+	_, err = rows.Read(path, 0, kinds, func(line row) bool {
+		if line.answers() {
+			if line.Message.ID == "" || line.Message.ID != answer {
+				seen = len(places)
+			}
+			answer = line.Message.ID
+			return true
+		}
+		prompt := line.prompt()
+		if prompt == "" || sought.ID != "" && prompt != sought.ID {
+			return true
+		}
+		held := line.places(sought)
+		if len(held) == 0 && sought.ID != "" {
+			held = []agentrun.Place{{Row: line.ID, Message: prompt}}
+		}
+		places = append(places, held...)
+		return true
 	})
-	return found, err
+	if sought.Seen {
+		places = places[:seen]
+	}
+	return places, err
+}
+
+func (r row) answers() bool {
+	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>"
 }
 
 // Place looks for the newest such row after the last compaction, because the model sees no older one.
@@ -74,11 +108,15 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 	}
 	var place agentrun.Place
 	_, err = rows.Read(path, 0, marks, func(line row) bool {
+		held := line.places(sought)
 		switch {
 		case line.Subtype == "compact_boundary":
 			place = agentrun.Place{}
-		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID), sought.ID == "" && line.is(sought):
+		case len(held) > 0:
+			place = held[0]
+		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID):
 			place = agentrun.Place{Row: line.ID}
+			place.Message, _ = line.message()
 		case place.Row != "":
 			if _, from := line.message(); from.Kind == "human" || from.AsUser {
 				place.Later++
@@ -149,16 +187,40 @@ func (r row) prompt() string {
 	return ""
 }
 
-func (r row) is(sought agentrun.Sought) bool {
-	if !sought.At(r.Timestamp) {
-		return false
-	}
+func (r row) places(sought agentrun.Sought) (places []agentrun.Place) {
 	want, whole := written(sought.Blocks)
-	held := r.content()
-	if !whole || len(held) < len(want) || len(held) > len(want) && !sought.More {
-		return false
+	if !whole || !sought.At(r.Timestamp) {
+		return nil
 	}
-	return reflect.DeepEqual(held[:len(want)], want)
+	place := agentrun.Place{Row: r.ID}
+	place.Message, _ = r.message()
+	held, before := r.content(), beforeAnother(want)
+	for first := range len(held) - len(want) + 1 {
+		end := first + len(want)
+		if shown := held[first:end]; !slices.EqualFunc(shown, want, shows) && (end == len(held) || !slices.EqualFunc(shown, before, shows)) {
+			continue
+		}
+		if len(held) > len(want) {
+			place.Block, place.Blocks = first, len(want)
+		}
+		places = append(places, place)
+	}
+	return places
+}
+
+func shows(held, wanted any) bool {
+	block, _ := held.(map[string]any)
+	words, _ := block["text"].(string)
+	return reflect.DeepEqual(held, wanted) || strings.HasPrefix(words, lostPicture) && reflect.DeepEqual(wanted, picture)
+}
+
+func beforeAnother(message []any) []any {
+	last, _ := message[len(message)-1].(map[string]any)
+	words, ends := last["text"].(string)
+	if !ends {
+		return message
+	}
+	return append(slices.Clone(message[:len(message)-1]), text(words+"\n"))
 }
 
 func (r row) content() []any {
@@ -178,11 +240,20 @@ func (r row) content() []any {
 	case string:
 		return []any{text(content)}
 	case []any:
+		for i, block := range content {
+			if block, ok := block.(map[string]any); ok && block["type"] == "image" {
+				content[i] = picture
+			}
+		}
 		return content
 	default:
 		return nil
 	}
 }
+
+var picture any = map[string]any{"type": "image"}
+
+const lostPicture = "[Image could not be processed: "
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }
 
@@ -195,9 +266,7 @@ func written(blocks []acp.ContentBlock) (content []any, whole bool) {
 		case block.ResourceLink != nil:
 			content = append(content, text(link(block.ResourceLink.Uri)))
 		case block.Image != nil && block.Image.Data != "":
-			content = append(content, map[string]any{"type": "image", "source": map[string]any{
-				"type": "base64", "data": block.Image.Data, "media_type": block.Image.MimeType,
-			}})
+			content = append(content, picture)
 		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
 			file := block.Resource.Resource.TextResourceContents
 			content = append(content, text(link(file.Uri)))

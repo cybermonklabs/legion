@@ -60,7 +60,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
     return keyed(Response.json(commentAnswer(placedUnder(body)), { status: 201 }), request);
   }
-  if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+  if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
     return keyed(
       Response.json(
         {
@@ -208,7 +208,7 @@ describe("dispatch comment --under", () => {
     expect(posted()).toEqual([
       {
         method: "POST",
-        path: "/api/v1/issues/DSP-1/messages",
+        path: "/api/v2/issues/DSP-1/messages",
         body: expect.objectContaining({ body: "Seen.", in_reply_to: MESSAGE }),
       },
     ]);

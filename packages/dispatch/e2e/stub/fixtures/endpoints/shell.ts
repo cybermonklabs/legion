@@ -24,7 +24,6 @@ export const shellEndpoints: readonly Endpoint[] = [
     },
     ["approver"]
   ),
-  getEndpoint("/api/v1/me/asks/waiting-count", (world) => ({ count: world.asksWaiting })),
   getEndpoint("/api/v1/me/agents/state", () => ({})),
   getEndpoint("/api/v1/projects", (world) =>
     world.projects.map(({ key, name }): Result<"/api/v1/projects", "get">[number] => ({

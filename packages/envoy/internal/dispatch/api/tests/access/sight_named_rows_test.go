@@ -20,8 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,8 +94,8 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	}
 	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}
 	hidden, missing := resolve(outsider, hiddenCheck), resolve(outsider, missingCheck)
-	if hidden == nil || missing == nil || hidden.Error() != core.NodeNotFoundForTest(f.Seen.Issue, hiddenCheck).Error() ||
-		missing.Error() != core.NodeNotFoundForTest(f.Seen.Issue, missingCheck).Error() {
+	if hidden == nil || missing == nil || hidden.Error() != graphkit.NodeNotFoundForTest(f.Seen.Issue, hiddenCheck).Error() ||
+		missing.Error() != graphkit.NodeNotFoundForTest(f.Seen.Issue, missingCheck).Error() {
 		t.Fatalf("HIDDEN's check as a far end for a viewer that sees SEEN alone: %v; an address nobody holds: %v; want each the 404 of an address nobody holds", hidden, missing)
 	}
 	insider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen, apitest.SightHidden}}
@@ -388,7 +392,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
 		}
 	}
-	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, context.Background(), f.Rig.Database.Pool, core.TermsUnheld(),
+	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, context.Background(), f.Rig.Database.Pool, conversationkit.TermsUnheld(),
 		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
 	if err != nil {
 		t.Fatalf("judge %s: %v", document, err)
@@ -642,7 +646,7 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the issues under %s: %v", f.Seen.Issue, err)
 		}
-		held, err := core.SeenDescendantsForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, under)
+		held, err := documentkit.SeenDescendantsForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, under)
 		if err != nil {
 			t.Fatalf("hold the issues under %s to the viewer: %v", f.Seen.Issue, err)
 		}
@@ -885,7 +889,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 		point := func(token, to string) *httptest.ResponseRecorder {
 			return send(token, http.MethodPost, issuePath+apitest.NodePath(risk.Address, "pointers"),
-				map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": to})
+				map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": to})
 		}
 		hidden, missing := point(outsider, hiddenCheck), point(outsider, missingCheck)
 		if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code ||

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -207,11 +208,12 @@ const everyMark = `select jsonb_build_object(
 	'documents', (select jsonb_agg(jsonb_build_array(artifact_id, version)) from user_document_reads where login = $1),
 	'issues', (select jsonb_agg(jsonb_build_array(issue_key, pinned)) from user_issue_state where login = $1))::text`
 
-// TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone holds the v1 writes of a person's own marks to a row of
+// TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone holds the writes of a person's own marks to a row of
 // HIDDEN: a write that names one answers as one that names a row nobody holds, a write over a whole
-// Inbox counts none, and neither changes a stored mark. The same write changes a mark of a person who
-// reads HIDDEN. Of the fields of PUT /api/v1/me/agents/{session_id}/state it sends pinned alone:
-// read_through, cleared_before and read_replies are not among its calls.
+// Inbox counts none, and neither changes a stored mark. A person's own pin of an agent is written at their
+// own sign-in alone. The same write changes a mark of a person who reads HIDDEN. Of the fields of
+// PUT /api/v1/me/agents/{session_id}/state it sends pinned alone: read_through, cleared_before and
+// read_replies are not among its calls.
 func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 	t.Parallel()
 	seeded := map[string]everyKind{}
@@ -266,9 +268,10 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		{"dismiss a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, false), false, false},
 		{"restore a comment's thread", http.MethodPost, dismiss, thread(kindCommentThread), missingID, named("reply:", thread(kindCommentThread), true), true, false},
 		{"restore a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, true), true, false},
-		{"snooze a question", http.MethodPut, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID,
+		{"snooze a question", http.MethodPatch, "/api/v2/me/marks/ask/{id}", thread(kindOpenQuestion), missingID,
 			fixed(map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}), false, false},
-		{"end a question's snooze", http.MethodDelete, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID, fixed(nil), true, false},
+		{"end a question's snooze", http.MethodPatch, "/api/v2/me/marks/ask/{id}", thread(kindOpenQuestion), missingID,
+			fixed(map[string]any{"snoozed_until": nil}), true, false},
 		{"read a question's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindQuestionThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
 		{"read a comment's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindCommentThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
 		{"read a message's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindMessageThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
@@ -324,6 +327,9 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 			if shown := strings.Contains(answer, `"pinned_at":"`); write.own && shown != reader.own {
 				t.Errorf("%s as %s answered with the person's pin %t: %s", write.name, reader.name, shown, answer)
 			}
+			if refused := strings.HasPrefix(answer, "403 ") && strings.Contains(answer, `"`+apicode.SessionScope.Name()+`"`); write.own && refused == reader.own {
+				t.Errorf("%s as %s: %s, want 403 %s only away from the person's own sign-in", write.name, reader.name, answer, apicode.SessionScope.Name())
+			}
 			answer = compared(answer)
 			if reader.hidden {
 				if !changed || !strings.HasPrefix(answer, "20") {
@@ -331,7 +337,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 				}
 				continue
 			}
-			if changed != write.own {
+			if changed != (write.own && reader.own) {
 				t.Errorf("%s as %s changed a mark %t: %s, from %s", write.name, reader.name, changed, f.Lookup(everyMark, login), before)
 			}
 			if write.names == nil {
