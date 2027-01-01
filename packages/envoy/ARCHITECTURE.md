@@ -1660,7 +1660,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A taken fix that passes at the unchanged head is still the failure's fix: the issue's architect hears that it reported no change, and a checker's pass of the work stands, as for a fix that its team held.
   A checker that a release took out of a failure round is replaced there by its task's next attempt, also when that attempt checks the repaired work, so the round ends when that attempt reports.
   A closed issue starts no fix, so a failure that a merger held, or that a required check reported while the issue was closed, starts its fix when the issue, or an ancestor that the write reopens, opens again.
-  One rule decides the hold (`HeldWork`), and the workflow read gives its answer on each merger's attempt (`held_work`): the id of the work that the merger holds now, or empty when it holds none.
+
+- One rule decides a merger's hold on the work it merges (`HeldWork`), and the workflow read gives its answer on each merger's attempt (`held_work`): the id of the work that the merger holds now, or empty when it holds none.
   For a converted merger that work is the producer whose result binds its pull request, also after a plan stops that producer from merging by itself, since the merger's worker still writes to that branch.
   The daemon holds back its CI notice for a pull request only while `held_work` names work on that pull request, by the pull request that the work's report names, else its latest launch's placement, else its plan binding, and while the merger's launch is live there; work that names no pull request holds back nothing.
   From an older Dispatch that sends no `held_work`, the daemon holds as before: while the merger's current attempt has no report and its launch is live on the pull request.
