@@ -476,6 +476,16 @@ func PageWindow(_ asof.Cut, then, _ any) []string {
 	return nil
 }
 
+// WholeListWindow sets the total of a list read whole at the cut to the number of items left of it: a
+// document removed since the cut leaves its list and the list's total.
+func WholeListWindow(_ asof.Cut, then, _ any) []string {
+	list, _ := then.(map[string]any)
+	if items, listed := list["items"].([]any); listed {
+		list["total"] = json.Number(strconv.Itoa(len(items)))
+	}
+	return nil
+}
+
 func NamesInstant(raw string, instant time.Time) bool {
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
 	return err == nil && parsed.Equal(instant)
