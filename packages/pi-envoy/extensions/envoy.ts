@@ -11189,8 +11189,9 @@ function installEnvoyToolExecute(
   };
   later.execute = execute;
   // Envoy's program has the main conversation's topics, role and inbox. A task subagent's are not there.
+  // Without the program nobody waits for this: role moves and follows run in the order of their calls.
   const programFor = async (context: SessionContext): Promise<ProgramBeside | undefined> => {
-    if (!programBeside || (await isSubagent(context))) return undefined;
+    if (await isSubagent(context)) return undefined;
     if (program === undefined) requireInbound();
     return program;
   };
@@ -11213,7 +11214,7 @@ function installEnvoyToolExecute(
       }
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
-          const beside = await programFor(context);
+          const beside = programBeside ? await programFor(context) : undefined;
           refuseFollow("envoy_subscribe", beside);
           if (beside !== undefined) return await subscribeByProgram(beside, parameters, signal);
           const saves = new FollowSaves(signal);
@@ -11342,7 +11343,7 @@ function installEnvoyToolExecute(
           });
         }
         case EnvoyToolOperation.unsubscribe: {
-          const beside = await programFor(context);
+          const beside = programBeside ? await programFor(context) : undefined;
           refuseFollow("envoy_unsubscribe", beside);
           if (beside !== undefined) {
             return await unsubscribeByProgram(beside, parameters, signal, {
@@ -11496,7 +11497,8 @@ function installEnvoyToolExecute(
           );
         }
         case EnvoyToolOperation.inbox: {
-          const received = (await (await programFor(context))?.inbox(signal)) ?? inbox;
+          const received =
+            (programBeside ? await (await programFor(context))?.inbox(signal) : undefined) ?? inbox;
           return toolSuccess(JSON.stringify(received, null, 2), { count: received.length });
         }
         case EnvoyToolOperation.send: {
@@ -11556,7 +11558,7 @@ function installEnvoyToolExecute(
         }
         case EnvoyToolOperation.setRole: {
           const role = stringFor(parameters, "role");
-          const beside = await programFor(context);
+          const beside = programBeside ? await programFor(context) : undefined;
           // The role is the main conversation's: a task subagent takes none from the program.
           if (programBeside && beside === undefined) requireInbound();
           refuseClaimWhileStopping(role);

@@ -1,3 +1,4 @@
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 
@@ -9,23 +10,29 @@ const TRY_AGAIN_MS = 250;
 const TRIES = 40;
 const INBOX_MOST = 50;
 
-const Topics = z.array(z.string());
-const Subscribed = z.object({
-  added: Topics,
-  already: Topics,
-  refused: z.array(z.object({ topic: z.string(), reason: z.string() })),
-  warnings: z.array(z.string()),
-  registration_error: z.string().optional(),
-});
-const Unsubscribed = z.object({
-  removed: Topics,
-  kept: Topics,
-  registration_error: z.string().optional(),
-});
-const Role = z.object({ released: z.string().optional(), warnings: z.array(z.string()) });
-const Session = z.object({ topics: z.array(z.object({ topic: z.string() })) });
-const Inbox = z.object({ messages: z.array(z.record(z.string(), z.unknown())) });
-const Fault = z.object({ error: z.string() });
+const Topics = /* @__PURE__ */ lazySchema("Topics", () => z.array(z.string()));
+const Subscribed = /* @__PURE__ */ lazySchema("Subscribed", () =>
+  z.object({
+    added: Topics,
+    already: Topics,
+    refused: z.array(z.object({ topic: z.string(), reason: z.string() })),
+    warnings: z.array(z.string()),
+    registration_error: z.string().optional(),
+  })
+);
+const Unsubscribed = /* @__PURE__ */ lazySchema("Unsubscribed", () =>
+  z.object({ removed: Topics, kept: Topics, registration_error: z.string().optional() })
+);
+const Role = /* @__PURE__ */ lazySchema("Role", () =>
+  z.object({ released: z.string().optional(), warnings: z.array(z.string()) })
+);
+const Session = /* @__PURE__ */ lazySchema("Session", () =>
+  z.object({ topics: z.array(z.object({ topic: z.string() })) })
+);
+const Inbox = /* @__PURE__ */ lazySchema("Inbox", () =>
+  z.object({ messages: z.array(z.record(z.string(), z.unknown())) })
+);
+const Fault = /* @__PURE__ */ lazySchema("Fault", () => z.object({ error: z.string() }));
 
 /**
  * Envoy's own program beside the agent. It holds the session's registration and its role, so the session's
