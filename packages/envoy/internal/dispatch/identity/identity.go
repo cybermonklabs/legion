@@ -76,12 +76,8 @@ func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
 }
 
 func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, read Read) error {
-	generation, found, err := i.Sessions.CurrentSessionGeneration(ctx, session.Login)
-	if err != nil {
+	if err := i.sessionStands(ctx, session); err != nil {
 		return err
-	}
-	if !found || generation != session.Generation {
-		return ErrNoIdentity
 	}
 	stands := IdentityCacheTTL
 	if i.Membership != nil {
@@ -89,7 +85,15 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 		if session.Passkey {
 			confirm = i.Membership.ConfirmPasskey
 		}
+		var err error
 		if stands, err = confirm(ctx, session.Login); err != nil {
+			return err
+		}
+		// A confirmation can wait on the issuer or on a passkey recheck, and an end of the session in
+		// that time (the end of the address's passkey account, a sign-out) moves its generation. An
+		// answer that another confirmation of the address still stands says nothing of this cookie, so
+		// the generation is read again before the cookie is admitted or kept.
+		if err := i.sessionStands(ctx, session); err != nil {
 			return err
 		}
 	} else if i.RecordRequest != nil {
@@ -97,7 +101,19 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 			return err
 		}
 	}
-	i.Cache.KeepSession(session.Login, generation, read, stands)
+	i.Cache.KeepSession(session.Login, session.Generation, read, stands)
+	return nil
+}
+
+// sessionStands answers ErrNoIdentity unless session's generation is its login's current one.
+func (i CookieIdentity) sessionStands(ctx context.Context, session auth.Session) error {
+	generation, found, err := i.Sessions.CurrentSessionGeneration(ctx, session.Login)
+	if err != nil {
+		return err
+	}
+	if !found || generation != session.Generation {
+		return ErrNoIdentity
+	}
 	return nil
 }
 
