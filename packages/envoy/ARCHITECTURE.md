@@ -118,13 +118,15 @@ The four share one module, which pins their dependency versions, and one image; 
   It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`) and turns down a copy that its host can never take (`refuse`).
   It tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
   For the operator it says how a session's mail stands (`report`), gives handled mail once more (`give_again`) and repairs a place that lies above every copy (`set_place`).
+  For the tool that moves a session back to the old path it ends the session's list (`move_end`), and counts what of its mail stays on the new one.
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
   A connection from that queue that is lost while its login is being replaced counts as such a loss too.
   It uses two logins, so that the one that answers a session has no right on any store.
   Its stores can stand on two sets of NATS servers, the log's and the mail's: it then answers on the mail's servers alone, and its storage login signs in once on each set.
   It works out the address of each answer to a session from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
-  Only the operator names an address itself, and the service answers there alone where it lies below `natsgrant.CatchupOperatorInbox`; for any other one it reads and stores nothing.
+  Only the operator and the move tool name an address themselves.
+  The service answers the operator there alone where the address lies below `natsgrant.CatchupOperatorInbox`, and the move tool where it lies below `natsgrant.CatchupSessionMoveInbox`; for any other one it reads and stores nothing.
   It keeps a record of itself beside the presences, since every reader of a missing presence relies on it.
   A replica writes that record only while it takes heartbeats, and only once it has taken them for 41 seconds without a break: otherwise a service that comes back only for a moment, again and again, would make sessions at work look gone.
   The hub ends each login after at most 10 minutes, so a replica signs in anew before that and leaves the old logins only once the new ones take heartbeats.
@@ -179,8 +181,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/backlog` (none of the others) decides which old copies to read next, and what a session hears of them.
   `internal/catchup/oldmail` (`backlog`, `chains`, `copies`, `lists`, `stores`) brings those copies from the servers.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
-  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session or an operator asks, and knows no subject of a call, no login and no metric.
+  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session, an operator or the move tool asks, and knows no subject of a call, no login and no metric.
   A page of mail, a report and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
+  An end by a move takes it again after each part of a mailbox that it has read, and counts that part by it.
   The duties get two of its steps as functions, since both judge replaced sessions: the one through an open look, and the one through the names of a renewed list.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
@@ -228,9 +231,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Where that record cannot be read, the sign-in is `unavailable`.
   An event of a topic has the same number of the log in each mailbox, so the session's own copy of one at or below `former_handled` says `maybe` where it would say `no`: the former reader can have handled the event in another mailbox.
   A copy that names the session, by its address or in a mention, or that went to a role never says `maybe` for that, and a number of another log counts for nothing.
+  A message whose mention keys take more than 16,384 bytes is stored without them, and its text still shows whom it mentions.
+  Nothing shows it where Envoy's word stands in place of a text that was too large, so such a copy can say `maybe` to a session that it mentions.
+  Where the log was restored between two wakes, a number that the former reader has in the new log replaces that of the old one, and an open copy from the old log then says `no` again; without such a number the old one stays.
+  A copy in `given_again` always says `no`, also one of the session's own mailbox that comes late.
   `maybe` is no proof: the former reader can still have an event below that number open, or may never have got it.
   `no` is none either, since a message that the former reader had handled counts only once the service has its receipt.
-  Apart from copies that name the session, at most 16 such messages reach both agents without a word.
+  Apart from the copies above that say `no`, at most 16 such messages reach both agents without a word.
   Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
   What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
   `former_handled` goes out once the session's own place has reached it.
@@ -284,6 +291,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A number that was told as missing is asked for once a minute at most, and only when its session asks for mail: a copy that a server brings back goes out again with the time at which it came, and one that all three lack is asked for no more.
   A heartbeat asks no server for it, but while such a number can still come, its answer says `given_again` about once in ten minutes, so that a session without new mail asks for it too.
   Which heartbeat that is follows from the session's id and the clock: each replica names the same one, no store keeps anything for it, and the sessions take turns.
+
+- An end by a move is the last entry of the session's list once more, with `ended` `move` and the number of the change, and it is written over a list, an own end and a handover alike.
+  The tool names the entry that it has read, so a list that came in between is never ended unseen, and a repeat of the same change finds its own end and writes nothing.
+  Over a handover, the session that reads the mail gets the gap `went_back` first, and its names say by which change each session went back: else it would ask for that mail again.
+  The handovers of the sessions that it had replaced stand on, so they lead to it again if it moves over within 72 hours.
+  The end never waits for the count of the mail that stays: until fan-out has passed the end and each handover that leads to this session, and wherever something cannot be read or judged, the answer says that the count is not known.
 
 - Four duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
@@ -1548,6 +1561,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The refusal of an ended credential then says nothing about the caller that the request was admitted as (`core.ForgetEndedCaller`): it is what the credential's next request gets.
   An outage ends no credential, so its refusal keeps what it says about that caller.
   The same holds for a run report or launch after its GitHub waits (`RecheckBrokerWriter`), and for an open socket or event stream.
+  A launch asks this before its transaction opens; the question before its commit is a separate one.
   A socket or an event stream also stops once the broker's answer gives its token other rights than it was admitted with.
 
 - Before a request's first storing write takes a connection, one shared check resolves its credential again if the last resolution was more than one second ago.
@@ -2221,7 +2235,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - For a request's write and for a document's settlement, a commit that is not proven to have stored nothing (`store.CommitStoredNothing`) fails each document room that it wrote or flushed.
   A repair that was put into the open room and then not stored fails or closes that room, also where its transaction rolled back before the commit.
-  Any other commit of theirs that stored nothing, and any other rollback of theirs before the commit, gives back the rooms' writer slots and fails no room.
+  Any other commit of theirs that stored nothing, and any other rollback of theirs before the commit, gives back the rooms' writer slots and fails no room, except that a background settlement that fails three times in a row fails its room.
   A room's own append of a browser's updates fails or closes its room whenever its commit fails, also when that commit stored nothing.
   A failed room is evicted, and the next access loads the stored state.
   A new attempt waits, with no transaction open, for the rooms that the last one failed.
@@ -4686,7 +4700,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A transaction that `store.Pool` begins (`Begin`, `BeginTx`) records whether it wrote, and it hands out no connection.
   A call of its `Conn` or `LargeObjects` compiles, passes `go vet` and panics when it runs, so search a change for one, and use `store.BackendPID`, `store.TxStatus` or `store.ConnClosed`.
+  A request's write transaction has no entry point but this type.
+  Outside the store, only background work and a document room's append of a browser's updates write on a raw connection.
   The mark of a request's `Idempotency-Key` commits only with a transaction whose record holds a write.
+  The mark asks PostgreSQL for the transaction's id, and it reads no lock table.
   The step of the Legion fence does not follow the record: it asks PostgreSQL whether the transaction wrote, so a transaction that keeps only a request's own books is fenced too.
   A write beside the request that must leave its key unmarked begins under `store.AsideFromRequest`, since otherwise a repeat can be told that a write landed which nobody made.
   The record comes from the texts of the statements, so no statement goes out on a connection where Postgres would run something else for its text, because of a setting or of a statement that an earlier borrower prepared: a connection that the store lent raw serves no transaction again, unless its holder gave it back as new.
@@ -4777,10 +4794,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The verifier's rule `operator-import` refuses these two as well where they come from another account with JetStream.
   An account imports a service under its own name, and the render's check refuses a service import with a `to`.
 
-- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions and the operator, so the login that answers holds no right on a store.
+- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, the operator and the move tool, so the login that answers holds no right on a store.
   Where the stores stand on two sets of NATS servers, `catchup-store` signs in on both and `catchup-answer` only on the mail's.
   The login that answers, `catchup-answer`, needs a hub with one account or with the layout `native`.
-  At the first hold and at the containment cut it stands in `SERVING`, which exports none of the addresses at which it answers the sessions and the operator.
+  At the first hold and at the containment cut it stands in `SERVING`, which exports none of the addresses at which it answers the sessions, the operator and the move tool.
   At `native` it stands in `CLIENTS`, as the operator does, and its answers to the sessions cross as a service that `SESSION` offers.
   The hub retains the legacy `INTAKE` account and its storage imports during the cutover.
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports the production storage calls derived from its grant and `$JS.API.INFO`; every call names its target store and response kind.
@@ -4818,6 +4835,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   At `native` the sessions stand in `SESSION`, and the verifier refuses a login of `CLIENTS` that may send a session's call to the read service or the role service.
   It also refuses one that may hear such a call or send at the session's address for its answer, unless it is the login that answers the call.
   At each of the three steps it refuses every login of `CLIENTS` but the operator's that publishes on one of the operator's three calls of the read service.
+  It also refuses every login there that publishes on `envoy.catchup.v1.move_end.tool.>`, by which the move tool ends the list of any session.
 
 - At the first hold and at the containment cut no static user changes one of fan-out's two stores or 24 readers, or takes a message from a reader.
   The verifier's rule `fanout-static-user` refuses each whose publish rules, less their denies, admit one of the calls of `natsgrant.FanoutCalls`.
@@ -4833,7 +4851,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No consumer call on it crosses there, since the create of a consumer under a free name could change another reader of the bucket, so `presence` lists the sessions with no consumer.
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
-- The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
+- The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant on a store (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
+  Its request to the read service, and the answer, cross into no other account yet, so an end by a move needs a hub with one account.
   From the containment cut on it alone writes the records of moves, `KV_envoy_transfers`, since a record says which path serves its session.
   At the first hold and at the containment cut their key writes cross into `MOVETOOL` and into no other account, but at the first hold a client of `CLIENTS` that may configure a stream or create a consumer in `JETSTREAM` can aim its republish or its deliveries at a record's key.
   So can the role service's storage login, with the deliveries of a consumer that it creates on the role leases, which share `JETSTREAM` with the records until the containment cut.

@@ -826,33 +826,34 @@ func TestAMessageWithABrokenHeaderHasAnAge(t *testing.T) {
 	require.NotNil(t, got.Fanout[0].LagMS)
 }
 
-func TestAMailboxThatOnlyWaitsForAQuestionTakesNoPlaceInTheReport(t *testing.T) {
+func TestAMailboxWithoutAnythingToGiveTakesNoPlaceInTheReport(t *testing.T) {
 	s := startReports(t)
-	const session = "ses_a"
-	s.works(session)
-	names := make([]string, native.SessionMaxMailboxes)
-	for i := range names {
-		names[i] = fmt.Sprintf("ses_old_%02d", i)
+	for session, newest := range map[string]func(*stores.Session){
+		"ses_asks": func(record *stores.Session) {
+			record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":1,"since":%d}]`, s.clock.Now().UnixMilli()))
+		},
+		"ses_wrong": func(record *stores.Session) { record.Place = stores.CopyPosition{Seq: 900, LogSeq: 1} },
+	} {
+		s.works(session)
+		names := make([]string, native.SessionMaxMailboxes)
+		for i := range names {
+			names[i] = fmt.Sprintf("%s_%02d", session, i)
+		}
+		s.keepsNames(session, nil, names...)
+		s.replaces(session, names...)
+		s.changeRecord(names[0], newest)
+		for _, name := range names[1:] {
+			s.changeRecord(name, func(record *stores.Session) { record.Late = lateAt(1) })
+		}
+		s.isRead(session)
+		got := s.report(session, "")
+		var shown []string
+		for _, box := range got.Mailboxes {
+			shown = append(shown, box.Session)
+		}
+		require.ElementsMatch(t, append([]string{session}, names[1:]...), shown)
+		require.Equal(t, uint64(1), *got.MailboxesLeftOut)
 	}
-	s.keepsNames(session, nil, names...)
-	s.replaces(session, names...)
-	for i, name := range names {
-		s.changeRecord(name, func(record *stores.Session) {
-			if i == 0 {
-				record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":1,"since":%d}]`, s.clock.Now().UnixMilli()))
-			} else {
-				record.Late = lateAt(1)
-			}
-		})
-	}
-	s.isRead(session)
-	got := s.report(session, "")
-	var shown []string
-	for _, box := range got.Mailboxes {
-		shown = append(shown, box.Session)
-	}
-	require.ElementsMatch(t, append([]string{session}, names[1:]...), shown)
-	require.Equal(t, uint64(1), *got.MailboxesLeftOut)
 }
 
 func TestAHostHasNoCopyThatNoPageGivesOut(t *testing.T) {

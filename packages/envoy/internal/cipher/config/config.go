@@ -1269,9 +1269,10 @@ type Config struct {
 	// while the writer hold is held;
 	// session-move, the tool that moves a session's mail to its other path, which also calls
 	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
-	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
-	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
-	// account can write any session's record, so only an administrator may be able to start it;
+	// records of moves, reads the stores that a move is decided on, asks the read service to end a
+	// session's list and subscribes its own inbox (natsgrant.SessionMove): its entry takes no machine id
+	// and requires *, and what runs under its account can write any session's record, so only an
+	// administrator may be able to start it;
 	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
 	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
 	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
