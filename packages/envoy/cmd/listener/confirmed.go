@@ -99,6 +99,17 @@ func (cfg listenerDeliveryHandlerConfig) checkRoleForwardDelivery(subject string
 	return nil
 }
 
+func (d *listenerDeps) firstCopyTooLarge(ctx context.Context, holder string, item contracts.Envelope, msgID string, keep bus.Keep) error {
+	if !ordinaryRoleDelivery(item) || !d.delivery.controllerDeliveryGate {
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
+	}
+	state, err := d.client.ControllerDeliveryState(ctx, holder)
+	if err != nil || state.Controller || state.Pending || state.Epoch == 0 {
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
+	}
+	return d.client.AutomaticFirstCopyTooLarge(item, msgID, keep, state.Epoch)
+}
+
 func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
@@ -732,7 +743,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				}
 			}
 			if past.msgID == "" && attempt.Source == "dispatch" {
-				if err := d.client.FirstCopyTooLarge(attempt, msgID, keep); err != nil {
+				if err := d.firstCopyTooLarge(ctx, send.holder, attempt, msgID, keep); err != nil {
 					send.refused(err)
 					return
 				}

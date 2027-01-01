@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A listener answers a send or role publish of Dispatch's that names no controller delivery class with `503`, `Retry-After: 1` and the new code `controller_delivery_class_required` (`listenerwire.CodeControllerDeliveryClassRequired`), so every `503` of the listener names a code. Released Dispatch workers read a code they do not know as no code and retry the send as an outage until its limit.
+time: 2027-01-01T05:56:14Z
+custom:
+  Issue: INFRA-9487

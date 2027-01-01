@@ -2,21 +2,30 @@ package main
 
 import (
 	"net/http"
+	"sync/atomic"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func custodyAskCount(asks *custodyAsks) int {
-	asks.mu.Lock()
-	defer asks.mu.Unlock()
-	total := 0
-	for _, count := range asks.asked {
-		total += count
+func observeCustodyAsks(t *testing.T, client *bus.Client) *atomic.Int64 {
+	t.Helper()
+	asked := new(atomic.Int64)
+	sub, err := client.Conn.Subscribe(bus.ControllerDeliveryServicePrefix+bus.ControllerHistoricalMailOperation, func(*nats.Msg) { asked.Add(1) })
+	if err != nil {
+		t.Fatal(err)
 	}
-	return total
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return asked
 }
 
 // TestAClasslessEnvelopeOfDispatchsThatTheRoleServiceHandsOverTakesTheHistoricalRule hands over Dispatch
@@ -44,10 +53,10 @@ func TestAClasslessEnvelopeOfDispatchsThatTheRoleServiceHandsOverTakesTheHistori
 	t.Run("a copy for a controller that the rule cannot class goes to custody", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
-		asks := countCustodyAsks(t, rig.harness.client)
+		asks := observeCustodyAsks(t, rig.harness.client)
 		item := historicalRoleFixture(contracts.ControllerRoleToken("infra"))
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, "the unclassified copy", http.StatusAccepted)
-		testwait.Eventually(t, "the drain to ask Dispatch's custody for the kept copy", func() bool { return custodyAskCount(asks) > 0 })
+		testwait.Eventually(t, "the drain to ask Dispatch's custody for the kept copy", func() bool { return asks.Load() > 0 })
 	})
 	t.Run("a copy for a role that is no controller goes to its live holder", func(t *testing.T) {
 		t.Parallel()
@@ -69,8 +78,10 @@ func TestAClasslessEnvelopeOfDispatchsThatTheRoleServiceHandsOverTakesTheHistori
 		rig := newPassRig(t)
 		post := passPost(passRole)
 		post.ControllerDelivery = ""
-		if answer := rig.routeAsDispatch(t, post).require(t, "the live classless post", http.StatusServiceUnavailable); answer.retryAfterMS != 1000 {
-			t.Fatalf("the live classless post was answered %s with a retry after %d ms, want 1000", answer.body, answer.retryAfterMS)
+		answer := rig.routeAsDispatch(t, post).require(t, "the live classless post", http.StatusServiceUnavailable)
+		if answer.retryAfterMS != 1000 || answer.refusal.Code != listenerwire.CodeControllerDeliveryClassRequired {
+			t.Fatalf("the live classless post was answered %s with a retry after %d ms, want 1000 and the code %s",
+				answer.body, answer.retryAfterMS, listenerwire.CodeControllerDeliveryClassRequired)
 		}
 	})
 }

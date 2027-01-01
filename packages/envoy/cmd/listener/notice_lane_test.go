@@ -408,14 +408,24 @@ func testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T, 
 	}
 }
 
+func newAdmittedHourRig(t *testing.T) (*hourRig, listenerDeliveryHandlerConfig) {
+	t.Helper()
+	url := testnats.URL(t)
+	provisionOriginSizeNoticeStream(t, url)
+	rig := newHourRigOn(t, url, originSizeAdmissionOptions()...)
+	cfg := rig.listeners[0].cfg
+	enableOriginSizeNoticeAdmission(t, &cfg, rig.client())
+	return rig, cfg
+}
+
 func TestAnUnkeptOriginLetterUsesAFreshWriterID(t *testing.T) {
 	t.Parallel()
-	rig := newHourRig(t)
+	rig, cfg := newAdmittedHourRig(t)
 	addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
 	item := listenerCopy("notice-origin", "ses_notice_origin", "not quoted")
 	ended := endedOriginCopy{path: originCopyLane, role: "notice-origin", origin: item.Topic, item: item, refusal: errors.New("too large")}
 	for range 2 {
-		if err := ended.end(t.Context(), rig.listeners[0].cfg); err != nil {
+		if err := ended.end(t.Context(), cfg); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -447,14 +457,14 @@ func TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newHourRig(t)
+			rig, cfg := newAdmittedHourRig(t)
 			if row.storesLane {
 				addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
 			}
 			item := listenerCopy("notice-origin", row.sender, "not quoted")
 			ended := endedOriginCopy{path: originCopyLane, role: "notice-origin", origin: item.Topic, item: item, refusal: errors.New("too large")}
 			for range 2 {
-				if err := ended.end(t.Context(), rig.listeners[0].cfg); err != nil {
+				if err := ended.end(t.Context(), cfg); err != nil {
 					t.Fatal(err)
 				}
 			}

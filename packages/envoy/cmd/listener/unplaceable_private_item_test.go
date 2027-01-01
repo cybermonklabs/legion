@@ -68,6 +68,18 @@ func noticeAbout(t *testing.T, words string, projects ...string) string {
 	return payloadJSON(t, issueEvent("INFRA", frameprojects.UndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, Reason: words, EventProjects: projects}))
 }
 
+func dispatchClassOf(t *testing.T, payload string) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+		t.Fatalf("decode the payload %s: %v", payload, err)
+	}
+	if _, delivered := fields["delivery"]; delivered {
+		return contracts.ControllerDeliveryDeliberate
+	}
+	return contracts.ControllerDeliveryRoutine
+}
+
 func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -123,6 +135,9 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 				legionAgentEntry(target, "INFRA-204", "implementer"))
 			item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "stored-private-item")
 			item.Source, item.Payload = row.source, row.payload
+			if row.source == "dispatch" {
+				item.ControllerDelivery = dispatchClassOf(t, row.payload)
+			}
 			if row.payload == namesTwo {
 				item.MentionDedupeKeys = map[string]string{target: "key-1", "ses_another": "key-2"}
 			}
@@ -160,8 +175,9 @@ func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) 
 	t.Parallel()
 	const consumer, target, seq = "listener-private-record", "ses_private_record_agent", uint64(7)
 	private := privateRecordMessage(t, "PRIV")
+	private.Data = routineCopy(t, private.Data)
 	publicSubject := contracts.PublicForm(private.Subject)
-	public := bus.SessionMessage{Subject: publicSubject, Data: routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "public"}), publicSubject, "")}
+	public := bus.SessionMessage{Subject: publicSubject, Data: routineCopy(t, routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "public"}), publicSubject, ""))}
 	for _, row := range []struct {
 		name      string
 		private   *privateProjects

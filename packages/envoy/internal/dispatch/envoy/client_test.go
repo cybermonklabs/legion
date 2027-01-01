@@ -1545,6 +1545,54 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	}
 }
 
+func TestAClasslessRefusalOfDispatchsSendIsAnOrdinaryOutage(t *testing.T) {
+	identity := sendIdentity(t)
+	const reason = `controller delivery classification "" refused from source "dispatch" session "" event "e1" to "notifications.agent.s1"`
+	calls := map[string]func(*Client) error{
+		"send": func(client *Client) error {
+			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
+			return err
+		},
+		"publish": func(client *Client) error {
+			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
+			return err
+		},
+	}
+	answer := func(t *testing.T, call func(*Client) error, code string) (int, error) {
+		t.Helper()
+		asked := make(chan struct{}, 8)
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			asked <- struct{}{}
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: code, Error: reason, Expected: []string{"controller_delivery"}})
+		}))
+		defer listener.Close()
+		err := call(New(listener.URL, identity))
+		return len(asked), err
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			uncodedAsks, uncoded := answer(t, call, "")
+			codedAsks, coded := answer(t, call, listenerwire.CodeControllerDeliveryClassRequired)
+			if !errors.Is(coded, ErrUnavailable) || !errors.Is(coded, ErrUnreachable) {
+				t.Fatalf("the classless refusal gave %v, want ErrUnavailable and ErrUnreachable, the outage that Dispatch retries", coded)
+			}
+			for _, other := range []error{ErrControllerDeliveryUnavailable, ErrStoreUnconfirmed, ErrReceiptTimeout, ErrNotFound} {
+				if errors.Is(coded, other) {
+					t.Errorf("the classless refusal gave %v, which is %v", coded, other)
+				}
+			}
+			if uncoded == nil || coded.Error() != uncoded.Error() || codedAsks != uncodedAsks {
+				t.Errorf("with its code the refusal gave %v after %d requests, without a code %v after %d; want the same", coded, codedAsks, uncoded, uncodedAsks)
+			}
+			if _, control := answer(t, call, listenerwire.CodeControllerDeliveryUnavailable); !errors.Is(control, ErrControllerDeliveryUnavailable) {
+				t.Fatalf("control: the code of an unavailable gate gave %v, want ErrControllerDeliveryUnavailable", control)
+			}
+		})
+	}
+}
+
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"

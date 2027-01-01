@@ -1115,12 +1115,40 @@ func TestAKeptEventWhoseHandOverOutlastsItsWaitIsAnsweredMaybeStored(t *testing.
 	delivery.clock = fake
 	rig.deps.delivery = &delivery
 	claim := rig.claimedBeforeTheKeep(t)
+	item := passEvent(passRole)
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	answered := rig.start(t, passOf(t, passDispatch(), item))
+	claim()
+	testwait.Receive(t, "the kept event's forward to the new holder", held)
+	fake.AwaitArmedAt(t, "the wait for the lane's hand-over", fake.Now().Add(keptHandOverWait))
+	fake.Advance(keptHandOverWait)
+	answer := receivePassed(t, "the event", answered).require(t, "the event", http.StatusServiceUnavailable)
+	if answer.refusal.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("the event was answered %s, want the code %s", answer.body, listenerwire.CodeMaybeStored)
+	}
+	release()
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the event again", item.EventID)
+	rig.one(t, contracts.LegacyAgentSubject(passHolder))
+}
+
+func TestAKeptRoutineEventsForwardOutlastsTheWaitThatAnswersItMaybeStored(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	held, release := rig.holdForwards(t, func(contracts.Envelope) bool { return true })
+	fake := clocktest.New(time.Now())
+	delivery := *rig.deps.delivery
+	delivery.clock = fake
+	rig.deps.delivery = &delivery
+	claim := rig.claimedBeforeTheKeep(t)
 	draining := rig.holdDrains(t)
 	item := passEvent(passRole)
 	answered := rig.start(t, passOf(t, passDispatch(), item))
 	claim()
 	waitEnds := fake.Now().Add(keptHandOverWait)
-	fake.AwaitArmedAt(t, "the wait for the lane's hand-over", waitEnds)
+	testwait.Eventually(t, "the kept event's send to wait for the lane's hand-over", func() bool {
+		return len(rig.keptCopies(t, passRole)) == 1 && slices.ContainsFunc(fake.Armed(), waitEnds.Equal)
+	})
 	fake.Advance(keptHandOverWait / 2)
 	draining()
 	testwait.Receive(t, "the kept event's forward to the new holder", held)

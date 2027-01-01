@@ -28,6 +28,15 @@ import (
 
 func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 	t.Parallel()
+	testAnOldEventThatDispatchWroteReachesTheAgentOnce(t, contracts.ControllerDeliveryDeliberate)
+}
+
+func TestAnOldRoutineEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
+	t.Parallel()
+	testAnOldEventThatDispatchWroteReachesTheAgentOnce(t, contracts.ControllerDeliveryRoutine)
+}
+
+func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class string) {
 	subject := contracts.LegacyAgentSubject(passHolder)
 	type agent struct {
 		rig      *passRig
@@ -113,7 +122,7 @@ func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 			t.Run(row.name+", "+place.name, func(t *testing.T) {
 				t.Parallel()
 				a := agent{rig: newPassRig(t), event: passEvent(passRole), storedOn: place.subject}
-				a.event.IssuedAt = time.Now().Add(-5 * time.Hour).UnixMilli()
+				a.event.IssuedAt, a.event.ControllerDelivery = time.Now().Add(-5*time.Hour).UnixMilli(), class
 				a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
 				reader := row.run(t, a)
 				a.rig.awaitLaneDrained(t)

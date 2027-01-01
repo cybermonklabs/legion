@@ -162,6 +162,7 @@ func TestAKeptCopyPassesItsMentionStoredLate(t *testing.T) {
 	const role, holder = "kept-late-mention", "ses_kept_late_mention"
 	agent := contracts.LegacyAgentSubject(holder)
 	kept, next := outboxCopy(role, "", "a comment that mentions the holder"), outboxCopy(role, "", "the role's next message")
+	kept.ControllerDelivery, next.ControllerDelivery = contracts.ControllerDeliveryDeliberate, contracts.ControllerDeliveryDeliberate
 	mention := kept
 	mention.EventID, mention.Topic, mention.DedupeKey = id.New(), agent, contracts.AgentSendDedupeKey(holder, "comment:steer")
 	mention.PayloadSummary, mention.IssuedAt = "the mention", time.Now().Add(-2*lateFrameAge).UnixMilli()

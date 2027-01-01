@@ -1224,7 +1224,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			stored, result.searched, err = nextKeptCopyOn(ctx, cfg, keptLane, after, result.searched)
 		} else {
 			stored, err = cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), keptLane.subject(), retry.Sequence)
-			if errors.Is(err, nats.ErrMsgNotFound) {
+			if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) {
 				absent, proofErr := keptOwedCopyAbsent(ctx, cfg.client, retry.Sequence, lane.seq)
 				if lostConnection(proofErr) != nil || ctx.Err() != nil {
 					result.end = roleKeepDrainFailed

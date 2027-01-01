@@ -124,6 +124,7 @@ func TestAMessageForARoleTooLongToClaimIsRefusedOnlyWhileNobodyHoldsIt(t *testin
 	send := func(role string) *httptest.ResponseRecorder {
 		return post("/v1/messages/send", principal, map[string]any{
 			"target_session": target, "role": role, "source": "dispatch", "source_session": sender, "message": "for the role",
+			"controller_delivery": contracts.ControllerDeliveryDeliberate,
 		})
 	}
 	keptFor := func(t *testing.T, role string, recorder *httptest.ResponseRecorder) {

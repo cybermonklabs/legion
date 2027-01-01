@@ -362,7 +362,7 @@ func TestAWithheldArchitectCopyReturnsBeforeItsBrokerAcknowledgement(t *testing.
 				rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
 				entry, err := rig.harness.sessions.Get(previous)
 				require.NoError(t, err)
-				entry.BrokerToken, entry.Projects = true, []string{"TT"}
+				entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
 				require.NoError(t, rig.harness.sessions.Put(previous, entry))
 			}
 			fact, item := appendArchitectReturnFact(t, database, previous, "Work for the issue architect")
@@ -454,7 +454,7 @@ func TestASoleArchitectReceivesAReturnedCopyAfterRegainingScope(t *testing.T) {
 
 	entry, err := rig.harness.sessions.Get(architect)
 	require.NoError(t, err)
-	entry.BrokerToken, entry.Projects = true, []string{"TT"}
+	entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
 	require.NoError(t, rig.harness.sessions.Put(architect, entry))
 	ordinary, err := gate.State(ctx, architect)
 	require.NoError(t, err)
@@ -576,7 +576,7 @@ func TestAReturnedArchitectCopyStaysWithheldWhenOldScopeReturns(t *testing.T) {
 
 	entry, err := rig.harness.sessions.Get(previous)
 	require.NoError(t, err)
-	entry.BrokerToken, entry.Projects = true, []string{"TT"}
+	entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
 	require.NoError(t, rig.harness.sessions.Put(previous, entry))
 	ordinary, err := gate.State(ctx, previous)
 	require.NoError(t, err)
