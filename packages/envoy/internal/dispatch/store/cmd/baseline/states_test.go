@@ -19,6 +19,24 @@ import (
 
 func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 	t.Parallel()
+	renamed := strings.Replace(newer, "newer", "renamed", 1)
+	replaces := func(name, text string) string {
+		return "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(text)) + "\n"
+	}
+	renames := func(text string) func(*baselinedCheckout) {
+		return func(c *baselinedCheckout) {
+			later := crafted{newer: "select 3;\n"}
+			c.onBranch()
+			c.mainGets(later)
+			c.merges()
+			c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), covered.with(later)))
+			c.hold(pinsPath, c.rightPins())
+			c.calibrated(nextName)
+			c.committed()
+			delete(c.set, newer)
+			c.mainGets(crafted{renamed: text})
+		}
+	}
 	const (
 		noServer, noCheckout = "--database-url", "The checkout does not hold the migrations of main"
 		noAnswer             = "origin did not answer"
@@ -366,19 +384,13 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			runs: []string{"git -c core.editor=true rebase"}, then: "A cut starts from the migrations of main", thenCode: exitNoAnswer,
 		},
 		{
-			name: "a calibrated cut, and main gave a file that it covers another name",
-			state: func(c *baselinedCheckout) {
-				later := crafted{newer: "select 3;\n"}
-				c.onBranch()
-				c.mainGets(later)
-				c.merges()
-				c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), covered.with(later)))
-				c.hold(pinsPath, c.rightPins())
-				c.calibrated(nextName)
-				c.committed()
-				delete(c.set, newer)
-				c.mainGets(crafted{strings.Replace(newer, "newer", "renamed", 1): "select 3;\n"})
-			},
+			name:  "a calibrated cut, and main gave a file that it covers another name",
+			state: renames("select 3;\n"),
+			code:  exitNoAnswer, says: []string{"main deleted these migrations", "     " + migrationsPath + "/" + newer + "\n"}, not: []string{migrationsPath + "/" + renamed},
+		},
+		{
+			name:  "a calibrated cut, and main gave a file that it covers another name with a replaces line",
+			state: renames(replaces(newer, "select 3;\n") + "select 3;\n"),
 			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + newer + "\n"},
 		},
 		{
@@ -404,10 +416,6 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 		{
 			name: "a cut over a file whose older name its replaces line gives, and main changed a statement of that file",
 			state: func(c *baselinedCheckout) {
-				renamed := strings.Replace(newer, "newer", "renamed", 1)
-				replaces := func(name, text string) string {
-					return "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(text)) + "\n"
-				}
 				first := replaces(newer, "select 3;\n")
 				later := crafted{renamed: first + "select 3;\n"}
 				c.onBranch()
@@ -419,7 +427,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.committed()
 				c.mainGets(crafted{renamed: first + replaces(renamed, later[renamed]) + "select 4;\n"})
 			},
-			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + strings.Replace(newer, "newer", "renamed", 1) + "\n"},
+			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + renamed + "\n"},
 		},
 		{
 			name: "a cut with no calibration, and main changed a statement that it covers",
