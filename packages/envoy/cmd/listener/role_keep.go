@@ -821,10 +821,10 @@ func (cfg listenerDeliveryHandlerConfig) noteLaneMessageElsewhere(role string, i
 	}
 }
 
-func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, reason roleKeepReason, holder string) bool {
+func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, sequence uint64, reason roleKeepReason, holder string) bool {
 	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
 	if originCopyTooLarge(err) {
-		endLaneMessage(cfg, role, origin, item, err)
+		endLaneMessage(cfg, role, origin, sequence, item, err)
 		return true
 	}
 	if err != nil {

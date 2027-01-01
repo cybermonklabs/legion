@@ -63,13 +63,15 @@ func startSplitHub(t *testing.T, services ...string) *splitHub {
 	}
 	_, url := testnats.StartConfig(t, splitConfig(t, layout, keys, users), []string{"-js"}, false, testnats.AwaitSeed(seeds[natslayout.StoreAccount]))
 	hub := &splitHub{url: url, tokens: map[string]string{}, admins: map[string]*natsgo.Conn{}, logs: &logtest.Buffer{}}
-	for account, seed := range seeds {
-		conn, err := testnats.ConnectSeed(t, url, seed)
+	for _, store := range layout.StoreAccounts() {
+		conn, err := testnats.ConnectSeed(t, url, seeds[store.Name])
 		if err != nil {
-			t.Fatalf("connect as the admin of %s: %v", account, err)
+			t.Fatalf("connect as the admin of %s: %v", store.Name, err)
 		}
 		t.Cleanup(conn.Close)
-		hub.admins[account] = conn
+		for _, stream := range store.JetStream.Streams {
+			hub.admins[stream] = conn
+		}
 	}
 	hub.makeStores(t, func(stream string) bool { return !roleServiceStore(stream) })
 	hub.startAuthService(t, keys, services)
@@ -96,7 +98,7 @@ func (h *splitHub) makeStores(t *testing.T, made func(stream string) bool) {
 }
 
 func (h *splitHub) adminOf(stream string) *natsgo.Conn {
-	return h.admins[natslayout.HolderAt(natslayout.StepContainment, stream)]
+	return h.admins[stream]
 }
 
 func splitConfig(t *testing.T, layout natslayout.Layout, keys testnats.CalloutKeys, admins map[string]string) string {

@@ -2,84 +2,62 @@ package daemon
 
 import (
 	"context"
-	"strconv"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type projectRelease struct {
 	marked       atomic.Bool
-	hook         atomic.Pointer[releaseAskHook]
 	finishedActs atomic.Bool
+	// episodeID is the id of the release that holds the mark, once that release is recorded, and 0
+	// before.
+	episodeID    atomic.Int64
 	unmarked     func()
 	sweepingOnce sync.Once
 	sweeping     chan struct{}
 }
 
 // mark begins a release's pause of the project's starts. It refuses while another release holds the
-// pause, and a new release starts with no hook and with its acts unfinished.
+// pause, and a new release starts with no release recorded and with its acts unfinished.
 func (r *projectRelease) mark() bool {
 	if !r.marked.CompareAndSwap(false, true) {
 		return false
 	}
-	r.hook.Store(nil)
+	r.episodeID.Store(0)
 	r.finishedActs.Store(false)
 	return true
+}
+
+// recorded names release id as the release that holds the mark.
+func (r *projectRelease) recorded(id int64) {
+	r.episodeID.Store(id)
 }
 
 // episode is the id of the release whose pause holds the project's starts, once that release is
 // recorded.
 func (r *projectRelease) episode() (int64, bool) {
-	hook := r.recordedHook()
-	if hook == nil || !r.held() {
+	if r == nil {
 		return 0, false
 	}
-	return hook.id, true
+	id := r.episodeID.Load()
+	if id == 0 || !r.held() {
+		return 0, false
+	}
+	return id, true
 }
 
 // complete ends the pause of release id, and of no other release: the completion of an earlier
 // release leaves a later release's pause standing. It reports whether this call ended the pause,
 // which happens once for each release.
 func (r *projectRelease) complete(id int64) bool {
-	if r == nil {
-		return false
-	}
-	hook := r.hook.Load()
-	if hook == nil || hook.id != id || !r.marked.Load() || !r.hook.CompareAndSwap(hook, nil) {
+	if r == nil || id == 0 || !r.marked.Load() || !r.episodeID.CompareAndSwap(id, 0) {
 		return false
 	}
 	r.unmark()
 	return true
-}
-
-func (r *projectRelease) recorded(hook releaseAskHook) {
-	r.hook.Store(&hook)
-}
-
-type releaseAskHook struct {
-	id       int64
-	bound    time.Time
-	clockNow func() time.Time
-	reached  func(claim.Token)
-}
-
-func (r *projectRelease) recordedHook() *releaseAskHook {
-	if r == nil {
-		return nil
-	}
-	return r.hook.Load()
-}
-
-func (r *projectRelease) runningHook() *releaseAskHook {
-	if r.finished() || !r.held() {
-		return nil
-	}
-	return r.recordedHook()
 }
 
 func (r *projectRelease) finish() {
@@ -91,7 +69,7 @@ func (r *projectRelease) finished() bool {
 }
 
 func (r *projectRelease) unmark() {
-	r.hook.Store(nil)
+	r.episodeID.Store(0)
 	r.marked.Store(false)
 	if r.unmarked != nil {
 		r.unmarked()
@@ -129,25 +107,6 @@ func (r *projectRelease) awaitSweep(ctx context.Context) error {
 func (r *projectRelease) sweepTurn() chan struct{} {
 	r.sweepingOnce.Do(func() { r.sweeping = make(chan struct{}, 1) })
 	return r.sweeping
-}
-
-func (r *projectRelease) ownRound() string {
-	hook := r.recordedHook()
-	if hook == nil || !r.held() {
-		return ""
-	}
-	return projectReleaseRound(hook.id)
-}
-
-func (r *projectRelease) askRound() string {
-	if hook := r.runningHook(); hook != nil {
-		return projectReleaseRound(hook.id)
-	}
-	return ""
-}
-
-func projectReleaseRound(id int64) string {
-	return "release:" + strconv.FormatInt(id, 10)
 }
 
 var errProjectReleased = wait.Routine(wait.New(api.ProjectReleaseHeldSentence))
