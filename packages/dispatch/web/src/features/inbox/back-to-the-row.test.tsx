@@ -25,15 +25,28 @@ function LateRows({ ids }: { readonly ids: readonly string[] }) {
     : null;
 }
 
+interface Later {
+  readonly ids: readonly string[];
+  readonly ms: number;
+}
+
 function Rows({
   ids,
   late = false,
+  later,
   selected,
 }: {
   readonly ids: readonly string[];
   readonly late?: boolean;
+  readonly later?: Later;
   readonly selected?: string;
 }) {
+  const [drawn, setDrawn] = useState(ids);
+  useEffect(() => {
+    if (later === undefined) return;
+    const timer = setTimeout(() => setDrawn(later.ids), later.ms);
+    return () => clearTimeout(timer);
+  }, [later]);
   const list = useRef<HTMLUListElement>(null);
   const navigate = useNavigate();
   useBackToTheRow(() => list.current, true);
@@ -47,7 +60,7 @@ function Rows({
       </button>
       <ul ref={list}>
         {late ? <LateRows ids={ids} /> : null}
-        {(late ? [] : ids).map((id) => (
+        {(late ? [] : drawn).map((id) => (
           <li
             data-inbox-row={id}
             data-inbox-selected={id === selected ? "true" : undefined}
@@ -74,11 +87,14 @@ function Elsewhere() {
   );
 }
 
-function drawList(ids: readonly string[], selected?: string, late = false) {
+function drawList(ids: readonly string[], selected?: string, late = false, later?: Later) {
   return render(
     <BrowserRouter>
       <Routes>
-        <Route element={<Rows ids={ids} late={late} selected={selected} />} path="/" />
+        <Route
+          element={<Rows ids={ids} late={late} later={later} selected={selected} />}
+          path="/"
+        />
         <Route element={<Elsewhere />} path="/elsewhere" />
       </Routes>
     </BrowserRouter>
@@ -196,4 +212,31 @@ test("a list that chooses its own row gets no kept row for an entry the reader d
   expect(keptRowAmong(pushed, () => true)).toBeUndefined();
   await back();
   expect(keptRowAmong(pushed, () => true)).toBe("c");
+});
+
+test("a row drawn a moment after Back takes the focus from the neighbour that held it meanwhile", async () => {
+  const drawn = drawList(["a", "b", "c", "d"]);
+  await leaveFrom("b");
+  drawn.unmount();
+  drawList(["a", "c", "d"], undefined, false, { ids: ["d", "a", "b", "c"], ms: 100 });
+  await screen.findByText("Elsewhere");
+  await back();
+  expect(document.activeElement).toBe(screen.getByText("c"));
+  await screen.findByText("b");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText("b")));
+});
+
+test("a row taken away after the app moved the focus to a control leaves the focus on that control", async () => {
+  const drawn = drawList(["a", "b", "c", "d"]);
+  await leaveFrom("b");
+  drawn.unmount();
+  drawList(["a", "b", "c", "d"], undefined, false, { ids: ["a", "c", "d"], ms: 150 });
+  await screen.findByText("Elsewhere");
+  await back();
+  expect(document.activeElement).toBe(screen.getByText("b"));
+  const leave = screen.getByRole("button", { name: "Leave" });
+  act(() => leave.focus());
+  await waitFor(() => expect(screen.queryByText("b")).toBeNull());
+  await Bun.sleep(100);
+  expect(document.activeElement).toBe(leave);
 });

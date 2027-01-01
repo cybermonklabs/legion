@@ -85,20 +85,24 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
     landing.current?.abort();
     const holding = new AbortController();
     landing.current = holding;
-    let row: HTMLElement | undefined;
+    let held = document.activeElement;
     const land = () => {
-      if (row === undefined || !row.isConnected) {
-        const box = listNow.current();
-        const rows = box === null ? [] : rowsIn(box);
-        row = [kept.id, ...kept.near]
-          .map((id) => rows.find((each) => idOf(each) === id))
-          .find((each) => each !== undefined);
-        if (row === undefined) return;
+      const focused = document.activeElement;
+      if (focused !== null && focused !== document.body && focused !== held) {
+        holding.abort();
+        return;
+      }
+      const box = listNow.current();
+      const rows = box === null ? [] : rowsIn(box);
+      const row = [kept.id, ...kept.near]
+        .map((id) => rows.find((each) => idOf(each) === id))
+        .find((each) => each !== undefined);
+      if (row === undefined) return;
+      if (focused !== row) {
         left.current = idOf(row);
         row.focus({ preventScroll: true });
-      } else if (document.activeElement === document.body) {
-        row.focus({ preventScroll: true });
       }
+      held = row;
       if (row.getClientRects().length === 0) return;
       for (let scroller = whatScrolls(row); ; scroller = whatScrolls(scroller)) {
         moveTheBox(scroller, Math.round(row.getBoundingClientRect().top) - kept.top);
@@ -112,8 +116,9 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
     };
     land();
     requestAnimationFrame(settle);
-    watchPageMainLandings(() => {
-      if (row?.isConnected === true) row.focus({ preventScroll: true });
+    watchPageMainLandings((main) => {
+      held = main;
+      land();
     }, holding.signal);
     for (const reader of ["keydown", "pointerdown", "wheel", "touchstart"]) {
       document.addEventListener(reader, () => holding.abort(), {
