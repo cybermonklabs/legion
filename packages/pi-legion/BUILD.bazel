@@ -539,6 +539,7 @@ bun_test(
         "//packages/dispatch:pg_url",
         "//packages/pi-legion/scripts/skill-scenarios/run-names:run-fields.ts",
         "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "@bubblewrap//:bwrap",
     ],
     deadline = 60,
