@@ -23,6 +23,8 @@ var droppedTables = RowSecurityList{
 	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
+var contentNewestInstalled RowSecurityList
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
 	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
@@ -379,7 +381,7 @@ func init() {
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
+	contentMigrationRegistry = beforeInsertPass(beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses)))))
 	delete(contentMigrationRegistry, "check_ins")
 	maps.Copy(contentMigrationRegistry, droppedTables)
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
@@ -391,13 +393,14 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	contentInstalledRegistry = beforeInsertPass(beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))))
 	maps.Copy(contentInstalledRegistry, droppedTables)
 	markOnePlan(RowSecurityClasses, true)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
 	markPrimaryKeyRead(RowSecurityClasses)
+	contentNewestInstalled = beforeJoinedStage(RowSecurityClasses)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
@@ -491,8 +494,14 @@ func contentSQLRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentMigrationRegistry)
 }
 
+// contentFinalRegistry is what the files up to 20261229080306_doc_room_state_keys install.
 func contentFinalRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentInstalledRegistry)
+}
+
+// contentNewestRegistry is what every file together installs. The joined stage has no file yet.
+func contentNewestRegistry() RowSecurityList {
+	return contentOnlyRegistry(contentNewestInstalled)
 }
 
 func activePropagationTables(classes RowSecurityList) []string {
