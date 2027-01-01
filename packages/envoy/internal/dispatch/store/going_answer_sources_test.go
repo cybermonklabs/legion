@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func beginFillsOf(t *testing.T, database *Store, tables ...string) {
@@ -22,10 +24,8 @@ func TestWhatARunStoresWaitsUntilItsSourcesAreNoted(t *testing.T) {
 	store := func(shape int) string {
 		t.Helper()
 		var run string
-		if err := database.Pool.QueryRow(t.Context(), `insert into going_runs (id, author_login, words, context, shape, state)
-			values (gen_random_uuid(), 'carol', 'what is late?', '{"project":"HOME"}', $1, 'done') returning id::text`, shape).Scan(&run); err != nil {
-			t.Fatal(err)
-		}
+		facts.Row(t, database.Pool, &run, `insert into going_runs (id, author_login, words, context, shape, state)
+			values (gen_random_uuid(), 'carol', 'what is late?', '{"project":"HOME"}', $1, 'done') returning id::text`, shape)
 		changeRow(t, database, `update going_runs set copied_project_keys = copied_project_keys || '{READ}' where id = $1`, run)
 		changeRow(t, database, `insert into going_run_steps (run_id, step, kind, body, note) values ($1, 1, 'tool', '{}', '')`, run)
 		changeRow(t, database, `insert into going_run_events (run_id, sequence, name, data) values ($1, 1, 'text', '{}')`, run)

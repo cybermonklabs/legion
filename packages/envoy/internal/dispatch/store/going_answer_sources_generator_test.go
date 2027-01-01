@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestTheCommandBarsAnswerBelongsToEachOfItsSources: the answer is made from each item that the search found, and from the
@@ -42,10 +44,8 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 		{"an issue that an agent held whom nobody stored", []source{{"issue", "HOME-1"}, {"session", "unknown"}}, "unknown", []string{"AGENT", "HOME", "LATER"}},
 		{"an issue whose claim named a project", []source{{"issue", "HOME-1"}, {"session", "claiming"}, {"project", "CLAIM"}}, "claiming", []string{"AGENT", "CLAIM", "HOME", "LATER"}},
 	} {
-		if err := database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"carol"}', 'HOME', 'what is late?', now() + interval '1 hour') returning id::text`).Scan(&request); err != nil {
-			t.Fatal(err)
-		}
+		facts.Row(t, database.Pool, &request, `insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"carol"}', 'HOME', 'what is late?', now() + interval '1 hour') returning id::text`)
 		for _, one := range asked.sources {
 			changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`, request, one.kind, one.id)
 		}
@@ -86,10 +86,8 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 	}
 	changeRow(t, database, strings.ReplaceAll(stamp, placed, "true"))
 	var targets []string
-	if err := database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', 'HOME', 'what is late?', now() + interval '1 hour') returning id::text`).Scan(&request); err != nil {
-		t.Fatal(err)
-	}
+	facts.Row(t, database.Pool, &request, `insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"carol"}', 'HOME', 'what is late?', now() + interval '1 hour') returning id::text`)
 	changeRow(t, database, `insert into agent_sessions (id) values ('control')`)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', 'HOME-1'), ($1, 'session', 'control')`, request)
 	if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from going_requests where id = $1`, request).Scan(&targets); err != nil {
@@ -121,10 +119,8 @@ func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 	ask := func(issue string) string {
 		t.Helper()
 		var request string
-		if err := database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"carol"}', 'HOME', 'who holds it?', now() + interval '1 hour') returning id::text`).Scan(&request); err != nil {
-			t.Fatal(err)
-		}
+		facts.Row(t, database.Pool, &request, `insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"carol"}', 'HOME', 'who holds it?', now() + interval '1 hour') returning id::text`)
 		changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, request, issue)
 		changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values ($1, 1, 'text', '{"text":"the holder"}')`, request)
 		return request

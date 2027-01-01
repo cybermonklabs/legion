@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -335,7 +334,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 
 func (w *turnWriter) pauseStep(ctx context.Context, elsewhere turnLock, left time.Duration) error {
 	if elsewhere != (turnLock{}) {
-		return clock.Real().Sleep(ctx, min(left, 10*time.Millisecond+rand.N(20*time.Millisecond)))
+		return clock.Real().Sleep(ctx, min(left, elsewherePause()))
 	}
 	timer := time.NewTimer(left)
 	defer timer.Stop()

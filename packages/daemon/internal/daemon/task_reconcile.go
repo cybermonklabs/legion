@@ -2797,8 +2797,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		case taskgraph.Launch:
 			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.Release:
-			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
-			closed = closed || err == nil && slots[action.Task].ClosedAt == nil
+			slot := slots[action.Task]
+			err = w.releaseSelectedTask(ctx, snapshot, slot)
+			closed = closed || err == nil && slot.ClosedAt == nil && !slot.Cancelled
 		case taskgraph.RequestClose:
 			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
@@ -3512,8 +3513,20 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	if err != nil {
 		return err
 	}
+	allowed, err := w.taskLaunchAllowed(ctx, issue)
+	if err != nil || !allowed {
+		return err
+	}
 	group := cmp.Or(selected.group, string(config.PlanGroupOwner))
-	graph := taskgraph.DefaultGraph(defaults, group == string(config.PlanGroupOwnerAlone), snapshot.OpeningPullRequest != nil)
+	ownerAlone := group == string(config.PlanGroupOwnerAlone)
+	graph := taskgraph.DefaultGraph(defaults, ownerAlone, snapshot.OpeningPullRequest != nil)
+	if err := config.DefaultTaskAttestationError(graph); !ownerAlone && err != nil {
+		reason := fmt.Sprintf("projects.%s.default_steps: %s", w.dispatchProject, err)
+		key := fmt.Sprintf("%s %x", issue, sha256.Sum256(fmt.Appendf(nil, "%#v", defaults)))
+		return w.tellPlanChoice(ctx, issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return w.queuePlanChoiceOnce(ctx, tx, issue, "task-default-plan-refused", key, reason)
+		})
+	}
 	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
 	for _, task := range graph {
 		definition := dispatch.WorkflowTask{
@@ -3526,10 +3539,6 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 			definition.Merges = new(true)
 		}
 		tasks = append(tasks, definition)
-	}
-	allowed, err := w.taskLaunchAllowed(ctx, issue)
-	if err != nil || !allowed {
-		return err
 	}
 	var passesOver *int
 	marker := ""

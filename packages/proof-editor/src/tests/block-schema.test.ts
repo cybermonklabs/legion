@@ -799,10 +799,18 @@ await test("a plan task's serves reads and writes the address of a requirement o
     JSON.stringify(block.attrs.serves) === JSON.stringify(["dispatch://CORE-1/spec#b-r1", node]),
     `serves = ${JSON.stringify(block.attrs.serves)}`
   );
-  assert(tasks.serializeMarkdown(tasks.parseMarkdown(markdown)) === markdown, "the address did not write back");
+  assert(
+    tasks.serializeMarkdown(tasks.parseMarkdown(markdown)) === markdown,
+    "the address did not write back"
+  );
   const claims = await createHeadlessProof({ blockSchema: pointerSchema });
-  const error = thrownBy(() => claims.parseMarkdown(`:::claim{#c1 serves="${node}"}\nBody.\n:::\n`));
-  assert(error?.message.includes(node) === true, `a claim's serves took ${node}: ${error?.message}`);
+  const error = thrownBy(() =>
+    claims.parseMarkdown(`:::claim{#c1 serves="${node}"}\nBody.\n:::\n`)
+  );
+  assert(
+    error?.message.includes(node) === true,
+    `a claim's serves took ${node}: ${error?.message}`
+  );
 });
 
 await test("the staged reader round-trips all written forms of a role task's needs", async () => {
