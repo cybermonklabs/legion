@@ -276,14 +276,14 @@ func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
 			}
 			readNotice := func(id string, recipient testserver.TourCaller, reason string) {
 				t.Helper()
-				route := f.RequireMounted(t, http.MethodGet, "/messages/{id}")
+				route := f.RequireMounted(t, http.MethodGet, "/comments/{id}")
 				response := f.Serve(f.Request(t, route, testserver.TourRequest{
 					Path: map[string]string{"id": id}, Query: url.Values{"session": {recipient.Token}}, As: recipient,
 				}, ""))
-				message := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "read the notice as its recipient", response, http.StatusOK))
-				if message.Target == nil || *message.Target != "session:"+recipient.Token ||
-					message.Body != "Task `work` was cancelled. Reason: "+reason {
-					t.Fatalf("cancellation notice = %+v, want %q sent to %s", message, reason, recipient.Token)
+				notice := apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "read the notice as its recipient", response, http.StatusOK))
+				if len(notice.Mentions) != 1 || notice.Mentions[0].Target != "session:"+recipient.Token ||
+					notice.Body != "Task `work` was cancelled. Reason: "+reason {
+					t.Fatalf("cancellation notice = %+v, want %q sent to %s", notice, reason, recipient.Token)
 				}
 			}
 			selectPlan(2, tasks[:1], reasonA)
