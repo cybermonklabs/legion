@@ -460,9 +460,13 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
 }
 
 /** Registers another session of the same pod at the broker, as the session watch does when a program opens a new conversation. */
-async function registersForThePodOf(services: string, host: PiHost, session: string): Promise<void> {
-  const signedIn = await ran([process.execPath, join(import.meta.dir, "host-records-real-sign-in.ts"), services, session, join(host.dir, "machine-token-after-the-clear"), host.id]);
+async function registersForThePodOf(services: string, host: PiHost, session: string, dueAt = 0): Promise<number> {
+  const signedIn = await ran(
+    [process.execPath, join(import.meta.dir, "host-records-real-sign-in.ts"), services, session, join(host.dir, "machine-token-after-the-clear"), host.id, String(dueAt)],
+    Math.max(0, dueAt - Date.now()) + 120_000
+  );
   if (signedIn.code !== 0) throw new Refusal(`The new conversation is not registered at the broker: ${signedIn.err.slice(0, 800)}`);
+  return Number(JSON.parse(signedIn.out).registeredAt);
 }
 
 const NAMED_IN_THE_LOG = /no registration for this pod's session ([0-9a-f-]{36}) yet/g;
@@ -470,7 +474,8 @@ const NAMED_IN_THE_LOG = /no registration for this pod's session ([0-9a-f-]{36})
 interface Cleared {
   readonly session: string;
   readonly clearedAt: number;
-  readonly registeredAt: number;
+  /** When the broker had the new session. */
+  readonly registered: Promise<number>;
   /** Ends once the program has answered the person, with how long that took. */
   readonly answered: Promise<number>;
 }
@@ -492,9 +497,9 @@ async function clearsAndRegisters(scenarios: PiScenarios, host: PiHost, known: r
     60_000,
     () => host.programLog().slice(-3_000)
   );
-  await Bun.sleep(Math.max(0, clearedAt + afterMs - Date.now()));
-  await registersForThePodOf(scenarios.rig.realServices!, host, session);
-  return { session, clearedAt, registeredAt: Date.now(), answered };
+  const registered = registersForThePodOf(scenarios.rig.realServices!, host, session, clearedAt + afterMs);
+  registered.catch(() => undefined);
+  return { session, clearedAt, registered, answered };
 }
 
 /**
@@ -593,8 +598,9 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
     const listed = (await before.newest())?.seq ?? 0;
     const left = number > CLEARS ? marker(`under-way-at-clear-${number}`) : undefined;
     const leftSeq = left === undefined ? undefined : (await scenarios.relay.publish(old, left)).ack.seq;
-    const { session, clearedAt, registeredAt, answered: cleared } = await clearsAndRegisters(scenarios, host, sessions, 0);
+    const { session, clearedAt, registered, answered: cleared } = await clearsAndRegisters(scenarios, host, sessions, 0);
     sessions.push(session);
+    const registeredAt = await registered;
     const answered = cleared.then(async (ms) => {
       await (await host.promptStarted(`HOST-RECORDS-START-AGAIN-${number}`))();
       return ms;
@@ -697,23 +703,36 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
 
 const REGISTERED_AFTER_MS = [0, 5_000, 120_000];
 const FIRST_MAIL_MAX_MS = 240_000;
+const SENT_EVERY_MS = 500;
 
-/** What the agent or the person reads in a conversation that is none of `words`, and the program's own lines since `from`. */
-async function toldMeanwhile(host: PiHost, session: string, words: string, from: number): Promise<Json> {
-  const entries = piEntries(await host.journal(session));
-  const shown = entries
+const jsonLines = (raw: string): Json[] =>
+  raw
+    .slice(0, raw.lastIndexOf("\n") + 1)
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as Json);
+
+/** What the agent or the person reads in a conversation that is none of `words`, and the program's words to the person between two marks. */
+async function toldMeanwhile(host: PiHost, session: string, words: string, marks: Readonly<Record<string, number>>): Promise<Json> {
+  const shown = piEntries(await host.journal(session))
     .filter(({ type }) => type === "custom_message" || type === "message")
     .map(({ type, customType, display, timestamp, content, message }) => ({
       at: timestamp,
       kind: customType ?? message?.role ?? type,
       display,
-      text: text(content ?? message?.content ?? "").slice(0, 600),
+      text: text(content ?? message?.content ?? ""),
     }))
-    .filter(({ text: said }) => !said.includes(words));
-  const asked = jsonl(await host.file("output"))
-    .slice(from)
-    .filter(({ type, method }) => type === "extension_ui_request" && method !== "setWidget")
-    .map(({ method, message, title, statusText }) => ({ method, text: String(message ?? statusText ?? title ?? "").slice(0, 600) }));
+    .filter(({ text: said }) => !said.includes(words))
+    .map((row) => ({ ...row, text: row.text.slice(0, 600) }));
+  const passed = (row: number): string =>
+    Object.entries(marks)
+      .filter(([, count]) => count <= row)
+      .sort(([, left], [, right]) => left - right)
+      .at(-1)?.[0] ?? "before";
+  const asked = jsonLines(await host.file("output"))
+    .map((row, index) => ({ row, after: passed(index) }))
+    .filter(({ row, after }) => after !== "before" && row.type === "extension_ui_request" && row.method !== "setWidget")
+    .map(({ row, after }) => ({ after, method: row.method, text: String(row.message ?? row.statusText ?? row.title ?? "").slice(0, 600) }));
   return { shown, asked };
 }
 
@@ -722,50 +741,82 @@ async function clearsRegisteredLate(scenarios: PiScenarios, host: PiHost, path: 
   const sessions = [host.id];
   const found: Json[] = [];
   const rowsIn = async (of: string, words: string): Promise<number> => matching(asJsonl(piRows(await host.journal(of), of)), of, words).length;
+  const outputRows = async (): Promise<number> => jsonLines(await host.file("output")).length;
   for (const afterMs of REGISTERED_AFTER_MS) {
     const mark = `HOST-RECORDS-late-${path}-${afterMs}-${randomUUID()}`;
-    const outputFrom = jsonl(await host.file("output")).length;
+    const marks: Record<string, number> = { clear: await outputRows() };
     const errorsFrom = (await host.file("stderr")).length;
-    const { session, clearedAt, registeredAt, answered } = await clearsAndRegisters(scenarios, host, sessions, afterMs);
+    const { session, clearedAt, registered, answered } = await clearsAndRegisters(scenarios, host, sessions, afterMs);
     sessions.push(session);
     const prompted = answered.then(async (ms) => {
+      marks.answer = await outputRows();
       await (await host.promptStarted(`HOST-RECORDS-START-LATE-${afterMs}`))();
       return ms;
     });
     prompted.catch(() => undefined);
-    const sent: { readonly words: string; readonly at: number }[] = [];
+    const registeredAt = await registered;
+    marks.registration = await outputRows();
+    const sent: { readonly words: string; readonly at: number; readonly error?: string }[] = [];
     let firstShownAt: number | undefined;
-    for (const end = registeredAt + FIRST_MAIL_MAX_MS; firstShownAt === undefined && Date.now() < end; await Bun.sleep(100)) {
-      if (Date.now() - (sent.at(-1)?.at ?? 0) >= 1_000) {
+    for (const end = registeredAt + FIRST_MAIL_MAX_MS; firstShownAt === undefined && Date.now() < end; await Bun.sleep(50)) {
+      if (Date.now() - (sent.at(-1)?.at ?? 0) >= SENT_EVERY_MS) {
         const words = `${mark}-${String(sent.length + 1).padStart(3, "0")}`;
-        sent.push({ words, at: Date.now() });
-        await scenarios.relay.publish(session, words);
+        const at = Date.now();
+        const error = await scenarios.relay.publish(session, words).then(
+          () => undefined,
+          (reason: unknown) => String(reason).slice(0, 300)
+        );
+        sent.push({ words, at, ...(error === undefined ? {} : { error }) });
       }
       if ((await rowsIn(session, mark).catch(() => 0)) > 0) firstShownAt = Date.now();
     }
-    const answeredAfterMs = await prompted;
-    await Bun.sleep(LATE_COPY_MS);
-    const counts = await Promise.all(sent.map(async ({ words }) => ({ number: words.slice(-3), here: await rowsIn(session, words), before: (await Promise.all(sessions.slice(0, -1).map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0) })));
-    const line = {
+    marks["first message"] = await outputRows();
+    const copiesOf = async (words: string): Promise<number> => (await (await Stores.of(scenarios, { id: session })).copies(words)).length;
+    const framesOf = (words: string): number => scenarios.relay.deliveries.filter((row) => row.session === session && String(row.data).includes(words)).length;
+    const sentAlready = sent.slice();
+    const shownAlready = await Promise.all(sentAlready.map(async ({ words }) => (await rowsIn(session, words).catch(() => 0)) > 0));
+    const first = sentAlready.find((_each, index) => shownAlready[index])?.words;
+    const firstCame = first === undefined ? null : { relayFrames: framesOf(first), mailboxCopies: await copiesOf(first).catch((reason: unknown) => String(reason).slice(0, 300)) };
+    const times = {
       path,
       afterMs,
       registeredAfterMs: registeredAt - clearedAt,
-      answeredAfterMs,
       firstShownSinceRegisteredMs: firstShownAt === undefined ? null : firstShownAt - registeredAt,
       firstShownSinceClearedMs: firstShownAt === undefined ? null : firstShownAt - clearedAt,
+      firstCame,
+    };
+    console.log(`clear-registered-late-first ${JSON.stringify(times)}`);
+    const answeredAfterMs = await prompted;
+    await Bun.sleep(LATE_COPY_MS);
+    const line = {
+      ...times,
+      answeredAfterMs,
       sent: sent.length,
-      notShown: counts.filter(({ here, before }) => here + before === 0).map(({ number }) => number),
-      shownTwice: counts.filter(({ here, before }) => here + before > 1).map(({ number }) => number),
+      notSent: sent.filter(({ error }) => error !== undefined).length,
+      relayFrames: framesOf(mark),
     };
     console.log(`clear-registered-late ${JSON.stringify(line)}`);
-    const told = await toldMeanwhile(host, session, mark, outputFrom);
-    record(join(host.dir, "registered-late.jsonl"), { at: Date.now(), ...line, session, sent, counts, told, errors: (await host.file("stderr")).slice(errorsFrom).slice(0, 8_000) });
+    const told = await toldMeanwhile(host, session, mark, marks);
+    record(join(host.dir, "registered-late.jsonl"), { at: Date.now(), ...line, clearedAt, registeredAt, firstShownAt, session, sent, told, errors: (await host.file("stderr")).slice(errorsFrom).slice(0, 8_000) });
     console.log(`clear-registered-late-told ${JSON.stringify({ path, afterMs, told }).slice(0, 3_000)}`);
     writeFileSync(join(host.dir, `conversation-${sessions.length - 1}.jsonl`), await host.journal(session), { mode: 0o600 });
-    found.push(line);
+    found.push({ ...line, session, sent });
   }
   await host.capture("final-native");
-  return found;
+  const counted = await Promise.all(
+    found.map(async ({ sent, ...line }) => {
+      const counts = await Promise.all(
+        (sent as { readonly words: string; readonly error?: string }[])
+          .filter(({ error }) => error === undefined)
+          .map(async ({ words }) => ({ number: words.slice(-3), rows: (await Promise.all(sessions.map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0) }))
+      );
+      const judged = { ...line, notShown: counts.filter(({ rows }) => rows === 0).map(({ number }) => number), shownTwice: counts.filter(({ rows }) => rows > 1).map(({ number }) => number) };
+      console.log(`clear-registered-late-counts ${JSON.stringify(judged)}`);
+      return judged;
+    })
+  );
+  if (scenarios.relay.failure) throw scenarios.relay.failure;
+  return counted;
 }
 
 /**
@@ -781,11 +832,14 @@ export async function piClearsRegisteredLate(scenarios: PiScenarios, dir: string
   await until("the first conversation to have its list on native", async () => ((await stores.list()) !== undefined ? true : undefined), 180_000, () => native.programLog().slice(-3_000));
   await Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
   const ended = await Promise.allSettled([clearsRegisteredLate(scenarios, relay, "relay"), clearsRegisteredLate(scenarios, native, "native")]);
-  for (const each of ended) if (each.status === "rejected") throw each.reason;
+  const failed = ended.flatMap((each) => (each.status === "rejected" ? [each.reason] : []));
+  for (const reason of failed) console.error(`clear-registered-late failed: ${String(reason).slice(0, 2_000)}`);
+  if (failed.length > 0) throw failed[0];
   const lines = ended.flatMap((each) => (each.status === "fulfilled" ? each.value : []));
   for (const line of lines) {
     assert(line.firstShownSinceRegisteredMs !== null, `No message came into the new conversation: ${JSON.stringify(line)}`);
     assert.equal(line.shownTwice.length, 0, `A message shows twice: ${JSON.stringify(line)}`);
+    assert(line.path === "relay" ? line.firstCame.relayFrames > 0 && line.firstCame.mailboxCopies === 0 : line.firstCame.relayFrames === 0 && line.firstCame.mailboxCopies > 0, `The conversation is not on the path that it names: ${JSON.stringify(line)}`);
   }
 }
 
