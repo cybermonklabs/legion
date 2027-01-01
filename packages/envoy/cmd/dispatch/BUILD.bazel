@@ -960,6 +960,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs"],
+        rule = dict(
+            name = "dispatch_meaning_prewarm_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestSettingsReachTheirReaders"],
         rule = dict(
             name = "dispatch_settings_readers_test",
