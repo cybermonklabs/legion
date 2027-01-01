@@ -83,45 +83,67 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 		"alice:hunter2", "xoxb-" + strings.Repeat("1", 12) + "-" + strings.Repeat("2", 12) + "-abcdefghijklmnopqrstuvwx",
 		"access_token=" + strings.Repeat("a1", 20), split, "refs/heads/" + split, "ops/" + split, "https://id.example/reset/" + split,
 	}
-	samples := map[string]string{
-		"account": "system:serviceaccount:legion:daemon", "audience": "example-broker", "bytes": "230", "days": "30", "keys": "FLEET OPS", "list": "public,FLEET,OPS", "machine": "node-12", "machines": "node-[0-9]*", "mailbox": "ada@example.test",
-		"fixedSession": "service-session", "person": "ada@example.test",
-		"project": "fleet-prod-1", "ref": "refs/heads/main", "refs": "refs/heads/release-*, refs/tags/v*", "repository": "ops/fleet",
-		"session": "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "sessions": "example-probe or example=probe,1", "url": "https://broker.example.test/v1", "workflow": ".github/workflows/deploy.yaml",
-	}
-	slot := regexp.MustCompile(`\{[a-zA-Z]+\}`)
 	printed := func(description string) string {
 		return Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: description}, "http://127.0.0.1:1").Error()
 	}
-	for _, template := range refusalTemplates {
+	corpus := brokerRefusalCorpus(t)
+	codePrefix := regexp.MustCompile(`^[A-Za-z_]{1,32}$`)
+	for i, template := range refusalTemplates {
+		form := templateForm(template.text)
+		var row, before, body string
+		for _, candidate := range corpus {
+			if candidate == template.text || strings.HasPrefix(candidate, template.text+" ") {
+				row = candidate
+				break
+			}
+			prefix, rest := oauthPrefixed(candidate)
+			if code, after, ok := strings.Cut(rest, ": "); ok && !form.MatchString(rest) && codePrefix.MatchString(code) && form.MatchString(after) {
+				prefix, rest = prefix+code+": ", after
+			}
+			if form.MatchString(rest) {
+				row, before, body = candidate, prefix, rest
+				break
+			}
+		}
+		if row == "" {
+			t.Errorf("refusal template %d, %.80q, matches no row of the broker's generated refusal corpus", i, template.text)
+			continue
+		}
 		if !template.general {
 			continue
 		}
-		filled := func(at int, value string) string {
-			n := -1
-			return slot.ReplaceAllStringFunc(template.text, func(name string) string {
-				if n++; n == at {
-					return value
-				}
-				return samples[strings.Trim(name, "{}")]
-			})
+		if Description(row) != row {
+			t.Errorf("Description(%q) does not print the broker's refusal", row)
 		}
-		if whole := filled(-1, ""); Description(whole) != whole {
-			t.Errorf("Description(%q) does not print it", whole)
-		}
-		for at := range slot.FindAllString(template.text, -1) {
+		slots := form.FindStringSubmatchIndex(body)
+		for k := 1; k < len(slots)/2; k++ {
 			for _, credential := range credentials {
-				if got, want := printed(filled(at, credential)), `oauth2: "invalid_request" `+descriptionNotPrinted; got != want {
-					t.Errorf("the refusal prints %q, want the code alone", got)
+				injected := before + body[:slots[2*k]] + credential + body[slots[2*k+1]:]
+				if got, want := printed(injected), `oauth2: "invalid_request" `+descriptionNotPrinted; got != want {
+					t.Errorf("the refusal %q prints %q, want the code alone", injected, got)
 				}
 			}
 		}
-		for _, around := range []string{"DEMO=1 " + filled(-1, ""), filled(-1, "") + " DEMO=1", strings.Repeat("a", 40) + ": " + filled(-1, "")} {
+		for _, around := range []string{"DEMO=1 " + row, row + " DEMO=1", strings.Repeat("a", 40) + ": " + row} {
 			if Description(around) == around {
 				t.Errorf("Description(%q) prints it, want the words beside the refusal to withhold it", around)
 			}
 		}
 	}
+}
+
+func templateForm(text string) *regexp.Regexp {
+	slot := regexp.MustCompile(`\\\{[a-zA-Z]+\\\}`)
+	return regexp.MustCompile("^" + slot.ReplaceAllString(regexp.QuoteMeta(text), "(.+?)") + "$")
+}
+
+func oauthPrefixed(row string) (string, string) {
+	for _, prefix := range []string{missingRequest, invalidGrant, brokerBusy, brokerFailed, invalidScope} {
+		if rest, ok := strings.CutPrefix(row, prefix+" "); ok {
+			return prefix + " ", rest
+		}
+	}
+	return "", row
 }
 
 func TestARefusalsLimitsOnEachSide(t *testing.T) {

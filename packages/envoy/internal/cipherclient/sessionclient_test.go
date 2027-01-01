@@ -1,18 +1,21 @@
 package cipherclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,6 +190,7 @@ func TestSessionClientTradesTheChosenPersonAndProvesTheHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTradeFixture(t, filepath.Join(configDir, "config"), []byte("# sign-in client\n"+SignInClientIDVar+" = "+rig.flow.ClientID+"\n"+SignInClientSecretFileVar+" = "+secretFile+"\n"+SignInIssuerVar+" = https://unused-issuer.example\n"))
+	issued := &issuedIDTokens{issuer: rig.issuer.URL(), base: ownTransport(t)}
 	for _, named := range []struct{ name, own, want string }{
 		{"caller", " " + sessionTradeName + " ", sessionTradeName},
 		{"sign-in", "", "signin-ada@example.com-thumbprint-1"},
@@ -197,11 +201,13 @@ func TestSessionClientTradesTheChosenPersonAndProvesTheHolder(t *testing.T) {
 				read *ReadTrade
 			}{{"ordinary", nil}, {"read", &ReadTrade{AsOf: sessionTradeCut}}} {
 				t.Run(mode.name, func(t *testing.T) {
-					made, request := makeSessionTrade(t, rig.broker, getenvOf(env), named.own, mode.read)
-					if subject := request.Form.Get("subject_token"); strings.Count(subject, ".") != 2 || subject == machineToken {
-						t.Fatal("the broker did not receive the refreshed person's identity token")
+					before := issued.count()
+					made, request := makeSessionTradeOver(t, rig.broker, getenvOf(env), named.own, mode.read, &http.Client{Transport: issued})
+					idToken := issued.latest(t, before)
+					if idToken == machineToken {
+						t.Fatal("the fixture issuer answered the machine's token")
 					}
-					want := sessionTradeForm(oauthwire.SubjectTokenTypePerson, request.Form.Get("subject_token"), named.want, mode.read != nil)
+					want := sessionTradeForm(oauthwire.SubjectTokenTypePerson, idToken, named.want, mode.read != nil)
 					want.Set("actor_token", machineToken)
 					want.Set("actor_token_type", oauthwire.ActorTokenTypeMachine)
 					want.Set("projects", "PRIV PUB")
@@ -406,12 +412,17 @@ func sessionPodEnv(t *testing.T, broker string) map[string]string {
 
 func makeSessionTrade(t *testing.T, broker *stubBroker, getenv func(string) string, own string, read *ReadTrade) (*SessionClient, stubRequest) {
 	t.Helper()
-	before := len(broker.Requests())
-	ctx := testwait.Context(t)
 	httpClient := HTTPClient()
 	if httpClient.Transport == nil {
 		httpClient.Transport = ownTransport(t)
 	}
+	return makeSessionTradeOver(t, broker, getenv, own, read, httpClient)
+}
+
+func makeSessionTradeOver(t *testing.T, broker *stubBroker, getenv func(string) string, own string, read *ReadTrade, httpClient *http.Client) (*SessionClient, stubRequest) {
+	t.Helper()
+	before := len(broker.Requests())
+	ctx := testwait.Context(t)
 	made, err := NewSessionClient(ctx, getenv, own, read, SessionClientOptions{HTTP: httpClient})
 	if err != nil {
 		t.Fatalf("construct the session client: %v", err)
@@ -509,4 +520,49 @@ func checkSessionResourceProof(t *testing.T, client *Client) {
 	if err != nil || !signed.Key.(*ecdsa.PublicKey).Equal(client.Key().Public()) || claims.Method != "GET" || claims.Target != target || !found || token == "" || scheme != "DPoP" || claims.AccessHash != base64.RawURLEncoding.EncodeToString(sum[:]) {
 		t.Fatal("the resource request did not prove the holder key, URI, method, and presented token")
 	}
+}
+
+type issuedIDTokens struct {
+	issuer string
+	base   http.RoundTripper
+	mu     sync.Mutex
+	tokens []string
+}
+
+func (r *issuedIDTokens) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.base.RoundTrip(req)
+	if err != nil || req.URL.Scheme+"://"+req.URL.Host != r.issuer || req.URL.Path != "/token" {
+		return resp, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	var answer struct {
+		IDToken string `json:"id_token"`
+	}
+	if json.Unmarshal(body, &answer) == nil && answer.IDToken != "" {
+		r.mu.Lock()
+		r.tokens = append(r.tokens, answer.IDToken)
+		r.mu.Unlock()
+	}
+	return resp, nil
+}
+
+func (r *issuedIDTokens) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.tokens)
+}
+
+func (r *issuedIDTokens) latest(t *testing.T, before int) string {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.tokens) <= before {
+		t.Fatalf("the fixture issuer at %s answered no identity token during the trade", r.issuer)
+	}
+	return r.tokens[len(r.tokens)-1]
 }
