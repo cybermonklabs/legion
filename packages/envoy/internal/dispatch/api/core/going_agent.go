@@ -552,7 +552,7 @@ var GoingEndWords = map[string]string{
 	goingModelRefused:                         "the model refused to plan this change",
 	goingModelContentFilter:                   "the model's content filter stopped this change",
 	goingModelFailed:                          "the model call failed",
-	goingAgentKilled:                          "the work on this run stopped",
+	goingAgentKilled:                          "planning the change panicked",
 }
 
 var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
