@@ -170,6 +170,8 @@ go_test(
         "pending_evaluations_test.go",
         "print_writes_test.go",
         "queue_test.go",
+        "readiness_sweep_hooks_test.go",
+        "readiness_sweep_nohooks_test.go",
         "ready_facts_test.go",
         "ready_reviews_test.go",
         "ready_test.go",

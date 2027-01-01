@@ -117,7 +117,7 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 		reader := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
 			WithGitHubReadiness([]string{mergewindowtest.Repo})
 		before := len(w.h.GitHub.GraphQLQueries())
-		if err := reader.SweepGitHubReadinessForTest(t.Context()); err != nil {
+		if err := sweepGitHubReadiness(t, reader); err != nil {
 			t.Logf("the readiness sweep over the fake GitHub: %v", err)
 		}
 		reads := 0
