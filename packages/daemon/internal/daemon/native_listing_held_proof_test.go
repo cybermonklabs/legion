@@ -362,6 +362,8 @@ func TestAStopNoticeOfARootWithItsLabelEndsTheTodoBeforeIt(t *testing.T) {
 	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
 	child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, true
 	r := newListedProofRig(t, log, child, lingeringProofRoot())
+	r.w.dispatch.(listedProofLog).issues = map[string]dispatch.Issue{writeRoot: {Key: writeRoot, Project: "CAPTURE", Title: writeRoot,
+		Status: record.DoneStatus, Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}}
 
 	for range 4 {
 		r.listing(7, true)

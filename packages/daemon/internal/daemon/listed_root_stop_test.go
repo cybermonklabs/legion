@@ -276,21 +276,14 @@ func TestAQueuedRootStartsAloneWhereTheTreeOfItsNewParentLeftUnread(t *testing.T
 
 func TestTheFirstLabelStartsAnIssueWhoseParentWasCancelledBeforeIt(t *testing.T) {
 	t.Parallel()
-	label := map[string]func(*historyRig){
-		"its event": func(h *historyRig) { h.deliver(h.store(relabelled)) },
-		"a listing": func(h *historyRig) {
-			h.store(relabelled)
-			h.list(false)
-		},
-		"a restart": func(h *historyRig) {
-			h.store(relabelled)
-			h.restart()
-		},
+	shows := map[string]func(*historyRig){
+		"a listing": func(h *historyRig) { h.list(false) },
+		"a restart": func(h *historyRig) { h.restart() },
 	}
-	for from, read := range label {
-		for _, noticeRead := range []bool{true, false} {
+	for cancelFrom, showsCancel := range shows {
+		for _, labelFrom := range []string{"its event", "a listing", "a restart"} {
 			for _, stoppedAgain := range []bool{false, true} {
-				t.Run(fmt.Sprintf("the label from %s, the notice read %t, a stop after the label %t", from, noticeRead, stoppedAgain), func(t *testing.T) {
+				t.Run(fmt.Sprintf("the cancellation from %s, the label from %s, a stop after the label %t", cancelFrom, labelFrom, stoppedAgain), func(t *testing.T) {
 					t.Parallel()
 					h := historyRigOf(t, rootEdit{field: "title", before: liveParent, after: liveParent}, xpShape{unrecorded: true})
 					h.approveSpecOfLiveParent()
@@ -305,31 +298,24 @@ func TestTheFirstLabelStartsAnIssueWhoseParentWasCancelledBeforeIt(t *testing.T)
 					stop := func(by string, seq int64) intake.IssueHint {
 						return h.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": by, "by_seq": seq, "cause": "cancelled"})
 					}
-					notice := stop(liveParent, cancel.Revision)
-					h.deliver(cancel)
-					if noticeRead {
-						h.deliver(notice)
+					late := []intake.IssueHint{cancel, stop(liveParent, cancel.Revision)}
+					showsCancel(h)
+					h.admit()
+					label := h.store(relabelled)
+					if showsLabel, listed := shows[labelFrom]; listed {
+						showsLabel(h)
+					} else {
+						h.deliver(label)
+					}
+					want := "runs"
+					if stoppedAgain {
+						late, want = append(late, stop(xpStopped, xpBySeq)), "stopped"
 					}
 					h.admit()
-					read(h)
-					var later intake.IssueHint
-					if stoppedAgain {
-						later = stop(xpStopped, xpBySeq)
-					}
-					h.admit()
-					if !noticeRead {
-						h.deliver(notice)
-					}
-					if stoppedAgain {
-						h.deliver(later)
-					}
+					h.deliver(late...)
 					h.list(false)
 					h.admit()
-					got, want := h.end(), "runs"
-					if stoppedAgain {
-						want = "stopped"
-					}
-					if got.Ends != want || got.Tree != xpRoot || got.Failing != "" || want == "runs" && got.Start != firstRun && got.Start != "starts" {
+					if got := h.end(); got.Ends != want || got.Tree != xpRoot || got.Failing != "" || want == "runs" && got.Start != firstRun && got.Start != "starts" {
 						t.Errorf("the issue ends at\n%+v\nwant it a root of its own that %s", got, want)
 					}
 				})

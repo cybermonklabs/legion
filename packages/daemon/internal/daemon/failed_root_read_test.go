@@ -161,7 +161,9 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 						h.restartOn(board)
 					}
 					h.list(false)
-					h.admit()
+					for range 2 {
+						h.admit()
+					}
 					end, reads := listedEnd{}, board.reads.Load()
 					if err := h.pool.QueryRow(t.Context(), `select coalesce(string_agg(told, ', ' order by told), '') from (
 						select issue || ' ' || kind || ' ' || coalesce(payload->>'kind', '') || ' ' || coalesce(payload->>'role', '') as told from outbox where kind <> 'status') notices`).Scan(&end.told); err != nil {
