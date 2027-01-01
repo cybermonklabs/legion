@@ -87,6 +87,35 @@ func TestSessionMail_MV4_ANewerTokenBringsTheNumberOfTheLastMove(t *testing.T) {
 	})
 }
 
+func TestSessionMail_MV4_ANumberThatComesWithADialCounts(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the token for the connection is the newer one", func(t *testing.T, r *mailRig) {
+		older, newer := uint64(3), uint64(4)
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb == native.SessionCallVerbList && (q.list.PathChange == nil || *q.list.PathChange != newer) {
+				return &mailTreatment{answer: tryAgain(10 * time.Second)}
+			}
+			return nil
+		})
+		r.config.Rights.PathChange = &older
+		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+			fresh := rights
+			fresh.PathChange = &newer
+			r.SetRights(fresh)
+			return r.svc.dial(ctx, rights, events)
+		}
+		r.hasList(topicOne)
+		r.start()
+		after(25 * time.Second)
+		if numbers := slices.Compact(r.startsNamed()); !slices.Equal(numbers, []uint64{newer}) {
+			t.Errorf("the starts name the moves %d, want %d alone", numbers, newer)
+		}
+		r.svc.stores("one")
+		after(time.Second)
+		r.host.got("one")
+	})
+}
+
 func TestSessionMail_MV5_BackOnTheOldPathTheConnectionIsTheLastOne(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "three messages are open", func(t *testing.T, r *mailRig) {

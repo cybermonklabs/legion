@@ -475,7 +475,8 @@ func (m *ownMail) connected(l *link) {
 	if m.ending {
 		m.core.list.endPause = m.s.pauseOfTheEnds(m.core.list.endPause)
 	}
-	m.core.list.pathChange = l.rights.PathChange
+	present, _ := m.s.present()
+	m.core.list.pathChange = present.PathChange
 	m.core.connect(l.rights.Context, l.rights.Projects, l.change != m.signed, m.now())
 	m.signed = l.change
 }
