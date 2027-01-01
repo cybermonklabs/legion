@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -20,7 +21,7 @@ func ReadDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 	if err != nil {
 		t.Fatalf("parse the %s query %q: %v", kind, query, err)
 	}
-	now := *api.NewHubClockOfForTest(api.HubClockOfFieldsForTest{Clock: clock.Real()})
+	now := *requestkit.NewHubClockOfForTest(requestkit.HubClockOfFieldsForTest{Clock: clock.Real()})
 	spec := *core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Query: values})
 	if kind == core.DeliveryLivePipelineForTest {
 		at, err := core.ParseOptionalRFC3339ForTest(values, "at", now.Now())

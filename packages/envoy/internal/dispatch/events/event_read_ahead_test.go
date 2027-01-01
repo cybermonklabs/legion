@@ -159,7 +159,7 @@ func awaitReadAhead(t *testing.T, relay *EventStreamRelay) {
 
 func awaitCatchUp(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, reads <-chan relayRead) {
 	t.Helper()
-	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up as it starts", anyRelayTurn)
 	awaitReadAhead(t, relay)
 }
 
@@ -320,6 +320,7 @@ func openHorizonEvent(t *testing.T, database *store.Store) (id int64, commit fun
 		if err := open.Commit(t.Context()); err != nil {
 			t.Fatalf("commit the open event %d: %v", id, err)
 		}
+		wakeRelays(database)
 	}
 }
 
@@ -337,6 +338,7 @@ func commitHorizonEvents(t *testing.T, database *store.Store, count int) []int64
 	if err != nil {
 		t.Fatalf("commit %d events: %v", count, err)
 	}
+	wakeRelays(database)
 	return ids
 }
 
@@ -902,7 +904,7 @@ func TestTheReadAheadLeavesTheLastSpareConnectionToTheOrderedFeed(t *testing.T) 
 	reads := reportRelayReads(relay)
 	ordered, _, head := subscribeRelay(t, relay)
 	log := logCommitted(t, relay)
-	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up as it starts", anyRelayTurn)
 	untilOn(t, fake, database, "the catch-up's read ahead to end", func() bool { return !readingAhead(relay) })
 	statements := readAheadCount(t, registry, readAheadStatementsMetric)
 
@@ -990,28 +992,23 @@ func TestAReadAheadOfManyPagesTakesNoTurnOfTheOrderedFeed(t *testing.T) {
 	}
 }
 
-func TestALostNotificationsEventComesOnceTheRelayListensAgain(t *testing.T) {
+func TestAnEventWithNoWakeComesAtTheNextWake(t *testing.T) {
 	t.Parallel()
 	database := openRelayLog(t)
-	deps := newReadAheadDeps(t, database)
-	relay, fake, _ := newReadAheadRelay(t, deps)
-	dials := recordRelayDials(relay, deps)
+	relay, fake, _ := newReadAheadRelay(t, newReadAheadDeps(t, database))
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, database, relay, reads)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up as it starts to leave no gap", func(read relayRead) bool {
+		return read.gap == GapNone
+	})
+	awaitReadAhead(t, relay)
 
 	release := holdHorizon(t, database)
-	pids := dials.PIDs()
-	var terminated bool
-	if err := database.Pool.QueryRow(t.Context(), `select pg_terminate_backend($1)`, pids[len(pids)-1]).Scan(&terminated); err != nil || !terminated {
-		t.Fatalf("terminate the relay's LISTEN backend: terminated %t (%v), want true", terminated, err)
-	}
-	const what = "the backoff the relay's listener waits after its connection was terminated"
-	backoff := fake.AwaitOneTimer(t, what)
-	lost := commitHorizonEvent(t.Context(), t, database)
-	log.requireNone(t, "no connection of the relay listens", lost)
-	fake.MoveTo(t, what, backoff)
-	log.await(t, fake, database, "once the relay listens again", lost)
+	lost := commitWithNoWake(t, database)
+	requireRelayAsleep(t, relay, fake, "after a commit with no wake")
+	log.requireNone(t, "nothing woke the relay", lost)
+	relay.Wake()
+	log.await(t, fake, database, "once the relay is woken", lost)
 	requireOrderedBelow(t, relay, lost)
 
 	last := release()
@@ -1519,7 +1516,7 @@ func TestTheOrderedFeedLooksAgainForAnEventProvenWhileItReadItsPage(t *testing.T
 	turn := stopBeforeTurn(t, relay)
 	reads := reportRelayReads(relay)
 	ordered, _, _ := subscribeRelay(t, relay)
-	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up as it starts", anyRelayTurn)
 	proveAsAnotherReader := func(id int64) {
 		t.Helper()
 		if safe, err := deps.Horizon().Await(t.Context()); err != nil || safe != id {
@@ -1532,12 +1529,12 @@ func TestTheOrderedFeedLooksAgainForAnEventProvenWhileItReadItsPage(t *testing.T
 
 	turn.holdTurn(t, fake, database, relay)
 	first := commitHorizonEvent(t.Context(), t, database)
-	testwait.Receive(t, "the notification of the first event", wake)
+	testwait.Receive(t, "the wake of the first event", wake)
 	proveAsAnotherReader(first)
 	older, _ := openEventWriter(t.Context(), t, database)
 	insertHorizonEvent(t.Context(), t, older)
 	second := commitHorizonEvent(t.Context(), t, database)
-	testwait.Receive(t, "the notification of the second event", wake)
+	testwait.Receive(t, "the wake of the second event", wake)
 	page.armed.Store(true)
 	turn.letGo()
 	page.await(t, fake, database, "the ordered feed to read its page below the open write")

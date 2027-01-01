@@ -17,8 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,7 +40,7 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 			})
 		}()
 		testwait.Receive(t, "the shared snippet fetch to start", started)
-		deadline := time.Now().Add(store.GitHubSnippetReadTimeout / 3)
+		deadline := time.Now().Add(dispatchgithub.SnippetReadTimeout / 3)
 		api.ServerNatsExitForTest(served).Arm(deadline)
 		api.ServerBackgroundForTest(served).Stop()
 		waited := make(chan time.Time, 1)
@@ -54,7 +55,7 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 		default:
 		}
 		if at := testwait.Receive(t, "the join to return once the exit deadline ended the held snippet fetch", waited); !at.Equal(deadline) {
-			t.Fatalf("the join returned at %s, want at the exit deadline %s, before the fetch's own %s bound", at, deadline, store.GitHubSnippetReadTimeout)
+			t.Fatalf("the join returned at %s, want at the exit deadline %s, before the fetch's own %s bound", at, deadline, dispatchgithub.SnippetReadTimeout)
 		}
 		if err := testwait.Receive(t, "the held snippet fetch's end", ended); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the held snippet fetch ended with %v, want %v", err, context.Canceled)
@@ -96,7 +97,7 @@ func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T)
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 		type requestValue struct{}
-		tagged := githubrate.WithCaller(context.WithValue(t.Context(), requestValue{}, "the starting request's value"), core.ResultsCaller)
+		tagged := githubrate.WithCaller(context.WithValue(t.Context(), requestValue{}, "the starting request's value"), checkkit.ResultsCaller)
 		request, leave := context.WithCancel(tagged)
 		defer leave()
 		type fetchValues struct {
@@ -116,9 +117,9 @@ func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T)
 			})
 		}()
 		got := testwait.Receive(t, "the shared snippet fetch to start", seen)
-		if got.value != "the starting request's value" || got.caller != core.ResultsCaller {
+		if got.value != "the starting request's value" || got.caller != checkkit.ResultsCaller {
 			t.Fatalf("the snippet fetch ran with the request value %v and the GitHub caller %q, want %q and its starting request's %q",
-				got.value, got.caller, "the starting request's value", core.ResultsCaller)
+				got.value, got.caller, "the starting request's value", checkkit.ResultsCaller)
 		}
 	})
 }
@@ -142,7 +143,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 	type answer struct {
 		at     time.Time
 		status int
-		body   apiMoveGithub.GitHubSnippetAnswerForTest
+		body   github.GitHubSnippetAnswerForTest
 		err    error
 	}
 	answered := make(chan answer, 1)
@@ -153,7 +154,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
-		var body apiMoveGithub.GitHubSnippetAnswerForTest
+		var body github.GitHubSnippetAnswerForTest
 		err = json.NewDecoder(response.Body).Decode(&body)
 		answered <- answer{time.Now(), response.StatusCode, body, err}
 	}()
@@ -171,7 +172,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 	}
 	if late := got.at.Sub(deadline); late < 0 || late > time.Second {
 		t.Fatalf("the snippet request was answered %s after the exit deadline, want between 0 and 1s, well before the fetch's own %s bound",
-			late, store.GitHubSnippetReadTimeout)
+			late, dispatchgithub.SnippetReadTimeout)
 	}
 	servedAt := testwait.Receive(t, "the snippet request's handler to return", served)
 	if drainedAt := testwait.Receive(t, "HTTP to drain once the snippet request was answered", drained); drainedAt.Before(servedAt) {

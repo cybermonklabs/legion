@@ -13,12 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func graphTestInput(options GraphTestOptions) api.GraphDepsInput {
+func graphTestInput(options GraphTestOptions) graph.GraphDepsInput {
 	questionMapKeys := options.QuestionMapETagKeys
 	if questionMapKeys == nil {
 		questionMapKeys = apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)
 	}
-	return api.GraphDepsInput{QuestionMapETagKeys: questionMapKeys}
+	return graph.GraphDepsInput{QuestionMapETagKeys: questionMapKeys}
 }
 
 func graphTestServed(options GraphTestOptions, served *api.ServerForTest) {

@@ -5,8 +5,8 @@ accounts {
   MAILBOXES {
     jetstream: enabled
     exports: [
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
@@ -18,8 +18,6 @@ accounts {
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_2"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_3"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
-      {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
-      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
@@ -79,19 +77,74 @@ accounts {
     exports: [
       {"accounts": ["CLIENTS", "CATCHUP_STORE", "ROLE", "TOPOLOGY", "STEPDOWN", "FANOUT", "READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["CATCHUP_STORE"], "service": "$KV.envoy_session_records.>"}
-      {"accounts": ["CATCHUP_STORE", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
+      {"accounts": ["CATCHUP_STORE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
+      {"accounts": ["CATCHUP_STORE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_fanout"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_fanout"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6.>"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-7"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7.>"}
+      {"accounts": ["TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_session_records"}
       {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_outcomes"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout"}
+      {"accounts": ["STEPDOWN"], "service": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.newest.*.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.behind.*.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.place.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.owner.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.log"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.mailboxes"}
+      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
-      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-1"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-2"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-3"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-4"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-5"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-6"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-7"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-7"}
       {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
       {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
@@ -185,10 +238,38 @@ accounts {
   FANOUT {
     imports: [
       {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.session.>"}}
-      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.fence.>"}}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.newest.*.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.behind.*.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.place.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.owner.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.sign.*"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.loss.log"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.loss.mailboxes"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_fanout_liveness.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}, "share": true}
-      {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-7"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-7"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }
@@ -198,6 +279,36 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-7"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }
@@ -205,6 +316,7 @@ accounts {
   STEPDOWN {
     imports: [
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0"}, "share": true}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_1"}, "share": true}
@@ -214,6 +326,8 @@ accounts {
       {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_succession"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_session_records"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_role_outcomes"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }

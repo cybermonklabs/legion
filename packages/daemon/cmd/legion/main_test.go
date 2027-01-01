@@ -98,13 +98,6 @@ func TestMain(m *testing.M) {
 		serveClaudeDescriptionMCP(os.Stdin, os.Stdout)
 		os.Exit(0)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
-		if err := privateNamesGraphQLStdin(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-standin" {
 		os.Exit(ghRelayStandIn(os.Args[2:]))
 	}
@@ -114,9 +107,6 @@ func TestMain(m *testing.M) {
 	legiontest.Hermetic()
 	leakguardCurl, leakguardLsRemoteOrigin = leakguardtest.NoCurl, leakguardtest.NoGitHub
 	if os.Getenv(testMainEnv) == "1" {
-		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
-			ghProvenCheckSHA256 = proven
-		}
 		if after := os.Getenv(testConfigChangeEnv); after != "" {
 			ghReadConfig = ghConfigChangedAfter(after)
 		}
@@ -199,6 +189,9 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("GORACE", copyGORACE); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
+	}
+	if os.Getenv("TEST_GH_RELAY_LOCK_PATH") == "" {
+		testwait.SkipChildTests("TestTheCacheLockHolder")
 	}
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
 }
@@ -737,6 +730,34 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 }
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
+func TestStartWarnsOnceAboutAnUncheckedDefault(t *testing.T) {
+	legions := legiontest.LegionState(t)
+	claim(t, legions, registry.Entry{
+		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
+		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
+	})
+	config := projectsConfig(t, "projects:\n  DEMO:\n    default_steps: [implementer, acceptance:owner]\n")
+	var errb bytes.Buffer
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb)
+	const want = "projects.DEMO.default_steps: no task checks implementer. Add a task whose attests names implementer."
+	warnings := 0
+	for line := range strings.Lines(errb.String()) {
+		var record struct{ Level, Msg string }
+		if json.Unmarshal([]byte(line), &record) == nil && record.Level == "WARN" && record.Msg == want {
+			warnings++
+		}
+	}
+	if code != 1 || warnings != 1 || !strings.Contains(errb.String(), "DEMO is already running") {
+		t.Fatalf("exit = %d, warnings = %d, stderr = %q; want one warning and the running daemon refusal", code, warnings, errb.String())
+	}
+	errb.Reset()
+	code = runDaemon(t, context.Background(), []string{"legion", "probe-boot", "--config", config}, io.Discard, &errb)
+	if code != 1 || !strings.Contains(errb.String(), `runtime "tmux" has none`) {
+		t.Fatalf("boot probe exit = %d, stderr = %q; want the tmux runtime refusal after loading the configuration", code, errb.String())
+	}
+}
+
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    production_check: off\n")
@@ -755,7 +776,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	legiontest.LegionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
+	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, acceptance:owner]\n")
 
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
@@ -763,10 +784,20 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	const runs = " — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
-		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
+		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, acceptance:owner]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+
+	config = projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, acceptance:owner]\n")
+	out.Reset()
+	errb.Reset()
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	want = "legion config check: projects.OTHER.default_steps: no task checks implementer. Add a task whose attests names implementer.\n"
+	if code != 1 || out.Len() != 0 || errb.String() != want {
+		t.Fatalf("unchecked default: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
+			code, out.String(), errb.String(), want)
 	}
 
 	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {

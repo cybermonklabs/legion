@@ -115,6 +115,20 @@ func TestAPodTellsOfTheReportsThatEndWithItsDisk(t *testing.T) {
 	}
 }
 
+func TestAPodStillTellsOfItsReportsWhenNoRoleRunsAnAgentProgramAnyMore(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	pod := g.spawn(workerSpec(t)).Sandbox
+	g.reportLauncher(workerToken, shimwire.LauncherState{UnsentReports: 2})
+	if held := g.r.UnsentReports(testTree, pod.PodUID); held.Count != 2 || len(held.Unknown) != 0 {
+		t.Errorf("the pod holds %+v, want the 2 reports of the tester and nothing that nobody knows", held)
+	}
+	dropLauncher(t, g, workerToken)
+	if held := g.r.UnsentReports(testTree, pod.PodUID); held.Count != 0 || len(held.Unknown) != 0 {
+		t.Errorf("the pod holds %+v, want nothing: a launcher that is away holds no pod without agent programs", held)
+	}
+}
+
 func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 	t.Parallel()
 	unbound := func(t *testing.T) (*rig, runtime.Locator, runtime.SpawnSpec) {

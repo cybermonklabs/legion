@@ -112,10 +112,6 @@ type NotApplied struct {
 	Reason string
 }
 
-func (n *NotApplied) Error() string {
-	return "the rewrite is not applied: " + n.Reason
-}
-
 func (n *NotApplied) Told() string {
 	reason := []rune(n.Reason)
 	if len(reason) > 0 {

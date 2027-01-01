@@ -259,15 +259,81 @@
       "answers": "one"
     },
     {
-      "from": "MAILBOXES",
+      "from": "STORE",
       "to": "FANOUT",
-      "subject": "notifications.envoy.mailbox.fence.>",
+      "subject": "$KV.envoy_fanout.newest.*.*",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$KV.envoy_fanout.behind.*.*",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$KV.envoy_fanout.place.*",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$KV.envoy_fanout.owner.*",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$KV.envoy_fanout.sign.*",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$KV.envoy_fanout.loss.log",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$KV.envoy_fanout.loss.mailboxes",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$KV.envoy_fanout_liveness.*",
       "answers": "one"
     },
     {
       "from": "MAILBOXES",
       "to": "FANOUT",
-      "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "FANOUT",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
       "answers": "one"
     },
     {
@@ -279,7 +345,109 @@
     {
       "from": "STORE",
       "to": "FANOUT",
-      "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0",
+      "answers": "many"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-1",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-1",
+      "answers": "many"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-2",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-2",
+      "answers": "many"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-3",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-3",
+      "answers": "many"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-4",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-4",
+      "answers": "many"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-5",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-5",
+      "answers": "many"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-6",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-6",
+      "answers": "many"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-7",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "FANOUT",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-7",
       "answers": "many"
     },
     { "from": "STORE", "to": "TOPOLOGY", "subject": "$JS.API.INFO", "answers": "read" },
@@ -301,7 +469,205 @@
       "subject": "$JS.API.STREAM.UPDATE.KV_envoy_session_records",
       "answers": "one"
     },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-0",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-1",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-1.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-2",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-2.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-3",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-3.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-4",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-4.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-5",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-5.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-6",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-6.>",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.INFO.KV_envoy_fanout.fanout-rows-7",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-7.>",
+      "answers": "one"
+    },
     { "from": "STORE", "to": "STEPDOWN", "subject": "$JS.API.INFO", "answers": "read" },
+    {
+      "from": "STORE",
+      "to": "STEPDOWN",
+      "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "STEPDOWN",
+      "subject": "$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "STEPDOWN",
+      "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>",
+      "answers": "one"
+    },
     {
       "from": "MAILBOXES",
       "to": "STEPDOWN",
@@ -754,7 +1120,7 @@
     },
     {
       "pattern": "notifications.legion.wake",
-      "writer_accounts": ["CLIENTS", "ROLE"],
+      "writer_accounts": ["CLIENTS", "FANOUT", "ROLE"],
       "capture_account": ""
     },
     {
@@ -885,11 +1251,6 @@
     },
     {
       "pattern": "envoy.intake.deliveries.fence",
-      "writer_accounts": [],
-      "capture_account": ""
-    },
-    {
-      "pattern": "$KV.envoy_waiting_items.>",
       "writer_accounts": [],
       "capture_account": ""
     },

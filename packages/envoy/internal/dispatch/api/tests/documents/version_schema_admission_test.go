@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -150,7 +152,7 @@ func declaredStoredReads(t *testing.T) {
 				t.Errorf("GET %s over %s answers %d %s, want 200 and the stored bytes %q", target, v.Name, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()), d.plainText)
 			}
 		}
-		if response := read(plain + "/versions/2"); response.Code != http.StatusOK || apitest.DecodeBody[core.ArtifactVersionTextForTest](t, response).Markdown != d.plainText {
+		if response := read(plain + "/versions/2"); response.Code != http.StatusOK || apitest.DecodeBody[apidocuments.ArtifactVersionTextForTest](t, response).Markdown != d.plainText {
 			t.Errorf("GET %s/versions/2 over %s answers %d %s, want 200 and the stored markdown %q", plain, v.Name, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()), d.plainText)
 		}
 		for _, target := range []string{owner + "/artifacts/" + d.plain.Slug + "/blocks", project + "/artifacts/" + d.inProject.Slug + "/blocks"} {
@@ -163,7 +165,7 @@ func declaredStoredReads(t *testing.T) {
 		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
 		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
 		bare := apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text", cut), false)
-		var text core.ArtifactTextForTest
+		var text documentkit.ArtifactTextForTest
 		if err := json.Unmarshal(bare.Body.Bytes(), &text); bare.Code != http.StatusOK || err != nil || text.Markdown != d.plainText {
 			t.Errorf("GET %s/text at a cut over %s answers %d %s, want 200 and the stored markdown %q, which it serves unparsed", plain, v.Name, bare.Code, apitest.AbbreviateAnswer(bare.Body.Bytes()), d.plainText)
 		}
@@ -214,6 +216,7 @@ func declaredLatestFootnotes(t *testing.T) {
 	}
 	stored := make([]string, len(variants))
 	for index, v := range variants {
+		apitest.StoreNewerElement(t, documents, database, issues[index].PrimaryArtifactID, 1, v)
 		stored[index] = apitest.StoreDeclaredVersion(t, database, issues[index].PrimaryArtifactID, 1, v)
 	}
 	type drawnTree struct{ target, path string }
@@ -541,6 +544,7 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 	if stored := apitest.VersionText(t, database, document.ID, latest); !strings.Contains(stored, "Which count goes first?") {
 		t.Fatalf("the settlement left version %d holding %q, want the browser's ask", latest, stored)
 	}
+	apitest.StoreNewerElement(t, service, database, document.ID, latest, v)
 	apitest.StoreDeclaredVersion(t, database, document.ID, latest, v)
 	halfDonePrune(t, database, document.ID)
 	// An open document that only lacks newer rows is read without a whole load.
