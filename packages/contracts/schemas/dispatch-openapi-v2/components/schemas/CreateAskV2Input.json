@@ -85,6 +85,13 @@
         "string"
       ]
     },
+    "uploads": {
+      "description": "Only with the query dry_run=true: images to upload before the ask, each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload as the upload itself would be refused, and checks the question with every picture's line.",
+      "items": {
+        "$ref": "#/components/schemas/AskPictureUpload"
+      },
+      "type": "array"
+    },
     "urgency": {
       "enum": [
         "low",

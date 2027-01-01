@@ -61,6 +61,13 @@
       "description": "Omit to keep the attached reference, send a Dispatch reference to replace it, or send an empty string to clear it. For a block-backed ask, edit the document.",
       "type": "string"
     },
+    "uploads": {
+      "description": "Only with the query dry_run=true: images to upload before the edit, each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored.",
+      "items": {
+        "$ref": "#/components/schemas/AskPictureUpload"
+      },
+      "type": "array"
+    },
     "urgency": {
       "enum": [
         "low",
