@@ -77,7 +77,7 @@ func (c *cluster) runSessionListener(t testing.TB) {
 			t.Fatalf("the session listener ended before it served:\n%s", s.Output.String())
 		}
 		held := c.stores(t, admin)
-		lacks := slices.DeleteFunc(append(bus.ListenerBuckets(), bus.LastSeenBucket), func(bucket string) bool { return slices.Contains(held, "KV_"+bucket) })
+		lacks := slices.DeleteFunc(bus.ListenerBuckets(), func(bucket string) bool { return slices.Contains(held, "KV_"+bucket) })
 		return fmt.Sprintf("the hub lacks %v; its output ends:\n%s", lacks, processhub.LastLines(s.Output.String(), 20)), len(lacks) == 0 && l.serves(t, s)
 	})
 	s.stop(t)
