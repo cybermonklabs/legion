@@ -10,7 +10,6 @@
     "route": "agent-artifact",
     "path": "/agents/{session}/artifacts/{document}"
   },
-  { "id": "machines", "route": "machines", "path": "/machines" },
   { "id": "machine", "route": "machine", "path": "/machines/{machine}" },
   { "id": "issue:spec", "route": "issue", "path": "/issues/{issue}/spec" },
   { "id": "issue:verification", "route": "issue", "path": "/issues/{issue}/verification" },

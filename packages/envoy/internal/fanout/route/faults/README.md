@@ -43,6 +43,9 @@ Each row with such a hash fails, `a gap` among them, since its id is not 64 lowe
 `listener-fields-kept.patch` stores what Dispatch's event holds for its servers alone: the project of each changed reference and the truncated projects.
 `TestACopyHoldsNothingThatDispatchStoresForItsServersAlone` must fail.
 
+`protecting-projects-left-out.patch` makes each copy without the list of the projects that protect its message.
+`TestACopyNamesTheProjectsThatProtectItsMessageOrIsNotMade` must fail.
+
 `github-body-kept.patch` keeps `github_body` in the copy and in its size.
 `TestGitHubsBodyDoesNotCountInTheSize` must fail: a pull-request event whose `github_body` alone passes 1,000,000 bytes becomes a too_large word.
 

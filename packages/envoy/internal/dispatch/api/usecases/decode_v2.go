@@ -300,6 +300,14 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}
 	form, err := reader.ReadForm(1 << 20)
+	if err == nil {
+		defer func() {
+			if err := form.RemoveAll(); err != nil {
+				slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
+			}
+		}()
+		err = core.ReadPastForm(r.Body)
+	}
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
@@ -316,11 +324,6 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		}
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}
-	defer func() {
-		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
-		}
-	}()
 	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
 	if err != nil {
 		return err

@@ -40,6 +40,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from quality_set import Diagnostic, with_diagnostics
+
 SEARCH_QUALITY_VERSION = "1"
 SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
 LIST_LIMIT = 200
@@ -339,6 +341,7 @@ _CLI_STATUSES = {
     "RATE_LIMITED": 503,
     "RECOVERY_UNREADABLE": 503,
     "REFERENCES_TIMEOUT": 503,
+    "REQUEST_BODIES_BUSY": 503,
     "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503,
     "REWRITE_NO_MODEL": 503,
@@ -525,10 +528,12 @@ def _token():
     if path:
         try:
             return read_bearer(path)
-        except UnicodeError:
+        except (OSError, UnicodeError) as error:
+            with_diagnostics(error, Diagnostic("DISPATCH_TOKEN_FILE", "cannot read bearer file"))
             raise
         except ValueError as error:
-            raise RuntimeError(f"DISPATCH_TOKEN_FILE: {error}") from None
+            raise with_diagnostics(RuntimeError(f"DISPATCH_TOKEN_FILE: {error}"),
+                                   Diagnostic("DISPATCH_TOKEN_FILE", str(error))) from None
     token = os.environ.get("DISPATCH_TOKEN", "").strip()
     if not token:
         raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")

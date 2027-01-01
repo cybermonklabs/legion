@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -259,6 +260,27 @@ func TestTheDocumentDeclaresABodyForTheInstructedRewriteAlone(t *testing.T) {
 	if declared, required := bodyOf("/asks/{id}/instructed-rewrites"); !declared || required {
 		t.Errorf("the /api/v2 document declares POST /asks/{id}/instructed-rewrites's body %v and required %v, want declared and not required",
 			declared, required)
+	}
+}
+
+// The route reads its body itself, since a plain Rewrite takes none.
+func TestARewriteRefusesABodyPastItsLimitAsEveryRouteDoes(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, nil)
+	id := rig.Ask(apitest.RewriteQuestion)
+	for _, key := range []string{"", "rewrite-press-1"} {
+		request := apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/rewrites", strings.Repeat(" ", int(core.MaxJSONRequestBytes)+1), "alice")
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := httptest.NewRecorder()
+		rig.Handler.ServeHTTP(response, request)
+		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
+			t.Errorf("under the key %q: %d %s, want 413 REQUEST_TOO_LARGE", key, response.Code, response.Body.String())
+		}
+	}
+	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
+		t.Errorf("%d runs after the refused rewrites, want none", runs)
 	}
 }
 

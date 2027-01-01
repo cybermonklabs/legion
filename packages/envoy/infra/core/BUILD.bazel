@@ -95,14 +95,12 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/principal",
-        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
         "//packages/envoy/natslevel",
         "//packages/envoy/natsurl",
-        "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -174,6 +172,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":core"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
@@ -226,8 +225,8 @@ go_tagged_test(
         ":core",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_paced_relay",
+        "//packages/envoy/cmd/listener:listener_test_store_wait",
         "@ci_nats_2_15_4_alpine",
     ],
     deadline = 60,
@@ -244,13 +243,16 @@ go_tagged_test(
             {
                 "binaries": [
                     {
-                        "flags": [],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                        "flags": [
+                            "-ldflags",
+                            "-X main.storeRequestWaitBuild=2h0m0s",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_store_wait)",
                     },
                     {
                         "flags": [
                             "-ldflags",
-                            "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
+                            "-X main.storeRequestWaitBuild=2h0m0s -X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
                         ],
                         "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_paced_relay)",
                     },
@@ -272,6 +274,29 @@ _LAYOUTLIVE_PARTS = {
     "layoutlive_census_test": [
         "TestNoReaderAccountImportsTheSystemAPIRoute",
         "TestTheCensusReadsTheDefaultRender",
+    ],
+    "layoutlive_containment_test": [
+        "TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut",
+        "TestEachStoreAccountsOperatorUserReachesOnlyItsAccount",
+        "TestNoPushConsumerReachesDispatchsOutboxInbox",
+        "TestTheCatchupStoreReachesItsStorageThroughItsImports",
+        "TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox",
+        "TestTheContainmentRenderKeepsDispatchsInboxSubscribe",
+        "TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone",
+    ],
+    "layoutlive_first_hold_test": [
+        "TestAPlaceholderInANameCarriesACatchupSession",
+        "TestAResidualKeptPublishFromCLIENTSIsNotStored",
+        "TestAnOperationOfOneAccountThroughAnotherIsRefused",
+        "TestClickHouseReceivesOnlyItsOwnReplies",
+        "TestEachFamilysNamedWriterPublishesAndOthersAreRefused",
+        "TestEveryClosedListFamilyAndLegionLaneStillLands",
+        "TestNoAnswerFromCLIENTSLandsOnAProtectedFamily",
+        "TestNoUserIsLeftInG",
+        "TestOnlyStoredMailboxFramesReachTheirSession",
+        "TestTheCatchupSessionExportAnswersThroughCLIENTS",
+        "TestTheHeldOperatorRestoresIntoJETSTREAM",
+        "TestTodaysOperationsWorkThroughCLIENTS",
     ],
     "layoutlive_hold_census_test": [
         "TestTheHoldCensusSeesEveryAccount",
@@ -330,16 +355,28 @@ go_test(
         "-test.skip",
         anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests] + _POD_LOGIN_TESTS),
     ],
-    data = glob(["testdata/**"]) + ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/envoy-admin",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],  # keep
     deadline = 60,  # keep
     embed = [":core"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "calloutd",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+            }],
+        },
+        {
+            "command": "envoy-admin",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/envoy-admin)",
+            }],
+        },
+    ])},  # keep
     race = "on",  # keep
     shared_inner = True,
     tags = ["cpu:2"],
@@ -354,6 +391,8 @@ go_test(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/sessionmove/sessionmovetest",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

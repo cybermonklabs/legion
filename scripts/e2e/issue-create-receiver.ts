@@ -450,7 +450,7 @@ async function seed() {
     default_assignee: input.person,
   });
   need(other.response.status === 201, "real-api-create-other-public-project");
-  const parent = await browser("POST", "/api/v1/issues", {
+  const parent = await browser("POST", "/api/v2/issues", {
     project: "RCVR",
     title: "Receiver proof parent",
     force: true,

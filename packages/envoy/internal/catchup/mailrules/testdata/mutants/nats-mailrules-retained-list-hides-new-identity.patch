@@ -3,8 +3,9 @@
 # must fail: TestARenewalReadsTheLogIdentityBeforeSending
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -47,6 +47,6 @@
- 			passedOver := passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, found)
+@@ -55,7 +55,7 @@
+ 			}
+ 			passedOver := passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, f.RowLogID, found, &found)
  			if sameWriting && !passedOver {
 -				return LandingDecision{Take: &found, Gap: newLogGap || (found.WriteID == f.Finished.WriteID && f.Finished.LogID == f.LogID && found.Number > f.Finished.Number)}
 +				return LandingDecision{Take: &found}

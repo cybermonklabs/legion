@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"cmp"
 	"sort"
 	"strings"
 
@@ -32,13 +33,7 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 			if err := treeDepthError(depth); err != nil {
 				return err
 			}
-			inner := block
-			if value, ok := node.GetAttributeValue(BlockIDAttr); ok {
-				if id, ok := value.(string); ok && id != "" {
-					inner = id
-				}
-			}
-			if err := a.collect(&node.YXmlFragment, client, inner, since, only, depth+1); err != nil {
+			if err := a.collect(&node.YXmlFragment, client, cmp.Or(blockIDOf(node), block), since, only, depth+1); err != nil {
 				return err
 			}
 		case *crdt.YXmlText:
@@ -52,19 +47,142 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 					continue
 				}
 			}
-			for item := yTextStart(node); item != nil; item = item.Right {
-				if item.Deleted || item.ID.Client != client || item.ID.Clock < since {
-					continue
-				}
-				content, isString := item.Content.(*crdt.ContentString)
-				if !isString {
-					continue
-				}
-				a[block] = append(a[block], ClockRun{From: item.ID.Clock, To: item.ID.Clock + uint64(content.Len())})
+			if runs := authoredRuns(node, client, since); len(runs) > 0 {
+				a[block] = append(a[block], runs...)
 			}
 		}
 	}
 	return nil
+}
+
+func blockIDOf(node *crdt.YXmlElement) string {
+	value, _ := node.GetAttributeValue(BlockIDAttr)
+	id, _ := value.(string)
+	return id
+}
+
+func authoredRuns(text *crdt.YXmlText, client crdt.ClientID, since uint64) []ClockRun {
+	var runs []ClockRun
+	for item := yTextStart(text); item != nil; item = item.Right {
+		if item.Deleted || item.ID.Client != client || item.ID.Clock < since {
+			continue
+		}
+		if content, isString := item.Content.(*crdt.ContentString); isString {
+			runs = append(runs, ClockRun{From: item.ID.Clock, To: item.ID.Clock + uint64(content.Len())})
+		}
+	}
+	return runs
+}
+
+// TextHolders are the elements and texts around one client's text in a document, outermost first.
+type TextHolders []textHolder
+
+type textHolder struct {
+	item  crdt.ID
+	block string
+	inner TextHolders
+}
+
+// Holders answers the elements and texts around the runs of want in frag, where client wrote them at clock since
+// or later. It reads the top-level blocks that hold a run, and answers false where frag no longer holds each run
+// in its block. The caller keeps the document from changing.
+func (want AuthoredText) Holders(frag *crdt.YXmlFragment, client crdt.ClientID, since uint64) (TextHolders, bool) {
+	runs := crdt.NewIDSet()
+	for _, written := range want {
+		for _, run := range written {
+			runs.Add(client, run.From, run.To-run.From)
+		}
+	}
+	blocks, untraced := frag.ChildrenHolding(runs)
+	if !untraced.IsEmpty() {
+		return nil, false
+	}
+	walk := holderWalk{client: client, since: since, want: want, have: AuthoredText{}}
+	holders, whole := walk.holders(frag, "", 1, blocks.HasID)
+	return holders, whole && len(want.Missing(walk.have)) == 0
+}
+
+type holderWalk struct {
+	client     crdt.ClientID
+	since      uint64
+	want, have AuthoredText
+}
+
+func (w *holderWalk) holders(frag *crdt.YXmlFragment, block string, depth int, reads func(crdt.ID) bool) (TextHolders, bool) {
+	children := frag.Children()
+	items, paired := childItems(frag, len(children))
+	if !paired || len(children) > 0 && treeDepthError(depth) != nil {
+		return nil, false
+	}
+	var holders TextHolders
+	for index, child := range children {
+		if reads != nil && !reads(items[index]) {
+			continue
+		}
+		switch node := child.(type) {
+		case *crdt.YXmlElement:
+			id := blockIDOf(node)
+			inner, whole := w.holders(&node.YXmlFragment, cmp.Or(id, block), depth+1, nil)
+			if !whole {
+				return nil, false
+			}
+			if len(inner) > 0 {
+				holders = append(holders, textHolder{item: items[index], block: id, inner: inner})
+			}
+		case *crdt.YXmlText:
+			if _, wanted := w.want[block]; !wanted {
+				continue
+			}
+			if runs := authoredRuns(node, w.client, w.since); len(runs) > 0 {
+				w.have[block] = append(w.have[block], runs...)
+				holders = append(holders, textHolder{item: items[index]})
+			}
+		}
+	}
+	return holders, true
+}
+
+func childItems(frag *crdt.YXmlFragment, children int) ([]crdt.ID, bool) {
+	items := make([]crdt.ID, 0, children)
+	frag.EachChildItem(func(item crdt.ID, _ uint64, deleted bool) bool {
+		if !deleted {
+			items = append(items, item)
+		}
+		return true
+	})
+	return items, len(items) == children
+}
+
+// StandIn answers whether frag still holds each holder where it was, each element under the same block id. seen is
+// the state vector of frag's document: a holder that this document has not seen stands, since nothing in it can
+// have removed it. The caller keeps the document from changing.
+func (holders TextHolders) StandIn(frag *crdt.YXmlFragment, seen crdt.StateVector) bool {
+	known := make(map[crdt.ID]textHolder, len(holders))
+	for _, holder := range holders {
+		if holder.item.Clock < seen[holder.item.Client] {
+			known[holder.item] = holder
+		}
+	}
+	if len(known) == 0 {
+		return true
+	}
+	children := frag.Children()
+	items, paired := childItems(frag, len(children))
+	if !paired {
+		return false
+	}
+	standing := 0
+	for index, child := range children {
+		holder, held := known[items[index]]
+		if !held {
+			continue
+		}
+		if node, element := child.(*crdt.YXmlElement); element && (blockIDOf(node) != holder.block || !holder.inner.StandIn(&node.YXmlFragment, seen)) {
+			return false
+		}
+		standing++
+	}
+	return standing == len(known)
 }
 
 func (want AuthoredText) Missing(have AuthoredText) map[string]struct{} {

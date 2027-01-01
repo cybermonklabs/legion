@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1260,5 +1261,142 @@ func TestACheckerRunsAChangedCheckAgain(t *testing.T) {
 				t.Fatalf("the %s's rerun after a pass of the changed check = %+v, want its pass standing", role, a)
 			}
 		})
+	}
+}
+
+func TestReviewDecidedDuringPullScopeSettlementRunsALaterCheck(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"direct report", "settled after CI"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			const head = apitest.TaskWorkflowHead
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
+			f.ReportJoin(t, f.Take(t, "join", f.Team), head, head)
+			attempt := f.Take(t, "review", f.Team)
+			worker := f.Worker(t, "session-review")
+			binding := f.ConfirmAt(t, attempt, worker, head)
+			settleTaskPullScope(t, f, nil)
+
+			submit := func() report.Receipt {
+				return f.ReportFor(t, attempt, binding, worker, report.Facts{
+					Summary: "Reviewed the change", Verdict: "pass", Commit: head, Body: "{}",
+				})
+			}
+			var receipt report.Receipt
+			markAnotherTaskPull(t, f, apitest.SettlementPull+1)
+			if path == "settled after CI" {
+				ci := cieventstest.New(t, f.Database.Pool)
+				run := cieventstest.Run{Repo: apitest.SettlementRepo, SHA: head, Name: "build", ID: 21, SuiteID: 20, Status: "in_progress"}
+				ci.Runs(run)
+				receipt = submit()
+				if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); a.Decision != report.TaskWaiting {
+					t.Fatalf("review while CI ran = %s, want waiting", a.Decision)
+				}
+				run.Conclusion, run.Status = "success", "completed"
+				ci.Runs(run)
+				settleTaskPullScope(t, f, func() { markAnotherTaskPull(t, f, apitest.SettlementPull+2) })
+				if len(f.ScopeMarks(t)) == 0 {
+					t.Fatal("the later pull update's mark did not survive the first publication")
+				}
+				if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !a.PassStands {
+					t.Fatalf("the review did not settle when CI ended: %s", a.Decision)
+				}
+				settleTaskPullScope(t, f, nil)
+			} else {
+				settleTaskPullScope(t, f, func() { receipt = submit() })
+			}
+			before := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			if before.Report == nil || before.Report.ID != receipt.ID || !before.PassStands {
+				t.Fatalf("review after scope settlement = %+v, want the original receipt standing", before)
+			}
+
+			testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+				apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the change."))
+			settleTaskPullScope(t, f, nil)
+			after := f.Workflow(t)
+			slot := apitest.TaskSlotIn(t, after, "review")
+			if a := apitest.TaskAttemptIn(t, after, attempt); a.PassStands || a.Decision != report.TaskWaiting || !slot.Ready {
+				t.Fatalf("after adding a manual check, review decision = %s, serial = %d, pass stands = %t, ready = %t; want the reviewer ready to run it",
+					a.Decision, a.CheckSerial, a.PassStands, slot.Ready)
+			}
+			if next := f.Take(t, "review", f.Team); next == attempt {
+				t.Fatal("taking the owed review reused the finished attempt")
+			}
+		})
+	}
+}
+
+func TestDependentReportDuringPullScopeSettlementKeepsItsPass(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
+		map[string]any{"id": "consume", "role": "reviewer", "needs": []string{"test"}},
+		map[string]any{"id": "next", "role": "implementer", "merges": false, "needs": []string{"consume"}})
+	work := f.Take(t, "work", f.Team)
+	worker := f.Worker(t, "session-work")
+	f.ReportFor(t, work, f.ConfirmAt(t, work, worker, head), worker,
+		report.Facts{Summary: "Implemented the change", Commit: head, Body: "{}"})
+	settleTaskPullScope(t, f, nil)
+	test := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-test")
+	f.ReportFor(t, test, f.ConfirmAt(t, test, tester, head), tester,
+		report.Facts{Summary: "Tested the change", Commit: head, Body: "{}"})
+	if a := apitest.TaskAttemptIn(t, f.Workflow(t), test); !a.PassStands || a.CheckSerial == 0 {
+		t.Fatalf("tester had no settled standing pass before the pull update: %+v", a)
+	}
+	attempt := f.Take(t, "consume", f.Team)
+	reviewer := f.Worker(t, "session-consume")
+	binding := f.ConfirmAt(t, attempt, reviewer, head)
+
+	var receipt report.Receipt
+	markAnotherTaskPull(t, f, apitest.SettlementPull+1)
+	settleTaskPullScope(t, f, func() {
+		if a := apitest.TaskAttemptIn(t, f.Workflow(t), test); a.PassStands {
+			t.Fatal("test pass still counted while its pull scope was pending")
+		}
+		receipt = f.ReportFor(t, attempt, binding, reviewer,
+			report.Facts{Summary: "Reviewed the tested change", Verdict: "pass", Commit: head, Body: "{}"})
+		view := f.Workflow(t)
+		if apitest.TaskAttemptIn(t, view, attempt).PassStands || apitest.TaskSlotIn(t, view, "next").Ready {
+			t.Fatal("the dependent report released its successor before its input regained standing")
+		}
+	})
+	after := f.Workflow(t)
+	if a := apitest.TaskAttemptIn(t, after, test); !a.PassStands {
+		t.Fatalf("the test did not regain standing after scope settlement: %+v", a)
+	}
+	a := apitest.TaskAttemptIn(t, after, attempt)
+	retry, next := apitest.TaskSlotIn(t, after, "consume").Ready, apitest.TaskSlotIn(t, after, "next").Ready
+	if a.Report == nil || a.Report.ID != receipt.ID || !a.PassStands || retry || !next {
+		t.Fatalf("dependent after scope settlement: decision = %s, standing = %t, ready to rerun = %t, successor ready = %t; want the original pass to release its successor",
+			a.Decision, a.PassStands, retry, next)
+	}
+}
+
+func markAnotherTaskPull(t *testing.T, f testserver.TaskSettlementFixture, number int) {
+	t.Helper()
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, number, apitest.NewHeadCommit, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, number)
+}
+
+func settleTaskPullScope(t *testing.T, f testserver.TaskSettlementFixture, during func()) {
+	t.Helper()
+	if len(f.ScopeMarks(t)) == 0 {
+		t.Fatal("expected a pull scope mark before settling")
+	}
+	if during != nil {
+		hook := core.CheckStatesHooksAfterComputeForTest(apidelivery.CheckStatesSettlerHooksForTest(f.Settler))
+		*hook = func(issue string) {
+			if issue != f.Issue.Key || len(f.ScopeMarks(t)) == 0 {
+				t.Fatalf("settlement reached publication without the scope mark on %s", f.Issue.Key)
+			}
+			during()
+			*hook = nil
+		}
+	}
+	if _, err := apidelivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
+		t.Fatal(err)
 	}
 }
