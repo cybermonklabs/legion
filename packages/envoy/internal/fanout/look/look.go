@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -219,6 +220,9 @@ func NewMailboxes(store Store, leader Leader, cfg Config) *Mailboxes {
 func (m *Mailboxes) look(own Copy) func(context.Context) (Look, error) {
 	return func(ctx context.Context) (Look, error) {
 		message, mailboxes, err := m.at(ctx, own.Seq)
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			mailboxes, err = m.bounds(ctx)
+		}
 		if err != nil {
 			return Look{}, err
 		}
@@ -235,9 +239,10 @@ func (m *Mailboxes) look(own Copy) func(context.Context) (Look, error) {
 	}
 }
 
-// Copy looks at a session's own copy. It tries a Missing one a Retry apart, until the leader has
-// shown it missing twenty times, which makes it Damaged. It returns Above at once, so that the
-// caller can hold every session's mailbox writes.
+// Copy looks at a session's own copy. One that the leader lists and cannot read is Missing too, since no
+// reader gets it either. It tries a Missing one a Retry apart, until the leader has shown it missing
+// twenty times, which makes it Damaged. It returns Above at once, so that the caller can hold every
+// session's mailbox writes.
 func (m *Mailboxes) Copy(ctx context.Context, own Copy) (Verdict, error) {
 	for missing := 1; ; missing++ {
 		look, err := m.confirm(ctx, m.look(own), func(v Verdict) bool { return v == Sign })

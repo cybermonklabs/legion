@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
 --- a/packages/envoy/internal/fanout/slice/proof.go
 +++ b/packages/envoy/internal/fanout/slice/proof.go
-@@ -380,7 +380,8 @@
+@@ -397,7 +397,8 @@
  	if !ok {
  		return nil
  	}
