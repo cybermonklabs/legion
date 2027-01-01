@@ -15,24 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // A plan task's serves names a requirement of its own issue's conversation tree, or of an issue
-// above it, beside a requirement block, and the document keeps the address as written. This build
-// refuses a write that adds such an address; the test switch for staged writes
-// (pmdoc.CreateStagedForTest) lets it, as the next release will. The issue above may be another
-// project's, as for a requirement block, and then the writer must be able to read it. A requirement
-// of an issue that is not above, also of another project, one of an issue under it, one no node
-// holds, one that is deleted and one of an issue above that the writer may not read are refused in
-// the same words, which name the address and the issue. A task's citations of the spec
-// read past the node and keep the block. With the switch off again, a pointer the same task already
-// holds stands, also once its requirement is deleted.
-//
-//nolint:paralleltest // this test toggles the process-wide staged-write setting.
+// above it, beside a requirement block, and the document keeps the address as written. The issue
+// above may be another project's, as for a requirement block, and then the writer must be able to
+// read it. A requirement of an issue that is not above, also of another project, one of an issue
+// under it, one no node holds, one that is deleted, one a person rejected and one of an issue above
+// that the writer may not read are refused in the same words, which name the address and the issue.
+// A task's citations of the spec read past the node and keep the block. A pointer the same task
+// already holds stands, also once its requirement is deleted.
 func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T) {
+	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	ours := rig.requirement("alice", rig.source())
 	requirementOf := func(issue string) string {
@@ -63,6 +60,10 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		newIssue(map[string]string{"project": "TREE", "title": "A tree under another project's", "spec": "Its spec.\n", "parent": elsewhere.Key}), http.StatusCreated))
 	deleted := rig.requirement("alice", rig.source())
 	rig.write("delete a requirement", "alice", nodeOp("delete", deleted))
+	proposed := rig.requirement(nodeOperationsAgent, rig.source())
+	if rejected := rig.write("alice rejects the agent's requirement", "alice", nodeOp("delete", proposed))[0]; rejected.State != graphstore.StateGone {
+		t.Fatalf("the rejected requirement is %s, want gone", rejected.State)
+	}
 
 	block := "dispatch://" + rig.issue + "/artifact/work-md#b-r1"
 	work := func(serves ...string) string {
@@ -93,11 +94,6 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		return answer.Error
 	}
 
-	refused("a write that adds a requirement of the issue's tree while this build only reads one", upload(work(block, ours.Address)),
-		ours.Address, "this Dispatch build reads but cannot introduce")
-
-	restore := pmdoc.CreateStagedForTest()
-	t.Cleanup(restore)
 	words := map[string]string{}
 	for name, address := range map[string]string{
 		"a requirement of another issue":     requirementOf(sibling),
@@ -105,6 +101,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		"a requirement of another project":   above,
 		"a requirement no node holds":        "dispatch://requirement/" + uuid.NewString(),
 		"a deleted requirement":              deleted.Address,
+		"a rejected requirement":             proposed.Address,
 	} {
 		said := refused("a plan task serving "+name, upload(work(block, address)), address, rig.issue)
 		words[name] = strings.ReplaceAll(said, address, "<address>")
@@ -152,8 +149,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		t.Errorf("a requirement the writer may not read is refused with %q, want the words of one that no node holds, %q", hidden, missing)
 	}
 
-	restore()
-	apitest.WantStatus(t, "a new version, with the switch off, that keeps the pointer the same task holds", upload(work(block, ours.Address)+"\nMore words.\n"), http.StatusCreated)
+	apitest.WantStatus(t, "a new version that keeps the pointer the same task holds", upload(work(block, ours.Address)+"\nMore words.\n"), http.StatusCreated)
 	rig.write("delete the requirement the task serves", "alice", nodeOp("delete", ours))
 	apitest.WantStatus(t, "a new version that keeps a pointer to a requirement deleted since", upload(work(block, ours.Address)+"\nEven more words.\n"), http.StatusCreated)
 }

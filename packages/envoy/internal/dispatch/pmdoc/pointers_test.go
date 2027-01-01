@@ -230,43 +230,57 @@ func servingTask(id, serves string) string {
 	return ":::plan_task{#" + id + " serves=\"" + serves + "\"}\nDo the work.\n:::\n"
 }
 
-// This build reads a requirement node in a plan task's serves and refuses every write that adds
-// one, even a node of the document's own issue, until the next release lets a write add it. A node
-// the same task already named stays. Neither case asks the resolver anything.
-func TestThisBuildReadsARequirementNodeAndRefusesAWriteThatAddsOne(t *testing.T) {
+// A write may add a requirement node to a plan task's serves in every build, with no test switch.
+// The nodes it adds are resolved once, together: a node the resolver holds is kept, and one it does
+// not hold refuses the write with the same words whatever the reason. A node the same task already
+// named is not resolved again; the same node under another task id is new. A document no issue
+// holds names none.
+func TestOnlyTheRequirementNodesAWriteAddsAreResolved(t *testing.T) {
 	t.Parallel()
-	asked := 0
-	resolve := func(ids []string) (string, map[string]bool, error) {
-		asked++
-		held := map[string]bool{}
-		for _, id := range ids {
-			held[id] = true
-		}
-		return "CORE-1", held, nil
-	}
 	prior := parsedPlan(t, servingTask("t1", firstRequirementNode))
-	for _, row := range []struct {
-		why     string
-		tree    *Node
-		refused string
-	}{
-		{"a node the task adds beside the one it names", parsedPlan(t, servingTask("t1", firstRequirementNode+" "+secondRequirementNode)), secondRequirementNode},
-		{"the same node under another task", parsedPlan(t, servingTask("t2", firstRequirementNode)), firstRequirementNode},
-		{"the node the same task named", prior, ""},
-	} {
-		err := CheckRequirementNodes(row.tree, prior, resolve)
-		if row.refused == "" {
-			if err != nil {
-				t.Errorf("%s: %v, want it kept", row.why, err)
+	tree := parsedPlan(t, servingTask("t1", firstRequirementNode+" "+secondRequirementNode))
+	first := strings.TrimPrefix(firstRequirementNode, "dispatch://requirement/")
+	second := strings.TrimPrefix(secondRequirementNode, "dispatch://requirement/")
+	var asked [][]string
+	resolve := func(issue string, held ...string) func([]string) (string, map[string]bool, error) {
+		return func(ids []string) (string, map[string]bool, error) {
+			asked = append(asked, ids)
+			found := map[string]bool{}
+			for _, id := range held {
+				found[id] = true
 			}
-			continue
-		}
-		if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), row.refused) || !strings.Contains(err.Error(), "this Dispatch build reads but cannot introduce") {
-			t.Errorf("%s: %v, want a block pointer refusal that names %s and says this build reads but cannot introduce it", row.why, err, row.refused)
+			return issue, found, nil
 		}
 	}
-	if asked != 0 {
-		t.Errorf("the resolver was asked %d times, want none", asked)
+	err := CheckRequirementNodes(tree, prior, resolve("CORE-1"))
+	if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), secondRequirementNode) || !strings.Contains(err.Error(), "CORE-1") || strings.Contains(err.Error(), firstRequirementNode) {
+		t.Errorf("a new node the resolver does not hold: %v, want a block pointer refusal naming %s and CORE-1 alone", err, secondRequirementNode)
+	}
+	if want := [][]string{{second}}; !slices.EqualFunc(asked, want, slices.Equal) {
+		t.Errorf("the resolver was asked %q, want %q: the new node alone, once", asked, want)
+	}
+	if err := CheckRequirementNodes(tree, prior, resolve("CORE-1", second)); err != nil {
+		t.Errorf("a new node the resolver holds: %v, want none", err)
+	}
+	if err := CheckRequirementNodes(tree, nil, resolve("CORE-1", first, second)); err != nil {
+		t.Errorf("a new task serving two nodes the resolver holds: %v, want none", err)
+	}
+	asked = nil
+	if err := CheckRequirementNodes(parsedPlan(t, servingTask("t2", firstRequirementNode)), prior, resolve("CORE-1", first)); err != nil {
+		t.Errorf("the same node under another task, held: %v, want none", err)
+	}
+	if want := [][]string{{first}}; !slices.EqualFunc(asked, want, slices.Equal) {
+		t.Errorf("the resolver was asked %q for the same node under another task, want %q", asked, want)
+	}
+	asked = nil
+	if err := CheckRequirementNodes(prior, prior, resolve("CORE-1")); err != nil || len(asked) != 0 {
+		t.Errorf("an unchanged node: %v after %d reads, want no refusal and no read", err, len(asked))
+	}
+	if err := CheckRequirementNodes(parsedPlan(t, servingTask("t1", "dispatch://CORE-1/spec#b-r1")), prior, resolve("CORE-1")); err != nil || len(asked) != 0 {
+		t.Errorf("a task that drops its node: %v after %d reads, want no refusal and no read", err, len(asked))
+	}
+	if err := CheckRequirementNodes(tree, prior, resolve("")); !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), "no issue") {
+		t.Errorf("a document no issue holds: %v, want a refusal that says no issue holds it", err)
 	}
 }
 
