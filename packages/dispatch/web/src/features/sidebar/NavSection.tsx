@@ -72,18 +72,12 @@ export function NavSection({
     retrying || read.isLoadingError || read.isRefetchError ? (
       <div className="px-2" id={replaces ? controls : undefined}>
         <QueryError
-          alert={!retrying}
           error={read.error}
-          message={
-            retrying
-              ? `Loading ${words}…`
-              : `${read.isLoadingError ? "Could not load" : "Could not refresh"} ${words}.`
-          }
+          message={`${replaces ? "Could not load" : "Could not refresh"} ${words}.`}
           onRetry={retryRead}
           retryName={`Retry ${name}`}
           retryRef={handOn}
           retrying={retrying}
-          tone={retrying ? "text-text-muted" : undefined}
         />
       </div>
     ) : null;

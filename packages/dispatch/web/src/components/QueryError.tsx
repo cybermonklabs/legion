@@ -1,12 +1,11 @@
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, type Ref, useState } from "react";
 
 import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
-import { pageChrome } from "../features/issue-page/page-structure";
 import { pageFailedText } from "../theme/classes";
 import { dangerText, pageQuietText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { useReadPress } from "./held-press";
-import { useTooltips } from "./tooltips";
+import { PagePalette, usePageWords } from "./tooltips";
 
 export interface QueryErrorProps {
   alert?: boolean;
@@ -55,7 +54,7 @@ export function QueryError({
   if (!retrying && helped !== helps) setHelped(helps);
   const offersRetry = onRetry !== undefined && helped;
   const readPress = useReadPress(retrying, () => onRetry?.());
-  const tooltips = useTooltips();
+  const words = usePageWords();
   const onPage = surface === "page";
   const role = refilling || !alert ? undefined : "alert";
   const quiet = onPage ? pageQuietText : textSecondaryOnSurface;
@@ -79,9 +78,9 @@ export function QueryError({
       {!offersRetry && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
           {offersRetry ? (
-            <PaletteScope name={onPage || !tooltips ? "page" : null}>
+            <PagePalette>
               <Button
-                {...(onPage ? pageChrome : undefined)}
+                {...(onPage ? words?.pageChrome : undefined)}
                 aria-label={retryName}
                 onClick={onPage ? () => void onRetry() : readPress.onClick}
                 pending={retrying}
@@ -91,7 +90,7 @@ export function QueryError({
               >
                 {retryLabel}
               </Button>
-            </PaletteScope>
+            </PagePalette>
           ) : null}
           {children}
         </span>
