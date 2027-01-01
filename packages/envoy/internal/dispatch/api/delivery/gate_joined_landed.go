@@ -259,11 +259,18 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 // (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
 // ends too, and its row loses its scopes and is withdrawn, so neither the approval nor its carry
 // outlives the missing result: such a row with no scopes that is not withdrawn would count at a
-// merge, and a later plan change, which ends rows with scopes or with carry_kept
-// (endChangedPlanApprovals), would not find it. A merge in that state delivers the source's work
-// through the carry kept at base, as for a delivery of one task, and the joined inputs' work only
-// once a read of the merge commit finds it there (workflowstore.TaskWorkflow.UnheldJoinedInputs):
-// the kept carry proves no joined input. The caller has proved the carry again in the same
+// merge, and a later plan change would not end it. A plan change that changes a task that
+// separately merges ends every carry that has not landed at each head and base where a row of that
+// task that is not withdrawn holds joined scopes or, while the pull request is open, holds the kept
+// carry of a receipt whose attempt took an input from a task that produces work and does not merge
+// separately, whether or not an approval stood behind that carry (endChangedPlanApprovals); the kept
+// carry of a delivery of one task stands. A merge in that state delivers the source's work through
+// the carry kept at base, as for a delivery of one task, and the joined inputs' work only once a
+// read of the merge commit finds it there (workflowstore.TaskWorkflow.UnheldJoinedInputs): the kept
+// carry proves no joined input. A merge made while the ended approval still held, before any
+// retraction of its Verification results, delivers through that approval where the merge commit
+// holds the tree that the approval names, also when Dispatch records it later
+// (workflowstore.TaskWorkflow.HasJoinedApproval). The caller has proved the carry again in the same
 // transaction (recordTaskCarry). It answers whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
