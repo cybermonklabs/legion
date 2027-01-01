@@ -27,6 +27,7 @@ const (
 	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
 	probeRestatement          = "20261218043224_graph_edges_block_ref_probe_by_source"
 	kindsRestatement          = "20261222162113_component_depends_kind"
+	messagesLeftGraphEdges    = "20270101150001_messages_left_graph_edges"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -58,7 +59,7 @@ const (
 func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	upgraded := openTestStore(t)
+	upgraded := openTestStoreWithMessages(t)
 	takeGraphBeforeStoreClass(t, upgraded)
 	fresh := openTestStore(t)
 	const readKind = "select kind from component_depends limit 0"
@@ -248,7 +249,7 @@ func takeGraphBeforeStoreClass(t *testing.T, database *Store) {
 		}
 	}
 	pending := []string{storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement,
-		strconv.Itoa(readerGrantVersion), "20261225163002_graph_edges_security_invoker"}
+		strconv.Itoa(readerGrantVersion), "20261225163002_graph_edges_security_invoker", messagesLeftGraphEdges}
 	deleted, err := tx.Exec(ctx, "delete from schema_migrations where version::text = any (select split_part(stem, '_', 1) from unnest($1::text[]) stem)", pending)
 	if err != nil {
 		t.Fatalf("leave %v pending: %v", pending, err)
