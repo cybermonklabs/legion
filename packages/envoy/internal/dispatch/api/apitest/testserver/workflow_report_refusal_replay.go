@@ -505,7 +505,7 @@ func (f *reportObservationReplayFixture) CheckEffects(t *testing.T, stage string
 	err := f.Database.Pool.QueryRow(t.Context(), `select
 		(select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2),
 		(select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'),
-		(select count(*) from workflow_run_report_acceptances a join workflow_run_reports r on r.id = a.receipt_id
+		(select count(*) from workflow_run_report_answers a join workflow_run_reports r on r.id = a.receipt_id
 			where r.issue_key = $1 and r.run_id = $2),
 		(select count(*) from handoffs where issue_key = $1)`, f.Issue.Key, f.run).Scan(&receipts, &events, &acceptances, &handoffs)
 	if err != nil {
@@ -520,7 +520,7 @@ func (f *reportObservationReplayFixture) CheckEffects(t *testing.T, stage string
 
 func (f *reportObservationReplayFixture) CheckKeptRefusals(t *testing.T, key string, want int64) {
 	t.Helper()
-	if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_refusals
+	if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_answers
 		where issue_key = $1 and run_id = $2 and request_key = $3`, f.Issue.Key, f.run, key); got != want {
 		t.Errorf("the report key kept %d refusals, want %d", got, want)
 	}
@@ -547,7 +547,7 @@ func (f *reportObservationReplayFixture) RequireAcceptance(t *testing.T, answer 
 	var linked bool
 	err := f.Database.Pool.QueryRow(t.Context(), `select exists (
 		select 1 from workflow_run_reports r
-		join workflow_run_report_acceptances a on a.receipt_id = r.id
+		join workflow_run_report_answers a on a.receipt_id = r.id
 		join events e on e.issue_key = r.issue_key and e.type = 'workflow.report.accepted'
 		where r.id = $1 and a.request_key = $2 and a.submitter_session = $3
 			and r.pull_repository_id = $4 and r.pull_request_id = $5

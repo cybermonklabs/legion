@@ -13,11 +13,10 @@ import (
 )
 
 const (
-	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
-	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
-	PassParentStatusRepair          = "parent-status-repair"
-	PassProjectOwners               = "project-owners"
-	PassDashboardAssets             = "dashboard-assets"
+	PassWorkflowStepOrderFill = "workflow-step-order-fill"
+	PassParentStatusRepair    = "parent-status-repair"
+	PassProjectOwners         = "project-owners"
+	PassDashboardAssets       = "dashboard-assets"
 )
 
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
@@ -120,8 +119,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	}{
 		{name: PassWorkflowStepOrderFill, table: "workflow_step_fill",
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
-		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
-			query: store.WorkflowTaskAttemptKeysReadySQL},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},

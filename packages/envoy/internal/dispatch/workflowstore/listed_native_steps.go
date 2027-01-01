@@ -39,7 +39,7 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 			join issues i on i.key = b.issue
 			cross join lateral (
 				select k.id, k.started_at, bound.launch
-				from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
+				from workflow_task_attempts k `+listedNativeStepLaunch+`
 				where k.issue_key = i.key and k.task_id = b.task
 					and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
 				order by k.started_at, k.id

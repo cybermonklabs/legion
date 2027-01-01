@@ -1,0 +1,125 @@
+package workflowstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// ReportKey is the claim of a request key that a report holds while Dispatch decides it.
+type ReportKey struct {
+	Owner, Key string
+	Attempt    int
+	CreatedAt  time.Time
+}
+
+// ReportedStart is the start that a report names, and the session that sent the report.
+type ReportedStart struct {
+	Issue, Run string
+	Launch     int64
+	Session    string
+}
+
+// ReportRefusal is the answer to a report that Dispatch refused.
+type ReportRefusal struct {
+	Status       int
+	Code, Reason string
+}
+
+// ReportAnswer is what Dispatch keeps for the repeat of a report, past the life of its request key: a
+// refusal, or else a receipt with the reply that its sender got. The start of a receipt is that of its
+// report. Reply is empty for a receipt older than the replies that Dispatch keeps.
+type ReportAnswer struct {
+	ReportedStart
+	Digest  string
+	Refusal *ReportRefusal
+	Receipt string
+	Reply   []byte
+}
+
+// KeepReportReceipt keeps the reply to a report that Dispatch took. kept is false when the claim of the
+// key no longer stands. The caller holds the lock of the claim.
+func KeepReportReceipt(ctx context.Context, tx pgx.Tx, key ReportKey, session, receipt string, reply []byte) (kept bool, err error) {
+	tag, err := tx.Exec(ctx, `
+		insert into workflow_run_report_answers
+			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
+		select login, idempotency_key, request_digest, $5, $6, $7
+		from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+	`, key.Owner, key.Key, key.Attempt, key.CreatedAt, session, receipt, reply)
+	if err != nil {
+		return false, fmt.Errorf("keep the accepted report answer: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// KeepReportRefusal keeps the refusal of a report. kept is false when the claim of the key no longer
+// stands. It locks the claim first, so no other request takes the key before this one commits.
+func KeepReportRefusal(ctx context.Context, tx pgx.Tx, key ReportKey, start ReportedStart, refusal ReportRefusal) (kept bool, err error) {
+	held, err := store.ExecLockWaitTag(ctx, tx, `
+		select request_digest from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		for update
+	`, key.Owner, key.Key, key.Attempt, key.CreatedAt)
+	if err != nil {
+		return false, fmt.Errorf("lock the refused report's request key: %w", err)
+	}
+	if held.RowsAffected() != 1 {
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, `
+		insert into workflow_run_report_answers
+			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
+		select login, idempotency_key, request_digest, $5, $6, $7, $8, $9, $10, $11
+		from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+	`, key.Owner, key.Key, key.Attempt, key.CreatedAt, start.Issue, start.Run, start.Launch, start.Session, refusal.Status, refusal.Code, refusal.Reason)
+	if err != nil {
+		return false, fmt.Errorf("keep the refused report answer: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ReadReportAnswer reads the answer that Dispatch keeps for a report key, and answers pgx.ErrNoRows for
+// a key with none.
+func ReadReportAnswer(ctx context.Context, q store.Queryer, owner, key string) (ReportAnswer, error) {
+	var answer ReportAnswer
+	var status *int
+	var code, reason, receipt *string
+	err := q.QueryRow(ctx, `
+		select coalesce(a.issue_key, r.issue_key), coalesce(a.run_id, r.run_id)::text, coalesce(a.launch, r.launch),
+			a.submitter_session, a.request_digest, a.status, a.code, a.reason, a.receipt_id::text, a.original_reply
+		from workflow_run_report_answers a left join workflow_run_reports r on r.id = a.receipt_id
+		where a.key_owner = $1 and a.request_key = $2
+	`, owner, key).Scan(&answer.Issue, &answer.Run, &answer.Launch, &answer.Session, &answer.Digest, &status, &code, &reason, &receipt, &answer.Reply)
+	if err != nil {
+		return ReportAnswer{}, err
+	}
+	if receipt != nil {
+		answer.Receipt = *receipt
+		return answer, nil
+	}
+	if status == nil || code == nil || reason == nil {
+		return ReportAnswer{}, errors.New("the kept report answer is neither a refusal nor a receipt")
+	}
+	answer.Refusal = &ReportRefusal{Status: *status, Code: *code, Reason: *reason}
+	return answer, nil
+}
+
+// OriginalReportReply reads the first reply to the report of a receipt: the one that accepted it, where
+// one did. It answers pgx.ErrNoRows for a receipt with no kept answer.
+func OriginalReportReply(ctx context.Context, q store.Queryer, receipt string) ([]byte, error) {
+	var reply []byte
+	err := q.QueryRow(ctx, `
+		select original_reply from workflow_run_report_answers
+		where receipt_id = $1
+		order by (convert_from(original_reply, 'UTF8')::jsonb->>'status' = 'accepted') desc nulls last
+		limit 1
+	`, receipt).Scan(&reply)
+	return reply, err
+}
