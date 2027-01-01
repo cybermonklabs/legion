@@ -89,8 +89,9 @@ func bootReadsTestSettings() map[string]string {
 // the merge window takes no answer from them before; the one at a merge-group head stays unread. S is
 // short of a run that has a job row, so that run's own read is due no later than S's listing: the
 // listing is sent only where both fall due in one pass, and the test allows none or one. The server
-// lists no commit's checks and reads nothing of a head whose record is whole. A question that got no
-// usable answer waits as long as it came after its event, so the test moves its stored time back.
+// lists no commit's checks and reads nothing of a head whose record is whole. After an answer that it
+// cannot use, the repair waits as long as the read came after the event that made the status owed, so
+// the test moves the stored times of both back.
 func TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
 	bootReadsNeedsPostgres(t)
 	t.Parallel()
@@ -130,10 +131,9 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.awaitLoops(first, true)
 	s.gap(first)
 	s.awaitLoops(s.process, false)
-	s.deliverH1()
 	s.repairOwedObjects()
-	s.markedFlow()
 	s.completeCIResultsRun()
+	s.markedFlow()
 	s.readResultsAndWindow()
 	s.assert(approvalCheck)
 }
@@ -355,6 +355,7 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusBadGateway, map[string]any{"message": "Server Error"})
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusBadGateway, map[string]any{"message": "Server Error"})
 	second := s.start("the boot after the purge")
+	s.deliverH1()
 	s.readsAfterGap(older)
 	recordedOutside := bootReadsGapLine.at("ERROR").with("reason", "recorded_outside_the_intake")
 	testwait.Until(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
@@ -516,7 +517,6 @@ func (s *bootReadsServer) deliverConflictingR2() {
 		run, held := bootReadsRunIn(head, bootReadsRunR2)
 		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
 	})
-	s.awaitDeliveryPass()
 	s.requireRepairReads(s.t, map[string]int{bootReadsRunTarget(bootReadsRunR2): 1})
 }
 
@@ -551,7 +551,6 @@ func (s *bootReadsServer) repairOwedObjects() {
 			return fmt.Sprintf("held %t, gaps %+v", held, gaps), held && len(gaps) == 0
 		})
 	}
-	s.awaitDeliveryPass()
 	s.requireRepairReads(t, s.owedReads(bootReadsGapReads))
 	var placed []int64
 	var jobs int
@@ -609,6 +608,7 @@ func (s *bootReadsServer) markedFlow() {
 	marker(9104, "success", 3)
 	s.requireIncomplete("after the marker")
 	read = s.awaitStatusRead("the server error", bootReadsMarkedAtH1, read)
+	s.ageStatus(bootReadsMarkedAtH1)
 	s.requireIncomplete("after a server error")
 	s.github.answerStatus(bootReadsMarkedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsMarked, "", time.Time{}, nil))
 	s.askStatusAgain(bootReadsMarkedAtH1, read)
@@ -632,6 +632,14 @@ func (s *bootReadsServer) statusReadAt(at bootReadsContext) time.Time {
 		return time.Time{}
 	}
 	return *read
+}
+
+func (s *bootReadsServer) ageStatus(at bootReadsContext) {
+	s.t.Helper()
+	if _, err := s.database.Pool.Exec(s.t.Context(), `update ci_commit_statuses set last_delivery_at = last_delivery_at - interval '1 minute'
+		where head_sha = $1 and context = $2`, at.head, at.name); err != nil {
+		s.t.Fatalf("move the delivery of %s back by a minute: %v", at.name, err)
+	}
 }
 
 func (s *bootReadsServer) askStatusAgain(at bootReadsContext, read time.Time) {
@@ -705,7 +713,6 @@ func (s *bootReadsServer) completeCIResultsRun() {
 		t.Fatalf("the listener relayed no %s for the delivery intake: %v", subject, err)
 	}
 	testnats.AwaitConsumed(t, s.lane.js, testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, "Dispatch's delivery intake to take the CI-results run's envelope")
-	s.awaitDeliveryPass()
 }
 
 func (s *bootReadsServer) readResultsAndWindow() {
