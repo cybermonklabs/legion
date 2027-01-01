@@ -222,6 +222,7 @@ type mixEntry struct {
 	segments      []string
 	searchKeys    []string
 	correlation   mixCorrelation
+	forms         []mixFormDraw
 	toppedUp      bool
 	oneProject    bool
 	closes        bool

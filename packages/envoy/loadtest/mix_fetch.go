@@ -79,6 +79,7 @@ type mixRouteTally struct {
 	bytes           []int64
 	forms           map[string]*mixForm
 	searchShapes    map[string]float64
+	readForms       map[string]float64
 	socketEnded     float64
 	lifetimeSeconds float64
 	lifetimesMS     []int64
@@ -94,6 +95,7 @@ func newMixRouteTally(basis mixBasis) *mixRouteTally {
 		credentials:  map[string]*mixTally{},
 		forms:        map[string]*mixForm{},
 		searchShapes: map[string]float64{},
+		readForms:    map[string]float64{},
 	}
 }
 
@@ -155,6 +157,9 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 	}
 	if line.SearchShape != "" {
 		t.searchShapes[line.SearchShape] += weight
+	}
+	if line.ReadShape != "" {
+		t.readForms[line.ReadShape] += weight
 	}
 	if line.HasDBMs {
 		t.dbMs.Lines++
@@ -541,7 +546,8 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		"{...}: each minute read from the log is compared with its increase, and lines far from it make the file incomplete, "+
 		"except too many in a minute in which a server started or stopped (required)")
 	scheduleHours := fs.String("schedule-hours", "", "complete request-minute counts for comma-separated UTC hours 0 to 23, or all; writes schedule-<day>T<HH>.json beside the mix (default: no schedule pass)")
-	wholeHour := fs.String("whole-hour", "", "read this one hour whole, RFC3339, in place of a day: writes mix-hour-<day>T<HH>.json, each route's requests by client and the median and p95 of its db_calls and answer bytes; takes no -from, -to or -schedule-hours")
+	wholeHour := fs.String("whole-hour", "", "read this one hour whole, RFC3339, in place of a day: writes mix-hour-<day>T<HH>.json, each route's requests by client, the median and p95 of its db_calls and answer bytes, the caller that alone sent more than half of them and the forms (read_shape) of its reads by client, "+
+		fmt.Sprintf("beside those of the whole UTC day for a read with fewer than %d agents' lines in the hour; takes no -from", mixFormsHourLines)+", -to or -schedule-hours")
 	weekPath := fs.String("week", "", "with -whole-hour: the week's file of loadgen mix-week, whose peak_hour, most_writes_hour or most_searches_hour it is, and no other; also writes schedule-<day>T<HH>.json, which sends the minutes that the file leaves out of that hour at factor 1 (loadgen mix-agents takes the peak hour's alone: the two others are sent at their mean rate)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+span> -out <dir> -view <view> -project <project> -sessions-query <PromQL> -requests-selector <selector> -prometheus-api <url>")
