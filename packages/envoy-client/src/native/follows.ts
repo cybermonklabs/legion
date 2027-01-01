@@ -69,7 +69,7 @@ export interface SessionMailOptions {
 }
 
 export interface ListDebts {
-  readonly start?: number;
+  readonly start?: number | undefined;
   readonly rights?: number;
   /** @internal A list under a token from after the save of a word that took a project away. */
   readonly fresh?: number;
