@@ -27,9 +27,10 @@ jobs:
     name: plan
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    # The checkout of the whole history takes up to 4 minutes. Keep this and the replay's 75 within
-    # ci's wait: 79 minutes, from the end of Build and test, which takes 4 minutes or more.
-    timeout-minutes: 8
+    # The checkout of the whole history takes up to 4 minutes, and the Go closure of the template replay
+    # up to 5 (CLOSURE_SECONDS in ci-daemon-rollback.py). Keep this and the replay's 75 within ci's wait:
+    # 84 minutes, from the end of its own closure listing after Build and test, which takes 4 minutes or more.
+    timeout-minutes: 13
     outputs:
       migrations: ${{ steps.plan.outputs.migrations }}
       templates: ${{ steps.plan.outputs.templates }}
@@ -41,6 +42,13 @@ jobs:
           filter: blob:none
           sparse-checkout: .github/scripts
           persist-credentials: false
+      # plan lists the Go closure of the packages the template replay builds (ci-daemon-rollback.py).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: Choose the checks this merge needs
         id: plan
         run: python3 -I .github/scripts/ci-daemon-rollback.py plan "$(git rev-parse HEAD^1)" "$GITHUB_SHA"
