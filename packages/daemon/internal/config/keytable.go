@@ -181,11 +181,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.PlanGuidance = v }),
 		},
 		{
-			Name: "private_name_rules_file", Default: "`LEGION_PRIVATE_NAME_RULES_FILE` in the daemon's environment, else no private-name rule runs", RequiredBy: "no",
-			Description: "The deployment's private-name rule file, in gitleaks' rule format, which the daemon reads and compiles at boot and hands to every launch, so that every role's leak guard refuses a name it matches in a write to a public repository; it overrides `LEGION_PRIVATE_NAME_RULES_FILE` in the daemon's environment, and a daemon of an earlier release refuses the key, so a deployment that may roll back sets the variable instead.",
-			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.PrivateNameRulesFile = v }),
-		},
-		{
 			Name: "provider_keys", Default: "the agents' Oh My Pi receives no provider credential", RequiredBy: "no",
 			Description: "The provider credentials every agent's Oh My Pi receives in its environment: each variable Oh My Pi reads, an upper-case environment variable name, mapped to the key of the providers Secret that holds it, or, under `runtime: tmux`, to a secretsd key or a `file:/abs/path` the daemon reads once at boot.",
 			Read:        reads(readProviderKeys, func(f *fileConfig, v []ProviderKey) { f.ProviderKeys = v }),
@@ -467,6 +462,21 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "worker_stop_timeout_seconds", RequiredBy: "no",
 			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is the pod's termination grace and so has a floor the loader refuses a shorter value against.",
 			Positive:    &positiveKey{Value: 10, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
+		},
+		{
+			Name: "tool_call_limit_seconds", RequiredBy: "no",
+			Description: "How long a tool call of an agent in `acp_roles` may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
+			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ToolCallLimit }},
+		},
+		{
+			Name: "wait_call_limit_seconds", RequiredBy: "no",
+			Description: "The same limit for a tool call that waits for a subagent or a background job.",
+			Positive:    &positiveKey{Value: 14400, Duration: func(c *Config) *time.Duration { return &c.WaitCallLimit }},
+		},
+		{
+			Name: "model_call_limit_seconds", RequiredBy: "no",
+			Description: "The same limit for a call of the model: how long a turn may go on with no open tool call and nothing new from the model.",
+			Positive:    &positiveKey{Value: 7200, Duration: func(c *Config) *time.Duration { return &c.ModelCallLimit }},
 		},
 		{
 			Name: "tree_stop_timeout_seconds", RequiredBy: "no",

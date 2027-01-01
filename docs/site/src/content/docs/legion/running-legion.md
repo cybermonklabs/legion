@@ -229,7 +229,7 @@ its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the 
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads` (no read counts under it now: the daemon reads no blocker's pull requests), `outbox`,
 `default_branch`, `role_file`, `launch` (a launch's spec and its credentials, a reviewer's base read
-among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
+among them), `attestation` (a completion's
 read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
 intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
 `app_key_proof` (the boot's two reads under each App's own credential), `boot_rename` (the boot's
@@ -1296,6 +1296,9 @@ What each part is for:
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
   budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
+  For the roles in `acp_roles`, `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
+  call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
+  of an agent may take before the launcher cancels the turn.
   `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the

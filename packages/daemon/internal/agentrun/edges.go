@@ -44,7 +44,8 @@ type Agent struct {
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
 // skills of RoleType before each start of the program.
 //
-// NewTries is how many times in a row the runner tries again after a model error.
+// NewTries is how many times in a row the runner tries again after a model error. Limits say when the
+// runner cancels a turn because of a call in it that has not ended.
 //
 // Socket is the path of the agent's socket, of at most 107 bytes, in a directory that exists. Clients is
 // that of the socket on which more ACP clients join (package acphub), with the same limits. A process
@@ -61,11 +62,21 @@ type Settings struct {
 	SkillInstaller string
 	RoleType       string
 	NewTries       int
+	Limits         CallLimits
 	Socket         string
 	Clients        string
 	Journal        string
 	Saved          string
 	Log            *slog.Logger
+}
+
+// CallLimits are the times after which a call that has not ended is overdue: Tool for a tool call, Wait
+// for a tool call that waits for a subagent or a background job, and Model for a call of the model. A
+// call for which the limit is zero is never overdue.
+type CallLimits struct {
+	Tool  time.Duration
+	Wait  time.Duration
+	Model time.Duration
 }
 
 // Command is a command with its whole environment.
@@ -159,7 +170,8 @@ type Daemon interface {
 
 // Program is an agent program: how it starts, and what its messages mean. Nothing else in this
 // package knows a program. One value serves one run of the program, because it can remember what the
-// program said earlier. The runner calls Update, Nested, Extension, Ending and Background one at a time.
+// program said earlier. The runner calls Update, Nested, Call, Extension, Ending and Background one at a
+// time.
 //
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
@@ -188,6 +200,8 @@ type Daemon interface {
 //
 // Nested says whether an update belongs to a subagent, and not to the conversation itself.
 //
+// Call says what an update tells of the tool call that it is about.
+//
 // Capabilities are what the runner tells the program it can do, when it connects. The runner itself adds that
 // it reads compactions.
 //
@@ -209,11 +223,25 @@ type Program interface {
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
+	Call(update acpclient.Update) ToolCall
 	Background() []Job
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) ([]Place, error)
 	Place(conversation string, sought Sought) (Place, error)
+}
+
+// ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update
+// said still holds.
+//
+// Name is the name of the tool. Waits says that the call waits for a subagent or a background job.
+// Deadline is the time after which the program itself ends the call. Beside says that the program gives
+// the model an answer soon, also while the call is still open.
+type ToolCall struct {
+	Name     string
+	Waits    bool
+	Deadline time.Duration
+	Beside   bool
 }
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.
@@ -256,10 +284,10 @@ func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 // turn runs, and one can start meanwhile, and when the program died. It says the text once, and asks again
 // after each later turn.
 //
-// A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
-// prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner
-// puts before it is one text that begins with StoppedNote. When no person stopped the turn, the model
-// itself ended the job, and hears nothing.
+// A Quiet job is one that was cancelled. When a person's stop or the cancel of an overdue call did that, the
+// runner says so before the next prompt, and starts no turn. Shows and Place find the message of that prompt
+// all the same: what the runner puts before it is one text that begins with StoppedNote. When neither ended
+// the turn, the model itself ended the job, and hears nothing.
 type Job struct {
 	ID     string
 	Name   string

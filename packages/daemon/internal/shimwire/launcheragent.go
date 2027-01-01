@@ -59,6 +59,8 @@ const LauncherExitConversationUnknown = -4
 //
 // Beside are the commands of programs that run beside the agent and join it as ACP clients (package
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
+//
+// CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -75,6 +77,15 @@ type LauncherAgentOrder struct {
 	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
 	NewTries       int                  `json:"newTries,omitempty"`
 	Beside         [][]string           `json:"beside,omitempty"`
+	CallLimits     LauncherCallLimits   `json:"callLimits,omitzero"`
+}
+
+// LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
+// of the model may take. A kind of call without a limit is never cancelled.
+type LauncherCallLimits struct {
+	ToolSeconds  int `json:"toolSeconds,omitempty"`
+	WaitSeconds  int `json:"waitSeconds,omitempty"`
+	ModelSeconds int `json:"modelSeconds,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -96,6 +107,16 @@ type LauncherAgent struct {
 	WantsTask    bool   `json:"wantsTask,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
+}
+
+// LauncherModelCall is the name of a LauncherOverdueCall that is a call of the model.
+const LauncherModelCall = "model"
+
+// LauncherOverdueCall has no title of the call, which can be a whole command line.
+type LauncherOverdueCall struct {
+	Name         string    `json:"name"`
+	Since        time.Time `json:"since"`
+	LimitSeconds int       `json:"limitSeconds"`
 }
 
 type LauncherUnsaved struct {
@@ -143,7 +164,8 @@ type LauncherTurnEnded struct {
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
-// error: the launcher does not try again by itself.
+// error: the launcher does not try again by itself. Overdue is the call for which the launcher cancelled
+// the turn. It starts a new turn that names the call.
 type LauncherTurnEnd struct {
 	Turn    string                 `json:"turn"`
 	Number  uint64                 `json:"number"`
@@ -156,6 +178,7 @@ type LauncherTurnEnd struct {
 	Error   *LauncherTurnError     `json:"error,omitempty"`
 	NextTry time.Time              `json:"nextTry,omitzero"`
 	LastTry bool                   `json:"lastTry,omitempty"`
+	Overdue *LauncherOverdueCall   `json:"overdue,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -414,6 +437,8 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
+	case min(order.CallLimits.ToolSeconds, order.CallLimits.WaitSeconds, order.CallLimits.ModelSeconds) < 0:
+		return malformed(fmt.Sprintf("callLimits is %+v", order.CallLimits))
 	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
 		return malformed("names a program in beside without a command")
 	}

@@ -322,7 +322,8 @@ func TestOnlyTheOpenTurnChanges(t *testing.T) {
 	ended := r.begin("")
 	r.end(ended, launcherwire.EndReasonCompleted)
 	for name, change := range map[string]func() error{
-		"Stop": func() error { return r.Stop(ended) },
+		"Stop":   func() error { return r.Stop(ended) },
+		"Cancel": func() error { return r.Cancel(ended, Overdue{Name: ModelCall}) },
 		"EndTurn": func() error {
 			_, err := r.EndTurn(ended, Ending{Reason: launcherwire.EndReasonFailed}, nil)
 			return err
@@ -1547,6 +1548,73 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
+	t.Parallel()
+	const (
+		completed   = launcherwire.EndReasonCompleted
+		interrupted = launcherwire.EndReasonInterrupted
+	)
+	call := Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour}
+	for name, tc := range map[string]struct {
+		kind Kind
+		stop bool
+		end  launcherwire.EndReason
+		keys []string
+		owed bool
+	}{
+		"the program cancelled it":                {kind: KindWork, end: interrupted, owed: true},
+		"a turn of the program was cancelled":     {kind: KindProgram, end: interrupted, owed: true},
+		"the turn saved a report before the call": {kind: KindWork, end: interrupted, keys: []string{"report-1"}, owed: true},
+		"the turn completed all the same":         {kind: KindWork, end: completed},
+		"a person stopped the turn as well":       {kind: KindWork, stop: true, end: interrupted},
+		"a compaction was cancelled":              {kind: KindCompact, end: interrupted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turn, err := r.BeginTurn(tc.kind, "", "", "")
+			r.must(err)
+			r.must(r.Cancel(turn.ID, call))
+			later := call
+			later.ID = "toolu_2"
+			r.must(r.Cancel(turn.ID, later))
+			r.reopen()
+			if open, _ := r.OpenTurn(); open.Overdue == nil || *open.Overdue != call {
+				t.Fatalf("the open turn has the overdue call %+v, want the first one", open.Overdue)
+			}
+			if tc.stop {
+				r.must(r.Stop(turn.ID))
+			}
+			r.end(turn.ID, tc.end, tc.keys...)
+			r.reopen()
+			debt, owed := r.Owed()
+			if owed != tc.owed || owed && (debt.End.Turn != turn.ID || debt.End.Overdue == nil || *debt.End.Overdue != call) {
+				t.Errorf("Owed = %+v, %v with the call %+v, want owed %v", debt, owed, debt.End.Overdue, tc.owed)
+			}
+			if r.Halted() != tc.stop {
+				t.Errorf("Halted = %v, want %v", r.Halted(), tc.stop)
+			}
+			if owed {
+				debt.End.Overdue.Name = "changed through the answer"
+				if again, _ := r.Owed(); *again.End.Overdue != call {
+					t.Error("the caller changed the journal through the answer of Owed")
+				}
+			}
+		})
+	}
+}
+
+func TestACancelHoldsBackNoMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("message-1")
+	r.busy("message-2")
+	r.must(r.Cancel(turn, Overdue{Name: ModelCall, Since: start, Limit: time.Hour}))
+	r.end(turn, launcherwire.EndReasonInterrupted)
+	r.wantMessage("after the cancel", "message-1", Message{State: MessageOwed, Turn: turn})
+	r.wantMessage("after the cancel", "message-2", Message{State: MessageOwed})
 }
 
 func TestADebtBelongsToItsConversation(t *testing.T) {

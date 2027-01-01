@@ -36,6 +36,8 @@ type AgentRuns interface {
 	TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error
 	SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (status int, body string, err error)
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
+	// CallLimits go into the order that starts an agent.
+	CallLimits() shimwire.LauncherCallLimits
 }
 
 func (s *Session) agentStateTold(state shimwire.LauncherState) {

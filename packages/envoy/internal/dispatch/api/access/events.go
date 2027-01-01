@@ -29,8 +29,14 @@ func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
-var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
+var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, liveEventReaderSQL) + ` and ` + stepWriterVisibleSQL + `)`
+
+var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
+	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
+		select from public.workflow_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
+			and ` + access.WorkflowWriterClause(`run.made_by`, liveEventReaderSQL) + `
+		offset 0))`
 
 var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
 	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL) + `)`
@@ -85,7 +91,7 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 // eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
 // /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
 // record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
-// record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
+// record follows its issue's project, and a step its writer's too (workflowRecordVisibleSQL), and an event of a direct
 // conversation the person rule of the conversation's read (directConversationEventVisibleSQL). A
 // caller neither judges adds no condition.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {

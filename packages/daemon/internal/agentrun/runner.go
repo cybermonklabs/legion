@@ -202,7 +202,9 @@ type runner struct {
 	conversation string
 	session      *acpclient.Session
 	calls        calls
+	moved        time.Time
 	owed         string
+	anew         bool
 	wantsTask    bool
 	closing      bool
 	turn         *turn
@@ -257,6 +259,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
+	work.Go(func() { r.watchCalls(life) })
 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
@@ -332,9 +335,7 @@ func (r *runner) owesReport() bool {
 
 func (r *runner) recover(ctx context.Context) error {
 	debt, _ := r.journal.Owed()
-	for _, open := range debt.Calls {
-		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})
-	}
+	r.calls = owedCalls(debt.Calls)
 	if open, found := r.journal.OpenTurn(); found {
 		r.turn = &turn{
 			id:           open.ID,
@@ -351,7 +352,7 @@ func (r *runner) recover(ctx context.Context) error {
 	}
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
-		r.owed = debt.End.Turn
+		r.owed, r.anew = debt.End.Turn, true
 	} else {
 		r.calls = nil
 	}
@@ -438,6 +439,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
+	}
+	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil {
+		return r.begin(journal.KindWork, "", cancelledPrompt(*debt.End.Overdue, r.calls.open(), r.anew && r.hasTask()))
 	}
 	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }

@@ -69,7 +69,7 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
-	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
+	r.work, r.moved = &turn{kind: journal.KindProgram, done: make(chan struct{})}, time.Now()
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
 		r.deaf = true
@@ -90,6 +90,9 @@ func (r *runner) leave() {
 	t.over = true
 	if !t.resulted {
 		t.result = &journal.Ending{Reason: launcherwire.EndReasonCompleted}
+		if t.cancelled() {
+			t.result.Reason = launcherwire.EndReasonInterrupted
+		}
 	}
 	t.ending = t.result
 }
@@ -167,6 +170,10 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
+	if t.cancelled() && (ending.Reason == launcherwire.EndReasonStopped || ending.Reason == launcherwire.EndReasonFailed || t.kind == journal.KindProgram) {
+		ending.Reason = launcherwire.EndReasonInterrupted
+		return &ending
+	}
 	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
@@ -175,6 +182,8 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	}
 	return &ending
 }
+
+func (t *turn) cancelled() bool { return t.overdue != nil && !t.stopped }
 
 func (r *runner) interrupt() {
 	r.reading.Lock()
@@ -315,7 +324,11 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	r.saveRunning()
 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
-	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
+	open := r.calls.open()
+	if t.overdue != nil {
+		open = t.open
+	}
+	end, err := r.journal.EndTurn(t.id, ending, t.keys, open...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}
@@ -331,6 +344,9 @@ func (r *runner) saveEnd(t *turn) error {
 	r.past++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
+		if debt.End.Overdue != nil && !r.closing {
+			r.owed, r.anew, r.calls = t.id, false, owedCalls(debt.Calls)
+		}
 	}
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t
