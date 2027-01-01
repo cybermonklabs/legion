@@ -208,7 +208,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The direct `handleKeyDown` asks `menuKeyDown` before the ask guard; an Undo or Redo key goes before both, through the wrapper that 66 names.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
     `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
-    `src/lib.css` positions the editor menu, its gutter buttons and the link address box (`.proof-link-box`), and keeps the touch spacing of the menu rows and of the link address box; the controls take their look from `@legion/design/dom` (97).
+    `src/lib.css` positions the editor menu, its gutter buttons and the link address box (`.proof-link-box`) and the line that says how to leave the text (`.proof-tab-stays`), and keeps the touch spacing of the menu rows and of the link address box; the controls and the frames of both take their look from `@legion/design/dom` (97).
     `src/block-schema.ts` exports `elementVersions`, which `./link-box` reads to find whether the editor may create the link mark.
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
@@ -368,7 +368,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.css` omits the fork's hover action card styles.
 
 97. `src/dispatch-action-bar.ts` builds the selection bar's buttons with `createButton` from `@legion/design/dom` in the `selection-bar` look, and `src/lib.css` drops the rules that drew them (`.dispatch-action-bar button`, its `:hover` and its `[data-touch="true"]` form).
-    `src/lib.css` keeps the position and layer of the editor menu and the position of its gutter buttons, takes the link address box's colours from the design roles `--color-surface`, `--color-text` and `--color-border`, and drops the rules that drew the menu, its items, the buttons, and the link address box's label, input and buttons.
+    `src/lib.css` keeps the position and layer of the editor menu and the position of its gutter buttons, and drops the rules that drew the menu, its items, the buttons, and the link address box with its label, input and buttons.
     For a coarse pointer it keeps the menu rows at least 44 px tall at every width, and from 48rem it puts 16 px between the link address box's field and its buttons, so their touch areas stay apart.
 
 98. The editor without the fork's mark popover.

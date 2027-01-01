@@ -18,7 +18,7 @@ This package has no `AGENTS.md`.
   A pending or refused `Button` stays focusable and suppresses activation.
   A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
 
-- `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
+- `@legion/design/dom` builds a button, a menu list and its items, a popup's frame, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
   They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name.
   A button stops a repeated Enter itself, as the React `Button` does, so Enter held down presses it once.
