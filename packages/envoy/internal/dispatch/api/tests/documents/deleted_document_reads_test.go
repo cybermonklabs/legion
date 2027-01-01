@@ -442,8 +442,9 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/references": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/references?to=" + url.QueryEscape(s.ref)
 	}, nil),
-	"GET /api/v1/issues/{key}/references": sentAt(issueDocument, issueTarget("v1", "/references"), nil),
-	"GET /api/v2/issues/{key}/references": sentAt(issueDocument, issueTarget("v2", "/references"), nil),
+	"GET /api/v1/issues/{key}/references":        sentAt(issueDocument, issueTarget("v1", "/references"), nil),
+	"GET /api/v2/issues/{key}/references":        sentAt(issueDocument, issueTarget("v2", "/references"), nil),
+	"GET /api/v2/issues/{key}/reference-summary": sentAt(issueDocument, issueTarget("v2", "/reference-summary"), nil),
 	"GET /api/v1/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
 	}, nil),
@@ -478,7 +479,6 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded?"})),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
-	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
@@ -1018,7 +1018,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	cut := func() asof.Cut {
 		testserver.SettleServed(t, served)
 		at := apitest.DatabaseCut(t, database)
-		time.Sleep(5 * time.Millisecond)
+		apitest.AwaitDatabasePast(t, database, at.Time())
 		return at
 	}
 	var written time.Time
@@ -1100,7 +1100,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 	t.Helper()
 	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.RefKey+"#") }
 	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
-	into := func(link model.DecisionLink) bool {
+	into := func(link displaymodel.DecisionLink) bool {
 		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
 	}
 	var rows []string

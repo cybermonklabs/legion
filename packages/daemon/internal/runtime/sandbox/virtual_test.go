@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -211,8 +212,8 @@ func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 		v.GitCache = base
 		pod := podOf(t, sandboxRuntime(t, virtualSandbox(v)), rootSpec(t))
 		argv := pod.InitContainers[0].Command
-		if len(argv) < 2 || argv[0] != vwsdBinary || argv[1] != "pod" || len(argv)%2 != 0 {
-			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, vwsdBinary)
+		if len(argv) < 2 || argv[0] != VWSDBinary || argv[1] != "pod" || len(argv)%2 != 0 {
+			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, VWSDBinary)
 		}
 		flags := map[string]string{}
 		for i := 2; i < len(argv); i += 2 {
@@ -400,7 +401,7 @@ func TestVirtualPodUsesDeploymentMetadataDenialLabel(t *testing.T) {
 
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
-	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)
+	checkout, err := rolestart.WorkspaceDir(rootSpec(t).Repository, testTree)
 	if err != nil {
 		t.Fatal(err)
 	}

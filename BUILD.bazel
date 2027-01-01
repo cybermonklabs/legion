@@ -799,7 +799,7 @@ _RELEASE_WORKFLOW_DATA = [
                ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
                (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
         tags = ["block-network"],
-        tools = [
+        tools = (["bun"] if case == "ReleaseWorkflowImagesTest" else []) + [
             "git",
             "jq",
             "pyyaml",
@@ -933,6 +933,8 @@ filegroup(
     srcs = [
         "go.work",
         "go.work.sum",
+        "//packages/atefake:go.mod",
+        "//packages/atefake:go.sum",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/daemon/stockgit:go.mod",

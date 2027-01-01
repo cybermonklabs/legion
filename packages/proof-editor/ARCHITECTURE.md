@@ -93,12 +93,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
   The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
-  A focus replaces a socket at once where its time is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
-  A handshake has ten seconds from its dial.
-  The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to eighty seconds, until an admission puts ten seconds back.
-  A socket that opened has five seconds from then to send its first message, and any message ends that limit.
-  The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so this limit cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
+  A focus replaces a socket at once where the time for its handshake or its first message is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
+  The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to a bound, until an admission puts the first time back.
+  Any message ends the time for the first one.
+  The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so that time cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
+  That time and the one for the first message start again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
@@ -109,6 +109,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It counts a record only once its write commits, and a page gives no report while any of its writes is out, so no report shows an edit as saved before the store holds it or after the store refused it.
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
+
+- The Yjs document that a page shows comes from `createProofDoc` (`src/proof-doc.ts`), which keeps Yjs from deleting a format mark that covers no text after a change from elsewhere.
+  The text of such a mark can be in the next update, and the page would send the deletion as its reader's edit.
+  The server leaves those marks alone too: a page that does so beside a server that does not puts a mark back onto one that the server has deleted, and stores nothing.
+  The copies in `src/parking.ts` and `src/pending-sync.ts` need no such care: Yjs tidies only a text that stood before the change, a copy that the page sends is loaded in one, and the others send nothing.
 
 - A page that waits for its document gives up a connection that brought no whole message for 30 seconds, and waits twice as long on each one after that, up to five minutes (`src/transport.ts`).
   What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).

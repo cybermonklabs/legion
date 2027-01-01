@@ -42,11 +42,13 @@ const SmallIndexBuildBudget = 30 * time.Second
 // with which pgmigrate gives the session's settings back, and statement_timeout reads 0 as no bound.
 const indexBuildBudgetFloor = 100 * time.Millisecond
 
-// IndexBuildApplication is the application_name of the one session on which the background job
-// builds an owed index or drops an INVALID leftover of one, set on that session alone and never on
-// a pooled one. A migration run cancels such a session where one of its statements waits for a
-// relation lock that session holds, and tries again a marked build or drop that deadlocks with it
-// (pgmigrate.Locking.GiveWayTo), so no release waits for the job. The other build of a roll reads
+// IndexBuildApplication is the application_name of each session on which a background task of this
+// server builds or drops an index: the owed index job, the search build, the retirement, and the
+// meaning vector task with each of its graph builds. A task sets it on that session alone and closes
+// the session at its end, so no pooled one carries it. A migration run cancels such a session where
+// it also holds the key of its task (pgmigrate.Locking.GiveWayKeys) and one of the run's statements
+// waits for a relation lock it holds, and tries again a marked build or drop that deadlocks with it
+// (pgmigrate.Locking.GiveWayTo), so no release waits for the tasks. The other build of a roll reads
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
 
@@ -66,13 +68,6 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 // release path.
 func (s *Store) LargeTableBytes() int64 {
 	return s.largeTable(LargeTableBytes)
-}
-
-// IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
-// at or below the store's bound: the one WithIndexBuildBudget gave Open, or none, 0, as in a store
-// opened without it and in a Store literal.
-func (s *Store) IndexBuildBudget() time.Duration {
-	return s.budget
 }
 
 func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes int64, kind string, err error) {
@@ -139,7 +134,7 @@ func (o OwableIndex) elsewhereRefusal(elsewhere string) error {
 // version order: the marked builds of the set Migrate applies, less those whose index
 // RetiredIndexes retires. Nothing else takes an index out of the owed set,
 // and the store reads no later migration's SQL to find a drop. It reads once per store
-// and answers a copy of that reading. A run of MigrateSet over a set of its own declares that
+// and answers a copy of that reading. A run of MigrateLoaded over a set of its own declares that
 // set's builds by the same rule (applyMarkedBuild); the store's owed set stays this one.
 func (s *Store) OwableIndexes() ([]OwableIndex, error) {
 	s.owable.once.Do(func() {
@@ -282,7 +277,7 @@ type PartitionedIndexBuildError struct {
 }
 
 func (e *PartitionedIndexBuildError) Error() string {
-	return fmt.Sprintf("migration %s: %s %s on %s refused: the table is partitioned, and PostgreSQL builds no index of a partitioned table concurrently, so neither the step nor the background job can build it; fix: a background task of the store that builds the index on each partition, as api.RunMeaningVectorIndexBuild builds each partition's HNSW index (no task builds any other index of a partitioned table today, so such a task is new work)",
+	return fmt.Sprintf("migration %s: %s %s on %s refused: the table is partitioned, and PostgreSQL builds no index of a partitioned table concurrently, so neither the step nor the background job can build it; fix: a background task of the store that builds the index on each partition, as search.RunMeaningVectorIndexBuild builds each partition's HNSW index (no task builds any other index of a partitioned table today, so such a task is new work)",
 		e.Migration, e.Statement, e.Index, e.Table)
 }
 
@@ -395,7 +390,10 @@ func recordMarkedVersion(ctx context.Context, conn *pgx.Conn, build markedBuild)
 }
 
 func versionRecordedFirst(err error) bool {
-	pgErr := ReadSQLState(err).PgError()
-	return pgErr != nil && pgErr.Code == pgerrcode.UniqueViolation && pgErr.SchemaName == migrationSchema &&
-		pgErr.TableName == versionTable && pgErr.ConstraintName == versionTable+"_pkey"
+	state := ReadSQLState(err)
+	if !state.Is(pgerrcode.UniqueViolation) {
+		return false
+	}
+	refused := state.PgError()
+	return refused.SchemaName == migrationSchema && refused.TableName == versionTable && refused.ConstraintName == versionTable+"_pkey"
 }

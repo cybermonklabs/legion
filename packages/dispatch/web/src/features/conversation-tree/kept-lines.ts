@@ -1,6 +1,6 @@
 import type { UnsentChange } from "../shell/sign-in-channel";
 import { entryNames, readEntry, removeEntry } from "../writes/tab-storage";
-import type { Line } from "./tree-lines";
+import type { Line, StoredNode } from "./tree-lines";
 
 const KEPT_PREFIX = "dispatch.tree-lines.v2:";
 
@@ -18,6 +18,47 @@ export const ROW_LINE_PREFIX = `${LINE_PREFIX}row:`;
 
 export function rowLineKey(row: string): string {
   return `${ROW_LINE_PREFIX}${row}`;
+}
+
+const MADE_KEPT = 50;
+
+type MadeRow = readonly [key: string, stored: StoredNode];
+
+const MADE_ENDING = ":made";
+
+function madeRowsEntry(login: string, issueKey: string): string {
+  return `${keptLinesEntry(login, issueKey)}${MADE_ENDING}`;
+}
+
+function madeRows(login: string, issueKey: string): readonly MadeRow[] {
+  const held = readEntry(window.localStorage, madeRowsEntry(login, issueKey));
+  return Array.isArray(held) ? (held as readonly MadeRow[]) : [];
+}
+
+export function keepMadeRow(login: string, issueKey: string, key: string, made: StoredNode): void {
+  try {
+    const others = madeRows(login, issueKey).filter(([row]) => row !== key);
+    const rows = [...others, [key, { id: made.id, kind: made.kind }]];
+    const entry = madeRowsEntry(login, issueKey);
+    window.localStorage.setItem(entry, JSON.stringify(rows.slice(-MADE_KEPT)));
+  } catch {
+    return;
+  }
+}
+
+export function madeRowOf(login: string, issueKey: string, key: string): StoredNode | undefined {
+  try {
+    return madeRows(login, issueKey).find(([made]) => made === key)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+export function dropMadeRows(login: string): void {
+  const storage = window.localStorage;
+  for (const entry of entryNames(storage, prefixOf(login))) {
+    if (entry.endsWith(MADE_ENDING)) removeEntry(storage, entry);
+  }
 }
 
 const trimmed = (words: string | undefined) => (words ?? "").trim();
@@ -49,9 +90,11 @@ function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boo
   return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
 }
 
-function holdsUnsaved({ negative, savedNegative, savedText, text }: Line): boolean {
+function holdsUnsaved({ guess, negative, savedNegative, savedText, text }: Line): boolean {
   if (trimmed(text) === "" && trimmed(negative) === "") return false;
-  return trimmed(text) !== trimmed(savedText) || trimmed(negative) !== trimmed(savedNegative);
+  if (guess?.typedOver !== undefined) return true;
+  const saved = guess ?? { negative: savedNegative, text: savedText };
+  return trimmed(text) !== trimmed(saved.text) || trimmed(negative) !== trimmed(saved.negative);
 }
 
 function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {

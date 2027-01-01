@@ -311,6 +311,40 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 	}
 }
 
+// TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
+// vacuum full of it does, and commits events that queue no search item. The outbox publishes each
+// within a second of its commit.
+func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
+	t.Parallel()
+	rig := newWakesRig(t, 1)
+	waitForEveryEventPublished(t, rig.database)
+	ctx := testwait.Context(t)
+	if err := rig.commit(ctx, func(lock pgx.Tx) error {
+		if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+			return err
+		}
+		for n := range 5 {
+			written := rig.committing(t, func() {
+				if err := rig.commit(ctx, func(tx pgx.Tx) error {
+					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
+					return err
+				}); err != nil {
+					t.Fatalf("write event %d: %v", n, err)
+				}
+			})
+			if len(written) != 1 {
+				t.Fatalf("write %d put %d events in the log, want 1", n, len(written))
+			}
+			if took := rig.published(t, written[0].id).Sub(written[0].uncommitted.database); took > wakesWithin {
+				t.Errorf("event %d was published %v after its commit, want at most %v", n, took, wakesWithin)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("lock the search queue: %v", err)
+	}
+}
+
 // TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
 // timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
 // moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
@@ -630,14 +664,19 @@ func (r *wakesRig) shipIn(t *testing.T, number int, day time.Time, issue string)
 }
 
 func appendLegionTitle(ctx context.Context, tx pgx.Tx, issue, title string) (int64, error) {
+	id, err := appendTitleEvent(ctx, tx, issue, title)
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.Exec(ctx, `update issues set title = $2 where key = $1`, issue, title)
+	return id, err
+}
+
+func appendTitleEvent(ctx context.Context, tx pgx.Tx, issue, title string) (int64, error) {
 	appended, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "issue.updated",
 		Actor:   model.Actor{Kind: "session", ID: "ses_wakes_" + issue, Origin: &model.ActorOrigin{SessionTitle: "Legion implementer · " + issue}},
 		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Title: title, Status: "in_progress"}},
 	})
-	if err != nil {
-		return 0, err
-	}
-	_, err = tx.Exec(ctx, `update issues set title = $2 where key = $1`, issue, title)
 	return appended.ID, err
 }

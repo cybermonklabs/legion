@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -342,7 +344,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 			 values ($1::uuid, $2, $3, $4, $5, 'doc', $6::jsonb)`,
 			documentID, parent, apitest.RuleProject, fmt.Sprintf("refusal-question-%d-md", i), fmt.Sprintf("refusal-question-%d.md", i), apitest.IdPrefixAuthor)
 		apitest.SeedAsk(t, database, parent, askID, fmt.Sprintf("Which path %d?", i))
-		apitest.SeedExec(t, database, "the ask's fixed question document",
+		facts.ExecItems(t, database.Pool,
 			`update asks set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`,
 			askID, documentID)
 	}
@@ -565,14 +567,14 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	options.Store = database
 	architecture, _, _ := testserver.NewTestServer(t, options)
 	apitest.CreateTestProject(t, architecture, "CORE")
-	rows.Record(t, "v1/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
+	rows.Record(t, "v2/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
 	testserver.PutSource(t, architecture, "CORE", "legion/arch", "main")
 	sources.Repos["legion/arch"].BranchMissing = true
 	rows.Record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice"))
+		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice"))
 	syncKept := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "fixed-kept-source-sync")
+		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "fixed-kept-source-sync")
 	}
 	first, again := syncKept(), syncKept()
 	if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
@@ -590,8 +592,8 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 func apiCheckRunRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{Store: database})
-	rig.Github.CheckRunStatus = http.StatusNotFound
-	rows.Record(t, "v1/result-check-run-not-shown", "CHECK_RUN_NOT_SHOWN", http.StatusForbidden, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.BuildCheck)))
+	unrecorded := rig.Token(func(answer *ciphertoken.Introspection) { answer.CI.CheckRunID = "98" })
+	rows.Record(t, "v1/result-check-run-unreadable", "CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, rig.Post(t, apitest.SpecResultsProject, unrecorded, apitest.PassOf(apitest.BuildCheck)))
 }
 
 func refusalListenerOutage(w http.ResponseWriter) {

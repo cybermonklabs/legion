@@ -100,7 +100,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces no running issue pod: a role in a pod that lacks the file runs without it until the issue's next pod. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files …` or `projects.<KEY>.experiments.<NAME>.variants.<ARM>.instructions …` (another refusal) | The message names the entry: an empty list, a relative or unclean path, a path holding `:`, which separates the overlays `PI_CONFIG_FILES` names, a path named twice, or, under tmux, an overlay no role drawn into the arm could read. |
 | `instructions file <path> of experiment <experiment> variant <variant> could not be read: …` or `instructions file <path> of experiment <experiment> variant <variant> is empty` (or, for a path the message does not print, `instructions of experiment <experiment> variant <variant> names a file that could not be read: …` or `instructions of experiment <experiment> variant <variant> names a file that is empty`) | Boot reads every declared arm's `instructions` from the daemon's own disk and puts its text in the prompt of every role of a unit drawn into that arm, so give it a readable file with text in it, or take the key out, which appends nothing. Boot reads it whatever the experiment's mode is, since a unit already drawn into the arm is given it. The path is printed as a memory block's is, and an experiment's or an arm's name that holds a token's run as `[a name that holds a token's run]`. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")` | An arm's `plan` says how the issues drawn into it are done: `owner`, `default` or `owner-alone`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` normally runs the project's `default_steps`. An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance. Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason. |
+| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")` | An arm's `plan` says how the issues drawn into it are done: `owner`, `default` or `owner-alone`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` normally runs the project's `default_steps`. An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance. One opened from a pull request gets only its owner's acceptance, which merges that pull request. Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM> names no plan: each variant of an experiment that sets plan names how its issues are done` | An experiment that names `plan` in one arm names it in every arm, so that each issue it draws is in a group: write `plan` in each arm, or in none. |
 | `projects.<KEY>.experiments.<NAME> sets plan and is unit <unit>: an experiment that sets how an issue is done draws for each issue, so write unit: issue` | Each issue keeps the group of its own draw for its whole life, so an experiment that sets `plan` draws for each issue: write `unit: issue`. |
 | `projects.<KEY>.experiments.<NAME> and projects.<KEY>.experiments.<NAME> both set plan: one experiment sets how an issue is done` | Each issue would hold two words on how it is done, which may disagree, and one experiment would be measured under the other's arms: keep `plan` in one experiment of the project. |
@@ -668,15 +668,18 @@ That warning has `reason` instead of `dispatch_answer`.
 Read an issue event yourself, with the warning's `issue` as `<KEY>` and its envelope id's number as `<id>`:
 
 ```sh
-dispatch api --path '/api/v1/issues/<KEY>/events?ids=<id>'
+dispatch api --path '/api/v2/issues/<KEY>/events?ids=<id>' | jq .items
 ```
 
 For a project update, read the global log instead.
 Replace `<id - 1>` with the envelope id's number minus one:
 
 ```sh
-dispatch api --path '/api/v1/events/log?after=<id - 1>&limit=1'
+dispatch api --path '/api/v2/events?after=<id - 1>&limit=1'
 ```
+
+The page's `items` holds the first event after `<id - 1>`.
+A `400` with `POSITION_INVALID` means that `<id - 1>` is above every event id Dispatch has written, so it stores no event of that id yet.
 
 An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
 The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.
@@ -966,7 +969,9 @@ failure. A child architect's notice goes to its current parent and is dropped if
 first. A root architect's notice waits on its own issue for the architect that starts next. No copy
 goes to the controller. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
-`worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
+`worker-died` for each attempt that failed. A worker that has finished its step, or works another
+one than the issue stands in, is not started again and its architect is not told: the daemon's log
+says `a claim that does not work the issue's phase failed` with the cause. The workflow counts those failures itself, for each run
 of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
 however far apart, whatever ended them and whether or not the agent reached ready in between, it
 starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So
@@ -1121,9 +1126,9 @@ What brings a root's architect back depends on where its tree stands:
   `todo`, once `legion state` shows the root's claims stopped.
 
   ```sh
-  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
+  dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts' | jq .last_seq
   dispatch issue-update --issue <KEY> --status backlog --expected-sequence <last_seq>
-  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
+  dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts' | jq .last_seq
   dispatch issue-update --issue <KEY> --status todo --expected-sequence <last_seq>
   ```
 
@@ -2164,7 +2169,12 @@ These arrive as comments on the Dispatch issue:
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  requires pass. If the earlier approval still counts and covers the pull request's changes, a
+  clean merge needs no separate review; for a conflict it resolved by hand, it waits for the
+  reviewer's `COMMENT` on a correct resolution, or repairs a faulty one, which the reviewer
+  reports with `REQUEST_CHANGES` (in `comment` mode, in its `COMMENT`). Otherwise
+  it follows the ordinary review procedure at the new head. On a
+  merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
@@ -2420,7 +2430,10 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   daemon writes one for each failed delivery: its message is the step that failed (each is
   listed under [A message the intake gave up](#a-message-the-intake-gave-up)), `error` says what
   fails, `delivered` how many times JetStream has delivered the message and `retry_in` how long
-  the daemon waits for its next delivery. A handler that does not
+  the daemon waits for its next delivery.
+  The issue worker is the exception: its warning has no `retry_in` and comes at most once a minute for each issue.
+  Its event comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
+  A handler that does not
   finish writes none of those lines while it holds
   ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
   The stall is all that shows until the handler passes the intake handler limit and the daemon
@@ -2461,6 +2474,7 @@ hold's target sequence. For each of these lines, check the logged `error` and an
 refusal for the leader probes on
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
+Without the grant for these probes, recovery tries again without end, and a hold that already stands lasts longer, until the consumer itself reaches its target.
 
 A hold counts only the Dispatch consumer that it was made with. Where NATS or an operator made that
 consumer again, or its rank projects changed, the daemon reads a new target through the one that
@@ -2477,15 +2491,16 @@ through its durable intake consumers ([Intake events wait](#intake-events-wait))
 
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
-minutes. When a retry calls for a longer wait, the daemon waits that long. Each failure
-writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
-of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
-`retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed.
+minutes. When a retry calls for a longer wait, the daemon waits that long. Each failure but those of
+the issue worker (below) writes one warning, which carries the failure's `error`, the wait
+(`retry_in`), JetStream's count of the message's deliveries (`delivered`), and the message's
+`subject` and `stream_seq`. Search for `retry_in` and `delivered` together to find every one of
+them, because the warning's message is the step that failed.
 
 An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
 `intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
-`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+`error`. It carries no `retry_in`, and it comes at most once a minute for each issue. The event
+comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
 
 A Dispatch event that the issue worker does not take, such as one of a project, takes these four
 steps before every other step, for its read-back

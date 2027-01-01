@@ -57,17 +57,15 @@ func connectAsTheDaemon(t *testing.T, proxy *testnats.CutProxy, name string, opt
 	return conn, err
 }
 
-func (r pullRig) breaks(t *testing.T, times int, conns ...*nats.Conn) {
+func (r pullRig) breaks(t *testing.T, conns ...*nats.Conn) {
 	t.Helper()
-	for range times {
-		before := make([]uint64, len(conns))
-		for i, conn := range conns {
-			before[i] = conn.Stats().Reconnects
-		}
-		r.proxy.Drop()
-		for i, conn := range conns {
-			testwait.Eventually(t, "the connection back after it broke", func() bool { return conn.IsConnected() && conn.Stats().Reconnects > before[i] })
-		}
+	before := make([]uint64, len(conns))
+	for i, conn := range conns {
+		before[i] = conn.Stats().Reconnects
+	}
+	r.proxy.Drop()
+	for i, conn := range conns {
+		testwait.Eventually(t, "the connection back after it broke", func() bool { return conn.IsConnected() && conn.Stats().Reconnects > before[i] })
 	}
 }
 
@@ -172,6 +170,11 @@ func (r pullRig) pulls(t *testing.T, consumers string) *sentPulls {
 	return asked
 }
 
+func (r pullRig) firstPull(t *testing.T, asked *sentPulls) {
+	t.Helper()
+	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() > 0 && r.info(t).NumWaiting == 1 })
+}
+
 func (r pullRig) read(t *testing.T, consumer jetstream.Consumer, take jetstream.MessageHandler) (stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	return r.readBy(t, consumer, lookupsOf(consumer, r.js), take)
@@ -234,7 +237,7 @@ func TestEachReaderHasOneOpenPullHoweverOftenItsConnectionBreaks(t *testing.T) {
 	readers := open()
 	for range 4 {
 		before := asked.byConsumer()
-		r.breaks(t, 1, r.conn)
+		r.breaks(t, r.conn)
 		testwait.Eventually(t, "a new pull of each reader after the break", func() bool {
 			now := asked.byConsumer()
 			for reader := range readers {
@@ -297,16 +300,16 @@ func TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks(t *testi
 		inHand--
 		handled[message.Subject()] += metadata.NumDelivered
 	})
-	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() > 0 })
+	r.firstPull(t, asked)
 	for range 4 {
-		before := asked.sent()
-		r.breaks(t, 1, r.conn)
-		testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.sent() > before })
+		before := asked.readings()
+		r.breaks(t, r.conn)
+		testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.readings() > before })
 	}
 	r.publish(t, messages)
 	testwait.Receive(t, "the first message", entered)
 	for i := range 3 {
-		r.breaks(t, 1, r.conn)
+		r.breaks(t, r.conn)
 		if testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return r.info(t).NumAckPending != 1 }) {
 			t.Errorf("%d messages are unacknowledged after break %d with one in hand, want that one", r.info(t).NumAckPending, i+1)
 		}
@@ -385,7 +388,7 @@ func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *tes
 	})
 	testwait.Receive(t, "the first message", entered)
 	r.publishToTheClient(t, 1)
-	r.breaks(t, 1, r.conn)
+	r.breaks(t, r.conn)
 	close(release)
 	for i := range 2 {
 		if got, want := testwait.Receive(t, "a handled message", deliveries), fmt.Sprintf("notifications.pull.%d, delivery 1", i); got != want {
@@ -444,7 +447,7 @@ func TestAReaderHasOneOpenPullAfterItMissedTheHubsHeartbeats(t *testing.T) {
 	t.Cleanup(func() { g.set(false) })
 	asked := r.pulls(t, pullReader)
 	r.read(t, readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullHeartbeat(heartbeat)}}, func(jetstream.Msg) {})
-	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 && r.info(t).NumWaiting == 1 })
+	r.firstPull(t, asked)
 	before := asked.sent()
 	testwait.Eventually(t, "a new pull after missed heartbeats", func() bool {
 		g.set(true)
@@ -469,7 +472,7 @@ func TestAReaderHasOneOpenPullAfterABreakInAMessageLongerThanItsPull(t *testing.
 	})
 	r.publish(t, 1)
 	testwait.Receive(t, "the message", entered)
-	r.breaks(t, 1, r.conn)
+	r.breaks(t, r.conn)
 	if testwait.Holds(5*expiry/2, expiry/20, func() bool { return r.info(t).NumWaiting > 0 }) {
 		t.Error("a pull is open while a message is in hand, want none")
 	}
@@ -489,7 +492,7 @@ func TestAReaderSendsOnePullAfterALongOutage(t *testing.T) {
 	r := newPullRig(t)
 	asked := r.pulls(t, pullReader)
 	r.read(t, readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullHeartbeat(heartbeat)}}, func(jetstream.Msg) {})
-	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 && r.info(t).NumWaiting == 1 })
+	r.firstPull(t, asked)
 	before, reports := asked.sent(), r.conn.StatusChanged(nats.RECONNECTING)
 	r.proxy.Cut()
 	testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
@@ -525,7 +528,7 @@ func TestAReaderReadsOnWhenItsConnectionBreaksInAMessageWithAPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the message with a pin", entered)
-	r.breaks(t, 1, r.conn)
+	r.breaks(t, r.conn)
 	close(release)
 	r.publish(t, 1)
 	for _, want := range []string{"notifications.pull.pinned", "notifications.pull.0"} {
@@ -537,6 +540,58 @@ func TestAReaderReadsOnWhenItsConnectionBreaksInAMessageWithAPin(t *testing.T) {
 		case err := <-ended:
 			t.Fatalf("the reader ended with %v before it handled %s", err, want)
 		}
+	}
+}
+
+type endsAfterItsFirstMessage struct {
+	jetstream.Consumer
+	t *testing.T
+}
+
+func (c endsAfterItsFirstMessage) Consume(handle jetstream.MessageHandler, options ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	handled := make(chan struct{})
+	consuming, err := c.Consumer.Consume(func(message jetstream.Msg) {
+		handle(message)
+		close(handled)
+	}, options...)
+	if err != nil {
+		return nil, err
+	}
+	testwait.Receive(c.t, "the first message to be handled", handled)
+	consuming.Stop()
+	testwait.Receive(c.t, "the pull to end", consuming.Closed())
+	return consuming, nil
+}
+
+func TestAReaderReadsOnWhenItsPullEndsByItselfAfterAMessageWithAPin(t *testing.T) {
+	t.Parallel()
+	for round := range 8 {
+		t.Run(fmt.Sprintf("round %d", round), func(t *testing.T) {
+			t.Parallel()
+			r := newPullRig(t)
+			consumer := r.consumer(t, time.Minute)
+			if _, err := r.admin.PublishMsg(testwait.Context(t), &nats.Msg{Subject: "notifications.pull.pinned", Header: nats.Header{pinHeader: {"x"}}}); err != nil {
+				t.Fatal(err)
+			}
+			handled := make(chan string, 2)
+			_, ended := r.read(t, endsAfterItsFirstMessage{consumer, t}, func(message jetstream.Msg) {
+				if err := message.DoubleAck(testwait.Context(t)); err != nil {
+					t.Error(err)
+				}
+				handled <- message.Subject()
+			})
+			r.publish(t, 1)
+			for _, want := range []string{"notifications.pull.pinned", "notifications.pull.0"} {
+				select {
+				case got := <-handled:
+					if got != want {
+						t.Fatalf("handled %s, want %s", got, want)
+					}
+				case err := <-ended:
+					t.Fatalf("the reader ended with %v before it handled %s", err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -562,7 +617,7 @@ func TestAReaderStopsWhileItsConnectionIsAway(t *testing.T) {
 			testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
 			stop()
 			if held && testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return len(ended) > 0 }) {
-				t.Error("the reader ended while a message was in hand, want its end first")
+				t.Error("the reader ended while a message was in hand, want the message handled first")
 			}
 			close(release)
 			select {
@@ -601,7 +656,7 @@ func TestAReadersUnexpectedEndIsAnErrorAlsoAfterItsConnectionBroke(t *testing.T)
 		}, want: jetstream.ErrConsumerNotFound},
 		"its connection breaks while the notice of its consumer's deletion waits behind a message in hand": {held: true, act: func(t *testing.T, r pullRig) {
 			r.reachesTheClient(t, func() { r.deleteReader(t) })
-			r.breaks(t, 1, r.conn)
+			r.breaks(t, r.conn)
 		}, want: jetstream.ErrConsumerNotFound},
 	} {
 		t.Run(end, func(t *testing.T) {
@@ -614,9 +669,9 @@ func TestAReadersUnexpectedEndIsAnErrorAlsoAfterItsConnectionBroke(t *testing.T)
 				close(entered)
 				<-release
 			})
-			testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 })
-			r.breaks(t, 1, r.conn)
-			testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.sent() == 2 && r.info(t).NumWaiting > 0 })
+			r.firstPull(t, asked)
+			r.breaks(t, r.conn)
+			testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.readings() > 1 && r.info(t).NumWaiting > 0 })
 			if c.held {
 				r.publish(t, 1)
 				testwait.Receive(t, "the message", entered)
@@ -628,6 +683,38 @@ func TestAReadersUnexpectedEndIsAnErrorAlsoAfterItsConnectionBroke(t *testing.T)
 				t.Errorf("the reader ended with %v, want that it stopped unexpectedly, because of %v", err, c.want)
 			}
 		})
+	}
+}
+
+type lostOnceBegun struct {
+	jetstream.Consumer
+	lose func()
+}
+
+func (c lostOnceBegun) Consume(handler jetstream.MessageHandler, options ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	consuming, err := c.Consumer.Consume(handler, options...)
+	c.lose()
+	return consuming, err
+}
+
+func TestAReaderWhoseConnectionIsClosedAsItBeginsWaitsForTheMessageInHand(t *testing.T) {
+	t.Parallel()
+	r := newPullRig(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	r.publish(t, 1)
+	_, ended := r.read(t, lostOnceBegun{r.consumer(t, time.Minute), func() {
+		testwait.Receive(t, "the message", entered)
+		r.conn.Close()
+	}}, func(jetstream.Msg) {
+		close(entered)
+		<-release
+	})
+	if testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return len(ended) > 0 }) {
+		t.Error("the reader ended while a message was in hand, want the message handled first")
+	}
+	close(release)
+	if err := testwait.Receive(t, "the reader's end", ended); err == nil || !strings.Contains(err.Error(), pullReader+" stopped unexpectedly") {
+		t.Errorf("the reader ended with %v, want that it stopped unexpectedly", err)
 	}
 }
 
@@ -661,7 +748,7 @@ func TestAReaderReadsOnAfterAHubThatIsStartingRefusedItsLookup(t *testing.T) {
 		}
 		handled <- message.Subject()
 	})
-	r.breaks(t, 1, r.conn)
+	r.breaks(t, r.conn)
 	r.publish(t, 1)
 	select {
 	case <-handled:
@@ -684,13 +771,14 @@ func TestAReaderAsksAgainWhenItsConnectionBreaksDuringItsLookup(t *testing.T) {
 	}}
 	asked := r.pulls(t, pullReader)
 	r.readBy(t, consumer, js, func(jetstream.Msg) {})
-	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 })
+	r.firstPull(t, asked)
+	before := asked.sent()
 	r.proxy.Drop()
 	testwait.Receive(t, "the lookup before the new reading", asking)
-	r.breaks(t, 1, r.conn)
+	r.breaks(t, r.conn)
 	close(broken)
-	testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.sent() > 1 })
-	if testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return asked.sent() > 2 }) || js.asked.Load() < 2 {
-		t.Errorf("the reader asked for its consumer %d times and sent %d pulls after the two breaks, want a question after each and one pull", js.asked.Load(), asked.sent()-1)
+	testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.sent() > before })
+	if testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return asked.sent() > before+1 }) || js.asked.Load() < 2 {
+		t.Errorf("the reader asked for its consumer %d times and sent %d pulls after the two breaks, want a question after each and one pull", js.asked.Load(), asked.sent()-before)
 	}
 }

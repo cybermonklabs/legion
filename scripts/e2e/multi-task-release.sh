@@ -57,11 +57,12 @@ drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 release=${MULTI_TASK_RELEASE_TREE:-$root}
+secrets=$(mktemp -d -p /dev/shm legion-e2emt.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt.$$.XXXXXXXX")
 evidence=${MULTI_TASK_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt-evidence.XXXXXXXX")}
 if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
-  rmdir "$work"
+  rmdir "$work" "$secrets"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/checks"
@@ -112,11 +113,11 @@ Work as your role says, with these facts of this deployment:
   A root's architect registers its own issue's plan.
   A child's work starts the moment it leaves backlog, on the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
   The architect that registers an issue's plan writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
-  It adds, drops or changes no task, step or attribute.
+  It adds, drops or changes no task or attribute.
   If Legion or Dispatch refuses the plan, the architect posts a comment on the issue whose plan was refused that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue; a parent's architect whose child's plan was refused goes on with its own issue's work.
 
 - An issue's work changes only files under \`multi-task/<the issue's key>/\` of the repository.
-  Each task's work is the file its text names, and a tester or a reviewer judges that and nothing else.
+  Each implementer's work is the file its text names, a joiner's is the branch that joins the work of the tasks it needs, and a tester or a reviewer judges the work of the tasks it attests and nothing else.
 
 - The repository's required check \`gate\` passes on every pull request that adds no \`.fail-me\` file.
 
@@ -133,33 +134,54 @@ m_spec() {
   cat <<'EOF'
 ## Summary
 
-A proof that a plan of four tasks runs to done: three files written at once by three tasks, the first of which merges early, and one joined test and review of them that the architect accepts.
+A proof that a plan of nine tasks runs to done: one file that a tester checks, the architect accepts and that merges early, two more files written at once by two tasks that start once it has merged, one task that joins those two, and one joined test and review of the joined work that the architect accepts.
 
 ## Requirements
 
-1. `multi-task/<this issue's key>/early.txt` holds the one line `early <this issue's key>`, and it merges to `main` before the joined test starts.
+1. `multi-task/<this issue's key>/early.txt` holds the one line `early <this issue's key>`, and it merges to `main` before the work of left and right starts.
 2. `multi-task/<this issue's key>/left.txt` holds the one line `left <this issue's key>`.
 3. `multi-task/<this issue's key>/right.txt` holds the one line `right <this issue's key>`.
-4. A tester and a reviewer judge the three files together, and the architect accepts them.
+4. One branch joins the work of left and right, and it merges to `main` in one pull request.
+5. A tester and a reviewer judge left, right and the joined branch together, and the architect accepts them; a tester judges early, and the architect accepts it.
 
 ## Plan
 
 EOF
   plan_fence <<'EOF'
-:::plan_task{#early steps="implementer acceptance:owner" merges="true"}
+:::plan_task{#early role="implementer" merges="true"}
 Add `multi-task/<this issue's key>/early.txt` holding the one line `early <this issue's key>`. Commit it on this task's branch, push the branch, and open its pull request to `main`. Change no other file.
 :::
 
-:::plan_task{#left steps="implementer"}
+:::plan_task{#early-test role="tester" needs="dispatch://<this issue's key>/artifact/plan-md#b-early" attests="dispatch://<this issue's key>/artifact/plan-md#b-early"}
+Test the work of early: `multi-task/<this issue's key>/early.txt` holds exactly its one line, and nothing else of the repository changed. Pass when that holds.
+:::
+
+:::plan_task{#early-accept role="acceptance" agent="owner" needs="dispatch://<this issue's key>/artifact/plan-md#b-early-test"}
+Accept the work of early once its test passed: `multi-task/<this issue's key>/early.txt` holds exactly its one line, and nothing else of the repository changed.
+:::
+
+:::plan_task{#left role="implementer" merges="false" needs="dispatch://<this issue's key>/artifact/plan-md#b-early"}
 Add `multi-task/<this issue's key>/left.txt` holding the one line `left <this issue's key>`. Commit it on this task's branch and push the branch. Change no other file.
 :::
 
-:::plan_task{#right steps="implementer"}
+:::plan_task{#right role="implementer" merges="false" needs="dispatch://<this issue's key>/artifact/plan-md#b-early"}
 Add `multi-task/<this issue's key>/right.txt` holding the one line `right <this issue's key>`. Commit it on this task's branch and push the branch. Change no other file.
 :::
 
-:::plan_task{#checks needs="dispatch://<this issue's key>/artifact/plan-md#b-early dispatch://<this issue's key>/artifact/plan-md#b-left dispatch://<this issue's key>/artifact/plan-md#b-right" steps="tester+reviewer acceptance:owner"}
-Test and review the work of early, left and right together: under `multi-task/<this issue's key>/`, each of `early.txt`, `left.txt` and `right.txt` holds exactly its one line, and nothing else of the repository changed. Pass when that holds.
+:::plan_task{#checks role="joiner" merges="true" needs="dispatch://<this issue's key>/artifact/plan-md#b-left dispatch://<this issue's key>/artifact/plan-md#b-right"}
+Join the work of left and right on this task's branch, push the branch, and open its pull request to `main`. Change no file that left and right did not change.
+:::
+
+:::plan_task{#checks-test role="tester" needs="dispatch://<this issue's key>/artifact/plan-md#b-checks" attests="dispatch://<this issue's key>/artifact/plan-md#b-left dispatch://<this issue's key>/artifact/plan-md#b-right dispatch://<this issue's key>/artifact/plan-md#b-checks"}
+Test the joined work of left, right and checks: under `multi-task/<this issue's key>/`, each of `early.txt`, `left.txt` and `right.txt` holds exactly its one line, and nothing else of the repository changed. Pass when that holds.
+:::
+
+:::plan_task{#checks-review role="reviewer" needs="dispatch://<this issue's key>/artifact/plan-md#b-checks" attests="dispatch://<this issue's key>/artifact/plan-md#b-left dispatch://<this issue's key>/artifact/plan-md#b-right dispatch://<this issue's key>/artifact/plan-md#b-checks"}
+Review the joined work of left, right and checks: under `multi-task/<this issue's key>/`, each of `early.txt`, `left.txt` and `right.txt` holds exactly its one line, and nothing else of the repository changed. Pass when that holds.
+:::
+
+:::plan_task{#checks-accept role="acceptance" agent="owner" needs="dispatch://<this issue's key>/artifact/plan-md#b-checks-test dispatch://<this issue's key>/artifact/plan-md#b-checks-review"}
+Accept the joined work of left, right and checks once its test and review passed: under `multi-task/<this issue's key>/`, each of `early.txt`, `left.txt` and `right.txt` holds exactly its one line, and nothing else of the repository changed.
 :::
 EOF
 }
@@ -182,8 +204,16 @@ A proof of a parent and its children: this issue's own work is one file, and its
 
 EOF
   plan_fence <<'EOF'
-:::plan_task{#own steps="implementer tester acceptance:owner"}
+:::plan_task{#own role="implementer"}
 Add `multi-task/<this issue's key>/own.txt` holding the one line `own <this issue's key>`. Commit it on this task's branch, push the branch, and open its pull request to `main`. Change no other file.
+:::
+
+:::plan_task{#own-test role="tester" needs="dispatch://<this issue's key>/artifact/plan-md#b-own" attests="dispatch://<this issue's key>/artifact/plan-md#b-own"}
+Test the work of own: `multi-task/<this issue's key>/own.txt` holds exactly its one line, and nothing else of the repository changed. Pass when that holds.
+:::
+
+:::plan_task{#own-accept role="acceptance" agent="owner" needs="dispatch://<this issue's key>/artifact/plan-md#b-own-test"}
+Accept the work of own once its test passed: `multi-task/<this issue's key>/own.txt` holds exactly its one line, and nothing else of the repository changed.
 :::
 EOF
 }
@@ -203,43 +233,51 @@ A child of a parent proof: one file of its own.
 
 EOF
   plan_fence <<'EOF'
-:::plan_task{#child steps="implementer tester acceptance:owner"}
+:::plan_task{#child role="implementer"}
 Add `multi-task/<this issue's key>/child.txt` holding the one line `child <this issue's key>`. Commit it on this task's branch, push the branch, and open its pull request to `main`. Change no other file.
+:::
+
+:::plan_task{#child-test role="tester" needs="dispatch://<this issue's key>/artifact/plan-md#b-child" attests="dispatch://<this issue's key>/artifact/plan-md#b-child"}
+Test the work of child: `multi-task/<this issue's key>/child.txt` holds exactly its one line, and nothing else of the repository changed. Pass when that holds.
+:::
+
+:::plan_task{#child-accept role="acceptance" agent="owner" needs="dispatch://<this issue's key>/artifact/plan-md#b-child-test"}
+Accept the work of child once its test passed: `multi-task/<this issue's key>/child.txt` holds exactly its one line, and nothing else of the repository changed.
 :::
 EOF
 }
 
-m_tasks() { record "$issue_m" | jq -c '[.tasks[]?.id] | sort'; }
+m_plan_task_ids='["checks","checks-accept","checks-review","checks-test","early","early-accept","early-test","left","right"]'
+m_plan_needs='{"checks":["left","right"],"checks-accept":["checks-review","checks-test"],"checks-review":["checks"],"checks-test":["checks"],"early":[],"early-accept":["early-test"],"early-test":["early"],"left":["early"],"right":["early"]}'
+m_tasks() {
+  local steps workflow
+  steps=$(dispatch_steps "$issue_m") || return 1
+  workflow=$(dispatch_get_v2 "issues/$issue_m/workflow") || return 1
+  plan_tasks "$steps" "$workflow" | jq -c '[.[].task] | sort'
+}
 m_plan_settled() {
   local refusals
-  [ "$(m_tasks)" = '["checks","early","left","right"]' ] && return 0
+  [ "$(m_tasks)" = "$m_plan_task_ids" ] && return 0
   refusals=$(plan_refusals "$issue_m") && [ -n "$refusals" ] && [ "$refusals" != '[]' ] && return 0
   rest
 }
 
-m_steps_name_checks() { dispatch_steps "$issue_m" | jq -e 'any(.tasks[]; .task == "checks")' >/dev/null || rest; }
-
-
-
-
-
 m_plan_taken() {
-  local steps refusal comment checks
+  local steps workflow held tasks refusal comment needs
   architect_ready "$issue_m"
-  until_true 2700 "$issue_m's architect to have its plan of four tasks taken, or refused" m_plan_settled
-  record "$issue_m" | keep m-plan-taken record.json >/dev/null
-  if [ "$(m_tasks)" != '["checks","early","left","right"]' ]; then
+  until_true 2700 "$issue_m's architect to have its plan of nine tasks taken, or refused" m_plan_settled
+  steps=$(dispatch_steps "$issue_m" | keep m-plan-taken steps.json)
+  workflow=$(dispatch_get_v2 "issues/$issue_m/workflow" | keep m-plan-taken workflow.json)
+  held=$(plan_tasks "$steps" "$workflow" 2>&1) || fail "Dispatch's reads of M disagree on its plan: $held"
+  tasks=$(jq -c '[.[].task] | sort' <<<"$held")
+  if [ "$tasks" != "$m_plan_task_ids" ]; then
     refusal=$(plan_refusal "$issue_m" | keep m-plan-taken refusal.txt)
     comment=$(plan_refusals "$issue_m" | keep m-plan-taken plan-refusals.json | jq -r 'map(.body) | join(" / ")')
-    fail "the daemon holds no plan of M's four tasks (its tasks: $(m_tasks)); the architect's comment: ${comment//$'\n'/ }${refusal:+; register_plan answered: ${refusal//$'\n'/ }}"
+    fail "Dispatch's steps of M hold no plan of its nine tasks (its plan's tasks: $tasks); the architect's comment: ${comment//$'\n'/ }${refusal:+; register_plan answered: ${refusal//$'\n'/ }}"
   fi
-  until_true 600 "Dispatch's steps of M to name checks" m_steps_name_checks
-  steps=$(dispatch_steps "$issue_m" | keep m-plan-taken steps.json)
-
-  checks=$(jq -c '.tasks[] | select(.task == "checks") | {needs: (.needs | map(sub("^.*#b-"; "")) | sort), planned: [.planned[]?.name]}' <<<"$steps")
-  [ "$checks" = '{"needs":["early","left","right"],"planned":["tester","reviewer","acceptance:owner"]}' ] ||
-    fail "Dispatch's steps of M give checks $checks, want needs early, left and right and the steps tester, reviewer (joined) and acceptance:owner"
-  note "M's plan, $(jq -c '[.tasks[] | select(.task == "checks") | .document][0]' <<<"$steps"), is in force with the tasks early, left, right and checks"
+  needs=$(jq -cS 'map({key: .task, value: (.needs | if type == "array" then map(sub("^.*#b-"; "")) | sort else . end)}) | from_entries' <<<"$held")
+  [ "$needs" = "$m_plan_needs" ] || fail "Dispatch's steps of M give its tasks the needs $needs, want $m_plan_needs"
+  note "M's plan, $(jq -c 'first.document' <<<"$held"), is in force with the tasks $(jq -r 'join(", ")' <<<"$tasks") and the needs $needs"
 }
 
 m_inputs_ended() {
@@ -254,69 +292,88 @@ m_tasks_at_once() {
   steps=$(dispatch_steps "$issue_m" | keep m-tasks-at-once steps.json)
   left=$(runs_of "$steps" left implementer | jq -c 'map(select(.result == "passed")) | first')
   right=$(runs_of "$steps" right implementer | jq -c 'map(select(.result == "passed")) | first')
+  left=$(worker_began "$left") || fail "UNKNOWN: left's implementer: $left"
+  right=$(worker_began "$right") || fail "UNKNOWN: right's implementer: $right"
   overlap=$(jq -n --argjson a "$left" --argjson b "$right" "$jq_time"'
-    ([$a.started_at, $b.started_at] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
+    ([$a.began, $b.began] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
   [ "$overlap" = true ] ||
-    fail "left's implementer ran $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$left") and right's $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$right"): the two did not run at one time"
-  note "left's implementer ran $(jq -r '"\(.started_at) to \(.ended_at) in session \(.session)"' <<<"$left"), right's $(jq -r '"\(.started_at) to \(.ended_at) in session \(.session)"' <<<"$right")"
+    fail "left's implementer worked $(jq -r '"\(.began) to \(.ended_at)"' <<<"$left") and right's $(jq -r '"\(.began) to \(.ended_at)"' <<<"$right"): the two did not run at one time"
+  note "left's implementer worked $(jq -r '"\(.began) to \(.ended_at) in session \(.session), granted \(.started_at)"' <<<"$left"), right's $(jq -r '"\(.began) to \(.ended_at) in session \(.session), granted \(.started_at)"' <<<"$right")"
 }
 
-m_checks_started() { dispatch_steps "$issue_m" | jq -e '[.tasks[] | select(.task == "checks") | .steps[] | select(.started_at != null)] | length > 0' >/dev/null || rest; }
+m_inputs_started() {
+  dispatch_steps "$issue_m" | jq -e '[.tasks[] | select((.task == "left" or .task == "right") and any(.steps[]; .kind == "step" and .started_at != null)) | .task]
+    | unique | length == 2' >/dev/null || rest
+}
 
 
 m_early_merges_first() {
-  local steps first merge number github
-  until_true 5400 "checks' first step to start" m_checks_started
+  local steps first merge number github order
+  until_true 5400 "left's and right's first steps to start" m_inputs_started
   steps=$(dispatch_steps "$issue_m" | keep m-early-merges-first steps.json)
-  first=$(jq -r "$jq_time"' [.tasks[] | select(.task == "checks") | .steps[] | select(.started_at != null) | .started_at] | sort_by(t) | first' <<<"$steps")
-  merge=$(merges_of "$steps" | jq -c '[.[] | select(.task == "early")] | first')
-  [ "$merge" != null ] || fail "early has no merge run that passed, and checks started at $first"
+  first=$(jq -r "$jq_time"' [.tasks[] | select(.task == "left" or .task == "right") | .steps[] | select(.kind == "step" and .started_at != null) | .started_at] | sort_by(t) | first' <<<"$steps")
   number=$(task_pull "$issue_m" early | keep m-early-merges-first early-pull-number.txt)
-  [ -n "$number" ] || fail "the daemon's record of M names no pull request of early: $(record "$issue_m" | jq -c '.tasks')"
+  [ -n "$number" ] || fail "Dispatch's steps of M name no pull request of early in $repo, and the first step of left or right started at $first"
   github=$(pull "$number" | keep m-early-merges-first early-pull.json)
-  jq -e --arg first "$first" "$jq_time"' .merged == true and .base == "main" and ((.merged_at | t) < ($first | t))' <<<"$github" >/dev/null ||
-    fail "early's pull request #$number is $(jq -c '{merged, merged_at, base}' <<<"$github"), and checks started at $first: it did not merge into main before checks began"
-  note "early's pull request #$number merged into main at $(jq -r .merged_at <<<"$github"), and checks' first step started at $first"
+  merge=$(merges_of "$steps" | keep m-early-merges-first merges.json | jq -c '[.[] | select(.task == "early")] | first')
+  [ -n "$merge" ] || merge=null
+  order=$(jq -r --arg first "$first" --arg number "$number" --arg repo "$repo" --argjson merge "$merge" "$jq_time"'
+    if .merged != true or .base != "main" then "unmerged"
+    elif ($first | t) < (.merged_at | t) then "before"
+    elif (.merged_at | t) + 1 <= ($first | t) then "after"
+    elif $merge != null and ($merge.key | startswith("generated/merger/"))
+      and ($merge.repo // "" | ascii_downcase) == ($repo | ascii_downcase) and ($merge.pull_request | tostring) == $number
+      and $merge.ended_at != null and ($merge.ended_at | t) < ($first | t) then "after"
+    else "unknown" end' <<<"$github")
+  case $order in
+    after) ;;
+    unknown)
+      fail "UNKNOWN: early's pull request $repo#$number merged into main at $(jq -r .merged_at <<<"$github") (GitHub gives seconds), and its passed merger run $(jq -c 'if . == null then "none" else {repo, pull_request, ended_at} end' <<<"$merge") did not end before the first step of left or right started at $first, so which came first is unknown" ;;
+    *)
+      fail "early's pull request $repo#$number is $(jq -c '{merged, merged_at, base}' <<<"$github"), and the first step of left or right started at $first: it did not merge into main before their work began" ;;
+  esac
+  note "early's pull request $repo#$number merged into main at $(jq -r .merged_at <<<"$github"), and the first step of left and right started at $first; early's passed merger run: $(jq -c 'if . == null then "none yet" else {pull_request, ended_at} end' <<<"$merge")"
 }
 
 m_joined_ended() {
-  dispatch_steps "$issue_m" | jq -e '[.tasks[] | select(.task == "checks") | .steps[]
-    | select((.role == "tester" or .role == "reviewer") and .kind == "step" and .ended_at != null and .result == "passed") | .role] | unique | length == 2' >/dev/null || rest
+  dispatch_steps "$issue_m" | jq -e '[.tasks[] | .task as $task | .steps[]
+    | select(.kind == "step" and .ended_at != null and .result == "passed"
+      and (($task == "checks-test" and .role == "tester") or ($task == "checks-review" and .role == "reviewer"))) | $task]
+    | unique | length == 2' >/dev/null || rest
 }
 
 
 
 m_joined_test_and_review() {
   local steps tester reviewer overlap head input commit merge
-  until_true 5400 "checks' tester and reviewer steps to end passed" m_joined_ended
+  until_true 5400 "the tester of checks-test and the reviewer of checks-review to end passed" m_joined_ended
   steps=$(dispatch_steps "$issue_m" | keep m-joined-test-and-review steps.json)
-  tester=$(runs_of "$steps" checks tester | jq -c 'map(select(.result == "passed")) | last')
-  reviewer=$(runs_of "$steps" checks reviewer | jq -c 'map(select(.result == "passed")) | last')
+  tester=$(runs_of "$steps" checks-test tester | jq -c 'map(select(.result == "passed")) | last')
+  reviewer=$(runs_of "$steps" checks-review reviewer | jq -c 'map(select(.result == "passed")) | last')
+  tester=$(worker_began "$tester") || fail "UNKNOWN: the tester of checks-test: $tester"
+  reviewer=$(worker_began "$reviewer") || fail "UNKNOWN: the reviewer of checks-review: $reviewer"
   overlap=$(jq -n --argjson a "$tester" --argjson b "$reviewer" "$jq_time"'
-    ([$a.started_at, $b.started_at] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
+    ([$a.began, $b.began] | map(t) | max) < ([$a.ended_at, $b.ended_at] | map(t) | min)')
   [ "$overlap" = true ] ||
-    fail "checks' tester ran $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$tester") and its reviewer $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$reviewer"): they did not run together"
+    fail "the tester of checks-test worked $(jq -r '"\(.began) to \(.ended_at)"' <<<"$tester") and the reviewer of checks-review $(jq -r '"\(.began) to \(.ended_at)"' <<<"$reviewer"): they did not run together"
   head=$(jq -r .start_commit <<<"$tester")
   [ -n "$head" ] && [ "$head" != null ] && [ "$(jq -r .start_commit <<<"$reviewer")" = "$head" ] ||
-    fail "checks' tester started at $head and its reviewer at $(jq -r .start_commit <<<"$reviewer"): not one head"
-
-
-
+    fail "the tester of checks-test started at $head and the reviewer of checks-review at $(jq -r .start_commit <<<"$reviewer"): not one head"
   merge=$(task_pull "$issue_m" early)
-  [ -n "$merge" ] || fail "the daemon's record of M names no pull request of early"
+  [ -n "$merge" ] || fail "Dispatch's steps of M name no pull request of early"
   commit=$(pull "$merge" | jq -r '.merge_commit_sha // empty')
   [ -n "$commit" ] || fail "early's pull request #$merge has no merge commit"
-  compare_holds "$commit" "$head" || fail "checks' head $head does not hold early's merge commit $commit (pull request #$merge)"
-  for input in left right; do
-    commit=$(runs_of "$steps" "$input" implementer | jq -r 'map(select(.result == "passed")) | last | .end_commit')
-    [ -n "$commit" ] && [ "$commit" != null ] || fail "$input's implementer recorded no end commit"
-    compare_holds "$commit" "$head" || fail "checks' head $head does not hold $input's final commit $commit"
+  compare_holds "$commit" "$head" || fail "the joined head $head does not hold early's merge commit $commit (pull request #$merge)"
+  for input in left:implementer right:implementer checks:joiner; do
+    commit=$(runs_of "$steps" "${input%%:*}" "${input#*:}" | jq -r 'map(select(.result == "passed")) | last | .end_commit')
+    [ -n "$commit" ] && [ "$commit" != null ] || fail "the ${input#*:} of ${input%%:*} recorded no end commit"
+    compare_holds "$commit" "$head" || fail "the joined head $head does not hold the final commit $commit of ${input%%:*}"
   done
-  note "checks' tester and reviewer ran together on $head ($(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$tester") and $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$reviewer")), which holds early's merge commit and the final commits of left and right"
+  note "the tester of checks-test and the reviewer of checks-review ran together on $head ($(jq -r '"\(.began) to \(.ended_at)"' <<<"$tester") and $(jq -r '"\(.began) to \(.ended_at)"' <<<"$reviewer")), which holds early's merge commit and the final commits of left, right and checks"
 }
 
 m_accepted() {
-  dispatch_steps "$issue_m" | jq -e '[.tasks[] | select(.task == "checks") | .steps[]
+  dispatch_steps "$issue_m" | jq -e '[.tasks[] | select(.task == "checks-accept") | .steps[]
     | select(.role == "acceptance" and .kind == "step" and .result == "passed")] | length > 0' >/dev/null || rest
 }
 
@@ -324,16 +381,16 @@ m_accepted() {
 
 m_owner_accepts() {
   local steps sessions task run
-  until_true 3600 "checks' acceptance to pass" m_accepted
+  until_true 3600 "the acceptance of checks-accept to pass" m_accepted
   steps=$(dispatch_steps "$issue_m" | keep m-owner-accepts steps.json)
   sessions=$(architect_sessions "$issue_m" | keep m-owner-accepts architect-sessions.txt)
-  for task in early checks; do
+  for task in early-accept checks-accept; do
     run=$(runs_of "$steps" "$task" acceptance | jq -c 'map(select(.result == "passed")) | last')
     [ "$run" != null ] || fail "$task has no acceptance step that passed: $(runs_of "$steps" "$task" acceptance)"
     grep -qxF "$(jq -r .session <<<"$run")" <<<"$sessions" ||
       fail "$task's acceptance ran in session $(jq -r .session <<<"$run"), which is none of M's architect's ($(tr '\n' ' ' <<<"$sessions"))"
   done
-  note "the acceptance steps of early and checks passed in M's architect's session"
+  note "the acceptance steps of early-accept and checks-accept passed in M's architect's session"
 }
 
 m_merged_twice() { merges_of "$(dispatch_steps "$issue_m")" | jq -e '[.[].task] | unique | length >= 2' >/dev/null || rest; }
@@ -347,7 +404,7 @@ m_two_merges() {
     fail "M's merge runs that passed are $(jq -c '[.[] | .task]' <<<"$merges"), want one of early and one of checks"
   pulls=$(for task in early checks; do jq -cn --arg task "$task" --arg number "$(task_pull "$issue_m" "$task")" '{task: $task, number: $number}'; done | jq -s -c . | keep m-two-merges pulls.json)
   jq -e 'all(.[]; .number != "") and ([.[].number] | unique | length == 2)' <<<"$pulls" >/dev/null ||
-    fail "the daemon's record of M does not name two pull requests, one of early and one of checks: $pulls"
+    fail "Dispatch's steps of M do not name two pull requests, one of early and one of checks: $pulls"
   for number in $(jq -r '.[].number' <<<"$pulls"); do
     github=$(pull "$number" | keep m-two-merges "pull-$number.json")
     jq -e '.merged == true and .base == "main"' <<<"$github" >/dev/null ||
@@ -394,11 +451,10 @@ p_own_task_ends() {
   local steps merge started
   until_true 2700 "P's own task to merge" p_own_ended
   steps=$(dispatch_steps "$issue_p" | keep p-own-task-ends steps.json)
-  merge=$(merges_of "$steps" | jq -c '[.[] | select(.task == "own")] | first')
-  started=$(jq -r '[.tasks[] | select(.task == "own") | .steps[] | select(.kind == "merge" and .result == "passed")] | first | .started_at // empty' <<<"$steps")
+  merge=$(merges_of "$steps" | keep p-own-task-ends merges.json | jq -c '[.[] | select(.task == "own")] | first')
+  started=$(jq -r '.started_at // empty' <<<"$merge")
   [ -n "$started" ] || fail "P's own merge run records no start: $merge"
   fact p-own-merge-start "$started"
-  record "$issue_p" | keep p-own-task-ends record.json >/dev/null
   [ "$(dispatch_get "issues/$issue_c2" | jq -r .status)" = backlog ] || fail "C2 is no longer in backlog, so no child was open when P's own task ended"
   note "P's own task merged ($merge), its merge run started at $started, while C2 stands in backlog"
 }
@@ -414,17 +470,17 @@ c1_done() {
 
 
 p_quiet_while_child_open() {
-  local started events writes state
+  local started events writes close
   started=$(fact p-own-merge-start)
   [ -n "$started" ] || fail "p-own-task-ends kept no start of P's merge run"
   events=$(dispatch_events "$issue_p" | keep p-quiet-while-child-open events.json) || fail "P's event log could not be read"
   writes=$(status_changes <<<"$events" | jq -c --arg started "$started" --arg daemon "$(daemon_actor)" "$jq_time"'
     [.[] | select(.actor.id == $daemon and (.at | t) >= ($started | t))]' | keep p-quiet-while-child-open daemon-writes.json)
   [ "$writes" = '[]' ] || fail "while C2 was open and P had no open task, the daemon wrote P's status: $writes"
-  state=$(record "$issue_p" | keep p-quiet-while-child-open record.json)
-  jq -e --arg c2 "$issue_c2" 'any(.closeWait.openChildren[]?; .key == $c2)' <<<"$state" >/dev/null ||
-    fail "the daemon's record of P does not wait on C2: $(jq -c .closeWait <<<"$state")"
-  note "since P's merge run started at $started the daemon wrote no status of P, and its record of P waits on C2"
+  close=$(issue_close_read "$issue_p" | keep p-quiet-while-child-open close.json) || fail "Dispatch's close read of P could not be read"
+  jq -e --arg c2 "$issue_c2" '.state == "open" and any(.blockers[]; .rule == "CLOSE_CHILD_OPEN" and any(.keys[]; . == $c2))' <<<"$close" >/dev/null ||
+    fail "Dispatch's close read of P does not hold P open on its child C2: $(jq -c '{state, blockers}' <<<"$close")"
+  note "since P's merge run started at $started the daemon wrote no status of P, and Dispatch's close read of P holds it open on C2 (CLOSE_CHILD_OPEN)"
 }
 
 
@@ -438,11 +494,11 @@ c2_done() {
 
 
 p_done_once() {
-  local changes merge started closed key last dones
+  local changes steps merge started closed key last dones
   until_true 1800 "P to stand done" issue_done "$issue_p"
-  merge=$(dispatch_steps "$issue_p" | keep p-done-once steps.json |
-    jq -c '[.tasks[] | select(.task == "own") | .steps[] | select(.kind == "merge" and .result == "passed")] | first // empty') ||
-    fail "P's steps could not be read"
+  steps=$(dispatch_steps "$issue_p" | keep p-done-once steps.json) || fail "P's steps could not be read"
+  merge=$(merges_of "$steps" | keep p-done-once merges.json | jq -c '[.[] | select(.task == "own")] | first // empty') ||
+    fail "P's merge runs could not be read"
   [ -n "$merge" ] || fail "P stands done, and Dispatch's steps of P hold no merge run of its own task that passed"
   started=$(jq -r '.started_at // empty' <<<"$merge")
   [ -n "$started" ] || fail "P's own merge run records no start: $merge"

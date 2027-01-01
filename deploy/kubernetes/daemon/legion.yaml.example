@@ -152,16 +152,18 @@ projects:
   #                                    # plan is owner, whose issues take the plan their owner gives
   #                                    # with register_plan; default, whose issues normally run this
   #                                    # project's default_steps; or owner-alone, whose issues their
-  #                                    # owner does alone, as both implementer and acceptance. Once
-  #                                    # Legion has selected the arm's plan for a default or
-  #                                    # owner-alone issue, its owner may change only the text of
-  #                                    # its work task, implementer (default in a plan moved into
-  #                                    # Dispatch from an earlier daemon's record); register_plan
-  #                                    # answers a version of that plan that changes more 409
-  #                                    # PLAN_REFUSED. Every arm of it names plan, it is unit:
-  #                                    # issue, and no other experiment of the project sets plan.
-  #                                    # Each issue keeps the plan of its draw for its whole life,
-  #                                    # whatever this file says later
+  #                                    # owner does alone, as both implementer and acceptance; one
+  #                                    # opened from a pull request gets only its owner's
+  #                                    # acceptance, which merges that pull request. Once Legion has
+  #                                    # selected the arm's plan for a default or owner-alone issue,
+  #                                    # its owner may change only the text of its work task,
+  #                                    # implementer (default in a plan moved into Dispatch from an
+  #                                    # earlier daemon's record); register_plan answers a version
+  #                                    # of that plan that changes more 409 PLAN_REFUSED. Every arm
+  #                                    # of it names plan, it is unit: issue, and no other
+  #                                    # experiment of the project sets plan. Each issue keeps the
+  #                                    # plan of its draw for its whole life, whatever this file
+  #                                    # says later
 # leak_check:                          # optional: the deployment's shared public leak check, which
 #   repository: example-org/deployment # the daemon reads at the worker image's pin
 #   manifest_sha256: <64 hex digits>   # (LEGION_LEAK_CHECK_TAG) and pushes to every pod: the
@@ -339,10 +341,11 @@ github_apps:
 #                                      # credential-shaped name, and a URL value with a password (a
 #                                      # secret reaches a pane as a file, never as a value on tmux's
 #                                      # command line)
-#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names first in PI_CONFIG_FILES,
-#                                      # in order. Legion adds none of its own, so only role_config_files
-#                                      # and the config_files of each experiment arm a pane's unit was
-#                                      # drawn into follow them
+#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names in PI_CONFIG_FILES, in
+#                                      # order. On an Oh My Pi pane the daemon's own settings file
+#                                      # stands before them, so they win over it. role_config_files and
+#                                      # the config_files of each experiment arm a pane's unit was drawn
+#                                      # into follow them
 #     take_over: kubernetes            # only while moving a project from runtime kubernetes onto this
 #                                      # host: take over the claims its pods held
 # and a provider key may be a file the daemon reads once at boot (readable by its owner alone):

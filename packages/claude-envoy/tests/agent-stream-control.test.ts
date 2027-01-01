@@ -5495,10 +5495,14 @@ test.each([3, 60])(
       warn: () => undefined,
     })
     onTestFinished(() => runner.stop())
-    link.onConnected(() => claude.refreshStopState())
+    let isConnected = false
+    link.onConnected(() => {
+      isConnected = true
+      claude.refreshStopState()
+    })
     const control = agentStreamControlSubject(CLEARED)
     await until("the server to hear of the turn and to offer its Stop", () => {
-      passes(A_SECOND_MS)
+      if (!isConnected) passes(A_SECOND_MS)
       const isHeard = heard.has("turn-start") && heard.has("state")
       return isHeard && turnStop.capability.stoppable && nats.subscriptions.has(control)
     })

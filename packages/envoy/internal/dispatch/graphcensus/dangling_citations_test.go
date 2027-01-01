@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type restoreFixture struct {
@@ -249,9 +250,7 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	`, fixture.decisions.id); err != nil {
 		t.Fatalf("move the ask block out of the decisions document: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, fixture.spec.id, fixture.moving); err != nil {
-		t.Fatalf("name the spec on the moved ask's row: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, fixture.spec.id, fixture.moving)
 	insertTestBlock(t, database, fixture.spec, "ask-b", "ask")
 	move := graphstore.Tuple{FromKind: refs.BlockNodeKind, FromID: oldAddress, Kind: graphstore.TupleMovedTo, ToKind: refs.BlockNodeKind, ToID: newAddress, Asserted: true}
 	appendTuple(t, database, move)

@@ -6,4 +6,6 @@ import "github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 var routePolicyReport func(apirefusal.Violation)
 
-func violationReport() func(apirefusal.Violation) { return routePolicyReport }
+func routePolicyHooks() apirefusal.PolicyHooks {
+	return apirefusal.PolicyHooks{Report: routePolicyReport}
+}

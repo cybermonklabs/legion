@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/fanout/state/state.go
++++ b/packages/envoy/internal/fanout/state/state.go
+@@ -215,9 +215,6 @@
+ 		return s.js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + s.kv.Bucket() + "." + w.key, Header: header, Data: w.body}, jetstream.WithRetryAttempts(0))
+ 	})
+ 	if err == nil {
+-		err = unanswered.Acked(ack, "KV_"+s.kv.Bucket(), w.revision)
+-	}
+-	if err == nil {
+ 		return Answer{Outcome: Stored, Seq: ack.Sequence}, nil
+ 	}
+ 	s.mu.Lock()

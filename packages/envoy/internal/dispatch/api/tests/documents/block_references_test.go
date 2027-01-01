@@ -1121,11 +1121,12 @@ func TestAPinPastEveryVersionNumberAnswers404(t *testing.T) {
 
 func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 	t.Parallel()
-	_, handler, _ := testserver.BrowserDocumentService(t)
+	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cites a block at the target bound", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, text.MaxTargetBytes-len(issue.Key+"/-md#x")) + ".md"
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
 	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
-		"name": name, "content": boundCallout("x"),
+		"name": name, "content": apitest.BoundCallout("x"),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the cited document: status=%d body=%.400s", uploaded.Code, uploaded.Body.String())

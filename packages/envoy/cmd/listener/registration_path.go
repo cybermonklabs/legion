@@ -111,7 +111,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 		return registeredSession{}, nil, nil
 	}
 	row, revision, found := d.registry.CachedWithRevision(body.SessionID)
-	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID {
+	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID || d.registry.RemovalUnanswered(body.SessionID, revision) {
 		return registeredSession{}, nil, nil
 	}
 	plan, err := d.registry.PlanInterest(ctx, body.SessionID, requested)
@@ -140,7 +140,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 	registered.epochChanged, registered.returning, registered.rescoped = false, false, false
 	registered.uncaptured = kept.uncaptured
 	registered.delivery.heard = m.mark()
-	registered.delivery.floor = relayConsumerFloor{}
+	registered.delivery.floor, registered.delivery.pastEnd = relayConsumerFloor{}, false
 	retained := registered.entry
 	retained.ToldResumeGap = entry.ToldResumeGap
 	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)
@@ -189,7 +189,7 @@ func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept
 	}
 	held := m.heldStream.Load()
 	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
-	if held == nil || held.streamID != point.StreamID || m.expiryRelays().frontTold(body, point, told) ||
+	if held == nil || held.streamID != point.StreamID || m.expiryRelays().frontTold(body, point, held.firstSeq, told) ||
 		!m.expiryRelays().frontGap(body.SessionID, point.StreamID, point.Seq, held.firstSeq, confirmedGap(body)) {
 		return nil
 	}
