@@ -13,11 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -135,7 +133,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
 	service := blockIndexServiceOn(t, database)
-	embedder := embed.NewDev()
+	embedding := embedqueue.DevDepsForTest(database)
 	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
 	stored := createOwedDocument(t, database, service, "CORE-1", "", "stored", "First paragraph.\n\nSecond paragraph.\n", "")
 	waiting := createOwedDocument(t, database, service, "CORE-2", "", "waiting", "Third paragraph.\n\nFourth paragraph.\n", "")
@@ -148,7 +146,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 			update embeddings set embedding = array_fill(0.1::real, array[1536])::vector, embedded_hash = content_hash,
 				model = $2, embedded_at = now()
 			where split_part(id, '#', 1) = any($1) returning kind, id
-		) delete from embedding_queue q using stored s where q.kind = s.kind and q.id = s.id`, append([]string{stored}, returned...), embedder.Identity())
+		) delete from embedding_queue q using stored s where q.kind = s.kind and q.id = s.id`, append([]string{stored}, returned...), embedding.Embedder.Identity())
 	want := searchableWindows(t, database)
 	for _, owner := range append([]string{stored, waiting, "ask/" + ask}, returned...) {
 		if !slices.ContainsFunc(want, func(window string) bool { return strings.HasPrefix(window, owner+"#") }) {
@@ -224,7 +222,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 		t.Errorf("after the repair the windows are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
-	embedWaiting(t, database, embedder)
+	embedWaiting(t, embedding)
 	for i := range want {
 		want[i] = strings.Replace(want[i], "waits in the queue", "has its vector", 1)
 	}
@@ -233,10 +231,9 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	}
 }
 
-func embedWaiting(t *testing.T, database *store.Store, embedder embed.Embedder) {
+func embedWaiting(t *testing.T, deps embedqueue.Deps) {
 	t.Helper()
-	deps := embedqueue.Deps{Store: database, Embedder: embedder, Holder: uuid.New()}
-	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, database.Pool), embedqueue.HoldName, deps.Holder,
+	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, deps.Store.Pool), embedqueue.HoldName, deps.Holder,
 		duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second})
 	if err != nil || hold == nil {
 		t.Fatalf("take the embedding hold: %v", err)
