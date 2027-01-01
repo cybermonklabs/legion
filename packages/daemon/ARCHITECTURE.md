@@ -922,7 +922,6 @@ The reader's oldest unacknowledged message then ages.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
 The daemon marks a wake as chosen before it sends the acknowledgement, so a wake at or below the newest chosen one may already have an acknowledgement sent or on its way.
 JetStream applies an acknowledgement to the message's stream sequence, whichever delivery sends it, so if that acknowledgement arrives it settles the wake, and JetStream then ignores the hold's reports in progress.
-While a hold lasts, the daemon does not acknowledge a delivery again of the held wake.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
