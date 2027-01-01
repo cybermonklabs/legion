@@ -12,11 +12,13 @@ import (
 
 type unnamedFact struct{ intake.DispatchIssue }
 
-func TestAFactOfATypeTheWorkflowDoesNotNameLeavesOneErrorLine(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
+func TestEachEventOfATypeTheWorkflowDoesNotNameLeavesOneErrorLineWithItsID(t *testing.T) {
 	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelError})))
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
 	seedWaiting(t, pool, "LEGION-208", "A")
 	tick(t, pool, quiet(t, 0), "rank")
 	deliver := func(source, id string, fact intake.Fact) {
@@ -36,9 +38,19 @@ func TestAFactOfATypeTheWorkflowDoesNotNameLeavesOneErrorLine(t *testing.T) {
 		t.Fatalf("a fact of a type that admission takes logged %q, want no error line", logged.String())
 	}
 
-	deliver("dispatch", "unnamed", unnamedFact{intake.DispatchIssue{Key: "LEGION-209", Seq: 1}})
-	if line := logged.String(); strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=ERROR") ||
-		!strings.Contains(line, "type=admit.unnamedFact") || !strings.Contains(line, "issue=LEGION-209") {
-		t.Fatalf("the fact of an unnamed type logged %q, want one error line with its type and issue", line)
+	unnamed := unnamedFact{intake.DispatchIssue{Key: "LEGION-209"}}
+	for _, id := range []string{"dispatch-7", "dispatch-8", "dispatch-7"} {
+		deliver("dispatch", id, unnamed)
+	}
+	lines := strings.Split(strings.TrimSuffix(logged.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("two events of an unnamed type, the first delivered again, logged %q, want one line for each event", lines)
+	}
+	for i, id := range []string{"dispatch-7", "dispatch-8"} {
+		for _, want := range []string{"level=ERROR", "type=admit.unnamedFact", "issue=LEGION-209", "source=dispatch", "event_id=" + id} {
+			if !strings.Contains(lines[i], want) {
+				t.Errorf("the line of %s is %q, want it to hold %s", id, lines[i], want)
+			}
+		}
 	}
 }

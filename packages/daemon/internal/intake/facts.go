@@ -1342,6 +1342,7 @@ type Result struct {
 	Refusal    *Refusal
 	Duplicate  bool
 	Unspent    bool
+	Unnamed    bool
 	Defect     *DefectAnswer
 	Wait       *record.Run
 	WaitEnded  bool
@@ -1667,6 +1668,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		result = applied
 		result.OutdatedBy = outdatedBy
+		if applied.Unnamed {
+			kind := fmt.Sprintf("%T", fact)
+			issue, _ := fact.namedIssue()
+			pg.OnCommit(ctx, func() {
+				slog.Error("intake: the workflow does not name this fact type", "type", kind, "issue", issue, "source", source, "event_id", eventID)
+			})
+		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -1728,6 +1736,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		result.Unnamed = result.Unnamed || applied.Unnamed
 	}
 	return result, nil
 }

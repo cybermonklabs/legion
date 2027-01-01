@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -246,12 +244,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		intake.SignalDeadline, intake.TaskConfirmed, intake.TreeLeave:
 		return intake.Result{}, nil
 	default:
-		kind := fmt.Sprintf("%T", fact)
-		issue, _ := intake.IssueOf(fact)
-		pg.OnCommit(ctx, func() {
-			e.log.Error("workflow: the workflow does not name this fact type", "type", kind, "issue", issue)
-		})
-		return intake.Result{}, nil
+		return intake.Result{Unnamed: true}, nil
 	}
 }
 
