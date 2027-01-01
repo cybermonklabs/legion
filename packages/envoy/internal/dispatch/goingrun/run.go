@@ -21,10 +21,11 @@ import (
 
 // The persisted shapes of a run. A build claims the runs whose shape is at most its Shape.
 const (
-	// AskShape is the shape of a run in Ask: each row of its plans waits for the person. It is
-	// store.GoingRunShapeWithSources: the run row notes the projects of what the run is given
-	// (NoteSources).
-	AskShape = store.GoingRunShapeWithSources
+	// AskShape is the shape of a run in Ask: each row of its plans waits for the person and calls
+	// the dispatch tool. A server before the dispatch tool claims runs up to
+	// store.GoingRunShapeWithSources and fails such a row, so this shape is above it. The run row
+	// notes the projects of what the run is given (NoteSources), as from that shape on.
+	AskShape = store.GoingRunShapeWithSources + 1
 	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
 	// approved beside rows that wait for the person, which a build that claims only AskShape runs
 	// would end as done, so only a build that knows Auto-review claims it. Its run row notes its
