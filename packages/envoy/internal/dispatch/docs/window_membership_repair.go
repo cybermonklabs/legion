@@ -32,7 +32,7 @@ type WindowMembershipRepair struct {
 
 // kept for one release: window-membership-repair
 const (
-	refusedLiveText     lastingRefusal = "the live text is not the latest version, and no settlement will bring it into one"
+	refusedLiveText     lastingRefusal = "the live text is not the latest version, and no settlement makes a version of it"
 	refusedRetiredIndex lastingRefusal = "the retired document has blocks, but no row says of which version"
 )
 

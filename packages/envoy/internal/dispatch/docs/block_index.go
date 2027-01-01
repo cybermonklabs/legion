@@ -861,20 +861,17 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		}
 		markdown, blocks = stored, nil
 	default:
-		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
-		case liveIsAhead:
+		latest := versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}
+		judged, err := judgeDocument(queued, tx, document.id, rendered, latest, cursor, markedAt != nil && !owner.Removed)
+		switch {
+		case err != nil:
+			return false, false, err
+		case judged == liveIsAhead:
 			return false, true, nil
-		case liveIsStray:
-			latest := versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}
-			unchanged, err := unchangedSinceOlderRendering(queued, tx, document.id, latest, cursor, rendered.loaded)
-			if err != nil {
-				return false, false, err
-			}
-			if !unchanged {
-				s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-					"artifact", document.id, "version", version)
-				return false, false, nil
-			}
+		case judged == liveIsStray:
+			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+				"artifact", document.id, "version", version)
+			return false, false, nil
 		}
 	}
 	if settle != nil {

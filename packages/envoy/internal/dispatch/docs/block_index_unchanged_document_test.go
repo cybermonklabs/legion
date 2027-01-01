@@ -5,12 +5,72 @@ package docs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+const (
+	spacedToday  = "First paragraph.\n\n- alpha\n- beta\n\n| Name | Value |\n| --- | --- |\n| one two | 3 |\n"
+	spacedBlocks = 5
+	spacedOlder  = "First paragraph.\n\n- alpha\n\n- beta\n\n| Name | Value |\n| --- | --- |\n| one  two | 3 |\n"
+
+	versionOfAnOlderRenderer = `update artifact_versions set renderer_version = 10,
+			doc_update_version = (select max(version) from doc_updates where artifact_id = $1)
+		where artifact_id = $1`
+	laterChangeOfContent = `insert into doc_updates (artifact_id, version, update, content_changed)
+		select artifact_id, version + 1, update, true from doc_updates where artifact_id = $1 order by version desc limit 1`
+)
+
+func storeSpacedOlder(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	respellLatestVersion(t, database, document, spacedOlder, 10)
+	if _, err := database.Pool.Exec(t.Context(), versionOfAnOlderRenderer, document); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheWindowsTakeTheLiveBlocksOfADocumentWithNoChangeOfContentSinceItsVersion: an older renderer wrote the version's
+// list and table with other blank space, so neither is found by its text.
+func TestTheWindowsTakeTheLiveBlocksOfADocumentWithNoChangeOfContentSinceItsVersion(t *testing.T) {
+	t.Parallel()
+	for name, changed := range map[string]bool{"no change": false, "a later change of content": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database, writer := blockIndexService(t)
+			document := writeIndexedDocument(t, database, writer, "spaced", spacedToday)
+			settle(t, database, document)
+			storeSpacedOlder(t, database, document)
+			if changed {
+				if _, err := database.Pool.Exec(t.Context(), laterChangeOfContent, document); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := blockIndexProcess(t, database, "spaced-reader")
+			if windowed, err := reader.windowDocument(t.Context(), document); err != nil || !windowed {
+				t.Fatalf("the window pass answered %t, %v", windowed, err)
+			}
+			if !changed {
+				requireEveryBlockCovered(t, reader, document, spacedBlocks)
+				return
+			}
+			_, blocks, err := reader.TextWithBlocks(t.Context(), document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			covered := coveredBlocks(t, database, document)
+			for _, block := range blocks {
+				if differs := block.Type == "bullet_list" || block.Type == "table"; slices.Contains(covered, block.ID) == differs {
+					t.Errorf("the windows cover %q, and the %s %q holds a text of its version %t", covered, block.Type, block.ID, !differs)
+				}
+			}
+		})
+	}
+}
 
 func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *testing.T) {
 	t.Parallel()
