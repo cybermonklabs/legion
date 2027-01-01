@@ -838,7 +838,7 @@ func (q *taskIssueQueue) stopShownBeforeNotice(ctx context.Context, recipient *r
 	if shown == "" || shown == record.DoneStatus {
 		return ctx, nil
 	}
-	return intake.WithStopShown(ctx, recipient.Key, fact.Seq, shown), nil
+	return ctx, nil
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
