@@ -88,7 +88,9 @@ func restoredFullMarginFixture(t *testing.T, name string, shape admittedShape) m
 			if fixture.Shape != shape.name || fixture.Markdown != sha256.Sum256([]byte(shape.markdown)) || fixture.ArtifactID == "" {
 				t.Fatalf("the restored fixture %q does not hold the admitted %s", name, shape.name)
 			}
+			endFingerprint := fullMarginPhase(t, "verify restored catalog and rows")
 			verifyFullMarginFixture(t, fixture, readFullMarginFixture(t, database))
+			endFingerprint()
 			return fixture.ArtifactID
 		},
 	}

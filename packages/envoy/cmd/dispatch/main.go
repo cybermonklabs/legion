@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -26,8 +27,18 @@ func mustBuildSettings() buildOptions {
 	return build
 }
 
+const fullMarginBootClockEnv = "DISPATCH_FULL_MARGIN_BOOT_CLOCK"
+const fullMarginBootClockMessage = "dispatch: full-margin boot clock"
+
+func fullMarginBootTime(phase string) {
+	if os.Getenv(fullMarginBootClockEnv) == "1" {
+		fmt.Fprintf(os.Stderr, "%s phase=%q at=%s\n", fullMarginBootClockMessage, phase, time.Now().UTC().Format(time.RFC3339Nano))
+	}
+}
+
 func main() {
 	setDefaultLogger(os.Stderr)
+	fullMarginBootTime("main")
 	build := mustBuildSettings()
 	logOutsideTurns()
 	if len(os.Args) > 1 {
@@ -90,7 +101,9 @@ func runDispatch(startup *startupState) {
 	defer startup.stopping.wait("NATS connections", closeNATS)
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
+	fullMarginBootTime("database begin")
 	startup.openDatabase()
+	fullMarginBootTime("database end")
 	startup.prepareServices()
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
@@ -122,5 +135,6 @@ func runDispatch(startup *startupState) {
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)
 	startup.startLateBackgroundLoops()
+	fullMarginBootTime("serve begin")
 	startup.serve()
 }

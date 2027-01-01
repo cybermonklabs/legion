@@ -4,7 +4,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,7 +86,21 @@ func (w *memoryWindow) run(t *testing.T) {
 	if w.err = w.server.awaitReady(t); w.err != nil {
 		return
 	}
-	w.peak, w.err = w.server.measureWindow(w.kind, func() error { return w.during(w.server) })
+	trace := w.server.trace
+	var requestStart, requestEnd time.Time
+	w.peak, w.err = w.server.measureWindow(w.kind, func() error {
+		if trace != nil {
+			requestStart = time.Now()
+		}
+		err := w.during(w.server)
+		if trace != nil {
+			requestEnd = time.Now()
+		}
+		return err
+	})
+	if trace != nil {
+		trace.record(fmt.Sprintf("pid=%d %s request", w.server.pid, w.name), requestStart, requestEnd)
+	}
 }
 
 func (g *memoryWindowGroup) join(w *memoryWindow) {

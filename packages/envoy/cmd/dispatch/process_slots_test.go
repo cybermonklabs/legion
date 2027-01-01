@@ -2,15 +2,96 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/testwait/slotwait"
 )
 
 var dispatchSlots *processSlots
+
+var fullMarginClocks sync.Map
+
+type fullMarginClock struct {
+	name     string
+	mu       sync.Mutex
+	spans    []fullMarginSpan
+	children []fullMarginChild
+}
+
+type fullMarginSpan struct {
+	phase      string
+	start, end time.Time
+}
+
+type fullMarginChild struct {
+	pid    int
+	output func() string
+}
+
+func beginFullMarginClock(parent, leaf *testing.T) {
+	clock := &fullMarginClock{name: leaf.Name()}
+	fullMarginClocks.Store(leaf.Name(), clock)
+	parent.Cleanup(func() {
+		fullMarginClocks.Delete(leaf.Name())
+		clock.write()
+	})
+}
+
+func fullMarginClockOf(t testing.TB) *fullMarginClock {
+	clock, _ := fullMarginClocks.Load(t.Name())
+	trace, _ := clock.(*fullMarginClock)
+	return trace
+}
+
+func (c *fullMarginClock) record(phase string, start, end time.Time) {
+	if c == nil || start.IsZero() {
+		return
+	}
+	c.mu.Lock()
+	c.spans = append(c.spans, fullMarginSpan{phase: phase, start: start, end: end})
+	c.mu.Unlock()
+}
+
+func (c *fullMarginClock) phase(phase string) func() {
+	if c == nil {
+		return func() {}
+	}
+	start := time.Now()
+	return func() { c.record(phase, start, time.Now()) }
+}
+
+func (c *fullMarginClock) child(pid int, output func() string) {
+	c.mu.Lock()
+	c.children = append(c.children, fullMarginChild{pid: pid, output: output})
+	c.mu.Unlock()
+}
+
+func (c *fullMarginClock) write() {
+	c.mu.Lock()
+	spans := append([]fullMarginSpan(nil), c.spans...)
+	children := append([]fullMarginChild(nil), c.children...)
+	c.mu.Unlock()
+	for _, span := range spans {
+		fmt.Fprintf(os.Stderr, "full-margin clock test=%q phase=%q edge=begin at=%s\n", c.name, span.phase, span.start.UTC().Format(time.RFC3339Nano))
+		fmt.Fprintf(os.Stderr, "full-margin clock test=%q phase=%q edge=end at=%s elapsed=%s\n", c.name, span.phase, span.end.UTC().Format(time.RFC3339Nano), span.end.Sub(span.start))
+	}
+	for _, child := range children {
+		for line := range strings.Lines(child.output()) {
+			if _, marker, found := strings.Cut(line, fullMarginBootClockMessage+" "); found {
+				fmt.Fprintf(os.Stderr, "full-margin clock test=%q pid=%d child %s %s\n", c.name, child.pid, fullMarginBootClockMessage, strings.TrimSpace(marker))
+			}
+		}
+	}
+}
+
+func fullMarginPhase(t testing.TB, phase string) func() {
+	return fullMarginClockOf(t).phase(phase)
+}
 
 type processSlots struct {
 	pool   *slotPool
@@ -138,11 +219,13 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 	s.mu.Lock()
 	own.reserved += n
 	s.mu.Unlock()
+	endHold := fullMarginPhase(t, "two-process reservation held")
 	t.Cleanup(func() {
 		s.mu.Lock()
 		own.reserved = 0
 		s.mu.Unlock()
 		s.pool.give(n)
+		endHold()
 	})
 }
 
@@ -166,6 +249,10 @@ type slotTaker struct {
 }
 
 func (p *slotPool) take(t testing.TB, n int) error {
+	if trace := fullMarginClockOf(t); trace != nil {
+		start := time.Now()
+		defer func() { trace.record(fmt.Sprintf("wait for %d process slots", n), start, time.Now()) }()
+	}
 	if n > p.size {
 		return fmt.Errorf("it needs %d process slots, and there are %d", n, p.size)
 	}

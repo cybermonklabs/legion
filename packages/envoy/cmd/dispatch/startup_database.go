@@ -92,15 +92,19 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
+		fullMarginBootTime("store open begin")
 		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			startup.exit(1)
 		}
+		fullMarginBootTime("store open end")
+		fullMarginBootTime("migrate begin")
 		if err := database.Migrate(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			startup.exit(1)
 		}
+		fullMarginBootTime("migrate end")
 		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
@@ -162,6 +166,7 @@ func (startup *startupState) openDatabase() {
 		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
 	}
 	if !boot.MigrateStep {
+		fullMarginBootTime("release passes begin")
 		for _, pass := range [...]struct {
 			index   int
 			failure string
@@ -188,6 +193,7 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			startup.exit(1)
 		}
+		fullMarginBootTime("release passes end")
 	}
 
 	if startup.runner.allows(jobRecipientsCatchUp) {
