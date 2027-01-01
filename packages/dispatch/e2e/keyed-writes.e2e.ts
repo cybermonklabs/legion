@@ -28,7 +28,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
-import { expectStillOnBody, scrollOffsets } from "./frames";
+import { expectStillOnBody, paintedBox, scrollOffsets } from "./frames";
 import { askControls, inboxPane, selectRow } from "./inbox-pane";
 import {
   cutFirstAnswerBody,
@@ -46,6 +46,7 @@ import {
 } from "./keyed-writes";
 import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
+import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { openSignOut } from "./shell";
@@ -543,6 +544,44 @@ for (const way of ["its Retry", "a reload"] as const) {
 }
 
 const REVIEW_REASON = "Name the rollback step.";
+
+// SLOW(>=2s): an Inbox load with its card and its document, then an Approve that waits out its deadline.
+test("by touch, Discard of an unconfirmed Approve in the Inbox and the buttons under it each take a press of 44 px that meets no other", async ({
+  browser,
+}) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const issue = await createIssue({ project: "KW", spec: "The plan.\n", title: "A kept Approve" });
+  const spec = issue.primary_artifact_id;
+  const { ask } = withOpenedAsk(await requestApproval(spec, {}, agent));
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await outage(page, `**/api/v1/asks/${ask.id}/answer`, "POST");
+    await page.clock.install();
+    await page.goto("/");
+    const card = await askControls(page, ask.id);
+    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await card.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect(pendingWrites(page)).toBeVisible();
+    await page.clock.fastForward(SEND_DEADLINE_MS);
+    await stopTrying(page, "Approval of spec.md").click();
+    await expect(card).toContainText("Dispatch has not confirmed your approval");
+
+    const discard = card.getByRole("button", { exact: true, name: "Discard" });
+    const changes = card.getByRole("button", { exact: true, name: "Request changes" });
+    const [above, under] = await Promise.all([paintedBox(discard), paintedBox(changes)]);
+    expect(
+      (under?.y ?? 0) - ((above?.y ?? 0) + (above?.height ?? 0)),
+      "the space from Discard down to Request changes"
+    ).toBeGreaterThanOrEqual(16);
+    await expectClearPresses(discard.or(changes), "under an unconfirmed Approve");
+  } finally {
+    await alice.close();
+  }
+});
 
 for (const { label, press, recorded, refusal, stopped } of [
   {

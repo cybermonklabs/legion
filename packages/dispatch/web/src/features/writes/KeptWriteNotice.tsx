@@ -23,41 +23,36 @@ export function KeptWriteNotice({
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
-  const discard = compact ? (
-    <RefusableButton
-      className="text-sm underline"
-      look="chip-remove"
-      onPress={onDiscard}
-      refusal={null}
-    >
-      {DISCARD_LABEL}
-    </RefusableButton>
-  ) : (
-    <Button
-      onClick={(event) => {
-        armHeldClick(event);
-        onDiscard();
-      }}
-      variant="secondary-compact"
-    >
-      {DISCARD_LABEL}
-    </Button>
-  );
+  const row = `${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`;
+  const note = { alert, message, onRetry, retrying };
+  if (compact) {
+    return (
+      <div className={`${row} min-w-0`} {...line}>
+        <QueryError compact {...note}>
+          <RefusableButton
+            className="text-sm underline"
+            look="chip-remove"
+            onPress={onDiscard}
+            refusal={null}
+          >
+            {DISCARD_LABEL}
+          </RefusableButton>
+        </QueryError>
+      </div>
+    );
+  }
   return (
-    <div
-      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3 ${compact ? "min-w-0" : ""}`}
-      {...line}
-    >
-      <QueryError
-        alert={alert}
-        compact={compact}
-        message={message}
-        onRetry={onRetry}
-        retrying={retrying}
+    <div className={row} {...line}>
+      <QueryError {...note} />
+      <Button
+        onClick={(event) => {
+          armHeldClick(event);
+          onDiscard();
+        }}
+        variant="secondary-compact"
       >
-        {compact ? discard : null}
-      </QueryError>
-      {compact ? null : discard}
+        {DISCARD_LABEL}
+      </Button>
     </div>
   );
 }
