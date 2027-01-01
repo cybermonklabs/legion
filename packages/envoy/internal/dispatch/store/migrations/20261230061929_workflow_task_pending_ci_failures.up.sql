@@ -1,5 +1,7 @@
 -- replaces: 20261230061929_workflow_task_return_answers.up.sql sha256:49173264ce29b04a1b395a72c4d3c048e30c7fafb1c771d9ea13e2dab043000c
 -- Keep pending CI failures readable beside builds that require a recorded fix.
+-- A database that applied the earlier draft also keeps its workflow_task_return_answers
+-- table and rows. A fresh installation only installs the pending CI schema here.
 alter table workflow_task_ci_failures add column event_cursor bigint;
 
 create table workflow_task_pending_ci_failures (

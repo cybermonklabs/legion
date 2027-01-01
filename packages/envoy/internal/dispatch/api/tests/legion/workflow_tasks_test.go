@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -112,7 +114,8 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 		t.Fatalf("open rounds = %+v, want only the two confirmed launches %s and %s; not %s", opened.Rounds, failed, owed, held)
 	}
 	slotKey, premature := readTaskRetry(t, rig, "work", "", original, []string{first.ID})
-	path := "/tasks/" + url.PathEscape(slotKey) + "/take"
+	takePath := "/tasks/" + url.PathEscape(slotKey) + "/take"
+	path := takePath + "?return=true"
 	refused := rig.Call(t, http.MethodPost, path, rig.Daemon, premature)
 	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if _, reason := testserver.RefusalOf(t, refused); !strings.Contains(reason, "confirmed checks have not settled") {
@@ -200,6 +203,14 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	if grant.Attempt == "" || grant.Attempt == work || grant.TeamRun != team {
 		t.Fatalf("the fresh decision did not return the original team's work: %+v", grant)
 	}
+	for _, change := range []string{`readiness_revision = 1`, `refusal = '{}'::jsonb`} {
+		_, err := rig.Database.Pool.Exec(t.Context(), `update workflow_task_take_requests set `+change+`
+			where issue_key = $1 and request_id = $2`, rig.Issue.Key, request.RequestID)
+		var refusal *pgconn.PgError
+		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "workflow_task_take_requests_answer_check" {
+			t.Fatalf("saved return accepted %s or failed outside its answer constraint: %v", change, err)
+		}
+	}
 	successReplay := rig.Call(t, http.MethodPost, path, rig.Daemon, request)
 	refusalReplay := rig.Call(t, http.MethodPost, path, rig.Daemon, premature)
 	if successReplay.Code != granted.Code || successReplay.Body.String() != granted.Body.String() ||
@@ -227,8 +238,8 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	retry.Attempt = failed
 	changedAttempt.Retry = &retry
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, changedAttempt), http.StatusConflict, "RUN_REPORT_CONFLICT")
-	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, otherPath, rig.Daemon, request), http.StatusConflict, "RUN_REPORT_CONFLICT")
-	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon,
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, otherPath+"?return=true", rig.Daemon, request), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, takePath, rig.Daemon,
 		apitest.TakeTaskBody(team, request.RequestID, request.ReadinessRevision)), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if after := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key); after != beforeConflicts {
 		t.Fatalf("reusing a request identifier wrote another event: issue sequence %d became %d", beforeConflicts, after)
@@ -272,11 +283,16 @@ func TestTaskReturnWithNoFailedAttemptStillReplaysItsRefusal(t *testing.T) {
 	key := uuid.NewString()
 	attempt := uuid.NewString()
 	revision := rig.Revision(t, "work")
-	path := "/tasks/work/take"
+	const takePath = "/tasks/work/take"
+	const path = takePath + "?return=true"
 	request := report.TaskTake{TeamRun: team, RequestID: key, ReadinessRevision: revision, Retry: &report.TaskRetry{
 		Attempt: attempt, Receipt: uuid.NewString(), Inputs: []report.AttemptInput{}, Findings: []string{},
 	}}
 	before := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, takePath, rig.Daemon, request),
+		http.StatusBadRequest, "RUN_REPORT_INPUT")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, apitest.TakeTaskBody(team, key, revision)),
+		http.StatusBadRequest, "RUN_REPORT_INPUT")
 	first := rig.Call(t, http.MethodPost, path, rig.Daemon, request)
 	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_attempts where issue_key = $1 and task_id = 'work'`,
@@ -288,7 +304,7 @@ func TestTaskReturnWithNoFailedAttemptStillReplaysItsRefusal(t *testing.T) {
 		rig.Issue.Key, key); rows != 1 {
 		t.Fatalf("the refused request %s did not reserve its ID independently of a task attempt", key)
 	}
-	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, apitest.TakeTaskBody(team, key, revision)),
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, takePath, rig.Daemon, apitest.TakeTaskBody(team, key, revision)),
 		http.StatusConflict, "RUN_REPORT_CONFLICT")
 	work := rig.Take(t, "work", team)
 	if work == "" || work == attempt {
@@ -305,7 +321,7 @@ func TestTaskReturnWithNoFailedAttemptStillReplaysItsRefusal(t *testing.T) {
 func TestTaskReturnRefusalSurvivesImportOfItsMissingAttempt(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	importID, planID, attemptID, teamID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	path := "/tasks/check/take"
+	path := "/tasks/check/take?return=true"
 	args := report.TaskTake{TeamRun: teamID, RequestID: uuid.NewString(), ReadinessRevision: 1, Retry: &report.TaskRetry{
 		Attempt: attemptID, Receipt: uuid.NewString(), Inputs: []report.AttemptInput{}, Findings: []string{},
 	}}
@@ -375,7 +391,7 @@ func takeReturnedTask(t *testing.T, rig testserver.TaskWorkflowRig, task, archit
 	t.Helper()
 	slotKey, input := readTaskRetry(t, rig, task, architect, original, findings, checks...)
 	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "return "+slotKey,
-		rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slotKey)+"/take", rig.Daemon, input), http.StatusOK))
+		rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slotKey)+"/take?return=true", rig.Daemon, input), http.StatusOK))
 	if grant.Task != slotKey || grant.TeamRun != input.TeamRun || grant.Attempt == "" || grant.Attempt == original.Run {
 		t.Fatalf("return of %s for %s gave %+v, want a new attempt for the same slot and team", task, original.Run, grant)
 	}

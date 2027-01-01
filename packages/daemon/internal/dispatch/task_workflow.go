@@ -552,7 +552,11 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
+	path := workflowIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take"
+	if take.Retry != nil {
+		path += "?return=true"
+	}
+	err := c.request(ctx, http.MethodPost, path, take, &grant)
 	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
 		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)

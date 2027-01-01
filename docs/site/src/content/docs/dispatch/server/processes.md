@@ -230,6 +230,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
+  Deploy the Dispatch task Return receiver before enabling the daemon sender.
+  The sender includes `return=true` on each Return and keeps the same request pending if a Dispatch replica refuses that query key.
+  During rollback, keep the expanded request table so a compatible receiver can recover its original answer when it returns.
+
 - **Routes.**
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.

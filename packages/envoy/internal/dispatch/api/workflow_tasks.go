@@ -349,6 +349,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[report.TaskTake](r)
+	returning := core.V2Query[taskTakeQuery](r).Return
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
 	team := taskTeam{issue: input.TeamIssue}
 	s.mutateTeamTask(w, r, &team, false, nil, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
@@ -361,6 +362,9 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.ReadinessRevision < 1 {
 			return nil, false, core.Errorf(apicode.RunReportInput, "readiness_revision must be positive")
+		}
+		if returning != (input.Retry != nil) {
+			return nil, false, core.Errorf(apicode.RunReportInput, "return=true and retry must be sent together")
 		}
 		if input.Retry != nil {
 			return retryHeldTask(ctx, tx, writer, workflow, task, input)

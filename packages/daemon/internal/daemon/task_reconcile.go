@@ -2568,8 +2568,9 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 		err = w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt)
 	} else {
 		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || (refusal.Status != http.StatusConflict && refusal.Status != http.StatusForbidden &&
-			refusal.Status != http.StatusNotFound && refusal.Status != http.StatusBadRequest) {
+		if !errors.As(err, &refusal) || refusal.Code == "QUERY_KEY_UNKNOWN" ||
+			(refusal.Status != http.StatusConflict && refusal.Status != http.StatusForbidden &&
+				refusal.Status != http.StatusNotFound && refusal.Status != http.StatusBadRequest) {
 			return err
 		}
 		if err := w.tellTaskReturnRefused(ctx, saved, cmp.Or(input.TeamIssue, saved.Issue), refusal.Message); err != nil {
