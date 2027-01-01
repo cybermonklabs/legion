@@ -28,18 +28,18 @@ interface Placed {
 async function placed(card: Locator): Promise<Placed> {
   return await card.evaluate((root) => {
     const frame = root.getBoundingClientRect();
-    const asker = root.querySelector("[data-ask-asker-name]");
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let start: Text | null = null;
-    while (walker.nextNode()) {
-      const node = walker.currentNode as Text;
-      if (node.data.includes("Approve spec.md")) {
-        start = node;
-        break;
+    const textNode = (test: (words: string) => boolean): Text | null => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        if (test(node.data)) return node;
       }
-    }
-    const block = start?.parentElement?.closest("p, div");
-    if (asker === null || block == null) throw new Error("the card draws no asker or question");
+      return null;
+    };
+    const asker = textNode((words) => words.trim() === "planner")?.parentElement;
+    const start = textNode((words) => /^\s*Approve\b/.test(words));
+    const block = start?.parentElement?.closest("p") ?? start?.parentElement?.closest("div");
+    if (asker == null || block == null) throw new Error("the card draws no asker or question");
     const box = block.getBoundingClientRect();
     const rows = new Map<number, { left: number; right: number; text: string }>();
     const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);

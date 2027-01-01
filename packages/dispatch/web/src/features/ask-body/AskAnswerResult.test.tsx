@@ -237,6 +237,35 @@ test("the settled question keeps the open card's type, so nothing above the resu
   }
 });
 
+for (const frame of ["card", "block", "inset"] as const) {
+  test(`the unframed ${frame} card keeps its own record: every option, Answered by, no result line`, async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AskCompletionCard
+            artifactSlug={undefined}
+            ask={optionsAsk("Mirror first, for one more day.") as AskWithTrees}
+            edits={[]}
+            frame={frame}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain("Answered by"));
+      expect(view.container.querySelector("[data-ask-result]")).toBeNull();
+      for (const label of ["Ledger first", "Mirror first", "Both at once"]) {
+        expect(view.container.textContent).toContain(label);
+      }
+      expect(screen.queryByRole("button", { name: /other option/ })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("the bar names the version of a one-document approval and none for two", () => {
   expect(askSettledState(approvalAsk("Approve", [SPEC]))).toEqual({ version: 2, word: "Approved" });
   expect(askSettledState(approvalAsk("Approve", [SPEC, CHECKS]))).toEqual({

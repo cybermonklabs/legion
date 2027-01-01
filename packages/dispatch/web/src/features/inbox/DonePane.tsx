@@ -294,19 +294,23 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   );
 }
 
-function saysOnlyTheResult(answered: AnsweredAsk): boolean {
+function saysOnlyTheResult(answered: AnsweredAsk, drawn: AskRead["ask"] | undefined): boolean {
   const [only, ...more] = answered.entries;
   return (
     more.length === 0 &&
     only.kind === "answer" &&
     only.current &&
-    !(only.through_token !== undefined && answeredThroughApproveToken(only))
+    !(only.through_token !== undefined && answeredThroughApproveToken(only)) &&
+    drawn !== undefined &&
+    drawn.state !== "open" &&
+    only.answer !== undefined &&
+    drawn.answer?.at === only.answer.at
   );
 }
 
 function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
   const read = useQuery({ ...askThreadQuery(answered.id), enabled: false });
-  if (read.data !== undefined && saysOnlyTheResult(answered)) return null;
+  if (saysOnlyTheResult(answered, read.data?.ask)) return null;
   return (
     <section aria-label={WORDS.label} className="mt-4" data-done-record={answered.id}>
       <h3 className={`text-xs font-semibold ${textMutedOnCanvas}`}>

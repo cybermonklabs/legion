@@ -1025,6 +1025,24 @@ test("an answered item in Done draws the card's own head and no head above the c
   }
 });
 
+test("Done keeps the record when the card's read shows another answer than the record's", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  const other = { ...SHIP_ANSWER, at: "2026-10-08T02:00:00Z" };
+  restores.push(spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(other), [other])));
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() =>
+      expect(pane.querySelector('[data-answer-card="ask-1"] [data-ask-result]')).not.toBeNull()
+    );
+    expect(pane.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 const CORE_1_READ = {
   assignee: null,
   closed_at: null,
