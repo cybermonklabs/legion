@@ -345,11 +345,11 @@ func (s soughtSession) unplaced(read legionEntryRead, hold *privateHold) bool {
 	return s.unseen != nil || !s.held() && read.entry == nil && hold.mayHide()
 }
 
-func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID string, hold *privateHold) listenerwire.NoLiveSessionRefusal {
+func (s soughtSession) refusal(ctx context.Context, sessions *session.SessionRegistry, sessionID string, hold *privateHold) listenerwire.NoLiveSessionRefusal {
 	if s.unseen != nil || !s.held() && hold.mayHide() {
 		return unknownSession(sessionID)
 	}
-	return noLiveSession(sessions, hold, sessionID, s.entry, s.state)
+	return noLiveSession(ctx, sessions, hold, sessionID, s.entry, s.state)
 }
 
 func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, sessionID string, bound time.Duration, accept func(session.State) bool) (session.SessionEntry, session.State, error) {

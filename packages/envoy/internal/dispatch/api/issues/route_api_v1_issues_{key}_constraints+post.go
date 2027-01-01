@@ -20,4 +20,5 @@ var RoutePostV1IssuesKeyConstraints = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: constraintRead{}, Request: constraintInput{},
 	},
+	WithholdsStoredSuccess: withholdsStoredConstraint,
 })

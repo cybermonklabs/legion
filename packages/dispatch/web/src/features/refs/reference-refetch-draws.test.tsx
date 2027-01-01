@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { answerStillOut, useReferenceQuery } from "./reference-target";
+import { answerStillOut, useReferenceQuery } from "./reference-queries";
 
 function drawCounter(queryKey: readonly string[], answer: () => Promise<{ title: string }>) {
   const drawn = { count: 0 };
