@@ -807,14 +807,36 @@ export class GitHubRecorder {
 
   private async pages(path: string, label: string, collection?: string): Promise<Row[]> {
     const all: Row[] = [];
+    const workflowRunIds = new Set<number>();
+    let workflowRunTotal: number | undefined;
     for (let page = 1; ; page += 1) {
       const { body, headers } = await this.client.get(
         `${path}${path.includes("?") ? "&" : "?"}per_page=${pageSize}&page=${page}`
       );
-      const list = rows(collection === undefined ? body : object(body, label)[collection], label);
+      const envelope = collection === undefined ? null : object(body, label);
+      const list = rows(collection === undefined ? body : envelope?.[collection], label);
+      if (collection === "workflow_runs") {
+        const total = id(envelope?.total_count, "GitHub workflow run listing total_count");
+        if (workflowRunTotal !== undefined && workflowRunTotal !== total)
+          throw new SourceError(
+            `GitHub workflow run listing total_count changed from ${workflowRunTotal} to ${total} while reading pages`
+          );
+        workflowRunTotal = total;
+        for (const run of list) {
+          const runId = id(run.id, "GitHub workflow run ID");
+          if (workflowRunIds.has(runId))
+            throw new SourceError(`GitHub workflow run listing repeated run ID ${runId}`);
+          workflowRunIds.add(runId);
+        }
+      }
       all.push(...list);
-      if (!this.hasNext(headers, list.length)) return all;
+      if (!this.hasNext(headers, list.length)) break;
     }
+    if (workflowRunTotal !== undefined && workflowRunIds.size !== workflowRunTotal)
+      throw new SourceError(
+        `GitHub workflow run listing returned ${workflowRunIds.size} unique run IDs but reported ${workflowRunTotal}`
+      );
+    return all;
   }
 
   private approvals(item: string): Promise<DeploymentApproval[]> {

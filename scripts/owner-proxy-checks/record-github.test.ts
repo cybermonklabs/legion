@@ -102,6 +102,9 @@ async function runRecorder({
         }
         case `/repos/${repo}/actions/runs`: {
           if (!searchParams.has("status")) {
+            const listing = at === undefined ? undefined : reply(pathname, at, url);
+            if (listing instanceof Response) return listing;
+            if (listing !== undefined) return Response.json(listing);
             const workflowRuns = at === undefined ? [] : runs(at);
             return Response.json({
               total_count: workflowRuns.length,
@@ -916,6 +919,64 @@ test("keeps deployment history unknown when a cancelled run's gate request was m
   expect(deploymentCoverage(result.rows)).toMatchObject({ status: "unknown", controls: 1 });
   expect(result).toMatchObject({ code: 2, stderr: "" });
 });
+
+test.each(["stable", "deleted", "created", "duplicate", "surplus duplicate"] as const)(
+  "requires a complete workflow run listing when the second page is %s",
+  async (listing) => {
+    const runPath = `/repos/${repo}/actions/runs`;
+    const olderRuns = Array.from({ length: 101 }, (_, index) => ({
+      ...startedRun({ id: index + 100, run_attempt: 1 }, old),
+      status: "completed",
+      conclusion: "success",
+    }));
+    let readCancelled = false;
+    const result = await runRecorder({
+      mode: "--finish",
+      environments: [deploymentEnvironment("staging", 9)],
+      deliveries: (at) => [...knownDeployment(at), ...directReview(at)],
+      reply: (path, at, url) => {
+        if (path === "/api/v1/events/log") {
+          const after = Number(url.searchParams.get("after"));
+          return dispatchCoverageEvents(at).filter((event) => event.id > after);
+        }
+        if (path === runPath) {
+          const cancelled = {
+            ...startedRun(earlierRun, listing === "surplus duplicate" ? old : at),
+            updated_at: at,
+            status: "completed",
+            conclusion: "cancelled",
+          };
+          const all: Row[] =
+            listing === "surplus duplicate"
+              ? [cancelled, ...olderRuns]
+              : [...olderRuns.slice(0, 100), cancelled, olderRuns[100]];
+          const page = Number(url.searchParams.get("page"));
+          if (page === 2) {
+            if (listing === "deleted") all.shift();
+            if (listing === "created") all.unshift(startedRun({ id: 201, run_attempt: 1 }, at));
+            if (listing === "duplicate") all[100] = olderRuns[99];
+          }
+          const workflowRuns = all.slice((page - 1) * 100, page * 100);
+          if (page === 2 && listing === "surplus duplicate")
+            workflowRuns.push({ ...cancelled, updated_at: old });
+          return { total_count: all.length, workflow_runs: workflowRuns };
+        }
+        if (path === `${runPath}/92/approvals`) return approval("staging", 9);
+        if (path === `${runPath}/93/approvals`) {
+          readCancelled = true;
+          return [];
+        }
+        return reviewTimeline(path, at);
+      },
+    });
+    const coverage = deploymentCoverage(result.rows);
+    expect(coverage).toMatchObject({ status: "unknown", controls: 1 });
+    const reason = listing === "stable" ? "reached cancelled" : "GitHub workflow run listing";
+    expect(coverage?.reasons).toEqual([expect.stringContaining(reason)]);
+    if (listing === "stable") expect(readCancelled).toBe(true);
+    expect(result).toMatchObject({ code: 2, stderr: "" });
+  }
+);
 
 test.each([
   ["an unrelated staging approval", "releaser", false],
