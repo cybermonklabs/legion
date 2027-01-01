@@ -1501,6 +1501,20 @@ type finishedWith struct {
 // the outbox and queued no other, so the start runs again.
 var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
 
+// holdsWaitWord keeps the word of a wait that a run declared in the outbox while a stop of its claim holds: the run's wait
+// has ended, so nothing would queue that word again. It answers nil for a word that the wait no longer calls for. The word
+// of a wait on a person ends under the stop instead, and the read of the issue after the lift queues it again (keepStop).
+func (r *outbox) holdsWaitWord(ctx context.Context, issue string, payload record.SuperviseRequest, token claim.Token) error {
+	if payload.WaitID == "" || carriesPersonWait(payload) {
+		return nil
+	}
+	current, err := r.waitTimeCurrent(ctx, issue, token, payload.WaitID)
+	if err != nil || !current {
+		return err
+	}
+	return wait.Routine(wait.Errorf("the word that wait %s ended waits until the stop of %s is lifted", payload.WaitID, token))
+}
+
 // endsStopped ends the start of an architect that a stop of its claim ended.
 func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
 	if payload.Role != claim.RoleArchitect {
@@ -4126,7 +4140,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "start":
 		var stop int64
 		stopped, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			if carriesPersonWait(payload) {
+			if payload.WaitID != "" {
 				return store.ClaimStopHolds(ctx, tx, token)
 			}
 			var err error
@@ -4137,6 +4151,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if stopped {
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
+			}
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			if payload.News && found && machine.TakesTasksByCommand() {
@@ -4328,9 +4345,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.queueStartWords(row, payload, token)
 		}
 		underStop := machine.Claim().StopHolds()
-		if underStop && carriesPersonWait(payload) {
+		if underStop && payload.WaitID != "" {
 			// The stop took its number before this word was queued and was stored after the check above, so the record of
 			// this start would end it.
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
+			}
 			return endsStopped(payload, token)
 		}
 		lifts := payload.Role == claim.RoleArchitect && underStop
@@ -4427,6 +4447,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
+			}
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
 			}
 			return endsStopped(payload, token)
 		}
