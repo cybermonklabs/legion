@@ -3,7 +3,7 @@
 A run whose plan has the build service's secret (LEGION_RUN_BUILD_SERVICE) has no parts: Build and
 test sends its actions to the build service, so ci runs every required test itself. Without the
 secret, as on a pull request from a fork or from Dependabot, or when the secret is gone and the
-repository variable LEGION_BUILD_SERVICE is off, the plan divides a large selection among
+repository variable LEGION_PLAN_PULL_REQUESTS is true, the plan divides a large selection among
 package-part jobs as below.
 
 A control of the listener compiles and links its own copy of a large test binary, so together they
@@ -223,7 +223,7 @@ def planned_parts(base, head):
     if os.environ.get('LEGION_RUN_BUILD_SERVICE') == 'true':
         return []
     selector = runpy.run_path(str(Path(__file__).with_name('ci-required.py')))
-    _, packages, modules, _, paths, graph = selector['owners'](base, head)
+    packages, modules, paths, graph = selector['owners'](base, head)
     parts = plan(packages | modules)
     if PROGRAMS + '/dispatch' in packages and set(parts) in MEMORY_PLANS:
         parts = [*parts[:-1], 'memory', 'other']

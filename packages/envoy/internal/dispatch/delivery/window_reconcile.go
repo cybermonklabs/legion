@@ -304,6 +304,8 @@ const (
 //   - The readiness backstop lists for initial coverage, recorded gaps, and hourly recovery.
 //     An empty listing records an attempt and leaves known open heads to the named reader.
 //     Only a complete listing that names a pull request advances coverage.
+//   - Every five minutes, under the backstop's lease, a pass reads the head checks of merged pull
+//     requests whose passing review waits for them (readMergedReviewChecks).
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -318,6 +320,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		defer cancel()
 		wake = r.splitReadinessWake(ctx, repairLeases, wake)
 		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.readinessGapWake)
+		go r.runMergedReviewChecks(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {
