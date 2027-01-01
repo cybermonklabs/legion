@@ -97,3 +97,67 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 		})
 	}
 }
+
+// A group whose GitHub run failed only for a test that no member can have caused merges in land
+// mode (spec R5): the CI gate checks at the staging commit carry that failure, so they need only
+// have ended there, and every other required check still passes as spec R21 asks. A staging
+// commit where another required check failed, or where a gate check still runs or is absent,
+// merges nothing.
+func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name   string
+		plant  func(runs []mergewindow.CheckRun)
+		failed string
+	}{
+		{name: "only_the_gate_check_failed"},
+		{name: "another_required_check_failed", failed: "pr-title", plant: func(runs []mergewindow.CheckRun) {
+			runs[1].Conclusion, runs[1].Failed = "failure", true
+		}},
+		{name: "the_gate_check_still_running", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) {
+			runs[0].Conclusion, runs[0].Failed, runs[0].Running = "", false, true
+		}},
+		{name: "the_gate_check_absent", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) {
+			runs[0].Name = "ci-ok-of-another-workflow"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := testerGitHubStaging(t, "failure")
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
+			file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+			r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, file)
+			runs, statuses := passedStagingCommit()
+			runs[0].Conclusion, runs[0].Failed = "failure", true
+			if row.plant != nil {
+				row.plant(runs)
+			}
+			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
+			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+			r.landSteps(t, g, 6)
+			requireDepartures(t, r, mergebot.StagingLands)
+			s := r.first(t)
+			if s.Tester != mergebot.TesterGitHub || s.StartedMode != mergebot.ModeLand || s.EndedMode != mergebot.ModeLand {
+				t.Fatalf("staging = %+v; want a GitHub staging that started and ended in land mode", s)
+			}
+			if row.failed == "" {
+				want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+				if got := g.merges(); !slices.Equal(got, want) || landingFailure(t, r) != "" || g.commits[g.main].Tree != s.Tree {
+					t.Fatalf("merges = %v, want %v on the tested tree; staging=%+v failure=%q logs=%s", got, want, s, landingFailure(t, r), r.logs.String())
+				}
+				for _, head := range []string{"head-1", "head-2", "head-3", "head-4"} {
+					if got := g.check(head); got != "success" {
+						t.Fatalf("merge-bot check on %s = %q; want success", head, got)
+					}
+				}
+				return
+			}
+			if merges := g.merges(); len(merges) != 0 || g.main != "base" {
+				t.Fatalf("merges = %v, main = %s; want no merge", merges, g.main)
+			}
+			if failure := landingFailure(t, r); !strings.Contains(failure, row.failed) || !strings.Contains(failure, "staging commit sha") {
+				t.Fatalf("landing failure = %q; want it to name the required check %s and the staging commit", failure, row.failed)
+			}
+		})
+	}
+}
