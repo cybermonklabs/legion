@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -130,7 +131,7 @@ func TestTheV2ListOfAnAgentsFilesTakesTheOrderOfTheOldOne(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("upload %s: status=%d body=%s", name, response.Code, response.Body.String())
 		}
-		ids[name] = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response).Artifact.ID
+		ids[name] = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response).Artifact.ID
 	}
 	path := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
 	old := apitest.DispatchRequest(t, handler, http.MethodGet, listedFilesPath(apitest.AgentSession), nil, "alice")
@@ -150,7 +151,7 @@ func TestTheV2ListOfAnAgentsFilesTakesTheOrderOfTheOldOne(t *testing.T) {
 			t.Fatalf("GET %s%s: status=%d body=%s", path, query, response.Code, response.Body.String())
 		}
 		var got []string
-		for _, file := range apitest.DecodeBody[core.Page[core.ArtifactV2]](t, response).Items {
+		for _, file := range apitest.DecodeBody[core.Page[documentkit.ArtifactV2]](t, response).Items {
 			got = append(got, file.ID)
 		}
 		if !slices.Equal(got, want) {

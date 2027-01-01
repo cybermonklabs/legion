@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query: artifactCommentsV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		IDs:   core.V2DocumentIDs(),
+		IDs:   documentkit.V2DocumentIDs(),
 		AbsentFields: asof.StillRequiring(asof.SharedWithInboxRow, asof.CommentFields("/items/*"),
 			"/items/*/body", "/items/*/reply_block/text", "/items/*/reply_block/removed",
 			"/items/*/anchor/orphaned", "/items/*/anchor/block_id", "/items/*/deliveries/*/state",

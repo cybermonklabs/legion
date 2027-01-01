@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,6 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.CommentDelivery{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI,
 		IDs:      V2CommentIDs(),
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.MentionInvalidRefusal, core.PostDeletedRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, conversationkit.MentionInvalidRefusal, core.PostDeletedRefusal},
 	}
 })

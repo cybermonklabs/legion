@@ -210,7 +210,7 @@ func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner O
 		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
+	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}
