@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# people-lostnext-bz1.sh: Gazelle, the changelog, the OpenAPI documents, the core, the access and the routes tests
+JOBS=4 exec bash wipcheck/people-inboxes-bazel.sh --gazelle //:changelog_fragments_test //:gazelle_test //packages/envoy/cmd/dispatch:openapi_check //packages/envoy/cmd/dispatch:openapi_hooks_check //packages/envoy/internal/dispatch/api/core:core_test //packages/envoy/internal/dispatch/api/tests/access:access_test //packages/envoy/internal/dispatch/api/tests/access:access_test_shard_2 //packages/envoy/internal/dispatch/routes/... //packages/envoy/internal/dispatch/toolspec/...
