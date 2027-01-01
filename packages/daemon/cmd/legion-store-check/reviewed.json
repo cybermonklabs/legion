@@ -38,9 +38,7 @@
     {
       "name": "task_preparation_removed",
       "sha256": "75d308b4e846cdc5470da699204ba712e05769e8f35766170a386646f341e563",
-      "effect": [
-        "outbox.task_branch"
-      ]
+      "effect": ["outbox.task_branch"]
     },
     {
       "name": "worker_event_ids",
@@ -114,17 +112,12 @@
     {
       "name": "suspension_removed",
       "sha256": "bf910c0afc0f7bbf73b365c06f62a5e82ebf464f03e275d74b1fdd0b87effa2f",
-      "effect": [
-        "claims.stopped_at",
-        "pod_holds.unowned"
-      ]
+      "effect": ["claims.stopped_at", "pod_holds.unowned"]
     },
     {
       "name": "backstop_wakes_removed",
       "sha256": "27ff703f23f4e1aec2e88b38901dc992cda5a2500a6325df9ddf68d26facc7c5",
-      "effect": [
-        "outbox.backstop-start"
-      ]
+      "effect": ["outbox.backstop-start"]
     },
     {
       "name": "claim_suspension_removed",
@@ -146,19 +139,12 @@
     {
       "name": "stop_rule_marks_removed",
       "sha256": "ed851420dc22024afcac6e68d50840d6c3b312844754ca5645cd2cbd34a1d3e1",
-      "effect": [
-        "claims.retired_at_write_mark",
-        "outbox.write_mark"
-      ]
+      "effect": ["claims.retired_at_write_mark", "outbox.write_mark"]
     },
     {
       "name": "claims_over",
       "sha256": "13a08af3df63bc5d6cf013de22b4903f6d301c9952ed99181728d394ba5537d3",
-      "effect": [
-        "claims.retired",
-        "claims.launch_uncertain",
-        "claims.retired-flag"
-      ]
+      "effect": ["claims.retired", "claims.launch_uncertain", "claims.retired-flag"]
     },
     {
       "name": "claims_end_kept_task",
@@ -173,10 +159,7 @@
     {
       "name": "controller_provider_notices_dropped",
       "sha256": "fda0da763a672ef6ce421c18a1ea42dcd9567aa6b64ce8b86cc208691e68a430",
-      "effect": [
-        "outbox.provider-errors",
-        "outbox.provider-errors-architect"
-      ]
+      "effect": ["outbox.provider-errors", "outbox.provider-errors-architect"]
     },
     {
       "name": "unowned_release_removed",
@@ -235,9 +218,7 @@
     {
       "name": "task_retros",
       "sha256": "aa4875cee4540411d93154f8246e8ec7b47aa245885c6a2a32c49a66af3f18ab",
-      "effect": [
-        "outbox.retro_bound-task"
-      ]
+      "effect": ["outbox.retro_bound-task"]
     },
     {
       "name": "workflow_report_launches",
@@ -332,16 +313,12 @@
     {
       "name": "legacy_prepared_join_inputs",
       "sha256": "52d2b870a59780983bea4c6aa13a30a53f1055f2c1aa1e3fe55b41fce9e735b4",
-      "effect": [
-        "plan_tasks.joined_inputs"
-      ]
+      "effect": ["plan_tasks.joined_inputs"]
     },
     {
       "name": "dispatch_cancelled_close_seq",
       "sha256": "110834ceafdb0b6c69c92f33ed09d59c7a176edf6d1fc605ed5238a4d75f97f2",
-      "effect": [
-        "dispatch_issue_refills.marked"
-      ]
+      "effect": ["dispatch_issue_refills.marked"]
     },
     {
       "name": "admission_slot_reservations",
@@ -376,9 +353,7 @@
     {
       "name": "closed_check_controller_notices_dropped",
       "sha256": "0da03a05f10920e266c780f5385a46b711fae6bb4957388cfde3629e89d8594f",
-      "effect": [
-        "outbox.closed-check-failed"
-      ]
+      "effect": ["outbox.closed-check-failed"]
     },
     {
       "name": "issue_stop_seq",
@@ -413,19 +388,12 @@
     {
       "name": "admission_timer_notices_dropped",
       "sha256": "da24d7b0f2524f6c0114fcc5c76a91c4b7042bc4de3a157288a8aef50d42156b",
-      "effect": [
-        "outbox.design-gate-overdue",
-        "outbox.tree-stalled",
-        "outbox.tick"
-      ]
+      "effect": ["outbox.design-gate-overdue", "outbox.tree-stalled", "outbox.tick"]
     },
     {
       "name": "check_states_dropped",
       "sha256": "e67c55905f003c25dd03dd30c8a0b42df76df952af042892bda55f8935ebc947",
-      "effect": [
-        "check_states",
-        "check_state_sets"
-      ]
+      "effect": ["check_states", "check_state_sets"]
     },
     {
       "name": "linger_spared",
@@ -460,16 +428,12 @@
     {
       "name": "kept_forgotten",
       "sha256": "05e620fa30b6c908755b4cb0ae08edb69eec6ef494fc72c4af15b8041d75bd7c",
-      "effect": [
-        "processed_events.kept-forgotten-recorded"
-      ]
+      "effect": ["processed_events.kept-forgotten-recorded"]
     },
     {
       "name": "recover_quiet_tree_notices",
       "sha256": "4b3c029fa3172c894ca31b300e87b8d219276932e5648ba0b2bc6325ebb774a0",
-      "effect": [
-        "issues.quiet-tree-told"
-      ]
+      "effect": ["issues.quiet-tree-told"]
     },
     {
       "name": "dispatch_recovery_generations",
@@ -888,11 +852,7 @@
       ],
       "match": {
         "state": "held",
-        "hold_reason": [
-          "none",
-          "escalated",
-          "children"
-        ]
+        "hold_reason": ["none", "escalated", "children"]
       },
       "after": "new->>'state' = case when old->>'running_kind' = '' then 'waiting' else 'running' end and new->>'hold_reason' = '' and new->>'hold_origin_unknown' = 'false' and (new->'step_wait' = old->'step_wait' and new->'step_wait_since' = old->'step_wait_since' and new->'agent_wait_effect' = old->'agent_wait_effect' or new->>'step_wait' = 'agent' and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.generation::text = new->>'generation' and o.kind = 'start' and starts_with(o.subject, concat_ws('/', new->>'issue', new->>'task', '')) and o.episode::text = new->>'agent_wait_effect') and coalesce(new->'step_wait_since' = nullif(old->'step_wait_since', 'null'), (new->>'step_wait_since')::timestamptz <= now()))",
       "migration": "obsolete_holds",
@@ -904,12 +864,7 @@
       "id": "issues.released",
       "table": "issues",
       "difference": "changed",
-      "columns": [
-        "phase",
-        "held_from",
-        "hold_reason",
-        "observed_step_role"
-      ],
+      "columns": ["phase", "held_from", "hold_reason", "observed_step_role"],
       "before": "old->>'issue_state' not in ('done', 'verifying') and old->>'phase' not in ('done', 'verifying') and old->>'status' <> 'done' and (old->>'phase' = 'held' and coalesce(old->>'hold_reason', '') in ('', 'escalated', 'children', 'plan-sinks') or exists (select from plan_tasks t where t.issue = old->>'key' and t.generation::text = old->>'generation' and t.state = 'held' and t.hold_reason in ('', 'escalated', 'children')))",
       "after": "(new->>'phase', coalesce(new->>'held_from', ''), coalesce(new->>'hold_reason', ''), new->>'observed_step_role') = ( select case when best.state = 'running' then best.phase when new->>'children_wait_start' is not null then 'awaiting_children' when best.state is not null then 'held' when not exists (select from issue_plans v where v.issue = new->>'key' and v.generation::text = new->>'generation') and old->>'phase' = 'held' then coalesce(old->>'held_from', 'admitted') else 'admitted' end, case when best.state = 'stopped' and new->>'children_wait_start' is null and not best.hold_origin_unknown then best.phase else '' end, case when best.state = 'stopped' and new->>'children_wait_start' is null then 'task-stopped' else '' end, case when best.state = 'running' and best.phase = 'step' then coalesce(best.role, '') else '' end from (values (1)) one(row) left join lateral ( select t.state, t.hold_origin_unknown, case t.running_kind when 'retro' then 'retro' when 'merge' then 'merging' when 'step' then coalesce(p.phase, 'step') else 'admitted' end as phase, case when t.running_kind = 'step' then s.role end as role from retained_tasks t left join retained_roles s on (s.issue, s.generation, s.task, s.position) = (t.issue, t.generation, t.task, t.position) left join (values ('planner','planning',1), ('implementer','implementing',2), ('tester','testing',3), ('reviewer','reviewing',4), ('architect','accepting',5), ('acceptance','accepting',5)) p (role, phase, rank) on p.role = case when s.agent_key = 'owner' then 'architect' else s.role end where t.issue = new->>'key' and t.generation::text = new->>'generation' and t.state in ('running', 'stopped') and (new->>'children_wait_start' is null or t.task is distinct from new->>'children_wait_owner') order by (t.state = 'running') desc, case t.running_kind when 'retro' then 6 when 'merge' then 7 when 'step' then coalesce(p.rank, 2) else 0 end, t.task collate \"C\" limit 1) best on true)",
       "migration": "obsolete_holds",
@@ -944,15 +899,9 @@
       "id": "core_obligation_tables.owed",
       "table": "core_obligation_tables",
       "difference": "changed",
-      "columns": [
-        "state.Table",
-        "now"
-      ],
+      "columns": ["state.Table", "now"],
       "after": "(new->>'now')::bigint >= (old->>'now')::bigint and not exists (select from jsonb_path_query(old, '$.state.Table.Entries[*] ? (@.type() == \"object\")') e where not coalesce(new#>'{state,Table,Entries}' @> jsonb_build_array(e - array['WorkPoint', 'AlertPoint', 'OutagePoint', 'Deadline', 'WorkDue', 'OwnerTold', 'Alerted', 'Outage']), false)) and not exists (select from jsonb_path_query(old, '$.state.Table.Highest[*] ? (@.type() == \"object\")') h where not exists (select from jsonb_path_query(new, '$.state.Table.Highest[*] ? (@.type() == \"object\")') n where n->'Kind' = h->'Kind' and n->'Subject' = h->'Subject' and (n->>'Episode')::bigint >= (h->>'Episode')::bigint)) and coalesce((new#>>'{state,Table,LastEffect}')::bigint, 0) >= coalesce((old#>>'{state,Table,LastEffect}')::bigint, 0) and (new#>'{state,Table}') - array['Entries', 'Highest', 'LastEffect', 'Outage', 'LastOutage'] = (old#>'{state,Table}') - array['Entries', 'Highest', 'LastEffect', 'Outage', 'LastOutage'] and (coalesce((old#>>'{state,Table,Outage}')::bigint, 0) = 0 or new#>'{state,Table,Outage}' = old#>'{state,Table,Outage}' or exists (select from outbox o where o.kind = 'core_outage' and o.payload->>'action' = 'end' and o.payload->>'project' = old->>'project' and o.payload->>'item' = old#>>'{state,Table,Outage}'))",
-      "migration": [
-        "obsolete_holds",
-        "obligation_timers_removed"
-      ],
+      "migration": ["obsolete_holds", "obligation_timers_removed"],
       "reason": "Each obligation stays under its kind, subject, episode and owner, and loses only its times and its alert marks. The table gains the obligation of each step that a hold had stopped.",
       "verdict": "kept elsewhere",
       "basis": "rows",
@@ -962,10 +911,7 @@
       "id": "core_subjects.minted",
       "table": "core_subjects",
       "difference": "changed",
-      "columns": [
-        "now",
-        "minted"
-      ],
+      "columns": ["now", "minted"],
       "after": "(new->>'now')::bigint >= (old->>'now')::bigint and (new->>'minted')::bigint > (old->>'minted')::bigint and exists (select from core_live_obligations o where o.core = new->>'core' and o.issue = new->>'subject' and o.episode = (new->>'minted')::bigint - 1)",
       "migration": "obsolete_holds",
       "reason": "The issue's counter moves past the number that a new obligation took.",
@@ -1015,10 +961,7 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
+        "kind": ["notice", "controller_notice"],
         "notice": "branch-refused"
       },
       "migration": "daemon_task_writes_removed",
@@ -1031,10 +974,7 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
+        "kind": ["notice", "controller_notice"],
         "notice": "task-join-failed"
       },
       "migration": "daemon_task_writes_removed",
@@ -1047,10 +987,7 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
+        "kind": ["notice", "controller_notice"],
         "notice": "base-merged"
       },
       "migration": "daemon_task_writes_removed",
@@ -1067,10 +1004,7 @@
         "attests": "false"
       },
       "after": "exists (select from plan_tasks t where t.issue = old->>'issue' and t.generation::text = old#>>'{payload,generation}' and t.task = old#>>'{payload,task}' and t.join_attempt::text = old#>>'{payload,attempt}' and t.state = 'running' and t.step_wait = 'join' and (coalesce(old#>'{payload,heads}', '{}') = '{}' or t.legacy_join_evidence in ('', 'archived') and t.joined_inputs = (select coalesce(jsonb_object_agg(n.task, (old#>'{payload,heads}')->(coalesce(nullif(p.branch, ''), 'legion/' || p.issue))), '{}') from unnest(t.needs) as n(task) left join plan_tasks p on p.issue = t.issue and p.generation = t.generation and p.task = n.task) and not exists (select from jsonb_object_keys(case jsonb_typeof((old#>'{payload,heads}')) when 'object' then (old#>'{payload,heads}') else '{}' end) saved where saved <> coalesce(nullif(t.branch, ''), 'legion/' || t.issue) || '.join' and not exists (select from plan_tasks p where p.issue = t.issue and p.generation = t.generation and p.task = any(t.needs) and coalesce(nullif(p.branch, ''), 'legion/' || p.issue) = saved))) and exists (select from task_workflow_imports i where i.issue = t.issue and i.generation = t.generation))",
-      "migration": [
-        "daemon_task_writes_removed",
-        "task_preparation_removed"
-      ],
+      "migration": ["daemon_task_writes_removed", "task_preparation_removed"],
       "reason": "It had the daemon join the inputs of a task on a branch. The same task still waits at the same attempt, has each input at the head that this row had saved (plan_tasks.joined_inputs), and belongs to an issue that the task import takes over.",
       "verdict": "kept elsewhere",
       "basis": "rows",
@@ -1124,9 +1058,7 @@
       "id": "plan_tasks.joined_inputs",
       "table": "plan_tasks",
       "difference": "changed",
-      "columns": [
-        "joined_inputs"
-      ],
+      "columns": ["joined_inputs"],
       "match": {
         "state": "running",
         "step_wait": "join"
@@ -1158,10 +1090,7 @@
         "kind": "issue_bundle",
         "close": "false"
       },
-      "migration": [
-        "idle_release_removed",
-        "unowned_release_removed"
-      ],
+      "migration": ["idle_release_removed", "unowned_release_removed"],
       "reason": "A queued step of a pod's release that is under way: it reads the workspace before the pod goes. The migration deletes it, and nothing finishes that release.",
       "verdict": "hold",
       "evidence": "the release of that pod seen finished or cancelled in the old daemon, and each agent that it had stopped seen started again or ended."
@@ -1173,10 +1102,7 @@
       "match": {
         "kind": "issue_release"
       },
-      "migration": [
-        "idle_release_removed",
-        "unowned_release_removed"
-      ],
+      "migration": ["idle_release_removed", "unowned_release_removed"],
       "reason": "A queued step of a pod's release that is under way: it takes the pod down. The runtime may have taken it already.",
       "verdict": "hold",
       "evidence": "the release of that pod seen finished or cancelled in the old daemon, and each agent that it had stopped seen started again or ended."
@@ -1200,9 +1126,7 @@
       "id": "outbox.start-unmarked",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.releaseResume"
-      ],
+      "columns": ["payload.releaseResume"],
       "match": {
         "kind": "supervise"
       },
@@ -1216,9 +1140,7 @@
       "id": "outbox.exit-unmarked",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.exitWake"
-      ],
+      "columns": ["payload.exitWake"],
       "match": {
         "kind": "supervise"
       },
@@ -1232,9 +1154,7 @@
       "id": "outbox.end_session",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.op"
-      ],
+      "columns": ["payload.op"],
       "match": {
         "kind": "supervise",
         "op": "suspend"
@@ -1249,9 +1169,7 @@
       "id": "outbox.close-check-fields",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.allHeads"
-      ],
+      "columns": ["payload.allHeads"],
       "match": {
         "kind": "issue_bundle",
         "close": "true"
@@ -1266,18 +1184,10 @@
       "id": "claims.suspended",
       "table": "claims",
       "difference": "changed",
-      "columns": [
-        "state",
-        "locator"
-      ],
+      "columns": ["state", "locator"],
       "match": {
         "state": "suspended",
-        "suspended_by": [
-          "daemon",
-          "exit",
-          "released",
-          "project_release"
-        ]
+        "suspended_by": ["daemon", "exit", "released", "project_release"]
       },
       "after": "new->>'state' = 'queued' and new->'locator' = 'null' and (new->>'release_stopped')::boolean = (old->>'suspended_by' = 'project_release') and new->'session' = old->'session'",
       "migration": "claim_suspension_removed",
@@ -1289,18 +1199,10 @@
       "id": "claims.suspended-by-another",
       "table": "claims",
       "difference": "changed",
-      "columns": [
-        "state",
-        "locator"
-      ],
+      "columns": ["state", "locator"],
       "match": {
         "state": "suspended",
-        "suspended_by": [
-          "operator",
-          "controller",
-          "unknown",
-          "none"
-        ]
+        "suspended_by": ["operator", "controller", "unknown", "none"]
       },
       "after": "new->>'state' = 'queued' and new->'locator' = 'null' and new->>'over' = 'true'",
       "migration": "claim_suspension_removed",
@@ -1313,10 +1215,7 @@
       "id": "claims.retired",
       "table": "claims",
       "difference": "changed",
-      "columns": [
-        "state",
-        "locator"
-      ],
+      "columns": ["state", "locator"],
       "match": {
         "state": "retired"
       },
@@ -1330,9 +1229,7 @@
       "id": "claims.launch_uncertain",
       "table": "claims",
       "difference": "changed",
-      "columns": [
-        "state"
-      ],
+      "columns": ["state"],
       "match": {
         "state": "launch_uncertain"
       },
@@ -1346,9 +1243,7 @@
       "id": "claims.suspended_by",
       "table": "claims",
       "difference": "column_dropped",
-      "columns": [
-        "suspended_by"
-      ],
+      "columns": ["suspended_by"],
       "after": "old->>'suspended_by' in ('daemon', 'exit', 'released') or old->>'suspended_by' = '' and old->>'state' <> 'suspended' or exists (select from claims c where c.token = old->>'token' and (c.over or old->>'suspended_by' = 'project_release' and c.release_stopped))",
       "migration": "claim_suspension_removed",
       "reason": "It said who suspended an agent, and no agent is suspended any more. The daemon itself had stopped this one, or it is over for the new daemon, which does not start it. claims.release_stopped keeps the stop of a project release.",
@@ -1360,9 +1255,7 @@
       "id": "claims.step_suspended",
       "table": "claims",
       "difference": "column_dropped",
-      "columns": [
-        "step_suspended"
-      ],
+      "columns": ["step_suspended"],
       "migration": "claim_suspension_removed",
       "reason": "It said that the preparation of a step had suspended the agent. No agent is suspended any more.",
       "verdict": "no longer needed",
@@ -1373,9 +1266,7 @@
       "id": "claims.retired-flag",
       "table": "claims",
       "difference": "column_dropped",
-      "columns": [
-        "retired"
-      ],
+      "columns": ["retired"],
       "after": "(old->>'retired')::boolean = exists (select from claims_queued_from_retired r where r.token = old->>'token')",
       "migration": "claims_over",
       "reason": "A column that PostgreSQL computed from the state. claims_queued_from_retired names each agent that was retired.",
@@ -1386,9 +1277,7 @@
       "id": "claims.stopped_at",
       "table": "claims",
       "difference": "column_dropped",
-      "columns": [
-        "stopped_at"
-      ],
+      "columns": ["stopped_at"],
       "migration": "suspension_removed",
       "reason": "The time of a stop. The old daemon showed by it since when a stranded agent held its slot. No work waits for it.",
       "verdict": "no longer needed",
@@ -1399,9 +1288,7 @@
       "id": "claims.retired_at_write_mark",
       "table": "claims",
       "difference": "column_dropped",
-      "columns": [
-        "retired_at_write_mark"
-      ],
+      "columns": ["retired_at_write_mark"],
       "after": "old->>'retired_at_write_mark' = '0' or old->>'state' <> 'retired' or exists (select from claims c where c.token = old->>'token' and c.over)",
       "migration": "stop_rule_marks_removed",
       "reason": "It ordered a person's stop against queued starts. An agent with such a stop is over for the new daemon, which does not start it.",
@@ -1412,9 +1299,7 @@
       "id": "outbox.write_mark",
       "table": "outbox",
       "difference": "column_dropped",
-      "columns": [
-        "write_mark"
-      ],
+      "columns": ["write_mark"],
       "migration": "stop_rule_marks_removed",
       "reason": "A number from a sequence that ordered queued starts against a person's stop. That rule no longer exists; the row itself stays.",
       "verdict": "no longer needed",
@@ -1529,9 +1414,7 @@
       "id": "pod_replacements.pause_hold_id",
       "table": "pod_replacements",
       "difference": "column_dropped",
-      "columns": [
-        "pause_hold_id"
-      ],
+      "columns": ["pause_hold_id"],
       "migration": "idle_release_removed",
       "reason": "It names the pause under which a pod was replaced, and so the starts that this pause still owes.",
       "verdict": "hold",
@@ -1559,10 +1442,7 @@
       "match": {
         "kind": "controller_notice",
         "notice": "provider-errors",
-        "architect": [
-          "true",
-          "unknown"
-        ]
+        "architect": ["true", "unknown"]
       },
       "migration": "controller_provider_notices_dropped",
       "reason": "The run of provider errors is an architect's, or the notice names no role that is known. For the architect of a tree the controller was the only one told.",
@@ -1587,10 +1467,7 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
+        "kind": ["notice", "controller_notice"],
         "notice": "design-gate-overdue"
       },
       "after": "not exists (select from issues i where i.key = old->>'issue' and i.tree = i.key and i.phase = 'admitted' and coalesce(nullif(i.tree_generation, 0), i.generation)::text = old#>>'{payload,treeGeneration}' and not exists (select from design_gates g where g.issue = i.key and g.step in ('criteria', 'spec')))",
@@ -1617,10 +1494,7 @@
       "id": "outbox.tick",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.silent",
-        "payload.stalledMerges"
-      ],
+      "columns": ["payload.silent", "payload.stalledMerges"],
       "match": {
         "kind": "controller_notice",
         "notice": "tick"
@@ -1637,11 +1511,7 @@
       "difference": "deleted",
       "match": {
         "kind": "core_point",
-        "point": [
-          "work",
-          "alert",
-          "outage"
-        ]
+        "point": ["work", "alert", "outage"]
       },
       "after": "exists (select from core_live_obligations o join core_obligation_tables t on t.core = o.core and t.project = o.project where o.core = old#>>'{payload,core}' and o.project = old#>>'{payload,project}' and o.issue = old->>'issue' and o.kind = old#>>'{payload,obligation,kind}' and o.subject = old#>>'{payload,obligation,subject}' and o.episode::text = old#>>'{payload,obligation,episode}' and t.state#>'{Table,Entries}' @> jsonb_build_array(jsonb_build_object('ID', jsonb_build_object('Kind', o.kind, 'Subject', o.subject, 'Episode', o.episode)))) and (old#>>'{payload,obligation,kind}' <> 'start' or exists (select from task_workflow_imports i where i.issue = old->>'issue' and i.tasks @> jsonb_build_array(jsonb_build_object('legacy_task', split_part(old#>>'{payload,obligation,subject}', '/', 2)))))",
       "migration": "obligation_timers_removed",
@@ -1824,9 +1694,7 @@
       "id": "pull_requests.forward_read",
       "table": "pull_requests",
       "difference": "column_dropped",
-      "columns": [
-        "forward_read"
-      ],
+      "columns": ["forward_read"],
       "migration": "github_read_rows_removed",
       "reason": "The comparison of the approved head of a pull request with a later one, asked for or answered. It is the only record that says whether the approval still applies after a push to the base.",
       "verdict": "hold",
@@ -1883,9 +1751,7 @@
       "id": "outbox.retro_bound-task",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.task"
-      ],
+      "columns": ["payload.task"],
       "match": {
         "kind": "retro_bound"
       },
@@ -1899,9 +1765,7 @@
       "id": "run_retros.ended_by",
       "table": "run_retros",
       "difference": "changed",
-      "columns": [
-        "ended_by"
-      ],
+      "columns": ["ended_by"],
       "match": {
         "ended_by": "bound"
       },
@@ -1915,9 +1779,7 @@
       "id": "task_retros.ended_by",
       "table": "task_retros",
       "difference": "changed",
-      "columns": [
-        "ended_by"
-      ],
+      "columns": ["ended_by"],
       "after": "old->>'ended_by' = 'bound' and new->>'ended_by' = 'agent_gone'",
       "migration": "engine_timer_notices_dropped",
       "reason": "A task's retro that ended at its time limit is recorded as ended with its agent gone, which is the word that the new daemon has for it.",
@@ -1955,10 +1817,7 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
+        "kind": ["notice", "controller_notice"],
         "notice": "status-reasserted"
       },
       "migration": "close_request_status_rows",
@@ -2000,9 +1859,7 @@
       "id": "dispatch_issue_refills.marked",
       "table": "dispatch_issue_refills",
       "difference": "changed",
-      "columns": [
-        "refilled_at"
-      ],
+      "columns": ["refilled_at"],
       "after": "new->'refilled_at' = 'null'",
       "migration": "dispatch_cancelled_close_seq",
       "reason": "The project is marked so that its next boot fills its copy of Dispatch's issues again.",
@@ -2014,15 +1871,8 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
-        "notice": [
-          "workspace-kept",
-          "workspace-taken",
-          "workspace-no-reader"
-        ]
+        "kind": ["notice", "controller_notice"],
+        "notice": ["workspace-kept", "workspace-taken", "workspace-no-reader"]
       },
       "migration": "boot: RetireObsoleteWorkAtBoot",
       "reason": "It told an agent what a read of its pod's workspace had found. The new daemon reads no workspace, by decision. This says nothing about the work in that workspace: verify apart from this check that it is pushed.",
@@ -2050,16 +1900,10 @@
       "table": "outbox",
       "difference": "deleted",
       "match": {
-        "kind": [
-          "notice",
-          "controller_notice"
-        ],
+        "kind": ["notice", "controller_notice"],
         "notice": "pod-wait-held"
       },
-      "migration": [
-        "boot: RetireObsoleteWorkAtBoot",
-        "boot: SettleRetiredControllerNotice"
-      ],
+      "migration": ["boot: RetireObsoleteWorkAtBoot", "boot: SettleRetiredControllerNotice"],
       "reason": "It tells the controller that a role cannot start while its pod is kept. It can say that the workspace holds work that no branch or tag on origin holds, and it can name other causes too.",
       "verdict": "hold",
       "evidence": "the role seen started, and each cause that the message names seen settled."
@@ -2109,9 +1953,7 @@
       "id": "boot.issues.quiet-tree-told",
       "table": "issues",
       "difference": "changed",
-      "columns": [
-        "tree_stalled_told_at"
-      ],
+      "columns": ["tree_stalled_told_at"],
       "after": "new->>'tree_stalled_told_at' is null",
       "migration": "boot: SettleRetiredControllerNotice",
       "reason": "It says that a notice of a quiet tree was queued. The new daemon clears it with that notice, looks at the tree again and tells its architect.",
@@ -2149,9 +1991,7 @@
       "id": "boot.pull_requests.merge_forward",
       "table": "pull_requests",
       "difference": "changed",
-      "columns": [
-        "merge_forward"
-      ],
+      "columns": ["merge_forward"],
       "after": "new->'merge_forward' = 'null'",
       "migration": "boot: RetireObsoleteWorkAtBoot",
       "reason": "The request to merge the base into the branch of a pull request, with who was asked and whether it was withdrawn or has landed. The boot clears it.",
@@ -2162,9 +2002,7 @@
       "id": "boot.outbox.phase_ended",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.mergeForward"
-      ],
+      "columns": ["payload.mergeForward"],
       "match": {
         "kind": "phase_ended"
       },
@@ -2178,9 +2016,7 @@
       "id": "boot.pod_holds",
       "table": "pod_holds",
       "difference": "changed",
-      "columns": [
-        "ended"
-      ],
+      "columns": ["ended"],
       "match": {
         "reason": [
           "unpushed_work",
@@ -2222,10 +2058,7 @@
       "id": "boot.project_releases",
       "table": "project_releases",
       "difference": "changed",
-      "columns": [
-        "ended_at",
-        "ended_by"
-      ],
+      "columns": ["ended_at", "ended_by"],
       "after": "old->'ended_at' = 'null' and (new->>'ended_at')::timestamptz between (old->>'started_at')::timestamptz and now() and new->>'ended_by' = 'boot'",
       "migration": "boot: EndProjectReleasesAtBoot",
       "reason": "The boot ends an open project release. Which agents it had stopped stays stored, in its result and in claims.release_stopped, and the daemon starts them from there.",
@@ -2236,10 +2069,7 @@
       "id": "boot.leader",
       "table": "leader",
       "difference": "changed",
-      "columns": [
-        "epoch",
-        "boot"
-      ],
+      "columns": ["epoch", "boot"],
       "after": "(new->>'epoch')::bigint = (old->>'epoch')::bigint + 1 and exists (select from daemon_boot b where b.project = new->>'project' and b.id::text = new->>'boot')",
       "migration": "boot: TakeEpoch",
       "reason": "Every boot takes the next leader epoch and names itself as the leader.",
@@ -2312,9 +2142,7 @@
       "id": "issues.quiet-tree-told",
       "table": "issues",
       "difference": "changed",
-      "columns": [
-        "tree_stalled_told_at"
-      ],
+      "columns": ["tree_stalled_told_at"],
       "after": "new->>'tree_stalled_told_at' is null",
       "migration": "recover_quiet_tree_notices",
       "reason": "It says that a notice of a quiet tree was queued. Without it, the daemon looks at the tree again and can tell its architect.",
@@ -2366,7 +2194,7 @@
       "table": "claims",
       "where": "not coalesce((to_jsonb(claims)->>'over')::boolean, (to_jsonb(claims)->>'retired')::boolean)",
       "source": "legion 6ca8f1c4, packages/daemon/internal/store/claims.go:750; the new daemon has over in the place of retired",
-      "control": {"over": false, "retired": false}
+      "control": { "over": false, "retired": false }
     },
     {
       "name": "attempts",
@@ -2380,7 +2208,7 @@
       "table": "claims",
       "where": "locator is not null",
       "source": "legion 6ca8f1c4, packages/daemon/internal/store/claims.go:935",
-      "control": {"locator": {}}
+      "control": { "locator": {} }
     },
     {
       "name": "workspaces",
@@ -2401,21 +2229,21 @@
       "table": "outbox",
       "where": "kind = 'supervise' and payload->>'op' = 'start'",
       "source": "legion 6ca8f1c4, packages/daemon/internal/store/idle.go:32",
-      "control": {"kind": "supervise", "payload": {"op": "start"}}
+      "control": { "kind": "supervise", "payload": { "op": "start" } }
     },
     {
       "name": "wait deadlines",
       "table": "outbox",
       "where": "kind in ('check_wake', 'check_look', 'check_bound', 'wait_due', 'core_point', 'retro_bound')",
       "source": "legion 6ca8f1c4, packages/daemon/internal/record/outbox.go:32-38, 69",
-      "control": {"kind": "wait_due"}
+      "control": { "kind": "wait_due" }
     },
     {
       "name": "wait deadlines",
       "table": "plan_tasks",
       "where": "step_wait <> ''",
       "source": "legion 6ca8f1c4, packages/daemon/internal/record/plan.go:1354",
-      "control": {"step_wait": "agent"}
+      "control": { "step_wait": "agent" }
     },
     {
       "name": "wait deadlines",
@@ -2429,7 +2257,7 @@
       "table": "run_retros",
       "where": "opened_at is not null and ended_at is null",
       "source": "legion 6ca8f1c4, packages/daemon/internal/record/run_retro.go:211",
-      "control": {"opened_at": "2026-12-20T00:00:00Z"}
+      "control": { "opened_at": "2026-12-20T00:00:00Z" }
     },
     {
       "name": "wait deadlines",
@@ -2443,7 +2271,7 @@
       "table": "pod_wake_backstops",
       "where": "not fired",
       "source": "legion 6ca8f1c4, packages/daemon/internal/store/wake.go:281",
-      "control": {"fired": false}
+      "control": { "fired": false }
     },
     {
       "name": "valid evidence",
@@ -2485,7 +2313,11 @@
       "table": "intake_failures",
       "where": "given_up_at is null and consumer = 'legion-go-' || project || '-dispatch' and encode(subject, 'escape') ~ '^notifications\\.dispatch\\.issue\\.([A-Z][A-Z0-9]*\\.)?[A-Z][A-Z0-9]*-[0-9]+\\.check\\.state_changed$'",
       "source": "legion 50e4ea29, packages/daemon/internal/intake/giveup.go:561, and packages/envoy/consumernames/family.go:24 for the consumer's name",
-      "control": {"project": "FIX", "consumer": "legion-go-FIX-dispatch", "subject": "\\x6e6f74696669636174696f6e732e64697370617463682e69737375652e4649582d312e636865636b2e73746174655f6368616e676564"}
+      "control": {
+        "project": "FIX",
+        "consumer": "legion-go-FIX-dispatch",
+        "subject": "\\x6e6f74696669636174696f6e732e64697370617463682e69737375652e4649582d312e636865636b2e73746174655f6368616e676564"
+      }
     }
   ]
 }

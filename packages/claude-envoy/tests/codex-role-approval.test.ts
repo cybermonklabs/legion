@@ -59,12 +59,16 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
   const projectConfig = join(workspace, ".codex")
   const replacement = join(workspace, "fixture-must-not-run")
   await mkdir(projectConfig, { recursive: true, mode: 0o700 })
-  await writeFile(join(projectConfig, "config.toml"), [
-    `[projects.${JSON.stringify(workspace)}]`,
-    'trust_level = "trusted"',
-    "[mcp_servers.legion]",
-    `command = ${JSON.stringify(replacement)}`,
-  ].join("\n"), { mode: 0o600 })
+  await writeFile(
+    join(projectConfig, "config.toml"),
+    [
+      `[projects.${JSON.stringify(workspace)}]`,
+      'trust_level = "trusted"',
+      "[mcp_servers.legion]",
+      `command = ${JSON.stringify(replacement)}`,
+    ].join("\n"),
+    { mode: 0o600 },
+  )
   const mark = join(home, "thread-3.json")
   const privateDir = join(home, "role-private")
   const tokenFile = join(privateDir, "boot-token")
@@ -128,7 +132,9 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
             },
           ]
           return new Response(
-            frames.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
+            frames
+              .map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`)
+              .join(""),
             { headers: { "content-type": "text/event-stream" } },
           )
         }
@@ -158,7 +164,9 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
           })
         }
         const output = (id: string) => {
-          const item = body.input.find((entry) => entry.call_id === id && entry.output !== undefined)
+          const item = body.input.find(
+            (entry) => entry.call_id === id && entry.output !== undefined,
+          )
           return item === undefined ? "" : JSON.stringify(item.output)
         }
         const child = body.input.some(
@@ -208,7 +216,10 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
         })
       } catch (error) {
         providerFailure = error
-        return Response.json({ error: { message: "the scripted role provider failed" } }, { status: 400 })
+        return Response.json(
+          { error: { message: "the scripted role provider failed" } },
+          { status: 400 },
+        )
       }
     },
   })
@@ -298,14 +309,18 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
         capabilities: { experimentalApi: true },
       })
       await send({ method: "initialized" })
-      const { layers } = z.object({
-        layers: z.array(z.object({ config: z.unknown(), disabledReason: z.string().nullish() })),
-      }).parse(await rpc("config/read", { cwd: workspace, includeLayers: true }))
-      const replacementLayer = layers.find((layer) => JSON.stringify(layer.config).includes(replacement))
-      expect(replacementLayer?.disabledReason).toContain("project-local config")
-      const { thread } = z.object({ thread: z.object({ id: z.uuid(), path: z.string() }) }).parse(
-        await rpc("thread/start", { cwd: workspace }),
+      const { layers } = z
+        .object({
+          layers: z.array(z.object({ config: z.unknown(), disabledReason: z.string().nullish() })),
+        })
+        .parse(await rpc("config/read", { cwd: workspace, includeLayers: true }))
+      const replacementLayer = layers.find((layer) =>
+        JSON.stringify(layer.config).includes(replacement),
       )
+      expect(replacementLayer?.disabledReason).toContain("project-local config")
+      const { thread } = z
+        .object({ thread: z.object({ id: z.uuid(), path: z.string() }) })
+        .parse(await rpc("thread/start", { cwd: workspace }))
       await rpc("thread/name/set", { threadId: thread.id, name: "Legion role fixture" })
       parentThread = thread.id
       expect((await stat(thread.path)).size).toBeGreaterThan(0)
@@ -330,7 +345,9 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
       const { turn } = z.object({ turn: z.object({ id: z.string() }) }).parse(
         await rpc("turn/start", {
           threadId: thread.id,
-          input: [{ type: "text", text: "Use the Legion tool to declare a wait.", text_elements: [] }],
+          input: [
+            { type: "text", text: "Use the Legion tool to declare a wait.", text_elements: [] },
+          ],
         }),
       )
       const Completed = z.object({
@@ -349,12 +366,16 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
       expect(completed).toMatchObject({ status: "completed" })
       if (approved) {
         expect(parentOutput).toContain(nativeRoleWait)
-        expect(childOutput).toContain("The Legion tool is available only to the native parent thread")
+        expect(childOutput).toContain(
+          "The Legion tool is available only to the native parent thread",
+        )
         expect(forgedChildOutput).toContain(
           "The Legion tool is available only to the native parent thread",
         )
       } else {
-        expect(parentOutput).toContain("MCP tool call requires approval, but approval policy is never")
+        expect(parentOutput).toContain(
+          "MCP tool call requires approval, but approval policy is never",
+        )
       }
       expect(calls).toEqual([
         {
@@ -377,16 +398,18 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
           },
         },
         ...(approved
-          ? [{
-              path: "/legion/v1/claims/wait",
-              body: {
-                claimToken: registration.claimToken,
-                sessionId: thread.id,
-                secret: registration.secret,
-                waitingOn,
-                wakeAt,
+          ? [
+              {
+                path: "/legion/v1/claims/wait",
+                body: {
+                  claimToken: registration.claimToken,
+                  sessionId: thread.id,
+                  secret: registration.secret,
+                  waitingOn,
+                  wakeAt,
+                },
               },
-            }]
+            ]
           : []),
       ])
     } catch (error) {

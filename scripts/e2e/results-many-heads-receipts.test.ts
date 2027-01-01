@@ -189,19 +189,16 @@ test("a cancelled hedge does not replace the consumed answer or its server timin
 test("duplicate work remains a failure when the response is selected successfully", () => {
   const captured = capturedRead();
   expect(consumedResponseOf(captured, bodies).problems).toEqual([]);
-  expect(oncePerKeyProblems({ commit_pulls: { "repo@sha": { fetches: 2, requests: 2 } } })).toEqual([
-    "commit_pulls repo@sha: 2 fetches (2 requests) in one read",
-  ]);
+  expect(oncePerKeyProblems({ commit_pulls: { "repo@sha": { fetches: 2, requests: 2 } } })).toEqual(
+    ["commit_pulls repo@sha: 2 fetches (2 requests) in one read"]
+  );
 });
 
 test("a convenient correct 200 cannot replace the wrong 200 the client consumed", () => {
   const selected = consumedResponseOf(
     {
       ...capturedRead(),
-      access: [
-        completeAccess,
-        { ...completeAccess, bytes: Buffer.byteLength(wrong), exchange: 2 },
-      ],
+      access: [completeAccess, { ...completeAccess, bytes: Buffer.byteLength(wrong), exchange: 2 }],
       answers: [
         completeAttempt,
         { ...completeAttempt, bytes: Buffer.byteLength(wrong), exchange: 2 },
@@ -322,7 +319,9 @@ test("concurrent invocations must each consume their own complete response", () 
     logical_read: "read-b",
   };
   const concurrentBodies = new Map<number, string>([...bodies, [3, correct], [4, wrong]]);
-  expect(logicalReadProblems(first, consumedResponseOf(first, concurrentBodies), 60_000)).toEqual([]);
+  expect(logicalReadProblems(first, consumedResponseOf(first, concurrentBodies), 60_000)).toEqual(
+    []
+  );
   expect(logicalReadProblems(second, consumedResponseOf(second, concurrentBodies), 60_000)).toEqual(
     []
   );
