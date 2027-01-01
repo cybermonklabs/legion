@@ -36,6 +36,7 @@ import {
   type StopEnd,
   unsavedLines,
 } from "./session-mail-host";
+import { recordLost } from "./session-mail-news";
 import { createSessionOutage, type SessionOutage } from "./session-outage";
 
 const SETTLE_TURNS = 10_000;
@@ -511,9 +512,14 @@ export class World {
     return process;
   }
 
-  async openBeside(): Promise<Process> {
+  async startWithLostRecord(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
+    this.seed({ kind: "native-session", payload: recordLost(this.timeline.now()) });
+    return this.start(options);
+  }
+
+  async openBeside(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
     const process = this.#next();
-    await process.open({});
+    await process.open(options);
     return process;
   }
 
@@ -612,7 +618,6 @@ export class Process {
       log: (line) => logged.push(line),
       newId: this.#newId,
       startsFirst: false,
-      record: "kept",
       recordOf: async (session) => this.#world.earlier.get(session)?.openRecord(),
     };
   }
