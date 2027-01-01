@@ -530,7 +530,7 @@ function ComposerRefusal({
   }
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${apart ? "any-pointer-coarse:mt-2" : ""} ${pageFailedText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${apart ? "" : ""} ${pageFailedText}`}
       onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
       role="alert"
     >
