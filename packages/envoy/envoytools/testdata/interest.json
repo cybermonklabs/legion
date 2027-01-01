@@ -383,6 +383,151 @@
       }
     },
     {
+      "name": "envoy_list: no registration error, one topic refused",
+      "source": "spec v96 spec.md R17 row P2 with no registration error (check c-mcp part (3): P2 with and without a registration error); the socket's GET /session answer of local contract draft 11 with a refused topic and no registration_error",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  },
+                  {
+                    "topic": "notifications.team.capture-registry",
+                    "source": "registry"
+                  },
+                  {
+                    "topic": "notifications.team.capture-live",
+                    "source": "live"
+                  }
+                ],
+                "refused": [
+                  {
+                    "topic": "notifications.github.acme.private.pr.7",
+                    "reason": "repository_not_in_project"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "tool": "envoy_list",
+      "want": {
+        "source": "spec v96 spec.md R17 row P2: {session_id, machine_id, dir, topics, interests: [{topic, source}], refused?, registrationError?} from GET /session; R42: no updated_at and no extra listener request",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "pod-3f",
+          "dir": "/work/src/legion",
+          "topics": [
+            "notifications.agent.${A}",
+            "notifications.team.capture-registry",
+            "notifications.team.capture-live"
+          ],
+          "interests": [
+            {
+              "topic": "notifications.agent.${A}",
+              "source": "both"
+            },
+            {
+              "topic": "notifications.team.capture-registry",
+              "source": "registry"
+            },
+            {
+              "topic": "notifications.team.capture-live",
+              "source": "live"
+            }
+          ],
+          "refused": [
+            {
+              "topic": "notifications.github.acme.private.pr.7",
+              "reason": "repository_not_in_project"
+            }
+          ]
+        },
+        "absent": [
+          "registrationError",
+          "updated_at"
+        ],
+        "requests": {
+          "socket GET /session": 1,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_list: no registration error and no refused topic",
+      "source": "spec v96 spec.md R17 row P2 with no registration error; refused is present only when Envoy refuses some topic, as R17 says of P1",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  },
+                  {
+                    "topic": "notifications.team.capture-both",
+                    "source": "both"
+                  }
+                ],
+                "refused": []
+              }
+            }
+          ]
+        }
+      },
+      "tool": "envoy_list",
+      "want": {
+        "source": "spec v96 spec.md R17 row P2: {session_id, machine_id, dir, topics, interests: [{topic, source}], refused?, registrationError?} from GET /session; R42: no updated_at and no extra listener request",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "pod-3f",
+          "dir": "/work/src/legion",
+          "topics": [
+            "notifications.agent.${A}",
+            "notifications.team.capture-both"
+          ],
+          "interests": [
+            {
+              "topic": "notifications.agent.${A}",
+              "source": "both"
+            },
+            {
+              "topic": "notifications.team.capture-both",
+              "source": "both"
+            }
+          ]
+        },
+        "absent": [
+          "refused",
+          "registrationError",
+          "updated_at"
+        ],
+        "requests": {
+          "socket GET /session": 1,
+          "listener": 0
+        }
+      }
+    },
+    {
       "name": "envoy_role_set: a claim that releases the earlier role",
       "source": "capture 03-role-set.json [2] (today's members and warnings); spec v96 spec.md R17 row P4, line 454; R42 line 898 (a held role is taken)",
       "socket": {
