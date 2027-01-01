@@ -921,7 +921,6 @@ registerText("icon rail text on hover", pageColor("icon-rail-text"), pageColor("
 registerText("icon rail accent", pageColor("icon-rail-accent"), pageColor("icon-rail"), 3);
 
 export const backdrop40 = "bg-backdrop/40";
-export const backdrop80 = "bg-backdrop/80";
 export const detailsBackdrop25 = "bg-details-scrim";
 
 export const bgTransparent = "bg-transparent";
