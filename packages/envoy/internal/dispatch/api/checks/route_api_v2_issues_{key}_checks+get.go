@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
-			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
+			"names none), its text - bare URLs, autolinks, dispatch:// addresses and the visible text of Markdown links - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
 			"A read leaves out the results of the issues that its caller does not see; pass_stands is judged on every result, and names its evidence among the results shown. " +
