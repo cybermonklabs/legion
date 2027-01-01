@@ -28,11 +28,38 @@ func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
 	EveryEventStreamIsAsked(t, composed(t))
 }
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen reads each row of the as_of harness at
-// a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen).
-func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
+// The TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen<Arm>Part<N> tests read the rows of
+// the as_of harness at a composed route, each one part with the meaning vector arms off or on
+// (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart).
+
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart1(t *testing.T) {
 	t.Parallel()
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), false, 1)
+}
+
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart2(t *testing.T) {
+	t.Parallel()
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), false, 2)
+}
+
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart3(t *testing.T) {
+	t.Parallel()
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), false, 3)
+}
+
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart1(t *testing.T) {
+	t.Parallel()
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), true, 1)
+}
+
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart2(t *testing.T) {
+	t.Parallel()
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), true, 2)
+}
+
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart3(t *testing.T) {
+	t.Parallel()
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composed(t), true, 3)
 }
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of

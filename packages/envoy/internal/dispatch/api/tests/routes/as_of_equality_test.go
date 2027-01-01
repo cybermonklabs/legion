@@ -29,8 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
-// kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
+// The parts of TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen are the check t-routes:
+// each route of kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of three callers: alice, bob and a token with no person. Every
 // read at the cut is made first, once the world has settled and the event horizon has reached it;
 // the cut is the database's clock after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
@@ -64,13 +64,33 @@ import (
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
-func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute) {
-	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
-		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options)
+//
+// The check runs with the meaning vector arms off and on, and each arm in asOfParts parts, each a
+// top-level test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen<Arm>Part<N> with a world
+// of its own: a part reads the rows whose index in AsOfEqualityRows is its number less one, modulo
+// asOfParts, and the part that reads the first row also reads it with the untied caller. On one
+// test each arm read every row one after another for more than 45 seconds on four CPUs.
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t *testing.T, table []core.ApiRoute, arms bool, part int) {
+	t.Helper()
+	if part < 1 || part > asOfParts {
+		t.Fatalf("the as_of check has no part %d: want a part from 1 to %d", part, asOfParts)
+	}
+	inPart := func(rowIndex int) bool { return rowIndex%asOfParts == part-1 }
+	searches := false
+	for rowIndex, row := range testserver.AsOfEqualityRows {
+		searches = searches || inPart(rowIndex) && apitest.AsOfSearchRoutes[row.Route]
+	}
+	testserver.WithMeaningVectorArm(t, arms, searches, func(t *testing.T, options testserver.TestServerOptions) {
+		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options, inPart)
 	})
 }
 
-func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, options testserver.TestServerOptions) {
+// asOfParts is the count of parts of each arm of the as_of check
+// (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart). A part test added or removed in
+// route_inventory_test.go needs the count changed with it.
+const asOfParts = 3
+
+func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, options testserver.TestServerOptions, inPart func(rowIndex int) bool) {
 	rig := testserver.NewTracedAsOfRig(t, options)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
@@ -86,7 +106,12 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
+	partRows := 0
 	for rowIndex, row := range testserver.AsOfEqualityRows {
+		if !inPart(rowIndex) {
+			continue
+		}
+		partRows++
 		for readIndex, read := range row.Reads(world) {
 			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); pattern != row.Route {
 				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.Route, read.Target, pattern)
@@ -116,7 +141,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	searchBeforeWrites := map[readKey]recordedRead{}
 	searchCallers := append(slices.Clone(callers), cutCaller)
 	for rowIndex, row := range testserver.AsOfEqualityRows {
-		if !apitest.AsOfSearchRoutes[row.Route] {
+		if !inPart(rowIndex) || !apitest.AsOfSearchRoutes[row.Route] {
 			continue
 		}
 		for readIndex, read := range row.Reads(world) {
@@ -138,25 +163,30 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))
-	untied := rig.UntiedCaller(t)
-	first := testserver.AsOfEqualityRows[0].Reads(world)[0]
-	rig.Statements.Take()
-	if answer := rig.Read(t, untied, testserver.WithAsOf(t, first.Target, cut), true); answer.Status != http.StatusOK {
-		t.Fatalf("%s as %s, %s: status %d, want 200: %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
-	}
-	statements := rig.Statements.Take()
-	if !slices.ContainsFunc(statements, func(statement string) bool {
-		return strings.Contains(strings.ToLower(statement), "insert into session_owners")
-	}) {
-		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", testserver.AsOfEqualityRows[0].Route, untied.Name, len(statements))
-	}
-	if problems := asOfReadWrites(statements); len(problems) > 0 {
-		t.Errorf("%s as %s, %s:\n  %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
+	if inPart(0) {
+		untied := rig.UntiedCaller(t)
+		first := testserver.AsOfEqualityRows[0].Reads(world)[0]
+		rig.Statements.Take()
+		if answer := rig.Read(t, untied, testserver.WithAsOf(t, first.Target, cut), true); answer.Status != http.StatusOK {
+			t.Fatalf("%s as %s, %s: status %d, want 200: %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+		}
+		statements := rig.Statements.Take()
+		if !slices.ContainsFunc(statements, func(statement string) bool {
+			return strings.Contains(strings.ToLower(statement), "insert into session_owners")
+		}) {
+			t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", testserver.AsOfEqualityRows[0].Route, untied.Name, len(statements))
+		}
+		if problems := asOfReadWrites(statements); len(problems) > 0 {
+			t.Errorf("%s as %s, %s:\n  %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
+		}
 	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
-		cut, len(testserver.AsOfEqualityRows), len(callers), world.Hidden, apitest.BrokerTestPerson)
+		cut, partRows, len(callers), world.Hidden, apitest.BrokerTestPerson)
 
 	for rowIndex, row := range testserver.AsOfEqualityRows {
+		if !inPart(rowIndex) {
+			continue
+		}
 		t.Run(row.Route, func(t *testing.T) {
 			moved := false
 			for readIndex, read := range row.Reads(world) {

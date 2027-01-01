@@ -34,10 +34,10 @@ func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
 	everyEventStreamIsAsked(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
-// EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
-func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {
-	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil))
+// EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart is the walk of a
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen<Arm>Part<N> test: part of the arm.
+func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t *testing.T, hooked []core.Route, arms bool, part int) {
+	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, api.ComposedRoutesForTest(hooked, nil), arms, part)
 }
 
 // ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is

@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// V2RouteTour is TestV2RouteTour's walk.
-func V2RouteTour(t *testing.T, hooked []core.Route) {
-	v2RouteTour(t, api.ComposedRoutesForTest(hooked, nil))
+// V2RouteTourPart is the walk of a TestV2RouteTour<Family>PartN test: part of family.
+func V2RouteTourPart(t *testing.T, hooked []core.Route, family string, part int) {
+	v2RouteTourPart(t, api.ComposedRoutesForTest(hooked, nil), family, part)
 }
 
 // V2RouteTourRefusalsAreListedOnTheirOperations is
