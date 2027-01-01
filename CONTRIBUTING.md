@@ -154,15 +154,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
-  The daemon's sessions use PostgreSQL's default search path, `"$user", public`, so a schema named for the role the daemon connects as comes before `public`, also when it already exists, and a relation or type in it takes the name of one that the previous build uses without a schema.
-  So the check refuses each `CREATE TABLE`, `CREATE VIEW`, `CREATE TYPE` or `CREATE INDEX` that names a schema other than `public` or `pg_temp`, and each `ALTER TABLE` of a table in such a schema that adds a serial or identity column, whose sequence PostgreSQL puts in the table's schema.
-  A table, view, composite type or index in a temporary schema named by its own name, `pg_temp_N`, passes, since PostgreSQL creates a relation there only for the session whose schema it is.
-  An enum there refuses, since a superuser can put one in another session's temporary schema, which that session searches first for a type named without a schema.
-  It also refuses a `CREATE TABLE`, `CREATE VIEW` or `CREATE TYPE` that names no schema and creates a name that the previous release's migrations leave in `public`, also with `IF NOT EXISTS`.
-  PostgreSQL creates such a relation or type in the first schema of the search path that exists and that the role may use, and in `public` the statement fails, or with `IF NOT EXISTS` does nothing, so it takes effect only in a schema before `public`, such as one made outside the migrations, where it hides the previous build's.
-  A record's audit of one of these statements checks that no schema where the statement can create comes before `public` on a daemon's search path, or that the previous build uses no name of what the statement creates without a schema.
-  The check also refuses each `CREATE SCHEMA` and `ALTER SCHEMA ... RENAME TO`, and each `ALTER SCHEMA ... OWNER TO` or `GRANT` on a schema other than `public`, with no finding a record can list.
-  After one, the schema can come before `public`, and each later statement that names no schema, also in a later migration, creates its relation or type there, which no audit of one migration can check.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
@@ -172,6 +163,18 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
+
+- The daemon's sessions use PostgreSQL's default search path, `"$user", public`, so a schema named for the role the daemon connects as comes before `public`, also when it already exists, and a relation or type in it takes the name of one that the previous build uses without a schema.
+  So the Release Packages check refuses each `CREATE TABLE`, `CREATE VIEW`, `CREATE TYPE` or `CREATE INDEX` that names a schema other than `public` or `pg_temp`, and each `ALTER TABLE` of a table in such a schema that adds a serial or identity column, whose sequence PostgreSQL puts in the table's schema.
+  A table, view, composite type or index in a temporary schema named by its own name, `pg_temp_N`, passes, since PostgreSQL creates a relation there only for the session whose schema it is.
+  An enum there refuses, since a superuser can put one in another session's temporary schema, which that session searches first for a type named without a schema.
+  It also refuses a `CREATE TABLE`, `CREATE VIEW` or `CREATE TYPE` that names no schema and creates a name that the previous release's migrations leave in `public`, also with `IF NOT EXISTS`.
+  PostgreSQL creates such a relation or type in the first schema of the search path that exists and that the role may use, and in `public` the statement fails, or with `IF NOT EXISTS` does nothing, so it takes effect only in a schema before `public`, such as one made outside the migrations, where it hides the previous build's.
+  It reads those names from the statements of the previous release's migrations that it can parse, where an index goes with its table, but it does not follow a `DROP ... CASCADE`, so the name of a view that a cascade drops still refuses.
+  So does an enum that takes the name of an index or a sequence, although PostgreSQL creates it in `public`, since neither has a row type.
+  A record's audit of one of these statements checks that no schema where the statement can create comes before `public` on a daemon's search path, or that the previous build uses no name of what the statement creates without a schema.
+  The check also refuses each `CREATE SCHEMA` and `ALTER SCHEMA ... RENAME TO`, and each `ALTER SCHEMA ... OWNER TO` or `GRANT` on a schema other than `public`, with no finding a record can list.
+  After one, the schema can come before `public`, and each later statement that names no schema, also in a later migration, creates its relation or type there, which no audit of one migration can check.
 
 - A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
   printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.

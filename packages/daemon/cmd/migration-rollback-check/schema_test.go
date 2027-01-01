@@ -349,7 +349,9 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // For each other statement kind that previousNames reads, a name that it leaves in public refuses, and
 // the control passes: the same kind in another schema, the old name of a rename, a name moved out of
 // public, and a dropped type or domain. A DROP of a type or domain in another schema keeps the one in
-// public.
+// public. An index goes with its table, as in PostgreSQL: its name refuses after a rename of the table
+// or a move of the table into public, and passes after a DROP of the table, a rename and a DROP, a move
+// out of public, or a DROP of the index.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -400,7 +402,25 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"drop domain dropped_text;\n" +
 		"create domain kept_text as text;\n" +
 		"create domain side.kept_text as text;\n" +
-		"drop domain side.kept_text;\n"
+		"drop domain side.kept_text;\n" +
+		"create table parked (id integer);\n" +
+		"create index parked_by_id on parked (id);\n" +
+		"drop table parked;\n" +
+		"create table lodge_old (id integer);\n" +
+		"create index lodge_by_id on lodge_old (id);\n" +
+		"alter table lodge_old rename to lodge_new;\n" +
+		"create table host_old (id integer);\n" +
+		"create index host_by_id on host_old (id);\n" +
+		"alter table host_old rename to host_new;\n" +
+		"drop table host_new;\n" +
+		"create table roamer (id integer);\n" +
+		"create index roamer_by_id on roamer (id);\n" +
+		"alter table roamer set schema side;\n" +
+		"create table side.visitor (id integer);\n" +
+		"create index visitor_by_id on side.visitor (id);\n" +
+		"alter table side.visitor set schema public;\n" +
+		"create index gone_by_token on claims (token);\n" +
+		"drop index gone_by_token;\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
@@ -464,6 +484,12 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: an enum of the name of a dropped type", "create type dropped_state as enum ('a');", nil, nil},
 		refuses("an enum that takes the name of a domain dropped only in another schema", "CREATE ENUM", "kept_text", "create type kept_text as enum ('a');"),
 		{"control: an enum of the name of a dropped domain", "create type dropped_text as enum ('a');", nil, nil},
+		{"control: a table of the name of an index whose table the previous release dropped", "create table parked_by_id (id integer);", nil, nil},
+		refuses("a table that takes the name of an index whose table was renamed", "CREATE", "lodge_by_id", "create table lodge_by_id (id integer);"),
+		{"control: a table of the name of an index whose table was renamed and then dropped", "create table host_by_id (id integer);", nil, nil},
+		{"control: a table of the name of an index whose table was moved out of public", "create table roamer_by_id (id integer);", nil, nil},
+		refuses("a table that takes the name of an index whose table was moved into public", "CREATE", "visitor_by_id", "create table visitor_by_id (id integer);"),
+		{"control: a table of the name of a dropped index", "create table gone_by_token (id integer);", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
@@ -500,7 +526,9 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 // TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas runs check where the previous
 // release holds every store migration this commit embeds. The store's CREATE TABLE IF NOT EXISTS
 // claims, which names no schema, refuses, since the shipped migrations leave claims in public. A table
-// of a new name passes, so the check reads each shipped migration.
+// of a new name passes, so the check reads each shipped migration. So does a table named
+// pod_resumes_pause, an index that 20261115194357_project_pause made on pod_resumes, which
+// 20261225235258_idle_release_removed drops.
 func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -510,15 +538,29 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 	for _, m := range all {
 		before[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
 	}
-	const table = "create table if not exists claims (token text);"
 	const fresh = "create table if not exists probe_rows (token text);"
-	gitRepository(t, before, map[string]string{recordedProbe: fresh + "\n"}, map[string]string{recordedProbe: table + "\n"})
+	const table = "create table if not exists claims (token text);"
+	const index = "create table pod_resumes_pause (id integer);"
+	gitRepository(t, before, map[string]string{recordedProbe: fresh + "\n"}, map[string]string{recordedProbe: table + "\n"}, map[string]string{recordedProbe: index + "\n"})
 	useRecords(t)
-	var out strings.Builder
-	if err := check(&out, "HEAD~2", "HEAD~1", false); err != nil {
-		t.Errorf("check of a table of a new name = %v with output %q, want no refusal", err, out.String())
+	for _, tc := range []struct {
+		name, at string
+		refused  []refusal
+	}{
+		{"a table of a new name", "HEAD~2", nil},
+		{"the store's claims", "HEAD~1", []refusal{{"CREATE", table, takesName("claims")}}},
+		{"a table of the name of an index whose table a later migration drops", "HEAD", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			err := check(&out, "HEAD~3", tc.at, false)
+			if len(tc.refused) == 0 {
+				if err != nil {
+					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+				}
+				return
+			}
+			assertRefusals(t, out.String(), err, tc.refused)
+		})
 	}
-	out.Reset()
-	err = check(&out, "HEAD~2", "HEAD", false)
-	assertRefusals(t, out.String(), err, []refusal{{"CREATE", table, takesName("claims")}})
 }
