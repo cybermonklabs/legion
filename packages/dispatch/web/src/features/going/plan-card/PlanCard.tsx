@@ -70,6 +70,7 @@ import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import { type Editor, listOf, rowEditors, rowProject } from "./plan-edits";
 import {
+  ApproveControls,
   CHIP,
   ChangeLine,
   Chip,
@@ -82,15 +83,7 @@ import {
   QUIET_CHIP,
   Spinner,
 } from "./plan-parts";
-import {
-  approveRefusal,
-  approveWords,
-  inReview,
-  isTicked,
-  PLAN_TICK_ATTRIBUTE,
-  rowEdited,
-  type Ticks,
-} from "./plan-review";
+import { inReview, isTicked, PLAN_TICK_ATTRIBUTE, rowEdited, type Ticks } from "./plan-review";
 import {
   cannotUndo,
   endsSomething,
@@ -114,7 +107,6 @@ import {
   madeChange,
   madeCounts,
   notMadeSentence,
-  PRESSED_EARLY,
   type Reversal,
   resultWords,
   reversalOf,
@@ -1246,58 +1238,13 @@ function PlanFoot({
 }): ReactNode {
   const foot = useRef<HTMLDivElement>(null);
   useFootRoom(foot, now);
-  const earlyId = useId();
-  const busy = model.busy !== undefined;
   const notMade = notMadeSentence(rows, plan);
-  const words = approveWords(rows, model.ticks);
   const sent = rows.some((row) => isMessage(row) && row.state === "done");
   let body: ReactNode;
   switch (model.phase) {
-    case "review": {
-      const early = model.pressedEarly;
-      const refused = approveRefusal(rows, {
-        busy: model.busy,
-        early: early ? { id: earlyId, words: PRESSED_EARLY } : undefined,
-        edits: model.edits,
-        readable: model.readable,
-        reading: model.reading,
-        ticks: model.ticks,
-        values: model.values,
-      });
-      body = (
-        <>
-          <Button
-            data-plan-approve=""
-            enterKey={model.enterApproves}
-            onClick={model.approve}
-            onClickCapture={refused === undefined ? undefined : model.approve}
-            pending={busy && model.busy === "approve"}
-            refused={refused}
-            variant="primary"
-          >
-            {words}
-          </Button>
-          <Button
-            data-plan-reject=""
-            onClick={model.reject}
-            pending={model.busy === "reject"}
-            refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
-            variant="secondary"
-          >
-            Discard
-          </Button>
-          <span
-            aria-live="polite"
-            className={`min-w-0 text-xs ${inlineWarningText}`}
-            data-plan-early=""
-            id={earlyId}
-          >
-            {early ? PRESSED_EARLY : null}
-          </span>
-        </>
-      );
+    case "review":
+      body = <ApproveControls model={model} rows={rows} />;
       break;
-    }
     case "landing":
       body = model.waitsForChanges ? (
         <span className={textSecondaryOnSurface}>{APPROVAL_KEPT}</span>
