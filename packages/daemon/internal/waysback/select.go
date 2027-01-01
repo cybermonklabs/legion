@@ -34,8 +34,8 @@ type step struct {
 	Refusal string
 	// Shared says whether the step's way back, run by the runner or by hand, changes what every
 	// project of the database shares: each way back the runner runs, and each it cannot run unless
-	// every statement of it names <PROJECT> (projectLocal). A migration with no way back changes
-	// nothing.
+	// projectLocal reads each statement of it as a change of one project's rows. A migration with no
+	// way back changes nothing.
 	Shared bool
 }
 

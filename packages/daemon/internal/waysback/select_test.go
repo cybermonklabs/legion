@@ -163,8 +163,10 @@ func TestTheRunnerMarksEachStepItCannotRun(t *testing.T) {
 }
 
 // TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares reads each step's scope from the
-// text of its way back, whether the runner runs it or leaves it for the hand: a way back with a
-// statement that names no <PROJECT> changes what every project shares.
+// text of its way back, whether the runner runs it or leaves it for the hand: a way back changes
+// what every project shares unless each of its statements is a DELETE or an UPDATE of one table
+// whose WHERE holds, joined by AND, the table's rows to the project. A mention of <PROJECT>
+// elsewhere proves nothing, and a text the runner cannot read in full is shared.
 func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -177,12 +179,75 @@ func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T
 		// A comment that names <PROJECT> does not make the drop after it one project's.
 		{plantedMigration(4, "0004_commented", "-- Block A, with <PROJECT> its key.", "delete from outbox where project = '<PROJECT>';", "-- Block B, once.", "alter table c drop column d;"), true},
 		{plantedMigration(5, "0005_rows_by_hand", "delete from outbox where split_part(issue, '-', 1) = '<PROJECT>';", "update issues set hold_reason = null where project = '<PROJECT>';"), false},
-		{withWayBack(6, "0006_rows_in_one_transaction", "do $$ begin perform 1 from issues where project = '<PROJECT>'; end $$;", "delete from intake_failures where project = '<PROJECT>';"), false},
+		// A DO block runs what its body says, whatever it names.
+		{withWayBack(6, "0006_do_block_in_one_transaction", "do $$ begin perform 1 from issues where project = '<PROJECT>'; end $$;", "delete from intake_failures where project = '<PROJECT>';"), true},
 		{withNoWayBack(7, "0007_none"), false},
+		{plantedMigration(8, "0008_notice_then_drop", "do $$ begin raise notice 'taking back <PROJECT>'; alter table review_shared_scope drop column payload; end $$;"), true},
+		{plantedMigration(9, "0009_every_other_project", "update review_shared_scope set marker = 1 where project <> '<PROJECT>';"), true},
+		{withWayBack(10, "0010_rows_of_one_project",
+			"-- The plan records of one project.",
+			"delete from outbox where kind = 'plan_record' and split_part(issue, '-', 1) = '<PROJECT>';",
+			`update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"') where kind = 'x' and payload->>'kind' = 'y'`,
+			"  and split_part(issue, '-', 1) = '<PROJECT>';"), false},
+		{plantedMigration(11, "0011_or_every_row", "delete from outbox where kind = 'x' or kind = 'y' and project = '<PROJECT>';"), true},
+		{plantedMigration(12, "0012_moves_a_row", "update issues set project = 'OTHER' where project = '<PROJECT>';"), true},
+		{plantedMigration(13, "0013_calls_a_function", "update issues set hold_reason = refresh_every_project() where project = '<PROJECT>';"), true},
+		// With a FROM, an unqualified project could be a column of another table of the FROM.
+		{plantedMigration(14, "0014_joins", "update issues set hold_reason = null from outbox where project = '<PROJECT>';"), true},
+		{plantedMigration(15, "0015_case", "delete from outbox where case when kind = 'x' and project = '<PROJECT>' and true then true else true end;"), true},
+		{plantedMigration(16, "0016_not_equal", "delete from outbox where kind = 'x' and project <> '<PROJECT>';"), true},
+		{plantedMigration(17, "0017_issues_of_the_project", "delete from outbox where kind = 'x' and issue in (select key from issues where project = '<PROJECT>');"), false},
+		{plantedMigration(18, "0018_dollar_quote", "delete from outbox where project = '<PROJECT>' and kind = $k$x$k$;"), true},
+		{plantedMigration(19, "0019_joined_to_the_projects_issues", "update production_checks as c set closed_at = now(), look_open = false from issues as i",
+			"where c.issue = i.key and c.closed_at is null and i.project = '<PROJECT>' and i.status not in ('done', 'backlog');"), false},
+		// Every check of every project, once the project holds an issue.
+		{plantedMigration(20, "0020_not_joined", "update production_checks as c set closed_at = now() from issues as i where c.closed_at is null and i.project = '<PROJECT>';"), true},
+		{plantedMigration(21, "0021_joined_to_another_project", "update production_checks as c set closed_at = now() from issues as i where c.issue = i.key and i.project <> '<PROJECT>';"), true},
+		{plantedMigration(22, "0022_check_of_a_column", "alter table outbox add constraint outbox_project check (split_part(issue, '-', 1) <> '<PROJECT>');"), true},
+		{plantedMigration(23, "0023_partial_index", "create index outbox_of_the_project on outbox (id) where project = '<PROJECT>';"), true},
+		{plantedMigration(24, "0024_column_default", "alter table issues alter column hold_reason set default '<PROJECT>';"), true},
+		{plantedMigration(25, "0025_sequence", "select setval('outbox_id_seq', (select max(id) from outbox where split_part(issue, '-', 1) = '<PROJECT>'));"), true},
+		{plantedMigration(26, "0026_every_row", "update issues set hold_reason = '<PROJECT>';"), true},
+		{plantedMigration(27, "0027_common_table", "with gone as (delete from schema_version where version = 5 returning 1) delete from outbox where split_part(issue, '-', 1) = '<PROJECT>';"), true},
+		// The comment names <PROJECT>; the statement after it drops a column every project shares.
+		{plantedMigration(28, "0028_comment_before_a_drop", "-- once for <PROJECT>:", "alter table c drop column d;"), true},
+		{plantedMigration(29, "0029_open_quote", "delete from outbox where split_part(issue, '-', 1) = '<PROJECT>;"), true},
+		{plantedMigration(30, "0030_open_dollar_quote", "delete from outbox where project = '<PROJECT>' and kind = $$x;"), true},
 	} {
 		s := stepOf(tc.migration, Kept)
 		if s.Shared != tc.shared {
 			t.Errorf("%s: Shared = %t (runs %t, refused %q), want %t", tc.migration.Name, s.Shared, s.WayBack != nil, s.Refusal, tc.shared)
 		}
+	}
+	// The store's own ways back: each that the runner runs is shared, and of those it leaves for
+	// the hand, exactly these seven change the rows of one project alone. A rule that reads one
+	// more as local, or one fewer, fails here.
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var local []string
+	for _, m := range all {
+		if _, err := migrations.WayBackOf(m); err != nil {
+			continue
+		}
+		switch s := stepOf(m, NoWayBack[m.Version]); {
+		case s.WayBack != nil && !s.Shared:
+			t.Errorf("%s: the runner runs its way back, and Shared = false", m.Name)
+		case s.WayBack == nil && !s.Shared:
+			local = append(local, migrationName(m))
+		}
+	}
+	slices.Sort(local)
+	if want := []string{
+		"20261117023932_outbox_kinds_with_the_plan_record",
+		"20261120012547_set_back_observed_seq",
+		"20261120144241_intake_failures",
+		"20261127171352_production_check_look_id",
+		"20261127204213_design_gate_verdict",
+		"20261201135504_slot_binding",
+		"20261207052802_status_write_ids",
+	}; !slices.Equal(local, want) {
+		t.Errorf("the ways back left for the hand that change one project's rows are %q, want %q", local, want)
 	}
 }

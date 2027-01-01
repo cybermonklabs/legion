@@ -1218,12 +1218,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 		importedByReceipt = "issues imported with Dispatch's receipt: 1"
 	)
 	st := migratedStore(t)
-	execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1), ('OTHER', 1)`, `begin;
-		alter table task_workflow_imports disable trigger user;
-		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
-		values ('OTHER-1', 'OTHER', gen_random_uuid(), 1, '[]', '{}', '{}', '{"import_id": "runner-test"}', now());
-		alter table task_workflow_imports enable trigger user;
-		commit;`)
+	stageImportOfOther(t, st)
 	before := databaseState(t, st)
 	for _, tc := range []struct {
 		name   string
@@ -1255,5 +1250,112 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 	}
 	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
 		t.Fatalf("the runs changed the store: %q added, %q gone", extra, missing)
+	}
+}
+
+// stageImportOfOther stages an import of the task workflow for OTHER, which Dispatch's receipt
+// says it took, beside the leaders of LEGION and OTHER.
+func stageImportOfOther(t *testing.T, st *Store) {
+	t.Helper()
+	execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1), ('OTHER', 1)`, `begin;
+		alter table task_workflow_imports disable trigger user;
+		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+		values ('OTHER-1', 'OTHER', gen_random_uuid(), 1, '[]', '{}', '{}', '{"import_id": "runner-test"}', now());
+		alter table task_workflow_imports enable trigger user;
+		commit;`)
+}
+
+// TestTheRunnerReadsEveryProjectWhereAWayBackOnlyMentionsTheProject plants ways back that the
+// runner refuses for their <PROJECT> and rolls back LEGION alone (--project LEGION) past the import
+// of OTHER. A way back that names <PROJECT> in a notice of a DO block and drops a column, or in a
+// condition that its row is of another project, changes what OTHER shares, run by hand for
+// LEGION: so every project rolls back, and the import of OTHER stops the rollback, in the plan
+// and in the run. A delete whose WHERE requires the project's key changes LEGION's rows alone and
+// stays with LEGION. PostgreSQL shows first what each way back, run for LEGION, changes.
+func TestTheRunnerReadsEveryProjectWhereAWayBackOnlyMentionsTheProject(t *testing.T) {
+	t.Parallel()
+	const (
+		hardStop          = "project OTHER cannot go back past 20261228153458_task_workflow_imports"
+		importedByReceipt = "issues imported with Dispatch's receipt: 1"
+	)
+	for _, tc := range []struct {
+		name, wayBack string
+		// changed counts 1 before the way back runs for LEGION and 0 after.
+		changed string
+		shared  bool
+	}{
+		{name: "a DO block that names the project in a notice and drops a shared column", shared: true,
+			wayBack: `do $$ begin raise notice 'taking back <PROJECT>'; alter table review_shared_scope drop column payload; end $$;`,
+			changed: `select count(*) from information_schema.columns where table_name = 'review_shared_scope' and column_name = 'payload'`},
+		{name: "an update of the rows of every other project", shared: true,
+			wayBack: `update review_shared_scope set marker = 1 where project <> '<PROJECT>';`,
+			changed: `select count(*) from review_shared_scope where project = 'OTHER' and marker = 0`},
+		{name: "a delete of the rows of the project",
+			wayBack: `delete from review_shared_scope where marker = 0 and project = '<PROJECT>';`,
+			changed: `select count(*) from review_shared_scope where project = 'LEGION'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			migration := plantedMigration(plantedVersion+1, "mentions_the_project", tc.wayBack)
+			migration.SQL += "create table review_shared_scope (project text not null, marker int not null, payload text);\n" +
+				"insert into review_shared_scope values ('LEGION', 0, 'L'), ('OTHER', 0, 'O');\n"
+			set := plantMigrations(t, st, migration)
+			stageImportOfOther(t, st)
+			untouched := `select count(*) from review_shared_scope where project = 'OTHER' and marker = 0 and payload = 'O'`
+			if got := rowsAsText(t, st, tc.changed); !slices.Equal(got, []string{"1"}) {
+				t.Fatalf("UNKNOWN: %q counts %q before the way back, want 1", tc.changed, got)
+			}
+			tx, err := sideSession(t, st, "the way back by hand").Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err = tx.Exec(t.Context(), strings.ReplaceAll(tc.wayBack, "<PROJECT>", "LEGION")); err != nil {
+				t.Fatalf("UNKNOWN: run the way back for LEGION: %v", err)
+			}
+			var changed int
+			if err = tx.QueryRow(t.Context(), tc.changed).Scan(&changed); err != nil || changed != 0 {
+				t.Fatalf("UNKNOWN: %q counts %d after the way back for LEGION, want 0: %v", tc.changed, changed, err)
+			}
+			if !tc.shared {
+				var others int
+				if err = tx.QueryRow(t.Context(), untouched).Scan(&others); err != nil || others != 1 {
+					t.Fatalf("UNKNOWN: the way back for LEGION left %d untouched rows of OTHER, want 1: %v", others, err)
+				}
+			}
+			if err = tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			before := databaseState(t, st)
+			target := runnerManifest(runnerVersions(t, func(v int) bool { return v != taskWorkflowImportsVersion }))
+			for _, projects := range [][]string{nil, {"LEGION"}} {
+				for _, plan := range []bool{true, false} {
+					result, out := runTheRunner(t, st, waysback.Options{Manifest: target, Migrations: set, Projects: projects, Plan: plan})
+					names := selectedNames(result)
+					if result.Code != waysback.ExitRefused || !strings.Contains(out, "holds <PROJECT>") || !slices.Contains(names, "20261228153458_task_workflow_imports") {
+						t.Fatalf("UNKNOWN: plan %t, --project %q exited %d and selected %q, want 3, a refusal of <PROJECT> and 20261228153458_task_workflow_imports selected: the test's premise does not hold", plan, projects, result.Code, names)
+					}
+					switch {
+					case projects == nil:
+						// Every project rolls back, whatever the way back changes.
+						if !strings.Contains(out, hardStop) {
+							t.Errorf("plan %t, every project: the output does not refuse the rollback of OTHER past its import (%q)", plan, hardStop)
+						}
+					case tc.shared:
+						if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, hardStop) || !strings.Contains(out, importedByReceipt) || !strings.Contains(out, "--project names LEGION") {
+							t.Errorf("plan %t, --project LEGION: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q); a mention of <PROJECT> sends the operator to run by hand a way back that changes what OTHER shares", plan, result.Projects, hardStop, importedByReceipt)
+						}
+					default:
+						if !slices.Equal(result.Projects, []string{"LEGION"}) || strings.Contains(out, "OTHER") || strings.Contains(out, "--project names") {
+							t.Errorf("plan %t, --project LEGION: the projects %q, and the output names OTHER or refuses --project; want LEGION alone, as the way back deletes LEGION's rows alone", plan, result.Projects)
+						}
+					}
+				}
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("the runs changed the store: %q added, %q gone", extra, missing)
+			}
+		})
 	}
 }

@@ -12,6 +12,7 @@ go_library(
         "nowayback.go",
         "rules.go",
         "run.go",
+        "scope.go",
         "select.go",
         "sequences.go",
         "sql.go",
