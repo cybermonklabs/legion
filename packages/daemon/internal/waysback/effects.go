@@ -43,6 +43,7 @@ var checks = []check{
 	{checkConstraintCheck, ofTable},
 	{domainCheck, ofTable},
 	{rangeCheck, ofTable},
+	{castCheck, ofTable},
 }
 
 // ofTable gives a check the table a change changes, its one parameter.
@@ -219,6 +220,22 @@ var rangeCheck = typesMet + `select coalesce(
 		from met join pg_range r on r.rngtypid = met.oid
 		cross join lateral (values ('canonical', r.rngcanonical::oid), ('subtype_diff', r.rngsubdiff::oid)) s (role, fn)
 		join pg_proc f on f.oid = s.fn
+		join pg_namespace n on n.oid = f.pronamespace
+		where n.nspname <> 'pg_catalog'
+		order by 1 limit 1),
+	'')`
+
+// castCheck says why a DELETE or an UPDATE of table $1 can run code the runner cannot read: a type
+// outside pg_catalog among the types the change meets (typesMet) has a cast to or from it by a
+// function outside pg_catalog, which PostgreSQL runs where it gives a value of one type to a
+// column of the other, as an assignment cast does. A cast between two types of pg_catalog takes
+// the superuser, who owns them.
+var castCheck = typesMet + `select coalesce(
+	(select format('a change of %s meets the type %s, whose cast from %s to %s is the function %s outside pg_catalog, and the runner cannot tell what it writes',
+			$1::text, t.oid::regtype, k.castsource::regtype, k.casttarget::regtype, ` + functionName + `)
+		from met join pg_type t on t.oid = met.oid and t.typnamespace <> 'pg_catalog'::regnamespace
+		join pg_cast k on t.oid in (k.castsource, k.casttarget)
+		join pg_proc f on f.oid = k.castfunc
 		join pg_namespace n on n.oid = f.pronamespace
 		where n.nspname <> 'pg_catalog'
 		order by 1 limit 1),
