@@ -129,8 +129,7 @@ func (n *taskwayNotices) registered(token claim.Token) {
 		}
 		if held.sent {
 			// The try is out. Only its refusal makes the notice due again (sendOne).
-			held.registered = true
-			return false
+			return true
 		}
 		return true
 	})
