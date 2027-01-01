@@ -62,11 +62,18 @@ export function useInboxSendHold(
   };
 }
 
-export function useDrawnThroughOwnAnswer<T>(askId: string, value: T): T {
+export function useDrawnThroughOwnAnswer<T>(
+  askId: string,
+  value: T,
+  sameDrawing: (drawn: T, next: T) => boolean
+): T {
   const held = useInboxSendHold(AskAnswerWritesContext, "answer", askId)?.pending === true;
-  const drawn = useRef({ askId, value });
-  if (!held || drawn.current.askId !== askId) drawn.current = { askId, value };
-  return drawn.current.value;
+  const [drawn, setDrawn] = useState({ askId, value });
+  const sameAsk = drawn.askId === askId;
+  if ((!held || !sameAsk) && !(sameAsk && sameDrawing(drawn.value, value))) {
+    setDrawn({ askId, value });
+  }
+  return held && sameAsk ? drawn.value : value;
 }
 
 interface AskSendMark {
