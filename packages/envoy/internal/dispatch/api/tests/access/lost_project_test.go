@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -155,22 +156,35 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 		seedGateAccess(t, rig)
 		return gateWalkFrom(t, rig, targets, version)
 	}
+	openedAt := time.Now()
+	t.Logf("access wait phase open-begin at %s", openedAt.UTC().Format(time.RFC3339Nano))
 	database := storetest.OpenFilled(t, storetest.Filled{
 		Key: "access cases' lost-project route targets",
 		Fill: func(ctx context.Context, database *store.Store) error {
+			startAccessGateWaitProbe(database.Pool.Config().ConnConfig)
+			mark := func(phase string) {
+				t.Logf("access wait phase %s at %s", phase, time.Now().UTC().Format(time.RFC3339Nano))
+			}
+			mark("fill-begin")
 			testserver.FillPrivateProjectFixture(t, database, func(rig *testserver.PrivateProjectRig) {
+				mark("fixture-server-ready")
 				lossGateFixture.targets = fillGateTargets(t, rig)
 				seedGateAccess(t, rig)
+				mark("original-writes-done")
 				testserver.AwaitSettledDocuments(t, database)
+				mark("settled")
 			})
+			mark("stopped")
 			if t.Failed() {
 				return fmt.Errorf("the lost-project fixture server did not stop cleanly")
 			}
 			var err error
 			lossGateFixture.digest, err = gateFixtureDigest(ctx, database)
+			mark("fill-digest-done")
 			return err
 		},
 	})
+	t.Logf("access wait phase open-done at %s after %s database %s", time.Now().UTC().Format(time.RFC3339Nano), time.Since(openedAt), database.Pool.Config().ConnConfig.Database)
 	rig := testserver.NewPrivateProjectRigOnFixture(t, database)
 	got, err := gateFixtureDigest(t.Context(), database)
 	if err != nil {
@@ -179,6 +193,7 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 	if got != lossGateFixture.digest {
 		t.Fatalf("lost-project fixture copy digest %s differs from fill digest %s", got, lossGateFixture.digest)
 	}
+	t.Logf("access wait phase copy-digest-done at %s", time.Now().UTC().Format(time.RFC3339Nano))
 	t.Logf("lost-project fixture copy matches fill digest %s", got)
 	return gateWalkFrom(t, rig, lossGateFixture.targets, version)
 }
