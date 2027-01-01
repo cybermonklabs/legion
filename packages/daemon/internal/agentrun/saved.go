@@ -118,6 +118,20 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
 	return ""
 }
 
+// endedEarly says that the daemon has what makes Dispatch end the wait with this key before its time, as the
+// daemon's own rule reads it (store.TurnStartedAfterRequest): it has confirmed the end of the turn that saved the
+// wait, and the end of a later turn of the same conversation that was no compaction. Until then the wait holds
+// here, also after the agent began that later turn, so that no moment is left in which neither the launcher nor
+// the daemon holds the actor for it.
+func (r *runner) endedEarly(key string) bool {
+	own, found := r.journal.EndWith(key)
+	if !found || !own.Confirmed {
+		return false
+	}
+	later, known := r.journal.EndsAfter(own.Turn)
+	return known && slices.ContainsFunc(later, func(end journal.End) bool { return end.Confirmed && !end.Compaction })
+}
+
 // inOrder puts the requests in the order in which they were saved, which their numbers give, and says of each wait
 // whether it still counts. Only requests without a number, or with the same one from two commands at one time, need
 // the clock.

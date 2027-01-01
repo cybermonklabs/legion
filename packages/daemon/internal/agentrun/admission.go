@@ -48,8 +48,10 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // OwnJobWait says that a declared wait for the agent's own job stands on the disk, answered or not: its time has
 // not passed, nothing later of its launch is saved, its launch is the agent's, and Dispatch did not refuse it. It
 // holds the actor from the moment the agent saves the wait, before the daemon's own read of Dispatch has seen it.
-// EarliestDeadline is the earliest wake time of the declared waits that stand, and zero when none has one. When the
-// runner cannot read every saved request, OwnJobWait is true.
+// It holds until the daemon has what makes Dispatch end the wait before its time (endedEarly), and the daemon's read of
+// Dispatch holds the actor from then until Dispatch has ended it. EarliestDeadline is the earliest wake time of the
+// declared waits that stand and that Dispatch does not end early, and zero when none has one. When the runner cannot
+// read every saved request, OwnJobWait is true.
 type Admission struct {
 	Closed           bool
 	TurnOpen         bool
@@ -111,17 +113,18 @@ type savedHolds struct {
 }
 
 // savedHolds reads the saved requests: a declared wait or a report that Dispatch has not answered, a wait for the
-// agent's own job that stands, and the earliest wake time of the waits that stand. When the runner cannot read every
-// saved request, each of the first three may hold.
+// agent's own job that stands, and the earliest wake time of the waits that stand. A wait that Dispatch ends before its
+// time (endedEarly) holds nothing. When the runner cannot read every saved request, each of the first three may hold.
 func (r *runner) savedHolds() savedHolds {
 	requests, all := r.savedRequests()
+	holds := func(s savedRequest) bool { return s.stands() && !r.endedEarly(s.key) }
 	held := savedHolds{
 		waits:   !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.wait() && s.unsent() }),
 		reports: !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.report() && s.unsent() }),
-		ownJob:  !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.stands() && s.ownJob }),
+		ownJob:  !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return holds(s) && s.ownJob }),
 	}
 	for _, s := range requests {
-		if s.stands() && !s.wakeAt.IsZero() && (held.deadline.IsZero() || s.wakeAt.Before(held.deadline)) {
+		if holds(s) && !s.wakeAt.IsZero() && (held.deadline.IsZero() || s.wakeAt.Before(held.deadline)) {
 			held.deadline = s.wakeAt
 		}
 	}

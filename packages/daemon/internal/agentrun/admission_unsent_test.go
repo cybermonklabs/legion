@@ -1,6 +1,8 @@
 package agentrun_test
 
 import (
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -133,6 +135,57 @@ func TestTheGateHoldsAWaitForTheAgentsOwnJobWhileItStands(t *testing.T) {
 		if got := gate.AdmissionStatus(); got.OwnJobWait || !got.EarliestDeadline.IsZero() {
 			t.Fatalf("the runner says %+v after the time of the wait passed, want no wait for the agent's own job and no deadline", got)
 		}
+	})
+}
+
+// Dispatch ends a declared wait for the agent's own job before its time once the agent has started a later turn
+// (endTaskWaitThatIsOver in the daemon). The runner's hold of that wait ends with it, once the daemon has confirmed the
+// end of the turn that saved the wait and the end of a later turn that was no compaction, which is what the daemon's
+// rule reads. Until then the wait holds, also while the daemon cannot take the later end, so that no moment is left in
+// which neither the runner nor the daemon holds the actor for it. The launch stays the same, and the wait's time is
+// hours away.
+//
+// Controls (run first): a hold that ends only at the wait's time, one that ends before the daemon has confirmed the
+// later end, and one that takes a compaction for a later turn each fail a step.
+func TestAWaitForTheAgentsOwnJobHoldsUntilTheDaemonHasWhatEndsItEarly(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		saved, deadline := waitFor(6*time.Hour), time.Now().Add(6*time.Hour)
+		saved.OwnJob = true
+		var once sync.Once
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if strings.HasPrefix(turn.Text(), "/compact") {
+				turn.Compaction("in_progress")
+				turn.Compaction("completed")
+				return agentruntest.Outcome{}
+			}
+			turn.Show()
+			once.Do(func() { r.save(saved) })
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.startTask(firstLaunch)
+		gate := r.daemon.orders()
+		holds := func(step string, want bool) {
+			t.Helper()
+			if got := gate.AdmissionStatus(); got.OwnJobWait != want || got.EarliestDeadline.Equal(deadline) != want {
+				t.Fatalf("after %s the runner says %+v, want a wait for the agent's own job until %s: %t", step, got, deadline, want)
+			}
+		}
+		r.turn("m1", "Wait for the build.").next()
+		pass(5 * time.Minute)
+		holds("the turn that saved the wait", true)
+		r.wantCompaction(r.compact(), true, "")
+		pass(5 * time.Minute)
+		holds("a compaction whose end the daemon confirmed", true)
+		r.daemon.set(func(d *daemon) { d.down = true })
+		r.turn("m2", "Go on.").next()
+		pass(time.Hour)
+		holds("a later turn whose end the daemon does not have", true)
+		r.daemon.set(func(d *daemon) { d.down = false })
+		pass(5 * time.Minute)
+		holds("a later turn whose end the daemon confirmed", false)
 	})
 }
 

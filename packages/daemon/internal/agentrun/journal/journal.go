@@ -937,6 +937,17 @@ func (j *Journal) End(turn string) (End, bool) {
 	return copied(j.state.Ends[i : i+1])[0], true
 }
 
+// EndWith is the end that got the key of this report or wait, while the journal keeps it.
+func (j *Journal) EndWith(key string) (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	i := slices.IndexFunc(j.state.Ends, func(end End) bool { return slices.Contains(end.Saved, key) })
+	if i < 0 {
+		return End{}, false
+	}
+	return copied(j.state.Ends[i : i+1])[0], true
+}
+
 // EndsAfter gives the ends of the present conversation after the end of turn, oldest first. known is
 // false when the journal does not have the end of turn, when that end is one of an earlier
 // conversation, or when the journal has dropped a later end: the gap of the launcher's contract.
