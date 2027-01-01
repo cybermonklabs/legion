@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -41,25 +42,22 @@ import (
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
-	Title          *string               `json:"title"`
-	Status         *string               `json:"status" closedset:"issue_status"`
-	FoldedInto     *string               `json:"folded_into,omitempty"`
-	FoldReason     *string               `json:"fold_reason,omitempty"`
-	Rank           *RankInput            `json:"rank"`
-	Labels         *[]string             `json:"labels"`
-	LabelsAdd      *[]string             `json:"labels_add"`
-	ExpectedSeq    *int64                `json:"expected_sequence"`
-	CheckAdmission bool                  `json:"check_admission"`
-	Priority       json.RawMessage       `json:"priority"`
-	Route          *string               `json:"route"`
-	ExternalLinks  *[]model.ExternalLink `json:"external_links"`
-	Assignee       json.RawMessage       `json:"assignee"`
-	Parent         json.RawMessage       `json:"parent"`
-	Needs          json.RawMessage       `json:"needs"`
-	BlockedBy      json.RawMessage       `json:"blocked_by"`
-	Waits          IssueWaitsInput       `json:"-" dispatch:"private"`
-	NeedsAdd       *[]string             `json:"needs_add"`
-	NeedsRemove    *[]string             `json:"needs_remove"`
+	issues.Patch
+	Title         *string               `json:"title"`
+	FoldedInto    *string               `json:"folded_into,omitempty"`
+	FoldReason    *string               `json:"fold_reason,omitempty"`
+	Rank          *RankInput            `json:"rank"`
+	Labels        *[]string             `json:"labels"`
+	Priority      json.RawMessage       `json:"priority"`
+	Route         *string               `json:"route"`
+	ExternalLinks *[]model.ExternalLink `json:"external_links"`
+	Assignee      json.RawMessage       `json:"assignee"`
+	Parent        json.RawMessage       `json:"parent"`
+	Needs         json.RawMessage       `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	Waits         IssueWaitsInput       `json:"-" dispatch:"private"`
+	NeedsAdd      *[]string             `json:"needs_add"`
+	NeedsRemove   *[]string             `json:"needs_remove"`
 	// may change at most one relation (refuseAdvancesRevision).
 	Advances         *[]string       `json:"advances"`
 	AdvancesRevision *int64          `json:"advances_revision"`
@@ -467,7 +465,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			if call.closeRetry.ctx != nil {
 				settleCtx = ctx
 			}
-			s.SettleIssueBeforeClose(settleCtx, key)
+			if err := s.SettleIssueBeforeClose(settleCtx, key); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 	}
 	facts := newGitHubFacts()
@@ -493,21 +493,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, write issueWriteRead) (*verifiedCloseCheckRead, error) {
 	if call.Close != nil {
-		call.Close.cancelled, call.Close.Record = false, nil
-		read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
-		if err == nil && read != nil {
-			s.settleCheckDefectsOf(ctx, call.Key, read.checks)
+		read, err := s.readChecksOfVerifiedClose(ctx, call)
+		if refused := FenceRefusal(ctx); refused != nil {
+			return nil, refused
 		}
-		if err != nil || !read.readsExactBranches() {
-			return read, err
-		}
-		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
-			return nil, err
-		}
-		if call.closeRetry.ctx == nil {
-			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
-		}
-		return read, nil
+		return read, err
 	}
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
@@ -522,10 +512,30 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	}
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
-		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
+			return nil, err
+		}
 		s.Hooks.afterCloseSettlement(ctx, call.Key)
 	}
 	return nil, nil
+}
+
+func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *IssueWriteCall) (*verifiedCloseCheckRead, error) {
+	call.Close.cancelled, call.Close.Record = false, nil
+	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+	if err == nil && read != nil {
+		s.settleCheckDefectsOf(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+	}
+	if err != nil || !read.readsExactBranches() {
+		return read, err
+	}
+	if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+		return nil, err
+	}
+	if call.closeRetry.ctx == nil {
+		call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
+	}
+	return read, nil
 }
 
 func (s *Server) writeIssueTransaction(

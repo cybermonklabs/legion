@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -42,7 +43,7 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 		var failure record.IntakeFailure
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			failure, _, err = record.NewStore().RecordUndecodable(ctx, tx, message, 1, "decode Envoy envelope: unexpected end of JSON input", time.Now().UTC())
+			failure, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 1, record.GiveUpUndecodable, "decode Envoy envelope: unexpected end of JSON input", time.Now().UTC())
 			return err
 		}); err != nil {
 			t.Fatalf("record the give-up at %d: %v", seq, err)

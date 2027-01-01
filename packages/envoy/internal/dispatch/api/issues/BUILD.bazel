@@ -276,6 +276,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",

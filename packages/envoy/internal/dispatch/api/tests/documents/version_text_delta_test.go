@@ -690,9 +690,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	}
 	reads := world.Reads(t, mux)
 
-	for _, read := range reads {
-		world.Read(t, rig, read)
-	}
 	rig.Settle(t)
 	whole := make([]apitest.AsOfAnswer, len(reads))
 	for index, read := range reads {
