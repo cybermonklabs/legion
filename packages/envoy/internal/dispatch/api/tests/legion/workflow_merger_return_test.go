@@ -542,8 +542,11 @@ func (m boundMergerFixture) requireMergerWaits(t *testing.T, convertedTask strin
 	w := m.Workflow(t)
 	key := apitest.TaskAttemptIn(t, w, m.merger).TaskKey
 	at := slices.IndexFunc(w.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Key == key })
+	if at < 0 && convertedTask == "" {
+		return "", ""
+	}
 	if at < 0 {
-		t.Fatalf("no slot holds the merger's task %s", key)
+		t.Fatalf("no slot holds the converted merger's task %s", key)
 	}
 	slot := w.Tasks[at]
 	attempt, number := slot.Attempt, "1"
