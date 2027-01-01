@@ -163,3 +163,31 @@ func TestACheckOfSeveralTasksIsAskedWhichOfThemFailed(t *testing.T) {
 		}
 	}
 }
+
+// A plan may give any role any type, and Dispatch decides what a report needs by both.
+func TestEachRoleIsAskedForWhatDispatchNeedsFromATaskOfItsType(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	for _, role := range []string{"planner", "implementer", "joiner", "tester", "reviewer", "merger"} {
+		for _, typ := range []string{"", "planning", "implementation", "testing", "review", "reviewing", "joining"} {
+			for _, judges := range [][]string{nil, {"retry"}} {
+				task := Task{Role: role, Type: typ, Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: judges}
+				facts, _, _ := shownReport(t, task.ReportSection())
+				reviews := role == "reviewer" || typ == "review" || typ == "reviewing"
+				if (reviews || len(judges) != 0) && facts.Verdict == "" {
+					t.Errorf("a %s whose task has the type %q and checks %v is not asked for its verdict", role, typ, judges)
+				}
+				works := role == "implementer" || role == "joiner" || role == "merger" || typ == "implementation" || typ == "joining"
+				if (reviews || works) && !commitid.Valid(facts.Commit) {
+					t.Errorf("a %s whose task has the type %q and checks %v is shown the commit %q, want a full ID", role, typ, judges, facts.Commit)
+				}
+				if checks := reviews || len(judges) != 0; checks && !works && facts.Commit != "" && facts.Commit != head {
+					t.Errorf("a %s whose task has the type %q and checks %v is shown the commit %s, and its launch is bound to %s", role, typ, judges, facts.Commit, head)
+				}
+				if report.HandoffPhase(role) == "" && facts.Body != "" {
+					t.Errorf("a %s whose task has the type %q is asked for a body, and Dispatch takes none from it", role, typ)
+				}
+			}
+		}
+	}
+}

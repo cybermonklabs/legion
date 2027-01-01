@@ -67,18 +67,19 @@ func (t Task) ReportSection() string {
 	return text.String() + form.after + "\nIf the command refuses the report, correct what it names and run it again. After the report, end your turn."
 }
 
+// form follows the order of Dispatch's own rules: what the task is for decides before the role does.
 func (t Task) form() reportForm {
 	switch {
 	case t.Production:
 		return t.productionForm()
 	case t.Role == "merger" && t.Delivers && t.PullRequest != 0:
 		return t.mergerForm()
-	case t.Role == "planner":
-		return t.judgedForm(plannerForm())
 	case t.Role == "tester" || t.Type == "testing":
 		return t.testForm()
 	case report.IsReviewTaskRole(t.Role, t.Type):
 		return t.reviewForm()
+	case t.Role == "planner" && t.Type != "implementation" && t.Type != "joining":
+		return t.judgedForm(plannerForm())
 	case t.Role == "merger":
 		return t.judgedForm(t.otherMergerForm())
 	}
