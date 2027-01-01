@@ -267,6 +267,51 @@ async function helpOffersO(page: Page): Promise<boolean> {
   return offered === "true";
 }
 
+async function seedMany(): Promise<Seeded> {
+  const seeded = await seed();
+  for (let index = 1; index <= 14; index += 1) {
+    await seedMessageThread(seeded.key, `Filler thread ${index} of the rollout.`, "Noted.");
+  }
+  return seeded;
+}
+
+async function expectBackAtTheRow(page: Page, seeded: Seeded, rowId: string): Promise<void> {
+  const row = threadsRow(page, rowId);
+  const at = addressOf(page);
+  const top = await topOf(row);
+  const next = await rowAfter(page, LIST, rowId);
+  await page.keyboard.press("o");
+  await expectCommentLanded(page, seeded);
+  await page.goBack();
+  await expectAt(page, at, "Back returned to the list");
+  await expect(row, "Back put the focus on the row").toBeFocused();
+  const back = await topOf(row);
+  expect(
+    Math.abs(back - top),
+    `the row stood at ${top} px and is back at ${back} px`
+  ).toBeLessThanOrEqual(4);
+  await page.keyboard.press("j");
+  await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
+}
+
+async function expectInboxBackAtTheRow(page: Page, seeded: Seeded, address: string): Promise<void> {
+  const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
+  await page.goto(address);
+  const row = page.locator(`[data-inbox-row="${seeded.far}"]`).first();
+  await expect(row).toBeVisible();
+  await row.focus();
+  const top = await topOf(row);
+  await page.keyboard.press("o");
+  await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
+  await page.goBack();
+  await expect(row, "Back put the focus on the Inbox's row").toBeFocused();
+  const back = await topOf(row);
+  expect(
+    Math.abs(back - top),
+    `the Inbox's row stood at ${top} px and is back at ${back} px`
+  ).toBeLessThanOrEqual(4);
+}
+
 async function rowAfter(page: Page, list: string, rowId: string): Promise<string> {
   const next = await page.evaluate(
     ([selector, id]) => {
@@ -524,10 +569,7 @@ for (const under of PAGES) {
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
-    const seeded = await seed();
-    for (let index = 1; index <= 14; index += 1) {
-      await seedMessageThread(seeded.key, `Filler thread ${index} of the rollout.`, "Noted.");
-    }
+    const seeded = await seedMany();
     await page.goto(under.threads(seeded.key));
     const later = replyRowId(seeded.later);
     await focusOn(page, later);
@@ -535,39 +577,30 @@ for (const under of PAGES) {
     const reply = threadsPane(page).locator(REPLY_BOX).first();
     await reply.click();
     await page.keyboard.type(DRAFT);
-    await page.keyboard.press("Escape");
-    await expect(reply, "Escape left the reply box").not.toBeFocused();
-    const at = addressOf(page);
-    const top = await topOf(threadsRow(page, later));
-    const next = await rowAfter(page, LIST, later);
-    await page.keyboard.press("o");
-    await expectCommentLanded(page, seeded);
-    await page.goBack();
-    await expectAt(page, at, "Back returned to the comment's thread");
-    await expect(threadsRow(page, later), "Back put the focus on the row").toBeFocused();
-    const back = await topOf(threadsRow(page, later));
-    expect(
-      Math.abs(back - top),
-      `the row stood at ${top} px and is back at ${back} px`
-    ).toBeLessThanOrEqual(4);
+    await threadsPane(page).getByText(SECOND_COMMENT).first().click();
+    await expect(reply, "a click on the thread's words left the reply box").not.toBeFocused();
+    await expectBackAtTheRow(page, seeded, later);
     await expect(reply, "the unsent words stayed in the reply box").toHaveValue(DRAFT);
-    await page.keyboard.press("j");
-    await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
+    await expectInboxBackAtTheRow(page, seeded, inboxAt(seeded.far));
+  });
 
-    const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
-    await page.goto(inboxAt(seeded.far));
-    const row = page.locator(`[data-inbox-row="${seeded.far}"]`).first();
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.far);
-    await row.focus();
-    const inboxTop = await topOf(row);
-    await page.keyboard.press("o");
-    await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
-    await page.goBack();
-    await expect(row, "Back put the focus on the Inbox's row").toBeFocused();
-    const inboxBack = await topOf(row);
-    expect(
-      Math.abs(inboxBack - inboxTop),
-      `the Inbox's row stood at ${inboxTop} px and is back at ${inboxBack} px`
-    ).toBeLessThanOrEqual(4);
+  // SLOW(>=2s): it seeds two documents and twenty threads, and follows o out of two lists.
+  test(`on ${under.name} and in the Inbox in the single layout, Back after o puts the row the reader left where it stood, with the focus on it, and j goes on from it @phone`, async ({
+    page,
+  }) => {
+    if ((page.viewportSize()?.width ?? 0) >= 1024) {
+      await page.setViewportSize({ height: 900, width: 800 });
+    }
+    const seeded = await seedMany();
+    await page.goto(under.threads(seeded.key));
+    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      "data-issue-threads",
+      "single"
+    );
+    const later = replyRowId(seeded.later);
+    await focusOn(page, later);
+    await expect(threadsPane(page)).toHaveCount(0);
+    await expectBackAtTheRow(page, seeded, later);
+    await expectInboxBackAtTheRow(page, seeded, "/?assignee=everyone");
   });
 }

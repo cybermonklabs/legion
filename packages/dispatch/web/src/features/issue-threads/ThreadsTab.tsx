@@ -27,7 +27,7 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
-import { useBackToTheRow } from "../../components/list-pane/back-to-the-row";
+import { byNearness, useBackToTheRow } from "../../components/list-pane/back-to-the-row";
 import { PaneDivider } from "../../components/list-pane/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
@@ -185,10 +185,7 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): st
     const id = focused.current;
     if (box === null || id === undefined || ids.includes(id) || !focusFell()) return;
     focused.current = undefined;
-    const place = was.indexOf(id);
-    const next = [...was.slice(place + 1), ...was.slice(0, Math.max(place, 0)).reverse()].find(
-      (each) => ids.includes(each)
-    );
+    const next = byNearness(was, was.indexOf(id)).find((each) => ids.includes(each));
     const row =
       next === undefined
         ? null

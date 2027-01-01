@@ -32,15 +32,20 @@ function idOf(row: Element): string {
   return row.getAttribute(ROW_ATTRIBUTE) ?? "";
 }
 
+/** The rows of a list in the order that takes the place of the row at `at` when it goes: the rows
+ *  after it, then the rows before it from the nearest up. */
+export function byNearness<T>(order: readonly T[], at: number): T[] {
+  return [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0)).reverse()];
+}
+
 function keep(list: HTMLElement, id: string): void {
   const rows = rowsIn(list);
   const at = rows.findIndex((row) => idOf(row) === id);
   const row = rows[at];
   if (row === undefined) return;
-  const near = [...rows.slice(at + 1, at + 4), ...rows.slice(Math.max(at - 3, 0), at).reverse()];
   const kept: KeptRow = {
     id,
-    near: near.map(idOf),
+    near: byNearness(rows, at).slice(0, 6).map(idOf),
     top: Math.round(row.getBoundingClientRect().top),
   };
   const entry: unknown = window.history.state;
