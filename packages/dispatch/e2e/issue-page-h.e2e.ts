@@ -44,6 +44,7 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { listOf, pickFromList } from "./filters";
+import { refuseChanges } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
@@ -2558,33 +2559,29 @@ test("at 390 px Add lists Assignee, which closes Details and opens the header's 
   });
 });
 
-// SLOW(>=2s): the issue page loads at a phone's width, a write is held and Details opens.
-test("at 390 px a change still being saved can be read in the corner while Details is open @phone-only", async ({
+// SLOW(>=2s): two issue pages load at a phone's width, a write is refused and Details opens.
+test("at 390 px a refused change can be read and discarded in the corner while Details is open @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    const { two } = seeded.keys;
-    const answer = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${two}`, async (route) => {
-      if (route.request().method() === "PATCH") await answer.promise;
-      return route.fallback();
-    });
+    const { three, two } = seeded.keys;
+    await refuseChanges(page, two);
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);
-    const behind = assigneeTrigger(page, two);
-    await expect(behind).toBeVisible();
     await pickFromList(priorityTrigger(page, two), /^P2/);
+    await expect(page.getByRole("alert").filter({ hasText: "Move refused" })).toBeVisible();
+    await gotoIssue(page, `/issues/${three}/conversation`);
+    const refused = pendingWrites(page);
+    await expect(refused).toContainText(two);
     await detailsControl(page).click();
     const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
     await expect(details, "Details is no dialog at 390 px").toBeVisible();
-    await expect(behind, "the page behind Details is read").toHaveCount(0);
-    const saving = pendingWrites(page);
-    await expect(saving, "a screen reader cannot read the change being saved").toContainText(
-      "Saving 1 change"
-    );
-    answer.resolve();
-    await expect(saving).toHaveCount(0);
-    await expect(details, "the saved change closed Details").toBeVisible();
+    await expect(assigneeTrigger(page, three), "the page behind Details is read").toHaveCount(0);
+    const discard = refused.getByRole("button", { exact: true, name: "Discard" });
+    await expect(discard, "a screen reader cannot reach the refused change").toBeVisible();
+    await discard.press("Enter");
+    await expect(refused).toHaveCount(0);
+    await expect(details, "the press in the corner closed Details").toBeVisible();
   });
 });
 
