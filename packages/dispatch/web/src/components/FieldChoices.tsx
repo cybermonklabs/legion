@@ -103,8 +103,27 @@ export function FieldChoices({
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const heldRow = useRef<Element | null>(null);
+  const shown = useRef<string | undefined>(undefined);
+  shown.current = active === undefined ? undefined : optionId(active);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
+    const showActive = () => {
+      if (shown.current !== undefined)
+        document.getElementById(shown.current)?.scrollIntoView({ block: "nearest" });
+    };
+    showActive();
+    const view = list.current;
+    if (view === null) return;
+    const placed = new ResizeObserver(showActive);
+    const acts = ["keydown", "pointerdown", "touchmove", "wheel"] as const;
+    const acted = () => {
+      placed.disconnect();
+      for (const type of acts) document.removeEventListener(type, acted, true);
+    };
+    placed.observe(view);
+    for (const type of acts)
+      document.addEventListener(type, acted, { capture: true, passive: true });
+    return acted;
   }, []);
   useLayoutEffect(() => {
     const held = heldRow.current;

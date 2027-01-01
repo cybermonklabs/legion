@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for a turn of the wheel
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { FieldChoices } from "./FieldChoices";
 
 afterEach(cleanup);
@@ -185,5 +187,69 @@ test.each([
       picked: ["alpha"],
       rows: ["alpha", "bravo", "charlie"],
     });
+  }
+);
+
+function Grouping({ onClose }: { readonly onClose: () => void }): ReactNode {
+  return (
+    <FieldChoices
+      close={onClose}
+      field={{
+        id: "group",
+        kind: "one",
+        label: "Group by",
+        onChange: () => undefined,
+        options: ["none", "status", "owner", "project", "label", "created", "updated"].map(
+          (value) => ({
+            label: value,
+            value,
+          })
+        ),
+        value: "updated",
+      }}
+      listId="group"
+    />
+  );
+}
+
+const readerMoves: readonly (readonly [
+  string,
+  (user: UserEvent, list: HTMLElement) => Promise<void>,
+])[] = [
+  [
+    "turns the wheel",
+    async (_user, list) => {
+      fireEvent.wheel(list, { deltaY: 120 });
+    },
+  ],
+  ["touches the list", (user, list) => user.pointer({ keys: "[TouchA]", target: list })],
+  ["takes the scroll bar", (user, list) => user.pointer({ keys: "[MouseLeft>]", target: list })],
+  ["types", (user) => user.keyboard("{ArrowUp}")],
+];
+
+test.each(readerMoves)(
+  "the choices show the active one again when the list is placed, and once the reader %s a second placing leaves the list alone",
+  async (_name, move) => {
+    const user = userEvent.setup();
+    const resizes = installResizeObserver();
+    const own = Element.prototype.scrollIntoView;
+    const shown: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this.textContent ?? "");
+    };
+    try {
+      render(<Grouping onClose={() => undefined} />);
+      const list = screen.getByRole("listbox", { name: "Group by options" });
+      shown.length = 0;
+      resizes.resize(list);
+      const placed = [...shown];
+      await move(user, list);
+      shown.length = 0;
+      resizes.resize(list);
+      expect({ placed, placedAgain: shown }).toEqual({ placed: ["updated"], placedAgain: [] });
+    } finally {
+      Element.prototype.scrollIntoView = own;
+      resizes.restore();
+    }
   }
 );

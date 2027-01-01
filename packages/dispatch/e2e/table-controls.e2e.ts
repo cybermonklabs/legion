@@ -65,6 +65,7 @@ import {
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayChoices,
   openDisplayMenu,
   openFilterPanel,
   pickDisplay,
@@ -113,7 +114,7 @@ import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expandedState, settledState, settledValue } from "./settled";
+import { expandedState, setExpanded, settledState, settledValue } from "./settled";
 import {
   barChips,
   closeControlPanel,
@@ -123,6 +124,7 @@ import {
   openIssuesTab,
   openSurface,
   pickInboxField,
+  pickIssueFlag,
   REMOVE_CHIP,
   SURFACE_SESSION,
   seedPhoneBar,
@@ -1148,14 +1150,21 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await board.click();
   await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
-  const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
-  await expect(boardChips).toHaveCount(2);
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 2");
   await closeControlPanel(main);
   const filters = await openFilterPanel(page, main);
-  await filters.getByRole("button", { name: REMOVE_CHIP }).last().click();
-  await expect(boardChips).toHaveCount(1);
-  await expect(boardTrigger, "the last chip's removal shut the panel").toHaveAttribute(
+  await setExpanded(
+    "the Unread filter",
+    filters.getByRole("button", { name: "Filter by unread" }),
+    "open"
+  );
+  await page
+    .getByRole("listbox", { name: "Unread options" })
+    .getByRole("option", { exact: true, name: "Any" })
+    .click();
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 1");
+  await expect(boardTrigger, "taking the last filter off shut the panel").toHaveAttribute(
     "aria-expanded",
     "true"
   );
@@ -1166,7 +1175,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   ).toHaveAttribute("aria-expanded", "true");
   await closeControlPanel(main);
   await page.reload();
-  await expect(boardChips).toHaveCount(1);
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 1");
   await expect(
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
@@ -1269,13 +1278,18 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await control(work, CONTROL.searchBox).fill("");
   await expect(issueRows).toHaveCount(2);
   await pickFilterOption(page, "Status", "Todo");
-  const workChips = control(work, CONTROL.chip);
-  await expect(workChips, "the Status filter has no chip in the bar").toHaveCount(1);
+  const workTrigger = control(work, CONTROL.panelTrigger);
+  await expect(workTrigger, "Filter does not count the Status filter").toHaveAccessibleName(
+    "Filter · 1"
+  );
   await expect(issueRows).toHaveCount(2);
-  const statusChip = await barChip(page, work, (chips) => chips.filter({ hasText: /^Status: / }));
-  await statusChip.click();
-  await expect(statusChip).toHaveCount(0);
-  await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
+  const statusRow = (await openFilterPanel(page, main)).getByRole("button", {
+    name: /^Remove Status: .+ filter$/,
+  });
+  await statusRow.click();
+  await expect(statusRow).toHaveCount(0);
+  await expect(workTrigger, "the Status filter stayed on").toHaveAccessibleName("Filter");
+  await closeControlPanel(main);
   const workMenu = await openDisplayMenu(page, "View", main);
   await pickDisplay(workMenu, "Group by", "status");
   await expect(page).toHaveURL(/[?&]w\.group=status/);
@@ -2154,7 +2168,6 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     people.getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` }),
     "the reader, checked in the reader's own list"
   ).toHaveAttribute("aria-selected", "true");
-  // Unchecking the last person goes back to the reader's own list: Clear assignee is everyone.
   await page.getByRole("button", { exact: true, name: "Clear assignee" }).click();
   await expect(
     people.getByRole("option", { exact: true, name: "Everyone" }),
@@ -4984,13 +4997,22 @@ besideTouchTest(
     });
     const page = await context.newPage();
     try {
-      await page.goto("/projects/CORE/issues?label=customer-request");
-      const chip = controlRow(page).getByRole("button", { name: REMOVE_CHIP });
+      await page.goto("/");
+      await page.getByRole("button", { name: /^search/i }).click();
+      const bar = page.getByRole("dialog", { name: "Search" });
+      const filters = await openFilterPanel(page, bar);
+      await filters.getByRole("button", { exact: true, name: "Status" }).click();
+      await page
+        .getByRole("listbox", { name: "Status options" })
+        .getByRole("option", { exact: true, name: "Todo" })
+        .click();
+      await closeControlPanel(bar);
+      const chip = controlRow(bar).getByRole("button", { name: REMOVE_CHIP });
       await expect(chip).toBeVisible();
       const { title } = await onHover(chip);
       expect({ pressed: await pressedOf44(chip), title }).toEqual({
         pressed: 44,
-        title: "Label: customer-request",
+        title: "Status Todo",
       });
     } finally {
       await context.close();
@@ -4998,33 +5020,79 @@ besideTouchTest(
   }
 );
 
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 900 window.
+test("a Filter row whose list is longer than the panel opens with its chosen value near the list's end wholly in sight and active", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  const labels = Array.from({ length: 40 }, (_, at) => `area-${String(at + 1).padStart(2, "0")}`);
+  for (const half of [labels.slice(0, 20), labels.slice(20)]) {
+    const issue = await createIssue({ project: "CORE", title: `Issue with ${half[0]} on` });
+    await patchIssue(issue.key, { labels: half });
+  }
+  await page.goto("/projects/CORE/issues?label=area-38");
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const panel = await openFilterPanel(page);
+  await setExpanded(
+    "the Board's Labels row",
+    panel.getByRole("button", { name: "Filter by label" }),
+    "open"
+  );
+  const chosen = page
+    .getByRole("listbox", { name: "Labels options" })
+    .getByRole("option", { exact: true, name: "area-38" });
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  await expect(panel.locator("[aria-activedescendant]")).toHaveAttribute(
+    "aria-activedescendant",
+    (await chosen.getAttribute("id")) ?? "the chosen option's id"
+  );
+  const seen = await chosen.evaluate((mark) => {
+    const box = mark.closest("[role='dialog']");
+    if (box === null) throw new Error("the option is in no panel");
+    const frame = box.getBoundingClientRect();
+    const row = mark.getBoundingClientRect();
+    return {
+      below: row.top - frame.top - box.clientTop + box.scrollTop > box.clientHeight,
+      frame: { bottom: frame.bottom, top: frame.top },
+      row: { bottom: row.bottom, top: row.top },
+    };
+  });
+  expect(seen.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
+  expect(
+    seen.row.top >= seen.frame.top && seen.row.bottom <= seen.frame.bottom
+      ? "in sight"
+      : `the label at ${seen.row.top} to ${seen.row.bottom}, the panel at ${seen.frame.top} to ${seen.frame.bottom}`
+  ).toBe("in sight");
+});
+
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
   // SLOW(>=2s): an issue seeded, then the project page loaded twice, and a panel of filters opened on each.
-  test("at 1440 a press on a control of the open Issues filter panel, or of the panel of the filters its bar has no room for, lands on that control and on no neighbour", async ({
+  test("at 1440 a press on a control of the open Issues filter panel, with two flags on or six labels picked, lands on that control and on no neighbour", async ({
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
     await createProject({ key: "CORE", name: "Core" });
     await createIssue({ project: "CORE", title: "Unclaimed issue" });
     await page.goto("/projects/CORE/issues");
+    for (const flag of ["Unread", "Unclaimed"]) await pickIssueFlag(page, flag);
     const panel = await openFilterPanel(page);
-    for (const name of ["Unread", "Unclaimed"]) {
-      await panel.getByRole("button", { exact: true, name }).click();
-    }
-    await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(2);
+    await expect(panel.getByRole("button", { name: "Filter by unread" })).toHaveText("UnreadOnly");
+    await expect(panel.getByRole("button", { name: "Filter by unclaimed" })).toHaveText(
+      "UnclaimedOnly"
+    );
     expect
       .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
       .toEqual([]);
 
     const labels = Array.from({ length: 6 }, (_, index) => `label=customer-request-${index}`);
     await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
-    await page.getByRole("button", { name: MORE_CHIPS }).click();
-    const rest = page.getByRole("dialog", { name: MORE_CHIPS });
-    await expect(rest.getByRole("button", { name: REMOVE_CHIP }).nth(1)).toBeVisible();
+    const picked = (await openFilterPanel(page)).getByRole("button", { name: REMOVE_CHIP });
+    await expect(picked).toHaveCount(6);
     expect
-      .soft(await designFindings(page, '[role="dialog"][aria-label$=" more filters"]', "presses"))
+      .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
       .toEqual([]);
   });
 
@@ -5033,10 +5101,13 @@ test.describe("with touch on, as on a phone", () => {
     page,
   }) => {
     await page.setViewportSize({ height: 664, width: 390 });
-    await createProject({ key: "CORE", name: "Core" });
-    await createIssue({ project: "CORE", title: "One issue" });
-    await page.goto("/projects/CORE/issues");
-    const menu = await openDisplayMenu(page, "View");
+    await createPriority({ owner: "alice", title: "Keep the books whole" });
+    await page.goto("/priorities");
+    const table = page
+      .getByTestId("main-content")
+      .getByRole("region", { exact: true, name: "Priorities" });
+    await expect(table.locator("[data-priority-row]")).toHaveCount(1);
+    const menu = await openDisplayMenu(page, "View", table);
     const choices = menu.getByRole("radio");
     await expect(choices.first()).toBeVisible();
     const sizes = await choices.evaluateAll((marks) =>
@@ -5057,23 +5128,39 @@ test.describe("with touch on, as on a phone", () => {
     await expect(menu.getByRole("radio", { exact: true, name })).toBeChecked();
   });
 
-  // SLOW(>=2s): the project List opened twice, its View menu opened in a tall and a short window.
-  test("a View menu whose chosen option lies below its edge opens with that option wholly in sight and focused", async ({
+  // SLOW(>=2s): the project List opened in a short window, its View menu's Group by opened.
+  test("a View menu's choices whose chosen option lies below the menu's edge open with that option wholly in sight and active", async ({
     page,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
     await createIssue({ project: "CORE", title: "One issue" });
     const cut: string[] = [];
-    for (const height of [900, 360]) {
+    for (const height of [360]) {
       await page.setViewportSize({ height, width: 1440 });
       await page.goto("/projects/CORE/issues?group=updated");
       const menu = await openDisplayMenu(page, "View");
+      await openDisplayChoices(menu, "Group by");
       const chosen = displayChoice(menu, "Group by", "updated");
-      await expect(chosen).toBeChecked();
-      await expect(chosen).toBeFocused();
+      await expect(chosen).toHaveAttribute("aria-selected", "true");
+      const options = page.getByRole("listbox", { name: "Group by options" });
+      await expect(options).toBeFocused();
+      await expect(options).toHaveAttribute(
+        "aria-activedescendant",
+        (await chosen.getAttribute("id")) ?? "the chosen option's id"
+      );
       const { below, panel, row } = await chosen.evaluate((mark) => {
-        const box = mark.closest("[role='dialog']");
-        if (box === null) throw new Error("the option is in no menu");
+        const menu = mark.closest("[role='dialog']");
+        if (menu === null) throw new Error("the option is in no menu");
+        let box: Element = menu;
+        for (let up = mark.parentElement; up !== null && menu.contains(up); up = up.parentElement) {
+          if (
+            up.scrollHeight > up.clientHeight &&
+            /auto|scroll/.test(getComputedStyle(up).overflowY)
+          ) {
+            box = up;
+            break;
+          }
+        }
         const panel = box.getBoundingClientRect();
         const row = mark.getBoundingClientRect();
         return {

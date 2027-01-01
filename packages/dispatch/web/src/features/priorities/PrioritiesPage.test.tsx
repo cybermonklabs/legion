@@ -1398,8 +1398,16 @@ test("a grouped table counts each group in the plural its rows are called by", a
     await user.click(
       within(screen.getByRole("region", { name: region })).getByRole("button", { name: "View" })
     );
+    const menu = within(screen.getByRole("dialog", { name: "View" }));
+    if (region === "Priorities") {
+      await user.click(menu.getByRole("radio", { name: column }));
+      return;
+    }
+    await user.click(menu.getByRole("button", { name: "Group by" }));
     await user.click(
-      within(screen.getByRole("dialog", { name: "View" })).getByRole("radio", { name: column })
+      within(screen.getByRole("listbox", { name: "Group by options" })).getByRole("option", {
+        name: column,
+      })
     );
   };
   await groupBy("Priorities", "Owner");

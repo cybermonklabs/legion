@@ -12,7 +12,6 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Chip } from "@legion/design/ui";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -31,7 +30,6 @@ import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
-import { CONTROL } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -41,10 +39,8 @@ import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { issueIsUnread } from "../../components/list/UnreadDot";
-import { MultiSelect } from "../../components/MultiSelect";
 import { Pill } from "../../components/Pill";
 import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
-import { useNestedPanels } from "../../components/useNestedPanels";
 import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -93,7 +89,7 @@ import {
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
-import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
+import { flagField, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { usePriorityPick } from "./usePriorityPick";
 
@@ -405,7 +401,7 @@ export function IssueBoard({
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
   const filters = useIssueFilters();
-  const { activeFilterCount, activeFilters, labels, setLabels } = filters;
+  const { activeFilterCount, labels, setLabels } = filters;
   const scope = useMemo<BoardReadScope>(
     () => ({
       project,
@@ -441,8 +437,6 @@ export function IssueBoard({
     (open) => (open ? "expanded" : "collapsed"),
     { failed: noIdentityFiltersExpanded, pending: noIdentityFiltersExpanded }
   );
-  const filterPanel = useNestedPanels<"labels">(filtersExpanded);
-  const labelsPanel = filterPanel("labels");
   const { data: availableLabels = [] } = useQuery({
     ...projectLabelsQuery(project),
     enabled: filtersExpanded,
@@ -1029,7 +1023,6 @@ export function IssueBoard({
   const controls = (
     <>
       <ControlRow
-        chips={activeFilters}
         className="mb-4"
         search={{
           label: "Search issues",
@@ -1038,38 +1031,28 @@ export function IssueBoard({
           placeholder: "Search by key or title",
           value: filters.search,
         }}
-        trigger={{
-          children: () => (
-            <>
-              <MultiSelect
-                {...labelsPanel}
-                emptyMessage="No labels yet."
-                label="Labels"
-                onChange={setLabels}
-                options={availableLabels}
-                searchLabel="Search labels"
-                selected={labels}
-              />
-              <IssueFlagChips />
-              <Chip
-                data-control={CONTROL.chip}
-                label="Unclaimed"
-                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                selected={filters.unclaimed}
-              />
-              <Chip
-                data-control={CONTROL.chip}
-                label="Roots only"
-                onClick={() => filters.setRoots(!filters.roots)}
-                selected={filters.roots}
-              />
-            </>
-          ),
+        filter={{
           count: activeFilterCount,
+          fields: () => [
+            {
+              emptyMessage: "No labels yet.",
+              id: "labels",
+              kind: "many",
+              label: "Labels",
+              name: "Filter by label",
+              onChange: (next) => setLabels([...next]),
+              options: availableLabels,
+              searchLabel: "Search labels",
+              selected: labels,
+            },
+            flagField("needs-you", "Needs you", filters.needsYou, filters.setNeedsYou),
+            flagField("unread", "Unread", filters.unread, filters.setUnread),
+            flagField("unclaimed", "Unclaimed", filters.unclaimed, filters.setUnclaimed),
+            flagField("roots", "Roots", filters.roots, filters.setRoots),
+          ],
           focusOnOpen: pressedOpen,
           onOpenChange: openFilterPanel,
           open: filtersExpanded,
-          stacked: true,
         }}
       />
       <UnclaimedUnchecked reason={projection.claimWarning} />
