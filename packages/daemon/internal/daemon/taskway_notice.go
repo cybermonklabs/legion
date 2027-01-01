@@ -156,7 +156,6 @@ func (n *taskwayNotices) dueAgain(held *taskNoticeState, cause string) {
 	held.sent, held.nextAt, held.cause = false, now, cause
 	if earliest := held.triedAt.Add(taskNoticePace); now.Before(earliest) {
 		held.nextAt = earliest
-		time.AfterFunc(earliest.Sub(now), n.lookNow)
 	}
 }
 
