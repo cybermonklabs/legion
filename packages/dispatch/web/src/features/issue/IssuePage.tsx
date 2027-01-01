@@ -630,7 +630,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </React.Suspense>
     ) : null;
 
-  const footShown = activeTab !== "threads" && activeTab !== "artifacts";
+  const footShown = activeTab !== "threads";
   const views = (
     <section
       className={
