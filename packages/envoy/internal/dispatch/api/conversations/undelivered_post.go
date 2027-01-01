@@ -42,6 +42,22 @@ var undeliveredMessageQuery = `
 	from messages m
 	where m.id = $1 and m.target = $2`
 
+const undeliveredSendersQuery = `
+	select distinct sender from (
+		select actor as sender from events where id = $1
+		union all
+		select author from comments where id = case when $2 = 'comment' then nullif($3::text, '')::uuid end
+		union all
+		select requested_by from comment_deliveries
+		where comment_id = case when $2 = 'comment' then nullif($3::text, '')::uuid end and target = $4 and attempt = any($5::int[])
+		union all
+		select author from messages where id = case when $2 = 'message' then nullif($3::text, '')::uuid end
+		union all
+		select requested_by from message_deliveries
+		where message_id = case when $2 = 'message' then nullif($3::text, '')::uuid end and attempt = any($5::int[])
+	) senders
+	where sender ->> 'kind' <> 'system'`
+
 // undeliveredTriesQuery reads the first try of the attempts that end, and whether the intent of another attempt of
 // the post says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
 var undeliveredTriesQuery = `

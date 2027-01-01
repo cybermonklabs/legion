@@ -197,13 +197,20 @@ project goes only to those who see the project.
 While a project is private, and for a limited member at any time, an events view leaves out what its
 reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
 project of the second issue that a child or check-result event names. An event of a conversation with
-an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
+an agent needs a reader who may read that agent's conversation. An event that tells what became of a
+delivery to a role (`comment.delivery`, `message.delivery`, `message.accepted`, `message.withdrawn`)
+needs a reader who sees each project that the role's name gives, or the session that the delivery
+reached. A `user_agent_state.updated` needs a
 reader who sees the agent. The person who made the mark also gets it at their own sign-in, and their
 agents get it only as any other reader does. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
 has no rule yet. An event that is left out does not make a replay incomplete.
+
+No events view sends a `controller.feed` event, to any reader, live or in a replay: Dispatch sends
+each one only to the controller role of its project, and the event log (`GET /api/v1/events/log`,
+`GET /api/v2/events`) leaves them out too. They do not count toward a replay's bounds.
 
 An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
 that is not `responding`, and no history. A token sees a private project only where its list names it,

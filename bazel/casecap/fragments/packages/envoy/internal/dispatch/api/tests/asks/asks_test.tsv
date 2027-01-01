@@ -224,7 +224,6 @@
 ["TestPlanReviewRefusesEveryDocumentThatIsNotAPlan"]	300
 ["TestPlanReviewTakesAPlanRowThatCarriesNoRole"]	300
 ["TestPresentAskReadsDoNotUseEventsAskState"]	300
-["TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories"]	300
 ["TestQuestionReferencesToABlockOfTheSameEditResolve"]	300
 ["TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument"]	300
 ["TestRepeatingABlockAskEditSucceeds"]	300
