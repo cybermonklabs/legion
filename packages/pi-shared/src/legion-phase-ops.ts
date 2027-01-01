@@ -165,9 +165,7 @@ const SHOWN_FIELD_NAME = /^[A-Za-z_]{1,24}$/;
 const SHOWN_FIELD_NAMES_MAX = 5;
 
 function pullRequestRefusal(issues: z.ZodError["issues"]): string {
-  const unknown = issues.flatMap((issue) =>
-    issue.code === "unrecognized_keys" ? issue.keys : []
-  );
+  const unknown = issues.flatMap((issue) => (issue.code === "unrecognized_keys" ? issue.keys : []));
   const wrong = new Set(
     issues.flatMap((issue) =>
       issue.code === "unrecognized_keys" ? [] : [String(issue.path[1] ?? "pull_request")]
