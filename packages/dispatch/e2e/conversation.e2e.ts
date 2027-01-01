@@ -70,6 +70,15 @@ function turn(page: Page, text: string) {
     .filter({ has: page.getByText(text, { exact: true }) });
 }
 
+function focusPlace(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const focused = document.activeElement;
+    if (focused?.closest('[role="tabpanel"]')) return "in the tab";
+    if (focused?.closest('[role="tablist"]')) return "on the tabs";
+    return focused?.tagName ?? "none";
+  });
+}
+
 function threadReply(page: Page, root: Locator, text: string) {
   return root
     .getByRole("list", { name: "Replies" })
@@ -1079,6 +1088,42 @@ async function toConversationEnd(page: Page): Promise<void> {
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(page.getByTestId("jump-to-latest")).toBeVisible();
 }
+
+// SLOW(>=2s): forty messages seeded one at a time, then the button measured at two widths and pressed twice.
+test("by touch Jump to latest is 28 px high on a wide screen and 44 px on a phone, and after Enter and after a tap the focus stays in the Conversation @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const jump = page.getByTestId("jump-to-latest");
+
+    await toConversationEnd(page);
+    await expect.soft(jump).toHaveCSS("height", "28px");
+    await jump.press("Enter");
+    await expect(jump).toHaveCount(0);
+    await expect
+      .poll(() => focusPlace(page), { message: "the focus after a press with Enter" })
+      .toBe("in the tab");
+
+    await resizeTo(page, PHONE_SIZE);
+    await page.getByRole("tab", { name: "Conversation" }).focus();
+    await toConversationEnd(page);
+    await expect.soft(jump).toHaveCSS("height", "44px");
+    expect(await focusPlace(page)).toBe("on the tabs");
+    await jump.tap();
+    await expect(jump).toHaveCount(0);
+    await expect
+      .poll(() => focusPlace(page), { message: "the focus after a tap" })
+      .toBe("in the tab");
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): forty messages seeded one at a time, and the tab read at five widths and a phone's
 test("Jump to latest stands inside the Conversation's column, clear of the margin and its collapsed rail, at every width", async ({

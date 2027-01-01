@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, type Segment } from "@legion/design/ui";
 import {
   type MutationKey,
   useInfiniteQuery,
@@ -23,23 +23,20 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { armHeldClick } from "../../components/held-press";
+import { SegmentedControl } from "../../components/SegmentedControl";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
-import { textMutedOnCanvas, textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  secondaryButtonBorder,
-  surfaceMutedBg,
   textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
@@ -96,11 +93,11 @@ interface ConversationTabProps {
   visible: boolean;
 }
 
-const FILTERS: readonly { readonly label: string; readonly value: ConversationFilter }[] = [
+const FILTERS = [
   { label: "All", value: "all" },
   { label: "Open", value: "open" },
   { label: "Closed", value: "closed" },
-];
+] as const satisfies readonly Segment<ConversationFilter>[];
 
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
@@ -374,7 +371,7 @@ export const ConversationTab = memo(function ConversationTab({
     !follow.atTop &&
     !follow.newestCardOnScreen &&
     shown.length > 0;
-  const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
   useFloatEdges(jumpRef, jumpShown);
 
@@ -556,38 +553,33 @@ export const ConversationTab = memo(function ConversationTab({
           </div>
           {}
           <div className="flex items-center justify-end">
-            <fieldset
-              aria-label="Conversations"
-              className={`flex rounded-md border ${secondaryButtonBorder}`}
-            >
-              {FILTERS.map(({ label, value }) => (
-                <button
-                  aria-pressed={filter === value}
-                  className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
-                    filter === value
-                      ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
-                      : textSecondaryOnCanvas
-                  }`}
-                  key={value}
-                  onClick={() => setFilter(value)}
-                  type="button"
-                >
-                  {label}
-                </button>
-              ))}
-            </fieldset>
+            <SegmentedControl
+              label="Conversations"
+              onChange={(next) => {
+                const picked = FILTERS.find(({ value }) => value === next);
+                if (picked !== undefined) setFilter(picked.value);
+              }}
+              parts={FILTERS}
+              value={filter}
+            />
           </div>
           {}
           {jumpShown ? (
-            <button
-              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToLatest}
+            <div
+              className="fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-page-bar) rounded-md shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
               ref={jumpRef}
-              type="button"
             >
-              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-            </button>
+              <Button
+                data-testid="jump-to-latest"
+                onClick={(event) => {
+                  armHeldClick(event);
+                  follow.jumpToLatest();
+                }}
+                variant="primary"
+              >
+                {`Jump to latest${unreadCount === 0 ? "" : ` · ${unreadCount} new`}`}
+              </Button>
+            </div>
           ) : null}
           {}
           {phoneThread === undefined ? commentsFailure : null}
