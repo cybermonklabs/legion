@@ -373,6 +373,107 @@ for (const width of [1280, 390]) {
   });
 }
 
+const COUNT_READS = [
+  /\/api\/v1\/issues\/[^/]+\/asks$/,
+  /\/api\/v1\/issues\/[^/]+\/decisions$/,
+  /\/api\/v1\/issues\/[^/]+\/coverage$/,
+  /\/api\/v1\/me\/replies$/,
+];
+
+/** An issue for each state that the head's count can find once its reads are here. */
+async function seedCountStates() {
+  await createProject({ key: "ONE", name: "One issue page" });
+  const question = { options: [{ label: "Yes" }], question: "Keep the log?" };
+  const mine = await createIssue({ assignee: "alice", project: "ONE", title: "On the reader" });
+  await createAsk(mine.key, question, asSession());
+  const replied = await createIssue({ assignee: "alice", project: "ONE", title: "A reply" });
+  const mark = await createComment(replied.key, { body: "Which order do they keep?" });
+  await createComment(
+    replied.key,
+    { body: "The order of writing.", reply_to: mark.id },
+    asSession()
+  );
+  const theirs = await createIssue({ assignee: "bob", project: "ONE", title: "On another" });
+  await createAsk(theirs.key, question, asSession());
+  const quiet = await createIssue({ assignee: "alice", project: "ONE", title: "Nothing waits" });
+  return [
+    { counts: 1, key: mine.key, state: "a question on the reader" },
+    { counts: 1, key: replied.key, state: "an unread reply alone" },
+    { counts: 0, key: theirs.key, state: "a question on another person" },
+    { counts: 0, key: quiet.key, state: "nothing" },
+  ];
+}
+
+for (const { at, use } of [
+  {
+    at: "at 390 px by touch",
+    use: { hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } },
+  },
+  { at: "at 800 px", use: { viewport: viewportAt(800) } },
+  { at: "at 1440 px", use: { viewport: viewportAt(1440) } },
+]) {
+  test.describe(() => {
+    test.use(use);
+
+    // SLOW(>=2s): four page loads, each with four reads held until the page has drawn without them.
+    test(`${at} the head's count of what waits comes late and moves nothing, and no line waits empty for it`, async ({
+      page,
+    }) => {
+      const states = await seedCountStates();
+      await page.addInitScript(() => {
+        const places = new Set<number>();
+        Object.assign(window, { __rowPlaces: places });
+        const read = () => {
+          const row = document.querySelector("[data-testid=issue-tabs]");
+          if (row !== null) places.add(Math.round(row.getBoundingClientRect().y + window.scrollY));
+          requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      });
+      const turn = page.getByTestId("issue-whose-turn");
+      for (const { counts, key, state } of states) {
+        await test.step(state, async () => {
+          const release = Promise.withResolvers<void>();
+          const held = new Set<number>();
+          await page.route(
+            (url) => COUNT_READS.some((path) => path.test(url.pathname)),
+            async (route) => {
+              const { pathname } = new URL(route.request().url());
+              held.add(COUNT_READS.findIndex((path) => path.test(pathname)));
+              await release.promise;
+              await route.continue();
+            }
+          );
+          await page.goto(`/issues/${key}/activity?issue_page=new`);
+          await expect.poll(() => held.size, "the reads of the count are held").toBe(4);
+          await expect(page.getByTestId("issue-tabs")).toBeVisible();
+          await expect(turn).toHaveCount(0);
+          const line = page
+            .getByTestId(/^issue-(head-state|state-actions)$/)
+            .filter({ has: page.locator("[data-header-status]") });
+          await expect(line.getByRole("button", { name: `Priority of ${key}` })).toBeVisible();
+          await nextFrames(page);
+          const tall = (await line.boundingBox())?.height;
+
+          const answers = COUNT_READS.map((path) =>
+            page.waitForResponse((response) => path.test(new URL(response.url()).pathname))
+          );
+          release.resolve();
+          await Promise.all(answers);
+          await expect(turn).toHaveCount(counts);
+          await nextFrames(page);
+          expect((await line.boundingBox())?.height, "the height of the count's line").toBe(tall);
+          const places = await page.evaluate(() => [
+            ...(window as unknown as { __rowPlaces: Set<number> }).__rowPlaces,
+          ]);
+          expect(places, "the top of the row of tabs in each painted frame").toHaveLength(1);
+          await page.unrouteAll({ behavior: "wait" });
+        });
+      }
+    });
+  });
+}
+
 test("a choice of page made in another tab of the browser leaves the line being written and the reader's place", async ({
   page,
 }) => {
