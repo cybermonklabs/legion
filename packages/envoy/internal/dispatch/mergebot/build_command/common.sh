@@ -127,7 +127,4 @@ else
 fi
 if [[ -n ${MB_REMOTE_EXECUTOR:-} ]]; then
 	mb_remote_execution
-	if [[ -n ${MB_SUITE_GO_SDK_HELPER:-} ]]; then
-		mb_main_test_env
-	fi
 fi
