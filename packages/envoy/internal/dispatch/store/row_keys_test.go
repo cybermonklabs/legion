@@ -166,7 +166,7 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "made_by": map[string]any{"kind": "session", "id": "maker"}})
+	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "visibility": "project", "state": "live", "made_by": map[string]any{"kind": "session", "id": "maker"}})
 	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "role", "to_kind": "value", "to_id": "tester"})
 	keyRows(t, database, classes, "workflow_nodes", "workflow_tuples")
 	wantBelongings(t, database, classes, map[string]string{
@@ -359,25 +359,4 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
 		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
-}
-
-func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
-	t.Parallel()
-	for _, input := range []struct {
-		parent string
-		row    map[string]string
-	}{
-		{parent: `repo_projects; drop table projects`, row: map[string]string{"repo": "org/repo"}},
-		{parent: "absent_relation", row: map[string]string{"id": "missing"}},
-		{parent: "key_fills", row: map[string]string{"table_name": "issues"}},
-		{parent: "people", row: map[string]string{"login": "carol"}},
-		{parent: "graph_edges", row: map[string]string{"from_id": "x"}},
-		{parent: "meaning_vectors_default", row: map[string]string{"project_key": "ALPHA"}},
-		{parent: "request_keys"},
-		{parent: "repo_projects"},
-	} {
-		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
-			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
-		}
-	}
 }

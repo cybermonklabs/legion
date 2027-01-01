@@ -1,6 +1,11 @@
 package store
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+)
 
 const (
 	makeStep = `insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, attributes, source_event)
@@ -96,6 +101,56 @@ func TestARequestsWriteKeepsTheStepsThatItsWriterCannotRead(t *testing.T) {
 			var got string
 			if err := tx.QueryRow(t.Context(), stepsGroupsCounts).Scan(&got); err != nil || got != test.want {
 				t.Errorf("the writes leave the steps %q (%v), want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestAWronglyPlacedStepIsRefusedWhole(t *testing.T) {
+	t.Parallel()
+	database := openWithStepsOfAPrivateIssue(t)
+	var checked string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.workflow_sync_step(text)'::regprocedure)`).Scan(&checked); err != nil {
+		t.Fatal(err)
+	}
+	const afterTheChecks = "  delete from public.workflow_step_order o"
+	head, rest, opened := strings.Cut(checked, "  if held.state = 'gone'")
+	_, tail, closed := strings.Cut(rest, afterTheChecks)
+	if !opened || !closed {
+		t.Fatalf("workflow_sync_step has no checks to leave out:\n%s", checked)
+	}
+	unchecked := head + afterTheChecks + tail
+	for _, test := range []struct {
+		name, statement  string
+		args             []any
+		refusal, without string
+	}{
+		{"a second placement", placeStep, []any{"public-step", "PRIV-1"},
+			"workflow step public-step has more than one asserted issue placement", "PRIV-1 2,PUB-1 1"},
+		{"a step that is gone", `update workflow_nodes set state = 'gone' where kind = 'step' and id = $1`, []any{"public-step"},
+			"workflow step public-step must be live with project visibility", "PRIV-1 1,PUB-1 1"},
+		{"a step that its project may not see", `update workflow_nodes set visibility = 'private' where kind = 'step' and id = $1`, []any{"public-step"},
+			"workflow step public-step must be live with project visibility", "PRIV-1 1,PUB-1 1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := database.Pool.Exec(t.Context(), test.statement, test.args...)
+			if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().Message != test.refusal {
+				t.Errorf("the write ends with %v, want the refusal %q", err, test.refusal)
+			}
+			contentWant(t, database, stepsGroupsCounts, everyStep)
+			contentWant(t, database, `select concat_ws(' ', n.state, n.visibility, string_agg(t.to_id, ',' order by t.to_id)) from workflow_nodes n
+				join workflow_tuples t on t.from_kind = n.kind and t.from_id = n.id and t.kind = 'part_of' and t.asserted
+				where n.kind = 'step' and n.id = 'public-step' group by n.state, n.visibility`, "live project PUB-1")
+		})
+		t.Run("control: "+test.name+", without the checks", func(t *testing.T) {
+			tx := readerTx(t, database)
+			readerSQL(t, tx, unchecked)
+			if tag, err := tx.Exec(t.Context(), test.statement, test.args...); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("the write changes %d rows (%v), want one", tag.RowsAffected(), err)
+			}
+			var got string
+			if err := tx.QueryRow(t.Context(), `select string_agg(concat_ws(' ', issue, runs), ',' order by issue) from workflow_step_counts`).Scan(&got); err != nil || got != test.without {
+				t.Errorf("the write leaves the counts %q (%v), want %q", got, err, test.without)
 			}
 		})
 	}

@@ -1372,6 +1372,22 @@ func otherDeclaredStreams() []string {
 	return append([]string{bus.Stream}, otherProtectedBuckets()...)
 }
 
+// FanoutSignCalls are the operator's calls for envoy-infra fanout sign, which checks a slice's note of a
+// lost message: it gives each server the lead of the log or of the mailboxes in turn, reads messages there
+// by number, and reads and ends the note. They reach no other key of native.FanoutBucket.
+func FanoutSignCalls() []string {
+	return []string{
+		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+		jsAPI + "STREAM.LEADER.STEPDOWN." + native.MailboxStream,
+		jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		jsAPI + "STREAM.MSG.GET." + native.MailboxStream,
+		jsAPI + "DIRECT.GET." + kvStream + native.FanoutBucket + "." + fanoutSigns,
+		fanoutSigns,
+	}
+}
+
+const fanoutSigns = kvSubjects + native.FanoutBucket + ".sign.*"
+
 func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
@@ -1383,6 +1399,7 @@ func operatorReleased() []string {
 	for _, bucket := range copiedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
+	publish = append(publish, FanoutSignCalls()...)
 	publish = append(publish, CatchupOperatorCalls()...)
 	return append(publish,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
@@ -1450,7 +1467,8 @@ func operatorHeld() []string {
 
 // Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
 // outside the three, as while the hold row cannot be read, gets the released grant without the
-// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
+// deletes of the role service's stores (RoleServiceStores) and without the write on fan-out's notes
+// of a loss (FanoutSignCalls), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
@@ -1461,18 +1479,22 @@ func Operator(phase OperatorPhase) Permissions {
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
-		publish = operatorReleased()
+		publish = withoutFanoutSigns(operatorReleased())
 	}
 	return operatorGrant(phase, publish)
 }
 
 // HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
 // row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
-// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
-// move reads: under a hold, the operator user of the account that holds the store has the deletes
-// (OperatorHeldIn).
+// (RoleServiceStores) and without the write on fan-out's notes of a loss (FanoutSignCalls). The two differ
+// because a hold must not let this login delete a store that a move reads, or write a store of fan-out:
+// under a hold, the operator user of the account that holds the store has both (OperatorHeldIn).
 func HeldClientsOperator() Permissions {
-	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
+	return operatorGrant(OperatorPhasePrepare, withoutFanoutSigns(operatorPrepare()))
+}
+
+func withoutFanoutSigns(publish []string) []string {
+	return slices.DeleteFunc(publish, func(call string) bool { return call == fanoutSigns })
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
