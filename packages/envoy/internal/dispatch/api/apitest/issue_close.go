@@ -15,7 +15,8 @@ func VerifyFixturePullRepository(t *testing.T, database *store.Store, repo strin
 	SeedExec(t, database, "the fixture's exact pull repository",
 		`update pull_request_heads
 		   set event_at = observed.at, verified_head_repository = repo,
-		       verified_repository_head_sha = head_sha, verified_repository_event_at = observed.at
+		       verified_repository_head_sha = head_sha, verified_repository_event_at = observed.at,
+		       verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
 		  from (select clock_timestamp() as at) observed
 		 where repo = $1 and number = $2`, repo, number)
 }

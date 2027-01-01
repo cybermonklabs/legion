@@ -17,8 +17,8 @@ import (
 // There it may also be to a session that reader does not know, where the origin says that the listener
 // handed it on from that one. It is false for a message whose Dispatch event is of a project. One whose
 // event lists the projects that protect it (contracts.ProtectedProjectsField) is a direct message all the
-// same, and its reader must see each of them. An error means that two readers can read the message
-// differently.
+// same, and its reader must meet all that the list asks. An error means that two readers can read the
+// message differently.
 func (c Copy) DirectTo(reader Reader) (bool, error) {
 	if c.text.Delivery == nil || !errors.Is(c.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		return false, nil

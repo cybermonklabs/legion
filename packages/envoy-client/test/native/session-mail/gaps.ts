@@ -9,6 +9,13 @@ export interface Loss {
   readonly last_lost?: bigint;
 }
 
+/** @internal What a gap says, where that is not a loss in the mailbox of the record's own session. */
+export interface GapWords extends Partial<Loss> {
+  readonly kind?: string;
+  readonly session?: string;
+  readonly to?: string;
+}
+
 export function asOne(first: Loss, ...others: readonly Loss[]): Loss {
   return others.reduce((one, other) => {
     const last_lost =
