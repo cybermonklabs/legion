@@ -119,6 +119,8 @@ func (p *relayProcess) countAwarenessChange(string, uint64, awarenessChange) {}
 
 func (*relayProcess) dropRoomSync(string, int) {}
 
+func (*relayProcess) awaitRoomBusRenewal(context.Context) {}
+
 func (p *relayProcess) holds(client uint64) (awareness.ClientState, bool) {
 	state, held := p.aw.GetStates()[client]
 	return state, held

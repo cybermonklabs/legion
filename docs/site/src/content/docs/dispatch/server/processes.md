@@ -179,10 +179,13 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
+A planned renewal of the process's NATS login cuts the connection too, for a moment, and is no outage until it has lasted 500 ms (`RoomRenewalLimit`).
+Until then the process holds the states and questions it has to send, and sends them on the bus once the connection is back.
+A renewal that lasts longer is an outage.
 During the outage it asks again for each open room every 15 seconds, including rooms whose pages send no awareness, to renew the mark before a connected process's 25-second answer window ends.
 A connected process that hears a mark sends the states and awareness queries of every room on both paths, without `o`, for 25 seconds after the last marked message.
 Those replies include subsequent local cursor and presence changes and do not extend the outage window.
-A page that leaves a connected process between another process's disconnection and its first mark can stay visible on the disconnected process for up to 30 seconds, until its cursor expires.
+A page that leaves a connected process between another process's disconnection and its first mark, or while another process renews its login, can stay visible on the disconnected process for up to 30 seconds, until its cursor expires.
 Each process sends its Postgres awareness one message at a time, using at most one shared-pool connection for it.
 Browsers renew their states every 15 seconds, and Postgres awareness falls silent within 30 seconds after recovery.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
@@ -191,6 +194,7 @@ The others then ignore a removal from the process that such a browser left, unle
 Only one message carries the browser-move mark; where that message goes on both paths, both copies carry it.
 Where every copy is lost, the removal can hide the browser's cursor until its next state.
 A process whose bus connection changed asks again for the readers of each room that a browser has open there.
+Once it is connected again it also sends the states of its own readers, because one sent as the connection went can be lost.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.

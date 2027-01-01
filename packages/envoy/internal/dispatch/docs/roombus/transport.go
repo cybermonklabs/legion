@@ -22,7 +22,7 @@ type Transport interface {
 	Subscribe(pattern string, bound envoybus.QueueBound, handler, dropped func(envoybus.RoomMessage)) (Subscription, error)
 	Request(ctx context.Context, subject string, data []byte, bound envoybus.QueueBound, each func(envoybus.RoomMessage) (done bool)) (envoybus.Replies, error)
 	Reply(request envoybus.RoomMessage, data []byte) error
-	Connected() bool
+	Connection() envoybus.RoomConnection
 	ConnectionChanged() <-chan struct{}
 	MaxPayload() int64
 	Alone() bool
@@ -77,7 +77,7 @@ func (a absent) Request(context.Context, string, []byte, envoybus.QueueBound, fu
 
 func (a absent) Reply(envoybus.RoomMessage, []byte) error { return a.request }
 
-func (absent) Connected() bool { return false }
+func (absent) Connection() envoybus.RoomConnection { return envoybus.RoomCut }
 
 func (absent) ConnectionChanged() <-chan struct{} { return nil }
 
