@@ -326,17 +326,11 @@ function probeState(scope: Locator, wanted: string): Promise<ProbeState> {
 }
 
 async function scrollAround(scope: Locator, by: number): Promise<void> {
-  await scope.evaluate((root, step) => {
-    const top = () => root.getBoundingClientRect().top;
-    const was = top();
-    for (const sign of [1, -1]) {
-      for (let el: Element | null = root.parentElement; el !== null; el = el.parentElement) {
-        if (el.scrollHeight > el.clientHeight) el.scrollTop += sign * step;
-        if (top() !== was) return;
-      }
-      window.scrollBy(0, sign * step);
-      if (top() !== was) return;
-    }
+  await scope.evaluate((_root, step) => {
+    const spacer = document.createElement("div");
+    spacer.style.height = `${step * 3}px`;
+    document.body.append(spacer);
+    window.scrollBy(0, step);
   }, by);
 }
 
@@ -419,7 +413,7 @@ for (const [width, height, touch] of [
       const probe = process.env.TREE_PROBE ?? "";
       const selected = await selectionBox(page);
       const before = await probeState(words, DEFINED);
-      if (probe.endsWith("-scroll")) await scrollAround(words, 120);
+      if (probe.endsWith("-scroll")) await scrollAround(words, 156);
       const moved = await probeState(words, DEFINED);
       await press(question.locator("[data-ask-menu-button]"));
       const item = page.locator('[data-ask-menu] [data-ask-menu-item="define"]');
@@ -436,7 +430,8 @@ for (const [width, height, touch] of [
       const shown = await popover.boundingBox();
       const after = await probeState(words, DEFINED);
       if (selected === null || shown === null) throw new Error("no selection or no popover box");
-      const mark = probe.startsWith("fixed") ? after.words : selected;
+      const mark = probe.startsWith("fixed") ? after.selection : selected;
+      if (mark === null) throw new Error("no selection after the popover opened");
       const below = shown.y - mark.bottom;
       const above = mark.top - (shown.y + shown.height);
       const ok = (below >= 0 && below <= 16) || (above >= 0 && above <= 16);
