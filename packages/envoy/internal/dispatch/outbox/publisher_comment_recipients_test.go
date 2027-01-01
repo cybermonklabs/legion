@@ -1045,9 +1045,10 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		spec := seedSpec(t, database, "T-1", writer, []model.Actor{writer})
 		comment := seedThreadComment(t, database, "T-1", "", sami, nil)
 		commented := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
-		message := appendIssueMessage(t, database, broker)
-		unmark(t, database, commented.ID)
-		unmark(t, database, message.ID)
+		released := []model.Event{commented, appendIssueMessage(t, database, broker), appendIssueMessage(t, database, broker)}
+		for _, event := range released {
+			unmark(t, database, event.ID)
+		}
 		breakDocumentCredits(t, database, spec)
 
 		publisher := &heldPublisher{}
@@ -1057,6 +1058,6 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 			return len(batches) == 1 && slices.Contains(batches[0], "notifications.dispatch.issue.TT.T-1.comment.created")
 		})
 		stop()
-		assertReleased(t, database, commented, message)
+		assertReleased(t, database, released...)
 	})
 }

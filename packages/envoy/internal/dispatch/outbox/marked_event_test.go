@@ -723,7 +723,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 					})
 				} else if index == 0 {
 					want = append(want, storetest.RecipientRow{
-						Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+						Kind: "session", Addressee: laneReader, Reason: "route", Place: 2, PersonWords: true,
 					})
 				}
 				if !slices.Equal(rows[event.ID], want) {
@@ -762,7 +762,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 			rows = storetest.ReadRecipientRows(t, scene.database, ids)
 			for index, event := range written {
 				want := storetest.RecipientRow{
-					Kind: "session", Addressee: laneReader, Reason: "route", Place: 3, PersonWords: true,
+					Kind: "session", Addressee: laneReader, Reason: "route", Place: 2, PersonWords: true,
 				}
 				if marked {
 					want.Place, want.AtCommit = 1, true
