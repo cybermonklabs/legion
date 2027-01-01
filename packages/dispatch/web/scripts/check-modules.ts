@@ -5,17 +5,23 @@
 //   .dependency-cruiser-known-violations.json      each breach of a rule at adoption, with its owner
 //   .dependency-cruiser-known-feature-cycles.json  each edge of a cycle of web/src/features folders
 //
-// It fails on a breach that no entry holds, on an entry that no breach holds (delete it: the
-// breach is gone), on an entry with no owner, and on a rule whose entry count is above its count
-// at the change base. Run it from anywhere:
+// For the imports of each file the change touches, it fails on a breach that no entry holds and on
+// an entry that no breach holds (delete it: the breach is gone). It fails on an entry with no
+// owner, and on a rule whose entries for the files the change touches outnumber those at the
+// change base. A file the change does not touch is the same as on main, so a difference there is
+// drift on main: the check reports it, and the list may record it. A feature-cycle entry belongs
+// to each file of its first folder. A run with no base tree (a local run) checks every file. Run
+// it from anywhere:
 //
 //   bun packages/dispatch/web/scripts/check-modules.ts           check
 //   bun packages/dispatch/web/scripts/check-modules.ts --write   rewrite both lists from the breaches
 //
-// --write keeps each entry's owner. The base comparison makes a rewrite that adds entries fail.
+// --write keeps each entry's owner. The base comparison makes a rewrite that adds entries for the
+// files a change touches fail.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
+import { changeBase, touchedFiles } from "./change-base";
 
 export const ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"];
 export const KNOWN = ".dependency-cruiser-known-violations.json";
@@ -188,18 +194,31 @@ const counts = (entries: Entry[], by: (e: Entry) => string): Map<string, number>
   return out;
 };
 
-export type Result = { problems: string[]; report: string[] };
+export type Result = { problems: string[]; drift: string[]; report: string[] };
+
+// The files an entry belongs to are touched: its from file, or for a feature cycle, a file of its
+// first folder. touched undefined means every file (no base tree).
+export function touches(touched: Set<string> | undefined): (e: Entry) => boolean {
+  if (touched === undefined) return () => true;
+  const folders = new Set<string>();
+  for (const path of touched) {
+    if (path.startsWith(FEATURES)) folders.add(path.slice(FEATURES.length).split("/")[0] ?? "");
+  }
+  return (e) => (e.rule === FEATURE_CYCLE ? folders.has(e.from) : touched.has(e.from));
+}
 
 // Compares the breaches with the list (new, stale, owner), and the list with the list at the
-// change base (a rule's count may not grow). base is undefined where the run has no base or the
-// base holds no list.
+// change base. isTouched tells an entry of a file the change touches. base is undefined where
+// the run has no base or the base holds no list.
 export function compare(
   file: string,
   found: Entry[],
   listed: Entry[],
-  base: Entry[] | undefined
+  base: Entry[] | undefined,
+  isTouched: (e: Entry) => boolean = () => true
 ): Result {
   const problems: string[] = [];
+  const drift: string[] = [];
   const report: string[] = [];
   const left = counts(listed, key);
   for (const e of sorted(found)) {
@@ -207,14 +226,14 @@ export function compare(
     if (n > 0) {
       left.set(key(e), n - 1);
     } else {
-      problems.push(`new ${e.rule}: ${e.from} -> ${e.to}`);
+      (isTouched(e) ? problems : drift).push(`new ${e.rule}: ${e.from} -> ${e.to}`);
     }
   }
   for (const e of sorted(listed)) {
     const n = left.get(key(e)) ?? 0;
     if (n > 0) {
       left.set(key(e), n - 1);
-      problems.push(
+      (isTouched(e) ? problems : drift).push(
         `stale entry in ${file}: ${e.rule}: ${e.from} -> ${e.to} (no such breach now; delete the entry, or run with --write)`
       );
     }
@@ -222,22 +241,35 @@ export function compare(
       problems.push(`entry in ${file} with no owner issue key: ${e.rule}: ${e.from} -> ${e.to}`);
     }
   }
-  const head = counts(listed, (e) => e.rule);
-  const then = base === undefined ? undefined : counts(base, (e) => e.rule);
-  const rules = [...new Set([...head.keys(), ...(then?.keys() ?? [])])].sort();
-  for (const rule of rules) {
-    const now = head.get(rule) ?? 0;
-    const before = then?.get(rule) ?? 0;
-    report.push(`${rule}: ${now} listed${then ? `, ${before} at the change base` : ""}`);
-    if (then && now > before) {
-      problems.push(
-        `${file}: ${rule} lists ${now} entries, above the ${before} at the change base; the list only gets shorter`
-      );
+  if (base !== undefined) {
+    // An entry of a file the change does not touch may record main: it is at the base or a breach.
+    const allowed = counts(base, key);
+    for (const [k, n] of counts(found, key)) allowed.set(k, Math.max(allowed.get(k) ?? 0, n));
+    for (const [k, n] of counts(
+      listed.filter((e) => !isTouched(e)),
+      key
+    )) {
+      if (n > (allowed.get(k) ?? 0)) {
+        problems.push(
+          `${file}: ${k.replaceAll("\t", " ")}, of a file this change does not touch, is neither at the change base nor a breach`
+        );
+      }
+    }
+    const now = counts(listed.filter(isTouched), (e) => e.rule);
+    const then = counts(base.filter(isTouched), (e) => e.rule);
+    for (const [rule, n] of [...now].sort()) {
+      if (n > (then.get(rule) ?? 0)) {
+        problems.push(
+          `${file}: ${rule} lists ${n} entries for the files this change touches, above the ${then.get(rule) ?? 0} at the change base; the list only gets shorter`
+        );
+      }
     }
   }
+  const head = counts(listed, (e) => e.rule);
+  for (const rule of [...head.keys()].sort()) report.push(`${rule}: ${head.get(rule)} listed`);
   const owners = [...counts(listed, (e) => e.owner ?? "none")].sort();
   report.push(`entries by owner: ${owners.map(([owner, n]) => `${owner} ${n}`).join(", ")}`);
-  return { problems, report };
+  return { problems, drift, report };
 }
 
 function readList(path: string, what: string): Entry[] {
@@ -255,26 +287,15 @@ function readList(path: string, what: string): Entry[] {
 // The lists at the change base, from the change_base repository whose state file
 // CHANGE_BASE_STATE names as a runfiles path (bazel/change_base.bzl). A list the base does not
 // hold is undefined.
-function baseLists(): { note: string; lists?: Record<string, Entry[] | undefined> } {
-  const named = process.env.CHANGE_BASE_STATE;
-  if (!named) {
-    return { note: "no change base named (CHANGE_BASE_STATE unset): no shrink-only comparison" };
-  }
-  const statePath = join(process.env.TEST_SRCDIR ?? "", named);
-  const state = readFileSync(statePath, "utf8").trim();
-  if (state !== "base") {
-    if (process.env.LEGION_BASE_REQUIRED === "1") {
-      throw new Error(`the change base's state is ${state}, and LEGION_BASE_REQUIRED=1`);
-    }
-    return { note: `the change base's state is ${state}: no shrink-only comparison` };
-  }
-  const files = join(dirname(statePath), "files");
+function baseLists(): { state: string; lists: Record<string, Entry[] | undefined> } {
+  const base = changeBase("CHANGE_BASE_STATE");
   const lists: Record<string, Entry[] | undefined> = {};
   for (const file of [KNOWN, KNOWN_CYCLES]) {
-    const at = join(files, file);
-    lists[file] = existsSync(at) ? readList(at, `the change base's ${file}`) : undefined;
+    const at = base?.files === undefined ? undefined : join(base.files, file);
+    lists[file] =
+      at !== undefined && existsSync(at) ? readList(at, `the change base's ${file}`) : undefined;
   }
-  return { note: "compared with the lists at the change base", lists };
+  return { state: base?.state ?? "unset", lists };
 }
 
 function cruise(root: string): Cruise {
@@ -293,6 +314,10 @@ function cruise(root: string): Cruise {
       // is the same in a full checkout and in a Bazel test that holds only ROOTS.
       "--do-not-follow",
       `(^|/)node_modules/|^(?!${ROOTS.map((r) => `${r}/`).join("|")})`,
+      // The configuration leaves fixtures out of the graph, where production-imports-no-test
+      // cannot see an import of one; this check reads every file.
+      "--exclude",
+      "^$",
       "--output-type",
       "json",
       ...ROOTS,
@@ -330,17 +355,42 @@ function main(): number {
     return 0;
   }
   const base = baseLists();
+  const treeBase = changeBase("TREE_BASE_STATE");
+  // Under a base tree, only the entries of the files the change touches must match the lists.
+  const touched =
+    treeBase?.files === undefined ? undefined : touchedFiles(root, treeBase.files, ROOTS);
   const problems: string[] = [];
+  const drift: string[] = [];
   console.log(`check:modules: dependency-cruiser read ${result.summary.totalCruised} files`);
   for (const [file, found] of lists) {
     const path = join(root, file);
     const listed = existsSync(path) ? readList(path, file) : [];
-    const { problems: p, report } = compare(file, found, listed, base.lists?.[file]);
-    console.log(`${file}: ${found.length} breaches`);
-    for (const line of report) console.log(`  ${line}`);
-    problems.push(...p);
+    const baseList = base.lists[file];
+    const r = compare(file, found, listed, baseList, touches(touched));
+    console.log(
+      `${file}: ${found.length} breaches${baseList ? `, ${baseList.length} entries at the change base` : ""}`
+    );
+    for (const line of r.report) console.log(`  ${line}`);
+    problems.push(...r.problems);
+    drift.push(...r.drift);
   }
-  console.log(`check:modules: ${base.note}`);
+  console.log(
+    `check:modules: ${
+      touched === undefined
+        ? "no base tree: every file checked"
+        : `this change touches ${touched.size} file(s) under ${ROOTS.join(" and ")}`
+    }; ${
+      Object.values(base.lists).some((l) => l !== undefined)
+        ? "compared with the lists at the change base"
+        : `no lists at a change base (state ${base.state}): no shrink-only comparison`
+    }`
+  );
+  if (drift.length > 0) {
+    console.log(
+      `check:modules: ${drift.length} difference(s) in files this change does not touch, from main (drift); --write records them:`
+    );
+    for (const d of drift.slice(0, 20)) console.log(`  ${d}`);
+  }
   for (const p of problems) console.log(`check:modules: ${p}`);
   if (problems.length > 0) {
     console.log(

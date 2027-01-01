@@ -7,7 +7,8 @@ import {
   FEATURE_CYCLE,
   featureCycles,
   rewrite,
-} from "./check-modules";
+  touches,
+} from "../web/scripts/check-modules";
 
 const F = "packages/dispatch/web/src/features";
 
@@ -110,9 +111,39 @@ describe("compare", () => {
   test("a rule listed more often than at the change base fails, and fewer passes", () => {
     const grew = compare("list", [a, b], [a, b], [a]).problems;
     expect(grew).toEqual([
-      "list: r lists 2 entries, above the 1 at the change base; the list only gets shorter",
+      "list: r lists 2 entries for the files this change touches, above the 1 at the change base; the list only gets shorter",
     ]);
     expect(compare("list", [a], [a], [a, b]).problems).toEqual([]);
+  });
+
+  test("a difference in a file the change does not touch is drift, and the list may record it", () => {
+    // Main added breach b of file x; this change touches only file w.
+    const isTouched = touches(new Set(["w"]));
+    const stays = compare("list", [a, b], [a], [a], isTouched);
+    expect(stays.problems).toEqual([]);
+    expect(stays.drift).toEqual(["new r: x -> z"]);
+    expect(compare("list", [a, b], [a, b], [a], isTouched).problems).toEqual([]);
+    // It may not list an entry that is neither at the base nor a breach.
+    const made: Entry = { rule: "r", from: "x", to: "made-up", owner: "INFRA-1" };
+    expect(compare("list", [a], [a, made], [a], isTouched).problems).toHaveLength(1);
+    // The same breach in a file the change touches fails.
+    expect(compare("list", [a, b], [a], [a], touches(new Set(["x"]))).problems).toEqual([
+      "new r: x -> z",
+    ]);
+  });
+
+  test("a feature-cycle entry belongs to the files of its first folder", () => {
+    const edge: Entry = { rule: FEATURE_CYCLE, from: "inbox", to: "agents", owner: "INFRA-1" };
+    expect(touches(new Set([`${F}/inbox/Inbox.tsx`]))(edge)).toBe(true);
+    expect(touches(new Set([`${F}/agents/A.tsx`]))(edge)).toBe(false);
+  });
+
+  test("a file moved whole keeps its rule's count", () => {
+    const from: Entry = { rule: "r", from: "old.ts", to: "y", owner: "INFRA-1" };
+    const to: Entry = { ...from, from: "new.ts" };
+    expect(
+      compare("list", [to], [to], [from], touches(new Set(["old.ts", "new.ts"]))).problems
+    ).toEqual([]);
   });
 });
 

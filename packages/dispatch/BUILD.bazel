@@ -760,7 +760,7 @@ bun_script_test(
 bun_script_test(
     name = "check_modules",
     size = "small",
-    timeout = "moderate",
+    timeout = "short",
     command = [
         "bun",
         "packages/dispatch/web/scripts/check-modules.ts",
@@ -768,6 +768,7 @@ bun_script_test(
     data = [
         "tsconfig.base.json",
         "tsconfig.json",
+        "web/scripts/change-base.ts",
         "web/scripts/check-modules.ts",
         "web/tsconfig.app.json",
         "web/tsconfig.scripts.json",
@@ -777,19 +778,26 @@ bun_script_test(
         "//:.dependency-cruiser-known-feature-cycles.json",
         "//:.dependency-cruiser-known-violations.json",
         "//packages/proof-editor:design_lint_sources",
+        "@design_lint_base//:base",
         "@dispatch_modules_base//:base",
     ],
     directory = "",
-    env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)"},
+    env = {
+        "CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)",
+        "TREE_BASE_STATE": "$(rlocationpath @design_lint_base//:base)",
+    },
     tools = ["node"],
 )
 
 bun_test(
     name = "check_modules_test",
     size = "small",
-    srcs = ["web/scripts/check-modules.test.ts"],
-    bun_args = ["web/scripts/check-modules.test.ts"],
-    data = ["web/scripts/check-modules.ts"],
+    srcs = ["scripts/check-modules.test.ts"],
+    bun_args = ["scripts/check-modules.test.ts"],
+    data = [
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+    ],
     script = "test:harness",
 )
 

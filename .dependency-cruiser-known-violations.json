@@ -1027,6 +1027,12 @@
   },
   {
     "rule": "shared-imports-no-feature",
+    "from": "packages/dispatch/web/src/api/corrected-post-marks.ts",
+    "to": "packages/dispatch/web/src/features/refs/post-marks.ts",
+    "owner": "INFRA-7103"
+  },
+  {
+    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/api/corrected-post.ts",
     "to": "packages/dispatch/web/src/features/refs/post-marks.ts",
     "owner": "INFRA-7103"
