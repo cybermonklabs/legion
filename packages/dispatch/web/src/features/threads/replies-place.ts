@@ -126,7 +126,6 @@ export function useRepliesPlace(
   if (open && order === "newest" && count > placed.current.count && area.current !== null) {
     stood.current = readersPlace(area.current);
   }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `unread` is a trigger: the commit that marks the unread replies can come after the conversation opens and change no size, and the effect then finds the first of them in the page
   useLayoutEffect(() => {
     const was = placed.current;
     placed.current = { count, open, order };
@@ -168,6 +167,9 @@ export function useRepliesPlace(
       }
     }
     held.current?.keep();
-  }, [area, count, mine, open, order, sent, unread]);
+  }, [area, count, mine, open, order, sent]);
+  useLayoutEffect(() => {
+    if (unread) held.current?.keep();
+  }, [unread]);
   useEffect(() => () => held.current?.letGo(), []);
 }
