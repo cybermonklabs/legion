@@ -47,8 +47,9 @@ const staleRefusalsWait = 3 * time.Minute
 // The same rollback, but the tester hands off another head than the implementer's, where the
 // review's launch starts. The import cannot prove that Dispatch's attempt of the tester tested that
 // head, so it gives Dispatch no pass, and Dispatch refuses the review's continuation as stale at each
-// try. The architect hears of it once: at the second refusal of the same kept request, with
-// Dispatch's refusal, and not again after a restart.
+// try. The architect hears of it once: at the first refusal of a retry the daemon scheduled after
+// Dispatch's first refusal of the same kept request, with Dispatch's refusal, and not again after a
+// restart.
 func TestTheArchitectHearsOnceOfAContinuationDispatchRefusesAsStale(t *testing.T) {
 	t.Parallel()
 	b := seedRolledBackReview(t, true)

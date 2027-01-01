@@ -22,10 +22,11 @@ body: |-
   A test that the release before ended with a pass, while the review after it waited, now gives
   that pass to Dispatch on the launch the import gave the test, and the review goes on once the
   checks that Dispatch holds at the tested head pass the test. When
-  Dispatch refuses a second time, as stale, to continue a run that the release before started, the
-  issue's architect gets one notice that names the refusal and what Dispatch holds of the run's
-  inputs. A refusal after the run ended, or after the issue moved to another generation, tells
-  nothing.
+  Dispatch refuses, as stale, to continue a run that the release before started, and refuses again
+  at a retry that the daemon scheduled after that refusal, the issue's architect gets one notice
+  that names the refusal and what Dispatch holds of the run's inputs. Another read of the issue that
+  comes at once after the first refusal tells nothing. A refusal after the run
+  ended, or after the issue moved to another generation, tells nothing.
   The import of an issue that the release before re-admitted with its run at a new generation now
   counts the runs that the new generation carried from the earlier one: a carried step keeps its own
   attempt and pass, and the import makes up no run in its place.

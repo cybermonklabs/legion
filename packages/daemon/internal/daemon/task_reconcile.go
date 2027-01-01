@@ -43,6 +43,7 @@ type taskHintRead struct {
 	hint            intake.IssueHint
 	discoverOutside bool
 	refreshRank     bool
+	retried         bool
 	complete        []func(error)
 }
 
@@ -91,10 +92,14 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
-	return q.offerIssue(ctx, hint, nil, complete)
+	return q.offerIssue(ctx, hint, nil, complete, false)
 }
 
-func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, replayGuard func() error, complete func(error)) bool {
+func (q *taskIssueQueue) offerRetry(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+	return q.offerIssue(ctx, hint, nil, complete, true)
+}
+
+func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, replayGuard func() error, complete func(error), retried bool) bool {
 	if q.life != nil && replayGuard == nil {
 		ctx = q.life
 	}
@@ -111,6 +116,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 	if coalesce && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
+		pending.reload.retried = pending.reload.retried || retried
 		if hint.Revision > pending.reload.hint.Revision {
 			pending.reload.hint = hint
 		}
@@ -124,7 +130,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		q.mu.Unlock()
 		return false
 	}
-	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, refreshRank: refreshRank}
+	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, refreshRank: refreshRank, retried: retried}
 	if complete != nil {
 		item.complete = append(item.complete, complete)
 	}
@@ -135,9 +141,12 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 			if pending.reload == item {
 				pending.reload = nil
 			}
-			current, discoverOutside, refreshRank := item.hint, item.discoverOutside, item.refreshRank
+			current, discoverOutside, refreshRank, scheduled := item.hint, item.discoverOutside, item.refreshRank, item.retried
 			q.mu.Unlock()
 			ctx = pg.ForConcurrentWorker(ctx)
+			if scheduled {
+				ctx = withScheduledRetry(ctx)
+			}
 			if q.ready != nil {
 				select {
 				case <-ctx.Done():
@@ -828,7 +837,9 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
-	spec.ReplayIssue = q.offerIssue
+	spec.ReplayIssue = func(ctx context.Context, hint intake.IssueHint, replayGuard func() error, complete func(error)) bool {
+		return q.offerIssue(ctx, hint, replayGuard, complete, false)
+	}
 	spec.DispatchGap = func() {
 		q.requestRoster()
 		q.work.wakeIssueRelist()
@@ -2462,7 +2473,7 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	}
 	for issue, revision := range reads {
 		hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
-		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
+		if !q.offerRetry(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
 			q.deferRead(hint)
 		}
 	}
@@ -2474,16 +2485,33 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	}
 }
 
-// retryNow reads one issue whose retry is owed, before the timer of all owed reads.
+// retryNow reads one issue whose retry is owed, before the timer of all owed reads. It answers an
+// event, a launcher's state report, so its read is not a retry the queue scheduled.
 func (q *taskIssueQueue) retryNow(issue string) {
+	q.readOwed(issue, false)
+}
+
+// readOwed reads one issue whose retry is owed; scheduled says that a timer of the queue makes it.
+func (q *taskIssueQueue) readOwed(issue string, scheduled bool) {
 	q.mu.Lock()
 	revision, owed := q.retryReads[issue]
 	delete(q.retryReads, issue)
 	q.mu.Unlock()
 	hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
-	if owed && !q.offer(q.life, hint, q.retryAfter(q.life, hint)) {
+	if owed && !q.offerIssue(q.life, hint, nil, q.retryAfter(q.life, hint), scheduled) {
 		q.deferRead(hint)
 	}
+}
+
+type scheduledRetryKey struct{}
+
+func withScheduledRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scheduledRetryKey{}, true)
+}
+
+func scheduledRetry(ctx context.Context) bool {
+	scheduled, _ := ctx.Value(scheduledRetryKey{}).(bool)
+	return scheduled
 }
 
 // readSoon owes a read of the issue and makes it after formerAgentRetry, also when more than one asks.
@@ -2495,7 +2523,7 @@ func (q *taskIssueQueue) readSoon(hint intake.IssueHint) {
 	}
 	time.AfterFunc(formerAgentRetry, func() {
 		q.soon.Delete(hint.Issue)
-		q.retryNow(hint.Issue)
+		q.readOwed(hint.Issue, true)
 	})
 }
 

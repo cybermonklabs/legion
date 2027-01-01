@@ -1089,7 +1089,7 @@ func (w *workflowRuntime) tellOfStaleContinuation(ctx context.Context, issue str
 		return reason
 	}
 	return api.KeepStaleContinuationNotice(ctx, w.pool, w.records, issue, stage.PendingRun, stage.ID+"/"+stage.PendingRun+"/continuation",
-		describe, w.clockNow())
+		describe, w.clockNow(), scheduledRetry(ctx))
 }
 
 func (w *workflowRuntime) forwardEndedImportedRuns(ctx context.Context, issue string, stage store.TaskWorkflowImportStage) error {
