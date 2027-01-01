@@ -53,22 +53,58 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	if err := cancel.Decide(ctx, pool, failed.ID, failed.Owner, at(11), cancel.OutcomeFailed); err != nil {
 		t.Fatal(err)
 	}
-	if got := record(t, pool, d, at(20)); got != cancel.EventReopened {
-		t.Fatalf("a delivery of the failed event again = %s, want reopened", got)
+	stale := d
+	stale.IssuedAt = d.IssuedAt.Add(-time.Second)
+	if got := record(t, pool, stale, at(15)); got != cancel.EventUnchanged {
+		t.Fatalf("an older issuance of the failed event = %s, want unchanged", got)
+	}
+	if outcome := decision(t, pool, recorded.ID); outcome != string(cancel.OutcomeFailed) {
+		t.Fatalf("the failed event after an older issuance is %q, want still failed", outcome)
+	}
+	marker("guid-marker-failed")
+	notices = append(notices, notified())
+	if got := record(t, pool, d, at(16)); got != cancel.EventReopened {
+		t.Fatalf("a repeat of the failed event's own issuance = %s, want reopened", got)
 	}
 	notices = append(notices, notified())
 	reopened := want
-	reopened.ReceivedAt, reopened.NextDueAt = at(20), at(20)
+	reopened.ReceivedAt, reopened.NextDueAt = at(16), at(16)
+	if again := due(t, pool, at(16)); !reflect.DeepEqual(again, []cancel.Event{reopened}) {
+		t.Fatalf("the failed event replayed at the same issuance = %+v, want it open, due at its new receipt, with no reads: %+v", again, reopened)
+	}
+	retried := claim(t, pool, at(17))
+	if err := cancel.Decide(ctx, pool, retried.ID, retried.Owner, at(18), cancel.OutcomeFailed); err != nil {
+		t.Fatal(err)
+	}
+
+	reissued := d
+	reissued.IssuedAt = at(19)
+	if got := record(t, pool, reissued, at(20)); got != cancel.EventReopened {
+		t.Fatalf("a later issuance of the failed event = %s, want reopened", got)
+	}
+	notices = append(notices, notified())
+	reopened.IssuedAt, reopened.ReceivedAt, reopened.NextDueAt = at(19), at(20), at(20)
 	if again := due(t, pool, at(20)); !reflect.DeepEqual(again, []cancel.Event{reopened}) {
-		t.Fatalf("the failed event delivered again = %+v, want it open, due at its receipt, with no reads: %+v", again, reopened)
+		t.Fatalf("the failed event issued again = %+v, want it open, due at its receipt, with no reads: %+v", again, reopened)
 	}
 
 	handedOff := claim(t, pool, at(21))
 	if err := cancel.Decide(ctx, pool, handedOff.ID, handedOff.Owner, at(22), cancel.OutcomeHandedOff); err != nil {
 		t.Fatal(err)
 	}
-	if got := record(t, pool, d, at(30)); got != cancel.EventReopened {
-		t.Fatalf("a delivery of the handed-off event again = %s, want reopened", got)
+	for _, repeat := range []cancel.Delivery{reissued, d} {
+		if got := record(t, pool, repeat, at(30)); got != cancel.EventUnchanged {
+			t.Fatalf("a repeat issued at %s of the handed-off event issued at %s = %s, want unchanged", repeat.IssuedAt, reissued.IssuedAt, got)
+		}
+	}
+	if outcome := decision(t, pool, recorded.ID); outcome != string(cancel.OutcomeHandedOff) {
+		t.Fatalf("the handed-off event after repeats of its own and an earlier issuance is %q, want still handed off", outcome)
+	}
+	marker("guid-marker-handed-off")
+	notices = append(notices, notified())
+	reissued.IssuedAt = at(29)
+	if got := record(t, pool, reissued, at(30)); got != cancel.EventReopened {
+		t.Fatalf("a later issuance of the handed-off event = %s, want reopened", got)
 	}
 	notices = append(notices, notified())
 
@@ -76,8 +112,12 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	if err := cancel.Decide(ctx, pool, cancelled.ID, cancelled.Owner, at(32), cancel.OutcomeCancelled); err != nil {
 		t.Fatal(err)
 	}
-	if got := record(t, pool, d, at(40)); got != cancel.EventUnchanged {
-		t.Fatalf("a delivery of the cancelled event again = %s, want unchanged", got)
+	later := reissued
+	later.IssuedAt = at(39)
+	for _, repeat := range []cancel.Delivery{reissued, later} {
+		if got := record(t, pool, repeat, at(40)); got != cancel.EventUnchanged {
+			t.Fatalf("a repeat issued at %s of the cancelled event issued at %s = %s, want unchanged", repeat.IssuedAt, reissued.IssuedAt, got)
+		}
 	}
 	if outcome := decision(t, pool, recorded.ID); outcome != string(cancel.OutcomeCancelled) {
 		t.Fatalf("the cancelled event delivered again is %q, want still cancelled", outcome)
@@ -90,8 +130,10 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	if err := cancel.Decide(ctx, pool, kept.ID, kept.Owner, at(51), cancel.OutcomeKept); err != nil {
 		t.Fatal(err)
 	}
-	if got := record(t, pool, keptDelivery, at(60)); got != cancel.EventUnchanged {
-		t.Fatalf("a delivery of the kept event again = %s, want unchanged", got)
+	keptAgain := keptDelivery
+	keptAgain.IssuedAt = at(59)
+	if got := record(t, pool, keptAgain, at(60)); got != cancel.EventUnchanged {
+		t.Fatalf("a later issuance of the kept event = %s, want unchanged", got)
 	}
 	if outcome := decision(t, pool, kept.ID); outcome != string(cancel.OutcomeKept) {
 		t.Fatalf("the kept event delivered again is %q, want still kept", outcome)
@@ -106,7 +148,7 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	marker("guid-marker-2")
 	notices = append(notices, notified())
 
-	wantNotices := []string{"", "guid-marker-1", "", "", "", "", "guid-marker-2"}
+	wantNotices := []string{"", "guid-marker-1", "guid-marker-failed", "", "", "guid-marker-handed-off", "", "", "", "guid-marker-2"}
 	if !slices.Equal(notices, wantNotices) {
 		t.Fatalf("the notifications = %q, want %q: one for each insert and reopen, none for a delivery left as it stands", notices, wantNotices)
 	}
@@ -228,8 +270,10 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	step("guid-old", ago(73*time.Hour), ago(73*time.Hour), 1, 202, cancel.OutcomeKept)
 	step("guid-recent-call", ago(73*time.Hour), ago(2*time.Hour), 4, 202, cancel.OutcomeKept)
 	step("guid-reopened", ago(74*time.Hour), ago(74*time.Hour), 2, 409, cancel.OutcomeFailed)
-	if got := record(t, pool, delivery("guid-reopened"), ago(time.Hour)); got != cancel.EventReopened {
-		t.Fatalf("guid-reopened delivered again = %s", got)
+	reissued := delivery("guid-reopened")
+	reissued.IssuedAt = ago(time.Hour)
+	if got := record(t, pool, reissued, ago(time.Hour)); got != cancel.EventReopened {
+		t.Fatalf("guid-reopened issued again = %s", got)
 	}
 	record(t, pool, delivery("guid-held"), ago(75*time.Hour))
 	if held, ok, err := cancel.Claim(ctx, pool, claimer, ago(time.Second), now.Add(30*time.Second), now.Add(time.Minute)); err != nil || !ok || held.GUID != "guid-held" {

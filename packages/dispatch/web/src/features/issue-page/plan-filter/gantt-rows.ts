@@ -1,13 +1,13 @@
-import type { StepTask } from "@legion/contracts";
-import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
-
-import { roleDocument } from "../../../api/issue-cache";
 import type {
   ArtifactBlock,
   BlockAttributeValue,
   IssueDetails,
   IssueSteps,
-} from "../../../api/types";
+  StepTask,
+} from "@legion/contracts";
+import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
+
+import { roleDocument } from "../../../api/issue-cache";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { PLAN_TASK, PLAN_TASK_NAME } from "../../steps/steps-model";
 import { drawnLine, firstLineOf } from "../first-line";

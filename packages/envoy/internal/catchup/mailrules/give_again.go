@@ -93,6 +93,9 @@ func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
 	return GiveAgainDecision{Status: "marked", Stretch: &stretch, EndsOpen: f.Open != nil}
 }
 
+// EndedBy says that the stretch was marked 72 hours ago. Each copy that it names stood by then, so none is left.
+func (s ReplayStretch) EndedBy(now int64) bool { return now-s.GivenAt >= mailKeptMS }
+
 // AdvanceReplay accepts cumulative receipts only for the current showing.
 // A named copy confirms all lower copies the library got, not every integer in the interval.
 func AdvanceReplay(open *ReplayStretch, receipts []ReplayReceipt) *ReplayStretch {
@@ -123,7 +126,7 @@ type ReplayCopyFacts struct {
 }
 
 // JudgeReplayCopy never gives old daemon instructions or project-removal commands again.
-// An absent copy is skipped; an unanswered copy waits regardless of its age.
+// An absent copy is skipped; an unanswered copy waits regardless of its age, until the stretch ends.
 func JudgeReplayCopy(stretch ReplayStretch, copy ReplayCopyFacts) string {
 	if copy.Seq < stretch.Next || copy.Seq > stretch.To {
 		return "outside"

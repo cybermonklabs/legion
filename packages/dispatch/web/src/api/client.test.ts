@@ -172,47 +172,6 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
-const RUN_STREAM = "/api/v2/asks/a/rewrites/stream?at=2026-12-30T03%3A17%3A43.824174Z";
-
-test("a Rewrite stream refused by the old server retries with the same run selector", async () => {
-  const frame = 'event: draft\ndata: {"body":"Read the second run."}\n\n';
-  const stub = scriptedFetch([
-    () =>
-      Response.json(
-        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "at" },
-        { status: 400 }
-      ),
-    () => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }),
-  ]);
-  const wait = recordedSleep();
-  const api = createApiClient(stub.fetch, undefined, wait.sleep);
-
-  const response = await api.readStream(RUN_STREAM, new AbortController().signal);
-  expect(await response.text()).toBe(frame);
-  expect(stub.requests.map(({ path }) => path)).toEqual([RUN_STREAM, RUN_STREAM]);
-  expect(wait.waits).toHaveLength(1);
-});
-
-test("a Rewrite stream that refuses another query key fails without a retry", async () => {
-  const stub = scriptedFetch([
-    () =>
-      Response.json(
-        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "unknown" },
-        { status: 400 }
-      ),
-  ]);
-  const wait = recordedSleep();
-  const api = createApiClient(stub.fetch, undefined, wait.sleep);
-  const path = `${RUN_STREAM}&unknown=1`;
-
-  await expect(api.readStream(path, new AbortController().signal)).rejects.toMatchObject({
-    code: "QUERY_KEY_UNKNOWN",
-    status: 400,
-  });
-  expect(stub.requests.map((request) => request.path)).toEqual([path]);
-  expect(wait.waits).toEqual([]);
-});
-
 function problem(
   status: number,
   title: string,
@@ -341,8 +300,8 @@ test("a rebuild of supplied markdown carries its count of deletes, and one from 
   );
   await api.rebuildArtifact("artifact-1", undefined, { key: "rebuild-2" });
   expect(stub.requests.map(({ init, path }) => [path, JSON.parse(String(init?.body))])).toEqual([
-    ["/api/v1/artifacts/artifact-1/rebuild", { delete_count: 2, markdown: "# Notes\n" }],
-    ["/api/v1/artifacts/artifact-1/rebuild", {}],
+    ["/api/v2/artifacts/artifact-1/rebuilds", { delete_count: 2, markdown: "# Notes\n" }],
+    ["/api/v2/artifacts/artifact-1/rebuilds", {}],
   ]);
 });
 
@@ -461,7 +420,7 @@ test("a media reread can bypass the browser's immutable response cache", async (
     () => new Response("synthetic", { headers: { "Content-Disposition": "attachment" } }),
   ]);
   const api = createApiClient(stub.fetch);
-  await api.getArtifactVersion("artifact-1", 1, { cache: "no-store" });
+  await api.getArtifactVersionBytes("artifact-1", 1, { cache: "no-store" });
   expect(stub.requests).toHaveLength(1);
   expect(stub.requests[0]?.init?.cache).toBe("no-store");
 });
@@ -489,8 +448,7 @@ test("a hidden Inbox tab downloads an attachment without waiting for timers", as
   };
   Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
   try {
-    const answer = await api.getArtifactVersion("artifact-1", 1);
-    if (!("blob" in answer)) throw new Error("expected an attachment");
+    const answer = await api.getArtifactVersionBytes("artifact-1", 1);
     expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
   } finally {
     if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
@@ -524,7 +482,7 @@ test("an attachment download resumes when its tab hides during a yield", async (
     return -1;
   };
   Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
-  const download = api.getArtifactVersion("artifact-1", 1).then((answer) => {
+  const download = api.getArtifactVersionBytes("artifact-1", 1).then((answer) => {
     completed = true;
     return answer;
   });
@@ -537,7 +495,6 @@ test("an attachment download resumes when its tab hides during a yield", async (
     await nextTask();
     expect(completed).toBe(true);
     const answer = await download;
-    if (!("blob" in answer)) throw new Error("expected an attachment");
     expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
   } finally {
     if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");

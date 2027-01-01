@@ -132,7 +132,8 @@ func readNativeRunFacts(ctx context.Context, q store.Queryer, issue, project str
 	}); err != nil {
 		return facts, err
 	}
-	return facts, facts.readReports(ctx, q, cut)
+	err := facts.readReports(ctx, q, cut)
+	return facts, err
 }
 
 func (facts *nativeRunFacts) readImports(ctx context.Context, q store.Queryer, imported map[string]time.Time) error {

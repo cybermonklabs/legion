@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,8 +18,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -573,6 +576,27 @@ func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.
 	}, server.Client(), func() time.Time { return now }, nil)
 }
 
+func agentsAnswered(t *testing.T, handler http.Handler, path, query, login string) []string {
+	t.Helper()
+	target := path
+	if !strings.HasSuffix(path, "/agents") {
+		target += query
+	}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
+		items = apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
+	}
+	var ids []string
+	for _, item := range items {
+		ids = append(ids, item["session_id"].(string))
+	}
+	return ids
+}
+
 // An owner label cannot override the project's restrictions on any of the three surfaces.
 func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 	t.Parallel()
@@ -601,23 +625,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 	query := "?id=" + apitest.SightHiddenSession + "&id=" + seenSession + "&id=" + impostorSession
 	answered := func(t *testing.T, path, login string) []string {
 		t.Helper()
-		target := path
-		if !strings.HasSuffix(path, "/agents") {
-			target += query
-		}
-		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
-		}
-		var items []map[string]any
-		if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
-			items = apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
-		}
-		var ids []string
-		for _, item := range items {
-			ids = append(ids, item["session_id"].(string))
-		}
-		return ids
+		return agentsAnswered(t, f.Rig.Handler, path, query, login)
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, row := range []struct {
@@ -685,6 +693,73 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			!slices.ContainsFunc(asked, func(session podview.Session) bool { return session.ID == apitest.SightHiddenSession }) {
 			t.Errorf("the reader was asked for HIDDEN's pod without HIDDEN's session: %+v", asked)
 		}
+	}
+}
+
+// TestARequestListsAgentsByTheirPlaces serves the lists of agents from handlers that work in the request's role, which may
+// not read where a session worked. The outsider also sees the session of their own pod, which no project places.
+func TestARequestListsAgentsByTheirPlaces(t *testing.T) {
+	t.Parallel()
+	const (
+		seenSession = "session-of-SEEN-0001"
+		ownSession  = "session-of-nowhere-0001"
+	)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[` +
+			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"example-pod-hidden","machine_label":"example-devpods","last_seen":300},` +
+			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"` + ownSession + `","title":"own","machine_id":"example-listener","host":"example-pod-own","machine_label":"example-devpods","last_seen":100}]`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
+		apitest.SightHiddenSession: {Pod: "example-pod-hidden"},
+		seenSession:                {Pod: "example-pod-seen"},
+		ownSession:                 {Pod: "example-pod-own", Owner: apitest.SightOutsider},
+	}}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
+		apitest.SeedExec(t, f.Rig.Database, "place "+seenSession+" in SEEN",
+			`insert into session_projects (session_id, project_key) values ($1, $2)`, seenSession, apitest.SightSeen)
+	})
+	var paths, routes []string
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
+			paths, routes = append(paths, prefix+route), append(routes, "GET "+prefix+route)
+		}
+	}
+	handler := testserver.RoutesOnRequests(t, f.Rig.Database, f.Rig.Served, routes...)
+	query := "?id=" + apitest.SightHiddenSession + "&id=" + seenSession + "&id=" + ownSession
+	for _, path := range paths {
+		for login, want := range map[string][]string{
+			apitest.SightOutsider: {seenSession, ownSession},
+			apitest.SightControl:  {apitest.SightHiddenSession, seenSession},
+		} {
+			got := agentsAnswered(t, handler, path, query, login)
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("GET %s as %s answered sessions %v, want %v", path, login, got, want)
+			}
+		}
+	}
+}
+
+// TestAnOwnerQuestionOfSightGivesBackIdsAlone: the statement runs as the tables' owner, so it answers only an id that it was
+// asked about.
+func TestAnOwnerQuestionOfSightGivesBackIdsAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	person := model.Viewer{Person: "alice@example.com", Open: true, AnyPrivate: true}
+	rows, err := database.Pool.Query(t.Context(), core.OwnedPodSessionsStatementForTest,
+		[]string{"session-of-alices-pod", "session-of-bobs-pod"}, []string{"alice@example.com", "bob@example.com"}, person.Person, access.VisibilityArgument(person))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]any{{"session-of-alices-pod"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the statement answers the rows %v, want %v alone", got, want)
 	}
 }
 
