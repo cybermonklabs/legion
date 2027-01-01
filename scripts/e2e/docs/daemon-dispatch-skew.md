@@ -106,7 +106,8 @@ To find each checkout, the script takes the first regular file that `git ls-tree
 The directory that holds the resolved file is the checkout, so a checkout that is a link, or a tree of links to each file as a Bazel sandbox gives it, runs from the directory that holds the files.
 Then the script compares the checkout with its commit at each path where the daemon commit and the Dispatch commit differ, as `git diff-tree` lists them, with the `git status` comparison that the check of the `.sum` files below makes: the checkout must hold each such file of its commit with the commit's contents, and no such file that its commit lacks.
 So the checkout of the other commit fails, also when the two commits share their first file, as the two pinned commits do.
-A file that cannot be read, or a checkout that is not its commit's, makes the script exit 3 before it starts Oh My Pi or a container.
+A first file that cannot be read or is not its commit's, or a difference at one of those paths, makes the script exit 3 before it starts Oh My Pi or a container.
+The script compares no other file of the checkout: the build action that wrote it checks each commit out from that commit's tree and counts its files and links ([`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md)), and these checks only tell the two checkouts apart and find their files.
 The check of the `.sum` files [below](#output-and-exit-status) reads each commit's tree into a scratch index with `git read-tree`, and compares the checkout with that index alone, with `core.fileMode=false`: the check compares the contents of each `.sum` file, not its mode, since a Bazel output is mode 0555.
 It drops the column of `git status` that compares the index with `HEAD`, since the scratch repository's `HEAD` names no commit of either tree.
 
