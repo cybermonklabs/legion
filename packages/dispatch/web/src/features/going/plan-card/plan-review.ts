@@ -63,7 +63,7 @@ export function approveHeld(
   rows: readonly PlanRow[],
   ticks: Ticks,
   edits: RowEdits,
-  values: ValueEdits = {}
+  values: ValueEdits
 ): string | undefined {
   const ticked = reviewRows(rows).filter((row) => isTicked(ticks, row.row));
   if (ticked.length === 0) return "No change is ticked.";
@@ -89,7 +89,7 @@ export interface ApproveState {
   readonly readable: boolean;
   readonly reading: boolean;
   readonly ticks: Ticks;
-  readonly values?: ValueEdits;
+  readonly values: ValueEdits;
 }
 
 export function approveRefusal(
@@ -108,7 +108,7 @@ export function reviewOf(
   plan: ChangePlan,
   ticks: Ticks,
   edits: RowEdits,
-  valueEdits: ValueEdits = {}
+  valueEdits: ValueEdits
 ): PlanReview {
   return {
     decision: "approve",
