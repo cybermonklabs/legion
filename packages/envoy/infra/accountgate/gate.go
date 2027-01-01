@@ -116,14 +116,14 @@ type gate struct {
 // not the one of last, shows another hash or has not succeeded. The key is gone before the Job starts, and
 // stands again only after a pass.
 //
-// Where servers lack the pod template of now, it takes the proof away. It waits for each to which the
-// StatefulSet gives the template, whatever holds the roll, as long as a deploy of the StatefulSet may take
-// (core.NATSDeploymentWait). It fails where the StatefulSet does not give one the template and nothing holds
-// that server, and passes without a comparison where r.RollPartition or an entry of topology.LackingServers
-// holds each such server, and names them. The Job that makes stores then has to ask for the key itself. Only
-// where a comparison is due does a server lack the template that has no pod and comes back with it, or that
-// has it and would come back without it. Where each server has the template and a comparison is due, it waits
-// as long until the StatefulSet counts no more pods than it declares servers.
+// Where servers lack the pod template of now, it takes the proof away. It waits for each that Kubernetes
+// restarts with the template, or that has no pod and comes back with it, whatever holds the roll, as long as
+// a deploy of the StatefulSet may take (core.NATSDeploymentWait). It fails where Kubernetes does neither with
+// a server and nothing holds that server, and passes without a comparison where r.RollPartition or an entry
+// of topology.LackingServers holds each such server, and names them. The Job that makes stores then has to
+// ask for the key itself. Only where a comparison is due does a server lack the template that has no pod and
+// comes back with it, or that has it and would come back without it. Where each server has the template and a
+// comparison is due, it waits as long until the StatefulSet counts no more pods than it declares servers.
 //
 // On a hub without accounts it asks nothing and touches no proof: one that stands in its namespace is
 // another hub's.

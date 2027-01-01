@@ -617,6 +617,44 @@ func TestLiveAccountsAreProvedByTheRunThatBeganLast(t *testing.T) {
 	}
 }
 
+// A run looks at its mark before it writes the proof. Where another run begins between the two, the write
+// fails and no proof stands.
+func TestLiveAccountsAreNotProvedWhereAnotherRunBeginsAfterTheLook(t *testing.T) {
+	t.Parallel()
+	held := &proofs{}
+	run, err := natsproof.Remove(t.Context(), held)
+	require.NoError(t, err)
+	var second string
+	held.proving = func() {
+		second, err = natsproof.Remove(t.Context(), held)
+		require.NoError(t, err)
+	}
+	require.ErrorContains(t, natsproof.Write(t.Context(), held, run, strings.Repeat("0a", 32)), "has been modified")
+	require.NotEmpty(t, second)
+	_, ok := held.proof(t)
+	require.False(t, ok)
+}
+
+// A change of another key while the accounts are compared does not stop the proof, and stays.
+func TestLiveAccountsAreProvedWhereAnotherKeyChanges(t *testing.T) {
+	t.Parallel()
+	held := &proofs{data: map[string]string{"other": "before"}}
+	hub, _ := answeringHub(t, openFile(t), func(int, []natscensus.ServerAccounts) {
+		object, err := held.Get(t.Context())
+		require.NoError(t, err)
+		object.Data["other"] = "after"
+		_, err = held.Update(t.Context(), object)
+		require.NoError(t, err)
+	})
+	hub.Proofs = held
+	digest, err := natsproof.Prove(testwait.Context(t), hub)
+	require.NoError(t, err)
+	object, err := held.Get(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, digest, object.Data[natsproof.LayoutKey])
+	require.Equal(t, "after", object.Data["other"])
+}
+
 // A run that cannot remove the last proof reads nothing of the hub.
 func TestLiveAccountsAreNotReadWhileAnOldProofStands(t *testing.T) {
 	t.Parallel()

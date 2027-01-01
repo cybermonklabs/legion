@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -100,29 +101,35 @@ func (g gate) lacking(ctx context.Context, hub *appsv1.StatefulSet) ([]server, e
 			return nil, fmt.Errorf("the pod %s/%s: %w", hub.Namespace, name, kubeclient.WithoutAddress(err))
 		}
 		s := server{name: name, place: i}
-		switch has, gets := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision, getsTemplate(hub, i); {
+		has := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision
+		switch gets := startsWithTemplate(hub, i); {
 		case has && gets:
 			continue
 		case has:
 			s.lack = reverts
-		case !gets:
-			s.lack = lags
-		case away:
+		case gets && away:
 			s.lack = comesBack
-		default:
+		case gets && (inRoll(hub, i) || pod.DeletionTimestamp != nil):
 			s.lack = rolls
+		default:
+			s.lack = lags
 		}
 		lacking = append(lacking, s)
 	}
 	return lacking, nil
 }
 
-func getsTemplate(hub *appsv1.StatefulSet, place int) bool {
-	if hub.Status.CurrentRevision == hub.Status.UpdateRevision {
-		return true
-	}
+func startsWithTemplate(hub *appsv1.StatefulSet, place int) bool {
+	return hub.Status.CurrentRevision == hub.Status.UpdateRevision || onDelete(hub) || inRoll(hub, place)
+}
+
+func inRoll(hub *appsv1.StatefulSet, place int) bool {
 	rolling := hub.Spec.UpdateStrategy.RollingUpdate
-	return rolling != nil && rolling.Partition != nil && place >= int(*rolling.Partition)
+	return !onDelete(hub) && (rolling == nil || rolling.Partition == nil || place >= int(*rolling.Partition))
+}
+
+func onDelete(hub *appsv1.StatefulSet) bool {
+	return hub.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType
 }
 
 type look struct {
@@ -189,15 +196,23 @@ func (g gate) rolled(ctx context.Context) (hub *appsv1.StatefulSet, held bool, e
 	bounded, cancel := g.clock.WithTimeoutCause(ctx, rollBound, errRollBound)
 	defer cancel()
 	var last look
-	problem, said := "no look at its servers has succeeded", false
+	problem := "no look at its servers has succeeded"
+	var saidProblem, saidFailure sync.Once
+	sayOnce := func(said *sync.Once, why string) {
+		said.Do(func() {
+			g.say(fmt.Sprintf("The deploy waits, %d minutes at most, for %s: %s.", rollMinutes, g.name(), why))
+		})
+	}
 	err = g.until(bounded, func() (bool, error) {
 		now, err := g.look(bounded)
 		if err != nil {
+			if passing(err) && bounded.Err() == nil {
+				sayOnce(&saidFailure, "a look at its servers failed, and others follow: "+err.Error())
+			}
 			return false, err
 		}
-		if problem = now.problem(); problem != "" && now.waits() && !said {
-			said = true
-			g.say(fmt.Sprintf("The deploy waits, %d minutes at most, for %s: %s.", rollMinutes, g.name(), problem))
+		if problem = now.problem(); problem != "" && now.waits() {
+			sayOnce(&saidProblem, problem)
 		}
 		last = now
 		return !now.waits(), nil

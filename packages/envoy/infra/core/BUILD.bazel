@@ -290,7 +290,7 @@ _LAYOUTLIVE_PARTS = {
         "TestEveryClosedListFamilyAndLegionLaneStillLands",
         "TestNoAnswerFromCLIENTSLandsOnAProtectedFamily",
         "TestNoUserIsLeftInG",
-        "TestOnlyServingsLiveFramesReachASession",
+        "TestOnlyStoredMailboxFramesReachTheirSession",
         "TestTheCatchupSessionExportAnswersThroughCLIENTS",
         "TestTheHeldOperatorRestoresIntoJETSTREAM",
         "TestTodaysOperationsWorkThroughCLIENTS",

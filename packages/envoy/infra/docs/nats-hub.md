@@ -2698,9 +2698,12 @@ No account differs then, and the same refresh comes first.
 **It waits for the servers that start.**
 While the StatefulSet still gives its pod template to a server, the update waits for that server, 100 minutes at most, as a deploy of the StatefulSet itself does, and names it in one line.
 It waits as long for the end of a pod that the StatefulSet still counts and no longer declares.
+A lost connection to the Kubernetes API does not end the wait, and the update prints the first look that failed.
 Then it compares, and the comparison asks a server that does not answer yet, or still restores its stores, again, for five minutes.
 If the 100 minutes end first, the update fails, the key `layout` is gone, and the next deploy compares.
 So a hub whose StatefulSet has the annotation `pulumi.com/skipAwait` still gets its comparison in the same deploy.
+`AccountGate` waits there until each server has the template, and not until it is ready.
+So a server that still loads its stores when the five minutes end fails the update, and the next deploy compares.
 
 **The component of a hub with accounts takes the key `layout` away before it writes the StatefulSet.**
 So it does not stand from the first server that a change can reach until a comparison has passed, also where a deploy is cut off.
@@ -2720,6 +2723,8 @@ It compares in both cases.
 
 **While a setting holds the roll half way,** some servers lack the pod template of now.
 The update first waits for each that the StatefulSet still gives the template, also for one that has no pod for a moment.
+It does not wait for a server below the `partition` that still runs, since Kubernetes does not restart it.
+After a deploy back to the file before, such a server can still run the file that the hub left.
 Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of the others, the update passes, compares nothing and names them in one line.
 The key `layout` is gone then.
 `AccountGate` does not stop the Job that makes the stores in such a roll, so that Job has to ask for the key itself before it makes a store or gives one a new subject.

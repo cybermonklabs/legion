@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -100,7 +100,7 @@
- 			return nil, fmt.Errorf("the pod %s/%s: %w", hub.Namespace, name, kubeclient.WithoutAddress(err))
+@@ -102,7 +102,7 @@
  		}
  		s := server{name: name, place: i}
--		switch has, gets := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision, getsTemplate(hub, i); {
-+		switch has, gets := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision, away || getsTemplate(hub, i); {
+ 		has := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision
+-		switch gets := startsWithTemplate(hub, i); {
++		switch gets := away || startsWithTemplate(hub, i); {
  		case has && gets:
  			continue
  		case has:

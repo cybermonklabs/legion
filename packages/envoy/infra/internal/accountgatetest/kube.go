@@ -150,6 +150,9 @@ func (k *Kube) JobRequests() []string {
 	return slices.Clone(k.byJob)
 }
 
+// NoAnswer is the code for which Refuse ends the connection of each request in place of an answer.
+const NoAnswer = -1
+
 // Refuse answers each request of method for an object with code, and with the object again where code
 // is 0.
 func (k *Kube) Refuse(method, resource, namespace, name string, code int) {
@@ -215,6 +218,8 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	}
 	resource := path.Base(path.Dir(r.URL.Path))
 	switch code := k.refused[at]; {
+	case code == NoAnswer:
+		panic(http.ErrAbortHandler)
 	case code != 0:
 		k.fail(out, code, "the test refuses it")
 		return

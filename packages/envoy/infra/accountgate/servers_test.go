@@ -214,6 +214,71 @@ func TestAccountGateCompareWaitsForARollThatASettingHolds(t *testing.T) {
 	require.Equal(t, s.Digest(second), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
 }
 
+// Kubernetes restarts no server below the partition, and none at all with OnDelete. So after a way back in a
+// held roll, a server there still runs the file that the hub left, though the StatefulSet counts its roll as
+// ended. The deploy does not wait for that server: the setting or an entry holds it, or the deploy fails at
+// once. It waits where that server's pod already ends, since the next one has the template of now.
+func TestAccountGateCompareWaitsForNoServerThatNothingRestarts(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	one := accountgatetest.Members[1]
+	first := s.File(accountgatetest.Accounts)
+	s.requireCompared(first)
+	s.withdraw()
+	s.Roll(s.File(moreAccounts), 1)
+	s.Write(first)
+	s.holdFrom(2)
+	s.Take(2, first)
+
+	requireHeld := func(partition int, by string) {
+		t.Helper()
+		require.NoError(t, s.gateWithoutWaiting(first, partition))
+		require.Len(t, s.lines, 1)
+		require.Contains(t, s.lines[0], by)
+		for _, name := range accountgatetest.Members {
+			require.Equal(t, name == one, strings.Contains(s.lines[0], name), s.lines[0])
+		}
+		require.Zero(t, s.Jobs())
+		require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+	}
+	requireHeld(2, "setting")
+	require.ErrorContains(t, s.gateWithoutWaiting(first, 0), ": "+one+" lack its pod template")
+	s.restartOnDelete()
+	require.ErrorContains(t, s.gateWithoutWaiting(first, 0), ": "+one+" lack its pod template")
+	s.entry(byPerson)
+	requireHeld(0, topology.LackingServers)
+
+	s.holdFrom(2)
+	s.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: one, Namespace: accountgatetest.Namespace, DeletionTimestamp: new(metav1.Now()), Labels: map[string]string{appsv1.ControllerRevisionHashLabelKey: "older"}}})
+	now, ended := s.requireWaiting(first, 2, one)
+	s.Take(1, first)
+	now.Advance(time.Minute)
+	require.NoError(t, <-ended)
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, s.Digest(first), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+}
+
+// With OnDelete, Kubernetes gives each new pod the template of now, and the StatefulSet never counts a roll as
+// ended. So the deploy waits for a server without a pod, and compares once each server has the template.
+func TestAccountGateCompareOnAHubThatRestartsOnDelete(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	zero := accountgatetest.Members[0]
+	second := s.File(moreAccounts)
+	s.requireCompared(s.File(accountgatetest.Accounts))
+	s.withdraw()
+	s.Roll(second, 1)
+	s.restartOnDelete()
+	s.Delete("pods", accountgatetest.Namespace, zero)
+	now, ended := s.requireWaiting(second, 0, zero)
+	s.Take(0, second)
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.CurrentRevision = "older" })
+	now.Advance(time.Minute)
+	require.NoError(t, <-ended)
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, s.Digest(second), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+}
+
 // A server without a pod that comes back with the template of now lacks nothing. So while a comparison is
 // due, the deploy waits for it and compares, whatever the setting or an entry holds.
 func TestAccountGateCompareWaitsForAnAbsentServerThatASettingOrAnEntryNames(t *testing.T) {
@@ -245,7 +310,13 @@ func (s *stack) entry(text string) {
 
 func (s *stack) holdFrom(partition int32) {
 	s.ChangeSet(func(set *appsv1.StatefulSet) {
-		set.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: new(partition)}
+		set.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType, RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: new(partition)}}
+	})
+}
+
+func (s *stack) restartOnDelete() {
+	s.ChangeSet(func(set *appsv1.StatefulSet) {
+		set.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 	})
 }
 
@@ -257,6 +328,15 @@ func (s *stack) gateUntilItWaits(text string, partition int) (now *clocktest.Fak
 	go func() { end <- s.gate(text, partition) }()
 	testwait.Eventually(s.t, "the gate waits, or ends", func() bool { return len(now.Armed()) >= 2 || len(end) > 0 })
 	return now, end
+}
+
+func (s *stack) gateWithoutWaiting(text string, partition int) error {
+	s.t.Helper()
+	_, ended := s.gateUntilItWaits(text, partition)
+	if len(ended) == 0 {
+		require.FailNow(s.t, "the gate waits and does not end", "%s", s.lines)
+	}
+	return <-ended
 }
 
 func (s *stack) requireWaiting(text string, partition int, servers ...string) (now *clocktest.Fake, ended <-chan error) {
@@ -275,15 +355,15 @@ func (s *stack) requireStillWaiting(now *clocktest.Fake, ended <-chan error, ser
 	require.Equal(s.t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
 	require.Zero(s.t, s.Jobs())
 	for _, name := range accountgatetest.Members {
-		require.Equal(s.t, slices.Contains(servers, name), strings.Contains(s.lines[len(s.lines)-1], name), "%s in: %s", name, s.lines)
+		require.Equal(s.t, slices.Contains(servers, name), strings.Contains(strings.Join(s.lines, "\n"), name), "%s in: %s", name, s.lines)
 	}
 }
 
 // A deploy waits for each server that nothing holds and that the StatefulSet still gives its pod template,
 // also for one without a pod. The proof is gone before it waits. It does not wait for a server that the
-// setting holds. An answer of the API server that says to ask again does not end the wait, and it goes on
-// while the controller has not seen the last write. It lasts as long as the hub's own StatefulSet may take.
-// Then the deploy fails, and the next one compares.
+// setting holds. Neither an answer of the API server that says to ask again nor a lost connection ends the
+// wait, and it goes on while the controller has not seen the last write. It lasts as long as the hub's own
+// StatefulSet may take. Then the deploy fails, and the next one compares.
 func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -302,9 +382,11 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	s.Take(2, second)
 	now.Advance(time.Minute)
 	s.requireStillWaiting(now, ended, one, two)
-	s.Refuse("GET", "statefulsets", accountgatetest.Namespace, accountgatetest.StatefulSet, http.StatusServiceUnavailable)
-	now.Advance(time.Minute)
-	s.requireStillWaiting(now, ended, one, two)
+	for _, answer := range []int{http.StatusServiceUnavailable, accountgatetest.NoAnswer} {
+		s.Refuse("GET", "statefulsets", accountgatetest.Namespace, accountgatetest.StatefulSet, answer)
+		now.Advance(time.Minute)
+		s.requireStillWaiting(now, ended, one, two)
+	}
 	s.Refuse("GET", "statefulsets", accountgatetest.Namespace, accountgatetest.StatefulSet, 0)
 	s.Take(1, second)
 	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++ })
@@ -350,9 +432,10 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	s.requireCompared(first)
 }
 
-// Where the API server refuses each look at the servers and says to ask again, the deploy fails after the
-// same time, and names what it refused. Where only some looks were refused, the error says what the last one
-// that succeeded found, and names the refusal of the last look alone: none where that one succeeded.
+// Where the API server refuses each look at the servers and says to ask again, or its connection is lost, the
+// deploy fails after the same time, and names what failed. Where only some looks failed, the error says what
+// the last one that succeeded found, and names the failure of the last look alone: none where that one
+// succeeded. The first look that failed is said when it fails, and no later one.
 func TestAccountGateCompareFailsWhereItCannotLookAtTheServers(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -367,6 +450,12 @@ func TestAccountGateCompareFailsWhereItCannotLookAtTheServers(t *testing.T) {
 		s.Refuse("GET", resource, accountgatetest.Namespace, name, code)
 	}
 	const failed = "The last try failed: "
+	requireSaid := func(before int) {
+		t.Helper()
+		require.Len(t, s.lines, before+1)
+		require.Contains(t, s.lines[before], "a look at its servers failed")
+		require.Contains(t, s.lines[before], topology.LackingServers)
+	}
 	requireFailed := func(now *clocktest.Fake, ended <-chan error, found, last string) {
 		t.Helper()
 		now.Advance(core.NATSDeploymentWait)
@@ -380,8 +469,9 @@ func TestAccountGateCompareFailsWhereItCannotLookAtTheServers(t *testing.T) {
 	}
 	refuse("configmaps", topology.LackingServers, http.StatusServiceUnavailable)
 	now, ended := s.gateUntilItWaits(text, 0)
-	require.Empty(t, s.lines)
+	requireSaid(0)
 	requireFailed(now, ended, ": no look at its servers has succeeded", failed+"the ConfigMap "+accountgatetest.Namespace+"/"+topology.LackingServers)
+	requireSaid(0)
 
 	refuse("configmaps", topology.LackingServers, 0)
 	now, ended = s.requireWaiting(text, 0, one, two)
@@ -389,10 +479,11 @@ func TestAccountGateCompareFailsWhereItCannotLookAtTheServers(t *testing.T) {
 	now.Advance(time.Minute)
 	s.requireStillWaiting(now, ended, one, two)
 	refuse("configmaps", topology.LackingServers, 0)
-	refuse("statefulsets", accountgatetest.StatefulSet, http.StatusServiceUnavailable)
+	refuse("statefulsets", accountgatetest.StatefulSet, accountgatetest.NoAnswer)
 	now.Advance(time.Minute)
 	s.requireStillWaiting(now, ended, one, two)
 	requireFailed(now, ended, one+", "+two+" lack its pod template", failed+"the StatefulSet "+accountgatetest.Namespace+"/"+accountgatetest.StatefulSet)
+	requireSaid(1)
 
 	refuse("statefulsets", accountgatetest.StatefulSet, 0)
 	now, ended = s.requireWaiting(text, 0, one, two)
@@ -620,6 +711,7 @@ func TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite(t *testing.T) 
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
+	s.holdFrom(int32(len(accountgatetest.Members)))
 	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++ })
 	now, ended := s.gateUntilItWaits(text, 0)
 	s.ChangeSet(func(set *appsv1.StatefulSet) {
