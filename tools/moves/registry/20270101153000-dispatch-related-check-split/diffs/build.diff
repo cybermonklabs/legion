@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel b/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
+index af20b7e2ccc40eba999ea9c6dfda98f5c4e3f084..bd8851c017826af9c398785e4c1b650aa25dc99c 100644
+--- a/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
+@@ -12,7 +12,11 @@ go_library(
+         "graph_reader.go",
+         "meaning_vectors_residency.go",
+         "related_excluded_owners.go",
++        "related_items.go",
++        "related_meaning.go",
+         "related_other_projects.go",
++        "related_records.go",
++        "related_search.go",
+         "related_statements.go",
+         "related_terms.go",
+         "search.go",
