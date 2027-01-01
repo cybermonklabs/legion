@@ -579,9 +579,7 @@ func keyTaken(raw []byte) bool {
 }
 
 func receiptProblem(raw []byte) string {
-	var receipt struct {
-		EventID string `json:"event_id"`
-	}
+	var receipt listenerwire.Envelope
 	if json.Unmarshal(raw, &receipt) != nil {
 		return "the listener's answer could not be read"
 	}

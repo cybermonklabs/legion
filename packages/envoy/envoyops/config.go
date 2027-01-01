@@ -10,15 +10,15 @@ import (
 )
 
 // ConfigView is what envoy config view shows: Path, the envoy.json read; Enabled, whether Envoy is
-// on; URL, the listener's URL, nil when Envoy is off; Bearer, where the listener bearer comes from
-// and its kind, never its value; Seed, envoy.natsSeed's kind (none, empty, literal or command);
-// Session, the session predicate's answer; and Reason, why each setting is what it is. It holds no
-// secret.
+// on; URL, the listener's URL, nil when Envoy is off; Bearer, "bearer" when a listener bearer is
+// set and "none" when none is, never its value (Reason.Bearer names its source and kind); Seed,
+// envoy.natsSeed's kind (none, empty, literal or command); Session, the session predicate's
+// answer; and Reason, why each setting is what it is. It holds no secret.
 type ConfigView struct {
 	Path    string       `json:"path"`
 	Enabled bool         `json:"enabled"`
 	URL     *string      `json:"url"`
-	Bearer  BearerView   `json:"bearer"`
+	Bearer  string       `json:"bearer"`
 	Seed    string       `json:"seed"`
 	Session SessionView  `json:"session"`
 	Reason  ConfigReason `json:"reason"`
@@ -57,13 +57,22 @@ type SessionView struct {
 // ConfigReason says why each setting is what it is. Path is what chose the file (--config, or the
 // variable of the chain); FileExists says whether a file is there; EnabledBy is what turned Envoy
 // on (envoy.enabled, ENVOY_URL or ENVOY_NATS_URL), else Off says why it is off; URL is where the
-// listener URL comes from (ENVOY_URL, envoy.url or default), nil when Envoy is off.
+// listener URL comes from (ENVOY_URL, envoy.url or default), nil when Envoy is off; Bearer is
+// where the listener bearer comes from and its kind.
 type ConfigReason struct {
-	Path       string  `json:"path"`
-	FileExists bool    `json:"file_exists"`
-	EnabledBy  *string `json:"enabled_by"`
-	Off        *string `json:"off"`
-	URL        *string `json:"url"`
+	Path       string     `json:"path"`
+	FileExists bool       `json:"file_exists"`
+	EnabledBy  *string    `json:"enabled_by"`
+	Off        *string    `json:"off"`
+	URL        *string    `json:"url"`
+	Bearer     BearerView `json:"bearer"`
+}
+
+// ConfigChecks names the credentials ViewConfigChecked resolves: Bearer, the listener bearer, as
+// CheckBearer does; Seed, envoy.natsSeed, as CheckSeed does.
+type ConfigChecks struct {
+	Bearer bool
+	Seed   bool
 }
 
 // ViewConfig reads the settings (config.SettingsPath replaces the chain) and runs the session
@@ -71,15 +80,37 @@ type ConfigReason struct {
 // envoy.json command and reads no token file. A refused setting is an *Error with
 // CodeSettings.
 func ViewConfig(config Config) (ConfigView, error) {
+	return ViewConfigChecked(context.Background(), config, ConfigChecks{})
+}
+
+// ViewConfigChecked is ViewConfig, and it also resolves each credential that checks names on the
+// same read of the settings file, the seed first: a seed that cannot be used is an *Error with
+// CodeSeedUnusable, and a bearer that cannot be sent one with CodeBearerUnusable. Neither error
+// holds the value.
+func ViewConfigChecked(ctx context.Context, config Config, checks ConfigChecks) (ConfigView, error) {
 	s, err := envoysettings.Load(config.Lookup, config.SettingsPath)
 	if err != nil {
 		return ConfigView{}, settingsError(err)
+	}
+	if checks.Seed {
+		if _, err := s.CheckSeed(ctx); err != nil {
+			return ConfigView{}, seedError(err)
+		}
+	}
+	if checks.Bearer {
+		if _, err := s.Bearer(ctx); err != nil {
+			return ConfigView{}, bearerError(err)
+		}
+	}
+	bearer := "none"
+	if s.BearerSource != "" {
+		bearer = "bearer"
 	}
 	view := ConfigView{
 		Path:    s.Path,
 		Enabled: s.Enabled,
 		URL:     optional(s.URL),
-		Bearer:  BearerView{Source: optional(s.BearerSource), Kind: s.BearerKind},
+		Bearer:  bearer,
 		Seed:    s.SeedKind,
 		Session: sessionView(agentsession.Detect(config.Lookup, config.Ancestry)),
 		Reason: ConfigReason{
@@ -88,6 +119,7 @@ func ViewConfig(config Config) (ConfigView, error) {
 			EnabledBy:  optional(s.EnabledBy),
 			Off:        optional(s.OffReason),
 			URL:        optional(s.URLSource),
+			Bearer:     BearerView{Source: optional(s.BearerSource), Kind: s.BearerKind},
 		},
 	}
 	return view, nil
@@ -126,6 +158,14 @@ func settingsError(err error) *Error {
 	return &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
 }
 
+func bearerError(err error) *Error {
+	return &Error{Code: CodeBearerUnusable, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+}
+
+func seedError(err error) *Error {
+	return &Error{Code: CodeSeedUnusable, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+}
+
 // CheckBearer resolves the bearer the view names, reading ENVOY_TOKEN_FILE's file or running
 // envoy.token's command, and returns an *Error with CodeBearerUnusable naming the field, never
 // the value, when it cannot be sent. No bearer is no error.
@@ -135,7 +175,7 @@ func CheckBearer(ctx context.Context, config Config) error {
 		return settingsError(err)
 	}
 	if _, err := s.Bearer(ctx); err != nil {
-		return &Error{Code: CodeBearerUnusable, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+		return bearerError(err)
 	}
 	return nil
 }
@@ -149,7 +189,7 @@ func CheckSeed(ctx context.Context, config Config) error {
 		return settingsError(err)
 	}
 	if _, err := s.CheckSeed(ctx); err != nil {
-		return &Error{Code: CodeSeedUnusable, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+		return seedError(err)
 	}
 	return nil
 }

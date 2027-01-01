@@ -1,6 +1,7 @@
 # topic unfollow with a socket while the local program is disconnected: a named topic is saved
-# and the socket's answer is shown; --all gets not_connected. Usage needs a topic or --all.
-# Without a socket, a named topic and --all exit 1 with the reason and send nothing.
+# and the socket's answer is shown on stdout, with the registration error it names on stderr, in
+# text and with --json; --all gets not_connected. Usage needs a topic or --all. Without a socket,
+# a named topic and --all exit 1 with the reason and send nothing.
 env ENVOY_TEST_ANCESTRY=omp
 env ENVOY_TEST_SOCKET_TIMEOUT=2s
 fake-start socket ENVOY_AGENT_SOCKET unix
@@ -9,9 +10,20 @@ fake-route socket POST /unsubscribe removed.route
 
 envoy-exit 0 topic unfollow notifications.team.example
 stdout '^Removed: notifications.team.example$'
+! stderr .
 
 envoy-exit 0 topic unfollow notifications.team.example --json
 cmp stdout removed.json
+! stderr .
+
+fake-route socket POST /unsubscribe saved.route
+envoy-exit 0 topic unfollow notifications.team.example
+stdout '^Removed: notifications.team.example$'
+! stdout 'fixture offline'
+stderr '^registration_error: fixture offline$'
+envoy-exit 0 topic unfollow notifications.team.example --json
+cmp stdout saved.json
+stderr '^registration_error: fixture offline$'
 
 fake-route socket POST /unsubscribe offline.route
 envoy-exit 1 topic unfollow --all --json
@@ -49,12 +61,18 @@ fake-idle listener
 [{"status":409,"body_file":"offline.json"}]
 -- offline.json --
 {"code":"not_connected","error":"the local program is not connected to Envoy"}
+-- saved.route --
+[{"body_file":"saved.json"}]
+-- saved.json --
+{"removed":["notifications.team.example"],"kept":[],"registration_error":"fixture offline"}
 -- unsubscribed.route --
 [{"body_file":"unsubscribed.json"}]
 -- unsubscribed.json --
 {"removed":["notifications.team.example"]}
 -- expect.json --
 [
+  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}}

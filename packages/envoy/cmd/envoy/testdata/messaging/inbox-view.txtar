@@ -11,6 +11,8 @@ stdout '^2026-12-31T00:00:00Z agent:7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 direct:
 
 envoy-exit 0 inbox view --json
 cmp stdout inbox.json
+envoy-exit 0 inbox view --json --fields /messages/0/text,/messages/1/text
+stdout '^\{"/messages/0/text":"hello there","/messages/1/text":null\}$'
 
 envoy-exit 2 inbox view --limit 51
 ! stdout .
@@ -43,5 +45,6 @@ fake-idle listener
 -- expect.json --
 [
   {"method":"GET","path":"/session"}, {"method":"GET","path":"/inbox","query":{"limit":["2"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/inbox","query":{"limit":["50"]}},
   {"method":"GET","path":"/session"}, {"method":"GET","path":"/inbox","query":{"limit":["50"]}}
 ]

@@ -2,13 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/rogpeppe/go-internal/testscript"
+	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -22,8 +28,110 @@ func TestConfigScripts(t *testing.T) {
 			clitest.Scripts(t, cmdtest.Build(t, "envoy", tags...), testscript.Params{
 				Dir:  filepath.Join("testdata", "config"),
 				Cmds: map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
+				Condition: func(cond string) (bool, error) {
+					if cond != "testhooks" {
+						return false, fmt.Errorf("unknown condition %q", cond)
+					}
+					return slices.Contains(tags, "testhooks"), nil
+				},
 			})
 		})
+	}
+}
+
+func TestInboxViewCutsLongTextOnClaudeCodeAndCodexHosts(t *testing.T) {
+	long := strings.Repeat("0123456789", 2600)
+	socket := agentsockettest.New(t)
+	socket.Script(http.MethodGet, "/session", agentsockettest.Session(sessionA, `,"title":"Alpha","machine_id":"machine-1","dir":"/work/a","connected":true,"topics":[],"refused":[]`))
+	socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","at":"2026-12-31T00:00:00Z","from":"agent:` + sessionB + `","topic":"direct","text":"` + long + `","state":"unread"}]}`})
+	binary := cmdtest.Build(t, "envoy", "testhooks")
+	cache := t.TempDir()
+	dir := filepath.Join(cache, "legion", "envoy", "output")
+	view := func(host string, args ...string) call {
+		t.Helper()
+		c := runEnvoy(t, binary, map[string]string{"ENVOY_AGENT_SOCKET": socket.Path, "ENVOY_TEST_ANCESTRY": host, "ENVOY_TEST_SOCKET_TIMEOUT": "2s", "XDG_CACHE_HOME": cache, "HOME": t.TempDir()}, "", append([]string{"inbox", "view"}, args...)...)
+		if c.exit != 0 || c.stderr != "" {
+			t.Fatalf("inbox view on %s %v: exit %d, stderr %q", host, args, c.exit, c.stderr)
+		}
+		return c
+	}
+	saved := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, filepath.Join(dir, entry.Name()))
+		}
+		return names
+	}
+
+	whole := view("omp").stdout
+	if !strings.Contains(whole, long) || len(saved()) != 0 {
+		t.Fatalf("on Oh My Pi the text %d characters long holds the whole message %v, with files %q; want it whole and no file", utf8.RuneCountInString(whole), strings.Contains(whole, long), saved())
+	}
+	for _, host := range []string{"claude", "codex"} {
+		t.Run(host, func(t *testing.T) {
+			before := saved()
+			printed := view(host).stdout
+			if n := utf8.RuneCountInString(printed); n > clikit.HostTextLimit {
+				t.Errorf("printed %d characters, more than %d", n, clikit.HostTextLimit)
+			}
+			at := strings.LastIndex(printed, "\n[")
+			if at < 0 || !strings.HasSuffix(printed, "]\n") {
+				t.Fatalf("printed %q..., want the start of the text and a note line", printed[:min(len(printed), 200)])
+			}
+			kept, note := printed[:at], printed[at+1:]
+			var added []string
+			for _, name := range saved() {
+				if !slices.Contains(before, name) {
+					added = append(added, name)
+				}
+			}
+			if len(added) != 1 || !strings.Contains(note, added[0]) {
+				t.Fatalf("note %q, new files %q; want one new file in %s that the note names", note, added, dir)
+			}
+			rest, err := os.ReadFile(added[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept+string(rest) != whole {
+				t.Errorf("the start (%d bytes) and the file (%d bytes) do not make the whole text (%d bytes)", len(kept), len(rest), len(whole))
+			}
+		})
+	}
+	before := saved()
+	if asJSON := view("claude", "--json").stdout; !strings.Contains(asJSON, long) || len(saved()) != len(before) {
+		t.Errorf("--json on Claude Code holds the whole message %v and wrote %d files; want it whole and no file", strings.Contains(asJSON, long), len(saved())-len(before))
+	}
+}
+
+func TestSessionListSelectsNestedPointers(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{
+		Header: http.Header{listenerwire.SessionsTotalHeader: {"1"}},
+		Body:   `[{"session_id":"` + sessionB + `","topics":["notifications.team.example"],"roles":["example-lead"],"capabilities":["reply"],"tmux_place":{"session_name":"work","pane_index":2}}]`,
+	})
+
+	c := rigEnvoy(t, r, "omp", "", "session", "list", "--json", "--fields", "/topics/0,/roles/0,/capabilities/0,/tmux_place/pane_index,/topics/1")
+
+	if c.exit != 0 {
+		t.Fatalf("exit %d, %q", c.exit, c.stderr)
+	}
+	for _, want := range []string{`"/topics/0":"notifications.team.example"`, `"/roles/0":"example-lead"`, `"/capabilities/0":"reply"`, `"/tmux_place/pane_index":2`, `"/topics/1":null`} {
+		if !strings.Contains(c.stdout, want) {
+			t.Errorf("stdout %q lacks %s", c.stdout, want)
+		}
+	}
+
+	refused := rigEnvoy(t, r, "omp", "", "session", "list", "--json", "--fields", "/topics/0/name")
+	if refused.exit != 2 || refused.stdout != "" || !strings.Contains(refused.stderr, "Available fields: session_id, ") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 listing the fields", refused.exit, refused.stdout, refused.stderr)
+	}
+	if gets := r.Requests("/v1/sessions"); len(gets) != 1 {
+		t.Errorf("%d GET /v1/sessions; want 1, and none for the refused selection", len(gets))
 	}
 }
 
