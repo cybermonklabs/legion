@@ -162,7 +162,11 @@ func (c *guardedCuts) guarded(ctx context.Context) ([]byte, error) {
 	for _, version := range slices.Sorted(maps.Keys(c.parts)) {
 		parts = append(parts, c.parts[version])
 	}
-	return mergeUpdates(parts)
+	merged, err := mergeUpdates(parts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: merge its guarded parts: %w", ErrDocumentUnloadable, err)
+	}
+	return merged, nil
 }
 
 func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
@@ -173,7 +177,14 @@ func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return restoreGuardedScratch(doc, guarded)
+	return joinGuardedPart(doc, guarded)
+}
+
+func joinGuardedPart(doc *crdt.Doc, guarded []byte) error {
+	if err := restoreGuardedScratch(doc, guarded); err != nil {
+		return fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
+	}
+	return nil
 }
 
 type guardedLoadResult struct {
@@ -206,8 +217,8 @@ func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
-		return nil, fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
+	if err := joinGuardedPart(doc, guarded); err != nil {
+		return nil, err
 	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }

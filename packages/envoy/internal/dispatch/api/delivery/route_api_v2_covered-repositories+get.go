@@ -8,7 +8,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: core.CallerRule{Kind: core.CallerServiceAloneForAPI},
+		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: core.CallerRule{Kind: core.CallerServiceAloneForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +

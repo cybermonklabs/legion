@@ -658,6 +658,10 @@ var errVerifiedTaskCloseUnavailable = errors.New("the recorded verified close is
 // ErrTaskRootMembershipChanged means the closed root's stored membership changed before recovery.
 var ErrTaskRootMembershipChanged = errors.New("root membership changed after its verified close")
 
+// ErrTaskReopenNotAdmitted means the history after the verified close holds its authorized reopen but
+// no person's todo after it that admits the root yet: the recovery waits for that todo.
+var ErrTaskReopenNotAdmitted = errors.New("has no authorized admission after reopen")
+
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
 // A change of the root's parent in it means the admission it would prove has moved (ErrTaskRootMembershipChanged).
 func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
@@ -666,7 +670,7 @@ func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 		return TaskReopenRecovery{}, err
 	}
 	if recovered.Hint.Event == 0 {
-		return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s through revision %d has no authorized admission after reopen", issue, through)
+		return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s through revision %d %w", issue, through, ErrTaskReopenNotAdmitted)
 	}
 	return recovered, nil
 }
@@ -761,9 +765,14 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					}
 					recovered.Reopen = hint
 				}
-				if change.Resumed && fact.HandedOver {
+				switch {
+				case change.Resumed && fact.HandedOver:
 					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
-				} else if !change.Parked && !change.RemovedLabel {
+				case change.OwnTodo:
+					// The daemon's own todo is no person's admission (only the custody write settles who
+					// asked for it), so it neither admits the root here nor ends the authorized reopen: a
+					// person's later todo still admits it.
+				case !change.Parked && !change.RemovedLabel:
 					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
 				}
 			case event.Type == "result.retracted":
@@ -1235,13 +1244,13 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	}
 }
 
-func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
+func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, position *streamPosition) bool {
 	if r.spec.HandoffIssue == nil {
-		return acknowledged(message, metadata, r, failed)
+		return acknowledged(message, metadata, r, position)
 	}
 	hint := r.sourceIssueHint(decoded.Fact)
 	if !projectIssueKey(hint.Issue, r.spec.Project) {
-		return acknowledged(message, metadata, r, failed)
+		return acknowledged(message, metadata, r, position)
 	}
 	if !r.spec.HandoffIssue(ctx, hint, func(err error) {
 		if ctx.Err() != nil {
@@ -1251,7 +1260,7 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			r.returnTaskSource(message, metadata, hint.Issue, err)
 			return
 		}
-		acknowledged(message, metadata, r, failed)
+		acknowledged(message, metadata, r, position)
 	}) {
 		r.returnTaskSource(message, metadata, hint.Issue, nil)
 	}

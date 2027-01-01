@@ -14,6 +14,10 @@ func (*renderCounts) countRendered(int) {}
 
 func countReadBack(int) {}
 
+func afterSchemaRun() {}
+
+func countTreeWork(int) {}
+
 func countParseWork(int) {}
 
 func countRenderSearch(length, found int) {}

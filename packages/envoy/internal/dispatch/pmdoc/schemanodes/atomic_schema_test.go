@@ -337,7 +337,7 @@ type unreachableStore struct {
 
 var errUnreachable = errors.New("the store is unreachable")
 
-func (s *unreachableStore) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+func (s *unreachableStore) Snapshot(context.Context) (pgx.Tx, error) {
 	recordRead(s.reads, s.clock.Now())
 	return nil, errUnreachable
 }
@@ -348,9 +348,9 @@ type countedStore struct {
 	reads chan time.Time
 }
 
-func (s *countedStore) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (s *countedStore) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	recordRead(s.reads, s.clock.Now())
-	return s.pool.BeginTx(ctx, options)
+	return s.pool.Snapshot(ctx)
 }
 
 func recordRead(reads chan<- time.Time, at time.Time) {

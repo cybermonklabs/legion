@@ -1186,7 +1186,7 @@ func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := before.Pool.Exec(ctx, view); err != nil {
+		if err := storetest.RunScript(ctx, before.Pool, view); err != nil {
 			t.Fatalf("make the view of migration %d in the database before the version form: %v", version, err)
 		}
 	}

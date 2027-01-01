@@ -3,7 +3,7 @@
 The script shows on staging that a report of a real agent arrives once when Dispatch does not answer it.
 It judges what Dispatch, the pod and the agents' own records say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-report.sh --program NAME --case CASE --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+Call it as `scripts/e2e/agent-report.sh --program NAME --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 `NAME` is a label for the agent program that the staging daemon runs the implementer with.
 `FILE` must lead to one task of an implementer.
 

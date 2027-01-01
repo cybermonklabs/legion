@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -43,6 +44,16 @@ import (
 )
 
 var testSigningKey = auth.SingleSigningKey("signing-key")
+
+var testRoomSeal = roomSealOf(testSigningKey)
+
+func roomSealOf(keys auth.SigningKeys) envoybus.RoomSeal {
+	seal, err := envoybus.NewRoomSeal(keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		panic(err)
+	}
+	return seal
+}
 
 var testOrigins = text.NewOrigins("https://dispatch.example")
 
@@ -80,6 +91,7 @@ func testServiceDeps(database *store.Store) Deps {
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
 		Rooms:    signalWireOf(database),
+		RoomSeal: testRoomSeal,
 	}
 }
 
@@ -489,9 +501,14 @@ func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markd
 	t.Helper()
 	var number int
 	if err := database.Pool.QueryRow(context.Background(), `
-		update artifact_versions set markdown = $2, renderer_version = $3
-		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
-		returning number
+		with respelled as (
+			update artifact_versions set markdown = $2, renderer_version = $3
+			where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+			returning id, number
+		), unnamed as (
+			update artifact_version_forms form set schema_digest = '' from respelled where form.version_id = respelled.id
+		)
+		select number from respelled
 	`, artifactID, markdown, renderer).Scan(&number); err != nil {
 		t.Fatalf("store renderer version %d's spelling as the latest version: %v", renderer, err)
 	}
@@ -6139,11 +6156,6 @@ func waitForNoLiveDocument(t *testing.T, service *Service, artifactID string) {
 		live := service.srv.GetDoc(artifactID) != nil
 		return fmt.Sprintf("live document %t", live), !live
 	})
-}
-
-func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
-	rendered, hasState, err := s.renderedRead(ctx, artifactID)
-	return rendered.markdown, rendered.offsets, hasState, err
 }
 
 func waitForDocumentText(t *testing.T, service *Service, artifactID, want string) {

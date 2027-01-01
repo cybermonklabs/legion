@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -495,7 +496,7 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 						t.Fatalf("the row of %s carries the excerpt %+v, want its sentence that calls its note", document, excerpt)
 					}
 					noted := bytes.Contains(excerpt.TextTree, []byte(`"footnote_reference"`))
-					if want := index >= documents-core.FootnoteDocumentsMax; noted != want {
+					if want := index >= documents-graphkit.FootnoteDocumentsMax; noted != want {
 						t.Errorf("the excerpt of %s, written %d of %d, draws its call as a footnote: %v, want %v: %s",
 							document, index+1, documents, noted, want, excerpt.TextTree)
 					}
@@ -675,13 +676,13 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 			t.Parallel()
 			var armed, ran atomic.Bool
 			var act func()
-			hooks := &core.ReferenceReadHooks{AfterViewer: func() {
+			afterViewer := func() {
 				if armed.CompareAndSwap(true, false) {
 					act()
 					ran.Store(true)
 				}
-			}}
-			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferenceReadHooks: hooks}})
+			}
+			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{AfterReferencesViewer: afterViewer}})
 			testserver.SeedMember(t, database, deps, erin, "full", "PRIV")
 			target := route + "?" + apitest.ReferenceRowsQuery(reference, "header").Encode()
 			read := func(login string) string {

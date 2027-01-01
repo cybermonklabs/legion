@@ -1,0 +1,19 @@
+# nats-lists-old-list-counts-only-once-written: an old list counts only where the log has taken it.
+# package: ./internal/catchup/lists/
+# must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/more_than_48_hours
+# must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/a_log_that_takes_the_list
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -74,11 +74,9 @@
+ 		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
+ 		if mailrules.RenewList(facts) {
+ 			if _, err := k.write(ctx, c, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
+-				if !errors.Is(err, ErrChanged) {
+-					k.countOld(ctx, c, session, facts, err)
+-				}
+ 				return c.took, &TryAgain{Why: "the list was not renewed", Err: err}
+ 			}
++			k.countOld(ctx, &call{}, session, facts, nil)
+ 			k.settings.Done(Renewed)
+ 		}
+ 		written = k.settings.Clock.Now()

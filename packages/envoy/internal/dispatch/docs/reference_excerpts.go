@@ -102,8 +102,6 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered.offsets, rendered.tree, settled, nil)
 }
 
-var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
-
 const wholeVersionStatementTimeout = versionInsertStatementTimeout
 
 func withWholeVersionBound(ctx context.Context) context.Context {
@@ -543,12 +541,12 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
 		schema := pmdoc.ServedSchema()
-		rendered, hasState, err := s.renderedRead(ctx, document.FromID)
+		rendered, hasState, err := s.indexedDocument(ctx, document.FromID)
 		markdown, blocks := rendered.markdown, rendered.offsets
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, undeferred, overtaken, ctx.Err()
-		case errors.Is(err, ErrSchemaChangedDuringRead), err != nil && pmdoc.ServedSchema() != schema:
+		case err != nil && pmdoc.ServedSchema() != schema:
 			overtaken = true
 			continue
 		case errors.Is(err, ErrDocNewerContent):

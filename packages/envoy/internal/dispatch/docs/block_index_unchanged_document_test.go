@@ -88,7 +88,7 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 			if at := blockIndexAt(t, database, document); (at != nil && *at == version) != c.indexed {
 				t.Errorf("the block index stands at version %v, want version %d to be indexed: %v", derefOrNil(at), version, c.indexed)
 			}
-			rendered, _, err := service.renderedRead(ctx, document)
+			rendered, _, err := service.indexedDocument(ctx, document)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}
