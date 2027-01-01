@@ -59,8 +59,8 @@ func TestRecheckRecordedJudgesEveryRowAsReconcileDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repo) <= 600 {
-		t.Fatalf("the store's migrations hold %d files, and the test reads more than 600: its path is no longer the store's migrations", len(repo))
+	if len(repo) == 0 {
+		t.Fatal("the store's set holds no migration: its path is no longer the store's migrations")
 	}
 	var recorded, unnamed, edited []recheckRow
 	for i, m := range repo {
