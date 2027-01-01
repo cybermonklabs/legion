@@ -315,14 +315,81 @@ tool_harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
-        "ci_package_parts_test",
         "ci_selector_guards_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_guards_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_selector_documents_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_documents_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_documents_test.py",
+        ".github/scripts/ci_selector_guards_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_selector_dropped_tests_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_dropped_tests_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_dropped_tests_test.py",
+        ".github/scripts/ci_selector_guards_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+harness_test(
+    name = "ci_selector_names_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_names_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_names_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_package_parts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_package_parts_test",
     ],
     data = [
         ".github/scripts/ci-package-parts.py",
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_package_parts_test.py",
-        ".github/scripts/ci_selector_guards_test.py",
     ],
     tags = ["block-network"],
     tools = ["git"],
@@ -604,21 +671,6 @@ tool_harness_test(
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
-    tools = [
-        "git",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "release_pin_test",
-    size = "small",
-    src = ".github/scripts/release-pin.test.sh",
-    data = [
-        ".github/scripts/release-current-source.sh",
-        ".github/scripts/release-push.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
     tools = [
         "git",
     ],

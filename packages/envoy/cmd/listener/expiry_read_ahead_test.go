@@ -892,7 +892,7 @@ func (r *expiryRig) comeBackUntilItsConsumerIsMade(t *testing.T, back expiryRetu
 			testwait.Receive(t, "the create of the consumer of "+r.sessionID+" to end", creating.done)
 			return answer, false
 		}
-		return answer, r.deps.consumers.keptStart(r.sessionID).start == 0
+		return answer, r.entry(t, r.sessionID).PromisedStart() == 0
 	})
 }
 

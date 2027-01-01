@@ -790,7 +790,7 @@ func launch(t *testing.T, program agentrun.Program, agent *agentruntest.Agent) (
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	returned := make(chan error, 1)
-	go func() { returned <- agentrun.Run(ctx, settings, program, runs, runs) }()
+	go func() { returned <- agentrun.Run(ctx, settings, program, runs, runs, runs) }()
 	t.Cleanup(func() {
 		stop()
 		if err := <-returned; err != nil {
@@ -845,6 +845,11 @@ func (w *world) TurnEnded(_ context.Context, end journal.End) error {
 }
 
 func (w *world) Run(context.Context, agentrun.Command) error { return nil }
+
+// Send answers each saved report as Dispatch would take it.
+func (w *world) Send(context.Context, string, launcherwire.SavedRequest) (int, string, error) {
+	return 200, "{}", nil
+}
 
 func (w *world) Start(context.Context, agentrun.Command) (agentrun.Process, error) {
 	client, served := net.Pipe()
