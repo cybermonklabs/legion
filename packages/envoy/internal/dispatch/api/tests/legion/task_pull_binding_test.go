@@ -41,8 +41,9 @@ func TestTaskPlanBindsOnlyAReadHeadInItsSourceRepository(t *testing.T) {
 			}
 			if example.read {
 				apitest.SeedExec(t, rig.Database, "read the repository of the branch", `
-					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-					select repo, number, head_sha, event_at, $3, $4 from pull_request_heads
+					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
+						verified_pull_repository_id, verified_pull_request_id)
+					select repo, number, head_sha, event_at, $3, $4, pull_repository_id, pull_request_id from pull_request_heads
 					where repo = $1 and number = $2`, repo, number, rig.Issue.Key, example.sourceHead)
 			}
 			rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})

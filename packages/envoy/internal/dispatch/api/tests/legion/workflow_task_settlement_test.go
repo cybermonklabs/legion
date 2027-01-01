@@ -1400,3 +1400,59 @@ func settleTaskPullScope(t *testing.T, f testserver.TaskSettlementFixture, durin
 		t.Fatal(err)
 	}
 }
+
+func TestARoleEditAfterLaunchCannotReassignTheRetainedReport(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t)
+	const text = ":::plan_task{#a}\nWrite the change.\n:::\n\n:::plan_task{#b}\nCheck the change.\n:::\n"
+	artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", text, text+"\nCheck it as a tester.\n")
+	testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
+	architect := f.Worker(t, "session-architect")
+	work := map[string]any{"id": "a", "role": "implementer", "merges": false, "agent": "writer"}
+	check := map[string]any{"id": "b", "role": "reviewer", "agent": "checker", "needs": []string{"a"}, "attests": []string{"a"}}
+	path := "/plans/" + uuid.NewString()
+	selectVersion := func(version int, check map[string]any) {
+		t.Helper()
+		apitest.WantStatus(t, "select the plan version", f.Call(t, http.MethodPut, path, architect, map[string]any{
+			"source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": artifact, "version": version, "tasks": []map[string]any{work, check},
+		}), http.StatusOK)
+	}
+	selectVersion(1, check)
+	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	take := func(task string) string {
+		t.Helper()
+		return testserver.TakeDispositionTask(t, f.TaskWorkflowRig, apitest.TaskSlotIn(t, f.Workflow(t), task), f.Team)
+	}
+	a := take("a")
+	writer := f.Worker(t, "session-write-a")
+	f.ReportFor(t, a, f.ConfirmAt(t, a, writer, head), writer, report.Facts{
+		Summary: "Wrote the change", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
+	})
+	b := take("b")
+	checker := f.Worker(t, "session-check-b")
+	binding := f.ConfirmAt(t, b, checker, head)
+	selectVersion(2, apitest.WithFields(check, map[string]any{"role": "tester"}))
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := *stored
+	if selected := edited.Plan.TaskByKey(apitest.TaskSlotIn(t, edited, "b").Key); selected == nil || selected.Role != "tester" ||
+		edited.Plan.Document == nil || edited.Plan.Document.Version != 2 {
+		t.Fatalf("premise: version 2 with b as a tester is not selected: %+v", edited.Plan)
+	}
+	if retained := apitest.TaskAttemptIn(t, edited, b); !retained.Current || retained.Definition.Role != "reviewer" ||
+		apitest.TaskSlotIn(t, edited, "b").Attempt != b || len(retained.Launches) != 1 {
+		t.Fatalf("the edit replaced b's running attempt: %+v", retained)
+	}
+	receipt := f.ReportReview(t, b, binding, checker, "pass")
+	settled := apitest.TaskAttemptIn(t, f.Workflow(t), b)
+	if settled.Report == nil || settled.Report.ID != receipt.ID || settled.Definition.Role != "reviewer" || !settled.PassStands ||
+		!slices.Equal(settled.Independent, []string{apitest.TaskSlotIn(t, f.Workflow(t), "a").Key}) {
+		t.Fatalf("the retained attempt's report %s settled as %+v; want its reviewer pass standing as the independent pass on a", receipt.ID, settled)
+	}
+}

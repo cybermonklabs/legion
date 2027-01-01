@@ -178,6 +178,38 @@ for (const [what, happens] of [
     expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
   });
 
+test("SU38: pages of a replaced session's mail alone do not pass the gaps of the own record, which come later", () => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
+  host.saveAll(rig);
+  rig.answer("list", { ...stored(11n), replaced: new Map([["older", { status: "taken" }]]) });
+  host.saveAll(rig);
+  const at = (seq: bigint) => ({ seq, log_seq: seq * 10n, log_id: "l1" });
+  const ofOlder = copy(1, { session: "older", message_id: "theirs" });
+  rig.answer(
+    "mail",
+    page([ofOlder], 0n, {
+      through: new Map([["older", at(1n)]]),
+      gaps: [inherited],
+      more: true,
+    })
+  );
+  host.saveGap(rig);
+  rig.word("theirs", "handled");
+  host.saveAll(rig);
+  expect(host.options.listWasAsked).toBe(true);
+  const through = new Map([
+    ["older", at(1n)],
+    [session, at(1n)],
+  ]);
+  rig.answer("mail", page([copy(1)], 1n, { through, gaps: [gap(2)] }));
+  expect(slept(rig)).toEqual([false, true]);
+  host.saveGap(rig);
+  host.saveAll(rig);
+  expect(host.options.listWasAsked).toBe(false);
+  expect(ends(host)).toBe(1);
+});
+
 test("FO5: a gap that names a move carries no topics of the recovery", () => {
   const { rig } = recovered();
   rig.answer("mail", page([], 0n, { gaps: [{ ...gap(), kind: "went_to", to: "q" }] }));

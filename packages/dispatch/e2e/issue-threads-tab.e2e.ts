@@ -31,8 +31,11 @@ import {
   resolveComment,
 } from "./api";
 import { apiPath } from "./api-path";
+import { selectWords } from "./ask-card";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { setDefaultFont } from "./default-font";
+import { pressFaults } from "./design-audits";
+import { readsBlocks } from "./document-reads";
 import { threadCard } from "./editor";
 import {
   control,
@@ -249,7 +252,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await page.setViewportSize({ height: 900, width: 1440 });
 
     await page.goto(buildIssuePath({ key: seeded.key, kind: "conversation" }));
-    await expectView(page, "All");
+    await expectView(page, "Conversation");
     await expect(threadsTab(page)).toHaveCount(0);
     await page.goto(buildIssuePath({ key: seeded.key, kind: "threads" }));
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
@@ -739,8 +742,153 @@ const SHELL_POLL = "/api/v1/credential-requests";
 
 const AGENT_POLL = "/api/v1/agents/states";
 
+const ONE_THREAD_READS: readonly string[] = [
+  "/api/v1/asks/:id",
+  "/api/v1/comments/:id",
+  "/api/v1/messages/:id",
+];
+
+// SLOW(>=2s): it seeds 21 threads and loads their Threads tab four times at two widths.
+test("Show more of the Threads tab is the page's shared control, its last page gives the focus to the first new row, by key and by pointer, and on a phone its press area is its own; words selected in that row's open thread go into its reply box by Quote reply", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(21);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  try {
+    const page = await alice.newPage();
+    const rows = list(page).locator("[data-inbox-row]");
+    const more = list(page).locator("[data-issue-threads-more]");
+    await page.goto(threadsAt(key));
+    await expect(rows).toHaveCount(20);
+    await expect
+      .soft(more, "Show more is the control the page's other lists show")
+      .toHaveAttribute("data-design-inline", "show-more");
+    const firstNew = row(page, nth(newest, 20));
+    for (const by of ["key", "pointer"] as const) {
+      await page.goto(threadsAt(key));
+      await expect(rows).toHaveCount(20);
+      if (by === "pointer") {
+        await more.click();
+      } else {
+        await more.focus();
+        await page.keyboard.press("Enter");
+      }
+      await expect(more, `${by}: the last page takes Show more away`).toHaveCount(0);
+      await expect(rows).toHaveCount(21);
+      await expect.soft(firstNew, `${by}: the first new row has the focus`).toBeFocused();
+    }
+
+    await firstNew.click();
+    const words = "caught up after the restart";
+    await expect(pane(page).getByText(`Mirror 1 ${words}.`)).toBeVisible();
+    await selectWords(pane(page).locator(".dispatch-markdown").first(), words);
+    await page.locator('[data-selection-bar] [data-selection-action="Quote reply"]').click();
+    await expect(pane(page).getByRole("textbox", { name: /^Reply/ })).toHaveValue(
+      new RegExp(`^> ${words}\\n`)
+    );
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await expect(rows).toHaveCount(20);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "SETUP: the window has a coarse pointer, so the press areas stand"
+    ).toBe(true);
+    expect(
+      await pressFaults(more, "#issue-threads-panel :is(a[href], button, input)"),
+      "Show more's press area on a phone"
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds an issue with one live agent for each of two widths, then opens New thread twice on each.
+test("New thread writes a message to the agent the reader chooses: it opens that thread, the agent's reply comes back in it, and Close shuts New thread with Message picked, beside the list and on a phone", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const target = `session:${THREAD_SESSION.session_id}`;
+  for (const [width, height, title] of [
+    [1440, 900, ISSUE_TITLE],
+    [390, 844, "Ledger checkpoint writer stalls on phones"],
+  ] as const) {
+    const issue = await createIssue({ project: "CORE", title });
+    await createComment(issue.key, { body: "The mirror's clock setting needs a better name." });
+    const alice = await asUser(browser, "alice", { viewport: { height, width } });
+    try {
+      const page = await alice.newPage();
+      await page.goto(threadsAt(issue.key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+      const newThread = page
+        .locator("[data-issue-threads-head]")
+        .getByRole("button", { exact: true, name: "New thread" });
+      const composer = page.locator("[data-issue-threads-new]");
+      const kind = (name: string) => composer.getByRole("button", { exact: true, name });
+
+      await newThread.click();
+      await expect(kind("Comment"), `${width} px: New thread opens on Comment`).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await kind("Message").click();
+      await composer.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(composer, `${width} px: Close shuts New thread with Message picked`).toHaveCount(
+        0
+      );
+
+      await newThread.click();
+      await kind("Message").click();
+      await composer
+        .getByRole("listbox", { exact: true, name: "Agent" })
+        .locator(`[data-thread-party="${target}"]`)
+        .click();
+      const words = `A new thread to the release bot at ${width} px.`;
+      await composer.getByRole("textbox", { exact: true, name: "Message" }).fill(words);
+      const stored = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/messages`
+      );
+      await composer.getByRole("button", { exact: true, name: "Send" }).click();
+      const response = await stored;
+      expect(response.status(), `${width} px: the message is stored`).toBe(201);
+      expect(response.request().postDataJSON(), `${width} px: what New thread sent`).toMatchObject({
+        body: words,
+        target,
+      });
+      const answer: unknown = await response.json();
+      const id =
+        typeof answer === "object" && answer !== null && "id" in answer ? String(answer.id) : "";
+      await expect
+        .poll(() => new URL(page.url()).pathname, {
+          message: `${width} px: the new thread opens at its address`,
+        })
+        .toBe(buildIssuePath({ key: issue.key, kind: "threads", record: id }));
+      await expect(pane(page).getByText(words)).toBeVisible();
+      const replyWords = `On my way, at ${width} px.`;
+      await createMessage(issue.key, { body: replyWords, in_reply_to: id }, asSession());
+      await expect(
+        pane(page).getByText(replyWords),
+        `${width} px: the agent's reply comes back in the thread`
+      ).toBeVisible();
+      await page.goto(threadsAt(issue.key));
+      await expect(
+        list(page).locator("[data-inbox-row]"),
+        `${width} px: the list holds the comment and one row for the new thread`
+      ).toHaveCount(2);
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 // SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request, then 15 s more.
-test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later but the shell's poll and the poll of the asking agent's state, which the question the tab shows first names", async ({
+test("a first load of the Threads tab reads one page of each kind of thread, no older page, no list of every ask and no row's own thread but the one it opens, in at most 40 requests and 2 MB of JSON, and starts nothing later but the shell's poll and the poll of the asking agent's state, which the question the tab shows first names", async ({
   browser,
 }, testInfo) => {
   const { key } = await seedMirrors(101);
@@ -804,6 +952,18 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
           .filter((url) => url.pathname.endsWith("/asks") && url.searchParams.get("thread") !== "1")
           .map(String),
         "the first load reads no list of every ask"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        traffic.requests
+          .filter(
+            (sent) =>
+              ONE_THREAD_READS.includes(sent.route) &&
+              new URL(sent.path, "http://dispatch").pathname !== `/api/v1/asks/${ask.id}`
+          )
+          .map((sent) => sent.path),
+        "the first load reads no row's own thread but the ask it opens"
       )
       .toEqual([]);
     expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
@@ -3450,10 +3610,13 @@ test("the acts of a suggestion opened in its document in the Threads tab stand s
       const page = await alice.newPage();
       await page.setViewportSize({ height, width });
       const release = Promise.withResolvers<void>();
-      await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
-        await release.promise;
-        await route.continue();
-      });
+      await page.route(
+        (url) => readsBlocks(url),
+        async (route) => {
+          await release.promise;
+          await route.continue();
+        }
+      );
       await page.goto(threadsAt(issue.key, suggestion.id));
       const accept = pane(page).getByRole("button", { exact: true, name: "Accept suggestion" });
       const count = pane(page).getByRole("button", { name: "1 references on block" });
@@ -3761,7 +3924,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const documentRead = `**/api/v1/artifacts/${artifact}**`;
+    const documentRead = new RegExp(`/api/v[12]/artifacts/${artifact}`, "u");
     await page.route(documentRead, (route) =>
       route.request().method() === "GET"
         ? route.fulfill({ json: { error: "not found" }, status: 404 })

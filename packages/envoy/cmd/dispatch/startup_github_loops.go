@@ -95,7 +95,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		var endWatch func(time.Time)
 		go func() {
 			defer close(stopped)
-			endWatch = startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
+			endWatch = startup.runCIPolling(pollCtx, recordGitHubRead)
 		}()
 		stopCIPolling = func() {
 			cancel()
