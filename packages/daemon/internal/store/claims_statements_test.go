@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -508,6 +509,126 @@ alter table outbox set (autovacuum_enabled = false)`)
 	if again.RowsRead != reused.RowsRead || again.HeapRowsFetched != reused.HeapRowsFetched {
 		t.Errorf("after a drop of its plan, the meter measured %d rows read and %d heap rows fetched of claims; want the %d and %d of the run whose plan it cached",
 			again.RowsRead, again.HeapRowsFetched, reused.RowsRead, reused.HeapRowsFetched)
+	}
+}
+
+// The meter's refusal of a run whose index searches of claims differ from its plan's while its planning read no shared
+// block, and its refusal of a statement that each of its measured runs planned again.
+const (
+	refusedSearchOutsideThePlan = "though PostgreSQL did not plan it again in the run (its planning read no block), so its counts and its plan disagree"
+	refusedEveryRunPlannedAgain = "PostgreSQL planned it again with a search of the indexes of claims in each of 3 runs"
+)
+
+// meterRefusals takes the errors that a meter reports to its test, and fails nothing, so that a test can require them.
+type meterRefusals struct {
+	testing.TB
+	mu   sync.Mutex
+	errs []string
+}
+
+func (r *meterRefusals) Errorf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errs = append(r.errs, fmt.Sprintf(format, args...))
+}
+
+// explainRuns counts the meter's measured runs, its EXPLAIN ANALYZEs, on a connection.
+type explainRuns struct{ n *int }
+
+func (e explainRuns) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "explain (analyze") {
+		*e.n++
+	}
+	return ctx
+}
+
+func (explainRuns) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A run that searches an index of claims outside its plan's nodes, while its planning read no shared block, is refused
+// at once, in its first run: no planning searched an index, so the search came from the execution. Here a function in
+// the statement's filter reads claims by token, and no node of the statement's plan shows that read.
+func TestTheClaimsIndexCheckRefusesAtOnceASearchOutsideThePlan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_plan")
+	seedDatabase(t, dsn, pgplan.ClaimsFixture, planSeed, `create function hidden_claims_read() returns bigint language plpgsql stable as $$
+	begin
+		return (select count(*) from claims where token = 'legion-legion-legion-7-implementer');
+	end $$`)
+	sealer, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgplan.Seal(t, sealer, "claims")
+	sealer.Close()
+	config, err := pg.PoolConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	config.ConnConfig.Tracer = explainRuns{n: &runs}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	meter := pgplan.New(t, "claims")
+	statement := &pgplan.Statement{
+		SQL:  "select token from claims where token = $1 and hidden_claims_read() >= 0",
+		Args: []any{"legion-legion-legion-5-implementer"},
+	}
+	for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+		runs = 0
+		_, err := meter.MeasureWith(ctx, pool, statement, form, nil)
+		if err == nil || !strings.Contains(err.Error(), refusedSearchOutsideThePlan) {
+			t.Errorf("the %s form's measurement returned %v; want the refusal of a search outside the plan", form, err)
+		}
+		if runs != 1 {
+			t.Errorf("the meter ran the %s form's measured run %d times; want 1, then the refusal", form, runs)
+		}
+	}
+}
+
+// A statement that PostgreSQL plans again in each measured run is refused after the meter's third run: no run's counts
+// are its execution's alone. The connection drops its cached plans after the meter's plan-only EXPLAIN of
+// Store.LeftPods' custom form and after each of its first four measured runs, so a meter that measured past its third
+// run would measure a sixth run, of a plan that nothing dropped, and refuse nothing.
+func TestTheClaimsIndexCheckRefusesAStatementPlannedAgainInEachOfItsRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_plan")
+	seedDatabase(t, dsn, pgplan.ClaimsFixture, planSeed)
+	sealer, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgplan.Seal(t, sealer, "claims")
+	sealer.Close()
+	recorded := &meterRefusals{TB: t}
+	meter := pgplan.New(recorded, "claims")
+	measuredRuns := 0
+	st := meteredStore(t, dsn, afterEachQuery{Meter: meter, after: func(ctx context.Context, conn *pgx.Conn, sql string) {
+		plan, run := meterExplain(sql)
+		if run {
+			measuredRuns++
+		}
+		if (plan || run) && measuredRuns < 5 {
+			if _, err := conn.Exec(ctx, "discard plans", pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Errorf("discard plans: %v", err)
+			}
+		}
+	}})
+	if _, err := st.LeftPods(ctx, "legion", "legion", []string{"done"}); err != nil {
+		t.Fatal(err)
+	}
+	recorded.mu.Lock()
+	errs := slices.Clone(recorded.errs)
+	recorded.mu.Unlock()
+	if len(errs) != 1 || !strings.Contains(errs[0], refusedEveryRunPlannedAgain) {
+		t.Errorf("the meter reported %d errors:\n%s\nwant one: the refusal of a statement planned again in each of its runs", len(errs), strings.Join(errs, "\n"))
+	}
+	if measuredRuns != 3 {
+		t.Errorf("the meter ran the custom form's measured run %d times; want 3, then the refusal", measuredRuns)
 	}
 }
 
