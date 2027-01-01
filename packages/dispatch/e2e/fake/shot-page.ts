@@ -503,7 +503,9 @@ async function watch(page: Page, origin: string): Promise<Watch> {
     lastActivity: performance.now(),
     open: new Set(),
   };
+  const seen: Request[] = [];
   page.on("request", (request) => {
+    seen.push(request);
     state.open.add(request);
     state.lastActivity = performance.now();
   });
@@ -526,6 +528,11 @@ async function watch(page: Page, origin: string): Promise<Watch> {
     mainFrame = frame.id;
     state.document = frame.loaderId;
     state.data.clear();
+    const own = seen.findLastIndex(
+      (request) => request.isNavigationRequest() && request.url().split("#")[0] === frame.url
+    );
+    for (const request of seen.splice(0, Math.max(0, own))) state.open.delete(request);
+    state.lastActivity = performance.now();
   });
   cdp.on("Network.requestWillBeSent", ({ requestId, request, frameId }) => {
     if (frameId === mainFrame && new URL(request.url).origin === origin) {
