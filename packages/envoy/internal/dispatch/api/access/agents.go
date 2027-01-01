@@ -25,9 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
+const agentOpenAsksViewer = "(select arg from ask_visibility)"
+
 var agentOpenAsksQuery = `
+		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
 		select a.author->>'id', count(*)::int
-		from ` + askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen) + ` a
+		from ` + askrows.Seen(agentOpenAsksViewer, askrows.Author, askrows.RowOpen, askrows.IssueOpen) + ` a
 		where a.row_open
 			and a.author->>'kind' = 'session'
 			and a.author->>'id' = any($1::text[])
@@ -36,7 +39,11 @@ var agentOpenAsksQuery = `
 	`
 
 func (s *Server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, agentOpenAsksQuery, sessionIDs)
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, agentOpenAsksQuery, sessionIDs, credential)
 	if err != nil {
 		return nil, fmt.Errorf("query agent open asks: %w", err)
 	}

@@ -520,6 +520,49 @@ func TestTheAgentsListCountsNoAskOfAHiddenProject(t *testing.T) {
 	}
 }
 
+func TestOpenAsksOfTheAgentsReadsCountAsTheOtherCountsOfAsksDo(t *testing.T) {
+	t.Parallel()
+	const session = "session-of-SEEN-0001"
+	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200}]`)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *testserver.SightFixture) {
+		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
+	})
+	for _, issue := range []string{f.Seen.Issue, f.Hidden.Issue} {
+		apitest.SeedExec(t, f.Rig.Database, "an ask on "+issue, `insert into asks (issue_key, author, question)
+			values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Which way?')`, issue, session)
+	}
+	boundToSeen := f.Rig.AgentOf(t, apitest.SightControl, apitest.SightSeen)
+	type agent struct {
+		SessionID string `json:"session_id"`
+		OpenAsks  int    `json:"open_asks"`
+	}
+	for _, reader := range []struct {
+		who  string
+		get  func(path string) *httptest.ResponseRecorder
+		want int
+	}{
+		{"a member of both projects", func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)
+		}, 2},
+		{"a member of one", func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightOutsider)
+		}, 1},
+		{"an agent of one", func(path string) *httptest.ResponseRecorder { return boundToSeen(http.MethodGet, path, nil) }, 1},
+	} {
+		want := []agent{{session, reader.want}}
+		for _, path := range []string{"/api/v2/agents", "/api/v2/agents?ids=" + session} {
+			answer := apitest.WantStatus(t, reader.who+" reads "+path, reader.get(path), http.StatusOK)
+			if page := apitest.DecodeBody[core.PageForTest[agent]](t, answer); !slices.Equal(page.Items, want) {
+				t.Errorf("%s reads %v from GET %s, want %v", reader.who, page.Items, path, want)
+			}
+		}
+		answer := apitest.WantStatus(t, reader.who+" reads /api/v1/agents", reader.get("/api/v1/agents"), http.StatusOK)
+		if rows := apitest.DecodeBody[[]agent](t, answer); !slices.Equal(rows, want) {
+			t.Errorf("%s reads %v from GET /api/v1/agents, want %v", reader.who, rows, want)
+		}
+	}
+}
+
 func TestNobodyButAPersonReadsTheAskCountsOfTheAgentsList(t *testing.T) {
 	t.Parallel()
 	rig := newAgentsListRig(t, testserver.TestServerOptions{}, apitest.StatesSession(listRunning, apitest.StatesSeen))
