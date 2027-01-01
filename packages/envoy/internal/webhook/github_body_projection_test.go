@@ -525,6 +525,7 @@ func TestTheRouteCarriesWhenAnItemWasOpenedAndWhichTextAnEditChanged(t *testing.
 		{"a pull request opened", "pull_request", githubFixtureBody(t, "recorded/pull_request-opened.json"), nil, "pull_request", ""},
 		{"a pull request whose title alone was edited", "pull_request", pullRequestEdited(t, map[string]any{"title": oldText("An old title")}), nil, "pull_request", `{"title":{}}`},
 		{"a pull request whose base alone was edited", "pull_request", pullRequestEdited(t, map[string]any{"base": map[string]any{"ref": oldText("An old base")}}), nil, "pull_request", `{}`},
+		{"a pull request whose body alone was edited", "pull_request", pullRequestEdited(t, map[string]any{"body": oldText("An old body")}), nil, "pull_request", `{"body":{}}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

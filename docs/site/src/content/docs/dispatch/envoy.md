@@ -132,7 +132,8 @@ from GitHub:
 - every kind: the action, the repository's `id` and `full_name`, and the installation's `id`
 - an issue: its `number`, `title`, `body`, `html_url`, `state`, `created_at`, `updated_at`, author
   `login`, `id` and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
-- an edited issue: the `title` and `body` its `changes` name, each as `{}`, without the old text
+- an issue delivery that holds `changes`, such as an edit or a transfer: the `title` and `body`
+  they name, each as `{}`, without the old text
 - a comment: the issue's or pull request's `number`, and the comment's `id`, `body`, `html_url`,
   `created_at`, `updated_at` and author `login`, `id` and `type`
 

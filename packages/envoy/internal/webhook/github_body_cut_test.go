@@ -29,8 +29,8 @@ type cutDelivery struct {
 
 // cutDeliveries are the recorded deliveries of the three events (the push deletes a tag), a review
 // that mentions the trigger (its own envelopes are three), a push of a branch to a GitHub App's
-// webhook, which names its installation, and the edits of a pull request's title and of its base
-// alone.
+// webhook, which names its installation, and the edits of a pull request's title, of its base
+// alone and of its body.
 func cutDeliveries(t *testing.T) []cutDelivery {
 	t.Helper()
 	var rows []cutDelivery
@@ -48,6 +48,7 @@ func cutDeliveries(t *testing.T) []cutDelivery {
 		cutDelivery{"push of a branch to an App's webhook", "push", bodyVariant(t, push, cutBranchPush), false},
 		cutDelivery{"pull_request edited, its title", "pull_request", pullRequestEdited(t, map[string]any{"title": oldText("An old title")}), false},
 		cutDelivery{"pull_request edited, its base alone", "pull_request", pullRequestEdited(t, map[string]any{"base": map[string]any{"ref": oldText("An old base")}}), false},
+		cutDelivery{"pull_request edited, its body", "pull_request", pullRequestEdited(t, map[string]any{"body": oldText("An old body")}), false},
 	)
 }
 
@@ -281,9 +282,12 @@ func ctxReadsOf(t *testing.T, event string, raw []byte) map[string]any {
 	return reads
 }
 
-// ctxHolds reports whether read holds a value: not null, and for an array's field, a value of at
-// least one item.
+// ctxHolds reports whether read holds a value: not null, true for a name{} read, and for an
+// array's field, a value of at least one item.
 func ctxHolds(read any) bool {
+	if held, ok := read.(bool); ok {
+		return held
+	}
 	if items, ok := read.([]any); ok {
 		return slices.ContainsFunc(items, func(item any) bool { return item != nil })
 	}
