@@ -341,7 +341,7 @@ func TestBuildRunFromFile(t *testing.T) {
 	}{
 		{"pass", nil, 0, "run 01a2a77e-4500-7000-8000-000000000001/1: staging commit"},
 		// The planner leaves out each test_suite rule and asks for the tests that it names, the
-		// manual ones included; it drops a target as incompatible in its plan (review 6584002954, 4).
+		// manual ones included; it drops a target as incompatible in its plan.
 		{"test-suite-rule-left-out", func(r map[string]any) { listed(r, suite("//x:suite", []any{}, "//a:a_test")) }, 0, "PASS: build-run"},
 		{"suite-names-an-untested-manual-test", func(r map[string]any) {
 			listed(r, suite("//x:suite", []any{}, "//x:manual_test"), manualTest("//x:manual_test"))
@@ -386,7 +386,7 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"suite-names-a-label-outside-the-list", func(r map[string]any) { listed(r, suite("//x:suite", []any{}, "//y:gone_test")) }, 3,
 			"test suite //x:suite names //y:gone_test, which the list of //... does not hold"},
 		// Without bazel/stage-change-base.py the planner names the base as build metadata and stages
-		// no base file (review 6584002954, 5).
+		// no base file.
 		{"base-as-metadata-with-no-base-files", func(r map[string]any) { noBaseFiles(r, true) }, 0, "PASS: build-run"},
 		{"no-base-files-with-a-repo-env-base", func(r map[string]any) { noBaseFiles(r, false) }, 3, "records no staged base file"},
 		{"bep-names-other-commit", func(r map[string]any) { stackSet(r, other, "group", "parts", 0, "bep", "commit") }, 1,

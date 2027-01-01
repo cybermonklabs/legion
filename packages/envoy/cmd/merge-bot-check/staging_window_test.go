@@ -166,7 +166,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			setSteps(windowRunOf(t, w, 9002), "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Build and test": ""})
 		}, 0, "PASS: staging"},
 		// A job cancelled, or whose runner died, before "Build and test" started lists the other
-		// steps and not that one (review 6584002954, 2). A lost run and a last run that no verdict
+		// steps and not that one. A lost run and a last run that no verdict
 		// rests on show their loss; a run that a verdict rests on, a failed step and a passing run
 		// still need the step.
 		{"lost-run-cancelled-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
