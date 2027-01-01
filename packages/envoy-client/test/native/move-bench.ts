@@ -3,7 +3,7 @@ import type { SessionMailHost } from "../../src/native/host";
 import { openSessionMail } from "../../src/native/mail-open";
 import type { SessionMail } from "../../src/native/mail-options";
 import type { NatsToken } from "../../src/nats-credential";
-import { SESSION } from "./hub-bench";
+import { rightsTo, SESSION } from "./hub-bench";
 import { Bench } from "./mail-bench";
 import { pathToken } from "./path-token";
 import type { RecordedHost } from "./recorded-host";
@@ -12,6 +12,7 @@ interface Answer {
   readonly path: string;
   readonly problem?: string;
   readonly place?: number;
+  readonly projects?: readonly string[];
   readonly renewsAtOnce?: true;
 }
 
@@ -57,11 +58,15 @@ export class MoveBench extends Bench {
   /** The program's token client gets a new token, whoever asked for it. */
   trade(): NatsToken {
     this.trades.push(this.clock.now() - this.startedAt);
-    const { path, problem, place = null, renewsAtOnce } = this.says;
+    const { path, problem, place = null, projects, renewsAtOnce } = this.says;
     const { token, renewsAt, ...rest } = pathToken(`token-${this.trades.length}`, path, problem);
     this.#held = {
       ...rest,
-      token: { ...token, pathPlace: place },
+      token: {
+        ...token,
+        pathPlace: place,
+        ...(projects === undefined ? {} : { authority: rightsTo(...projects) }),
+      },
       renewsAt: renewsAtOnce ? Date.now() : renewsAt,
     };
     return this.#held;

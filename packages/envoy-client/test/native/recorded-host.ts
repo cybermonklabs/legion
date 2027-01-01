@@ -11,9 +11,8 @@ import type {
 
 type Saved = Pick<SessionMailOptions, "savedList" | "pathChangeSaved" | "listWasAsked">;
 
-/** A host whose record outlives the program. Nothing in it is saved while `isStuck`. */
+/** A host whose record outlives the program. */
 export class RecordedHost implements SessionMailHost {
-  isStuck = false;
   holds = false;
   saved: Saved = {};
   readonly shown: string[] = [];
@@ -72,7 +71,6 @@ export class RecordedHost implements SessionMailHost {
   }
 
   save = async (news: SessionNews): Promise<void> => {
-    if (this.isStuck) return new Promise(() => {});
     const { answered, changes = [], list, pathChangeSaved, listWasAsked, listAskIsOver } = news;
     this.changes = [...changes, ...this.changes].filter(({ id }) => !answered.includes(id));
     if (list !== undefined) this.topics = list.topics;
