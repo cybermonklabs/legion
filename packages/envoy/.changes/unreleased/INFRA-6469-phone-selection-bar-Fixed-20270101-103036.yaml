@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On a phone with the review panel open, the bar over selected words stays below the top of the screen, also while the panel grows or shrinks, so Comment and the other buttons in its first rows can be pressed.
+time: 2027-01-01T10:30:36Z
+custom:
+  Issue: INFRA-6469

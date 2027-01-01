@@ -427,7 +427,7 @@ func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, 
 // the seq of the newest event of runEventTypes, on which the live view moves too.
 //
 // It is a count and not the newest seq of those tuples, which would miss a run: two writes of one
-// issue's runs hold the issue's owner lock shared (api/steps.go's lockRecordedIssue), so neither
+// issue's runs hold the issue's owner lock shared (api/issues/steps.go's lockRecordedIssue), so neither
 // waits for the other, and seq is a bigserial drawn before the commit, so the write that drew the
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
 // the later seq, and the newest seq then stays where it was when the other write lands. An event's

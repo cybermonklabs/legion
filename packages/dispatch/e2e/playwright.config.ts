@@ -43,6 +43,7 @@ const firefoxTagged = tagged("firefox");
 // Playwright configuration").
 const webkitPhoneRows = [
   /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
+  /on a phone (?:every button of the selection bar|a full review panel leaves every button|a tap on each button of the selection bar)/,
   /on a phone the Inbox lists its first row/,
   /on a phone an opened item's strip hides on scroll/,
   /on a phone with the keyboard up an opened item/,
@@ -195,7 +196,7 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,
