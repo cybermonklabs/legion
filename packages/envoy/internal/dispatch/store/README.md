@@ -116,6 +116,7 @@ A rollback that runs the down file of `20261223070200` or `20261223070300` must 
 One is the file's own, or the next deploy skips that migration and the columns stay gone.
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
+Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
 A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
 It deletes the row of a later migration that revokes one of the table's columns too, as `20261228154500_request_invocations.down.sql` does: while that row stays, the next deploy makes the column readable to the role.
@@ -1340,6 +1341,22 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 
 While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
 It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
+
+### The pages of a phrase after a restart
+
+A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.
+After a restart of the database's machine all of them are on the disk.
+On a copy of production without uploaded files, two such searches then took 12 s with four worker processes, and about 1 s with the pages in memory.
+
+With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, `search_items_search`, the table and the long texts, in this order.
+It reads them with the mode `read` of `pg_prewarm`, which fills the memory of the machine and leaves shared buffers to the graphs.
+It leaves out the relation with which they would exceed `effective_cache_size`, and each one after it.
+It stops after 10 minutes.
+It cannot tell whether the machine restarted or PostgreSQL alone, so it also reads pages that are still in memory.
+
+The pass needs the extension `pg_prewarm`, as the prewarm below does.
+Where Dispatch's login may not create it, the pass logs that and reads nothing.
+At its end it logs `dispatch: read the pages of search_items into the memory of the database's machine`, with the bytes and the seconds.
 
 ### Shared buffers and the prewarm
 
