@@ -440,6 +440,7 @@ test.each(MAIL_ON_PATHS)("on $path, $what whose write Claude Code never answers 
   on,
   mail,
   words,
+  what,
 }) => {
   const machine = await new Machine().create()
   const raw = mail()
@@ -450,13 +451,16 @@ test.each(MAIL_ON_PATHS)("on $path, $what whose write Claude Code never answers 
   const first = on.give(run, raw)
   await until("Claude Code to get it", process.holds)
   process.harness("writes its row")
-  const later = on.give(run, agentMail("card-later"), 2, 2)
+  const giveLater = (time: number) => on.give(run, agentMail("card-later"), time, 2)
+  const later = giveLater(2)
   process.reachLimit()
   expect(await first()).toBe(on.givenBack)
-  expect(await later()).toBe(on.shown)
+  const goesBackToo = on.path === "the native path" && what === "a card"
+  expect(await later()).toBe(goesBackToo ? on.givenBack : on.shown)
+  if (goesBackToo) expect(await giveLater(3)()).toBe(on.shown)
   expect(await machine.texts()).toEqual([expect.stringContaining(wordsOf("card-later"))])
 
-  expect(await on.give(run, raw, 3)()).toBe(on.shown)
+  expect(await on.give(run, raw, 4)()).toBe(on.shown)
   await showsOnceAsARepeat(machine, words)
 })
 
@@ -558,11 +562,11 @@ test.each(CARD_PATHS)(
   "on $path, a command that Claude Code did not answer in time runs once, and its person hears that the outcome is not known",
   async (on) => {
     const machine = await new Machine().create()
-    const raw = personMail({ body: "/cost" })
-    machine.dispatch.stores(raw)
     const run = await on.start(machine, {
       command: () => Promise.reject(new ModRequestLateError("the mod did not answer in time")),
     })
+    const raw = personMail({ body: "/cost" })
+    machine.dispatch.stores(raw)
     await on.give(run, raw)()
     await ended(machine, MESSAGE)
     await on.give(run, raw, 2)()
