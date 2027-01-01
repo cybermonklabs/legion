@@ -678,6 +678,42 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 
 const agentWithNoRecord = "ses_that_nobody_knows"
 
+func TestAnUnsubscribeReportCountsOnceAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	for name, addresses := range map[string][2]string{
+		"the public address first":   {"/api/v2", core.InternalPrefix},
+		"the internal address first": {core.InternalPrefix, "/api/v2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+			fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "A report at either address")
+			caller := testserver.NewBrokerCaller(t)
+			const token = "the-sessions-own-token"
+			rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+			topic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
+			request := seedAgentUnsubscribeRequest(t, rig, apitest.BrokerTestSession, core.IssueOwnerForTest(fixture.Issue), topic)
+			report := func(version, request string) *httptest.ResponseRecorder {
+				return rig.Serve(caller.Presenting(t, http.MethodPut, version+"/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+request+"/report", token, nil))
+			}
+			reports := func() int {
+				return apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and payload -> 'reported' = 'true'::jsonb`, fixture.Issue)
+			}
+			for _, version := range addresses {
+				apitest.WantStatus(t, "the report at "+version, report(version, request), http.StatusNoContent)
+				if stored := reports(); stored != 1 {
+					t.Errorf("after the report at %s there are %d, want one", version, stored)
+				}
+			}
+			public, internal := report("/api/v2", "no-such-request"), report(core.InternalPrefix, "no-such-request")
+			if public.Code != http.StatusNotFound || internal.Code != public.Code || internal.Body.String() != public.Body.String() {
+				t.Errorf("a request that does not exist answered %d %s at the internal address, want the public one's %d %s",
+					internal.Code, internal.Body.String(), public.Code, public.Body.String())
+			}
+		})
+	}
+}
+
 func seedAgentUnsubscribeRequest(t *testing.T, rig *testserver.BrokerTokenRig, session string, own core.OwnerForTest, topic string) string {
 	t.Helper()
 	user := model.Actor{Kind: "user", ID: "alice"}
