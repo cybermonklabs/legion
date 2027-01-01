@@ -219,6 +219,7 @@ go_test(
         "role_entries_test.go",
         "role_epoch_test.go",
         "role_failures_test.go",
+        "root_architect_budget_kinds_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",
