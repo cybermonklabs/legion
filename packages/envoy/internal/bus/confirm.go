@@ -14,6 +14,10 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
+// ErrPublishDenied is the server's denial of a publish under the connection's own grant. A
+// connection keeps only its last error, so a request that finds another subject's refusal there,
+// while it waits for its answer, takes its own from the order in which the connection read them
+// (refusalOrder): one that names its subject and came after its publish, never an older one.
 var ErrPublishDenied = errors.New("NATS denied the publish")
 
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")

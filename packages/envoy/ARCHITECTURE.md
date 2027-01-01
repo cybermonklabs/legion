@@ -2751,6 +2751,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
+  The listener beside `envoy-dispatch` shares Dispatch's grant, or has one of its own that reads no consumer but its own durable, and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the stream's consumer names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and no sign-in uses it yet.
   At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt` and `refuse`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
