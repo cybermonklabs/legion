@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -13,11 +14,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -38,6 +41,11 @@ import (
 // launch that finds its worker ended stays the task's first and starts at a later pass. A child that moves before
 // Dispatch confirms anything, while the daemon saves the launch, takes the launch along: the worker starts in the
 // child's new tree in that same pass.
+// A kept worker that gets its task by command reads it in Dispatch (`dispatch task start`), where the launch saves
+// its text. After the launch that the move refused, Dispatch holds no text of that launch, and the daemon tells the
+// worker of no task waiting: the launch judges the child's tree before it saves the text. Where the child moves as
+// the launch saves the text, the text stays with the launch until the next passes retire it, and the daemon still
+// tells the worker of no task waiting: the notice judges the worker's tree as the launch does.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, otherModel, repo, agent, task, moved = "test-provider/model", "test-provider/other", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -51,6 +59,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		stopWithin bool
 		back       bool
 		endWithin  bool
+		byCommand  bool
 		launch     uint64
 	}{
 		{name: "a kept worker, the child not moved", kept: true},
@@ -60,6 +69,8 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, the child back before the move's end has stopped it", kept: true, moveAt: 1, stopWithin: true, back: true, launch: 2},
 		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
+		{name: "a kept worker that gets its task by command, the child moved during the confirmation", kept: true, moveAt: 1, byCommand: true, launch: 2},
+		{name: "a kept worker that gets its task by command, the child moved as the launch saves its text", kept: true, moveAt: 2, byCommand: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 		{name: "a new worker, the child moved while the daemon saved its launch", atSave: true},
 	} {
@@ -141,6 +152,22 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
 			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
+			var texts *movedTaskTexts
+			var notices *taskwayNotices
+			var told []notify.Message
+			if row.byCommand {
+				registry := taskway.NewRegistry()
+				registry.Ordered(worker, taskway.Run{Generation: m.Claim().Generation, PodUID: "pod-by-command"})
+				runs := newTaskwayRuns()
+				runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
+				texts = &movedTaskTexts{movedTaskClient: client, saved: map[uint64]*report.SavedTaskText{}}
+				w.agentRuns, w.dispatch = runs, texts
+				notices = newTaskwayNotices(registry, taskway.NewAgents(), st, texts, w.taskWorkHold, nobodyWaits,
+					func(_ context.Context, msg notify.Message) error {
+						told = append(told, msg)
+						return nil
+					}, "LEGION", time.Now, quietLogger())
+			}
 			home := moved
 			if row.back {
 				home = custodyTestIssue
@@ -208,6 +235,21 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			}
 			if row.kept && row.moveAt == 1 && len(conn.Prompts()) != prompts {
 				t.Errorf("with the child moved during the confirmation the kept worker got %d prompts in the tree the child left, want none", len(conn.Prompts())-prompts)
+			}
+			if row.byCommand {
+				saved, _, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+				notices.pass(ctx)
+				c := m.Claim()
+				t.Logf("after the launch that the move refused, the worker in tree %s with session %q is at generation %d; launch %d is at process generation %d with session %q (%v); Dispatch holds task texts %+v and the daemon sent %+v",
+					c.Tree, c.Session, c.Generation, saved.Launch, saved.ProcessGeneration, saved.Session, readErr, texts.held(), told)
+				want := "no notice"
+				if row.moveAt == 1 {
+					want = "no text and no notice"
+				}
+				if readErr != nil || row.moveAt == 1 && len(texts.held()) != 0 || len(told) != 0 {
+					t.Errorf("after the launch that the move refused, Dispatch holds task texts for launches %v and the daemon told the worker in the tree the child left %d times that its task waits, want %s",
+						texts.held(), len(told), want)
+				}
 			}
 			if row.moveAt == 2 && (len(first) != 0 || m.Claim().Budgets.LaunchFailures != 0) {
 				t.Errorf("with the child moved at the last confirmation the first launch started workers in trees %v and charged %d launch failures, want no start and no charge",
@@ -641,4 +683,43 @@ func (c *movedTaskClient) launches(agent string, place *report.Placement) []disp
 			Retired: c.retired[number]})
 	}
 	return launches
+}
+
+type movedTaskTexts struct {
+	*movedTaskClient
+	saved map[uint64]*report.SavedTaskText
+}
+
+// ConfirmTaskLaunch confirms as movedTaskClient does, and saves the task text that the binding carries, as Dispatch
+// does: a launch that has a text keeps it, and each answer gives it.
+func (c *movedTaskTexts) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := c.movedTaskClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err != nil {
+		return confirmed, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if binding.TaskText != nil && c.saved[number] == nil {
+		bound := time.Now()
+		c.saved[number] = &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: &bound}
+	}
+	confirmed.TaskText = c.saved[number]
+	return confirmed, nil
+}
+
+// TaskLaunchText answers as Dispatch does: a launch that it confirmed in the session may receive work until it is
+// retired, with the text it saved.
+func (c *movedTaskTexts) TaskLaunchText(_ context.Context, launch claim.TaskLaunch, session string, _ claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if launch.Issue != custodyTestIssue || launch.Attempt != custodyTestAttempt || session == "" || c.sessions[launch.Launch] != session {
+		return dispatch.TaskLaunchWord{}, &dispatch.Error{Status: http.StatusForbidden}
+	}
+	return dispatch.TaskLaunchWord{Eligible: !c.retired[launch.Launch], TaskText: c.saved[launch.Launch]}, nil
+}
+
+func (c *movedTaskTexts) held() []uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Sorted(maps.Keys(c.saved))
 }
