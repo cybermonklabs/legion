@@ -641,6 +641,7 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	requireNoLaterObject(t, database)
 	assertNoOwedWork(t, database, staleExcerptCounts)
 	storeAQuestionAgain(t, database)
+	requireNoLaterObject(t, database)
 
 	report := stdout.String()
 	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
