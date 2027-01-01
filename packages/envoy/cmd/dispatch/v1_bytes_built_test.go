@@ -144,16 +144,20 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	hidden := ask(privateOpen, map[string]string{
 		"question": "Which of the private project's keys rotates first, and is the vault's audit due before it?", "asked_of": corpus.Owner,
 	})
-	listed := "/api/v2/projects/" + corpus.PrivateProject + "/access/persons/" + url.PathEscape(corpus.Outsider)
-	for _, write := range []struct{ what, method, path, body string }{
-		{"put " + corpus.Outsider + " on " + corpus.PrivateProject + "'s access list", http.MethodPut, listed, ""},
-		{"hand " + privateOpen + "'s ask to " + corpus.Outsider, http.MethodPut, "/api/v1/asks/" + hidden + "/asked-of", `{"asked_of":"` + corpus.Outsider + `"}`},
-		{"take " + corpus.Outsider + " off " + corpus.PrivateProject + "'s access list", http.MethodDelete, listed, ""},
-	} {
-		if answer := pair.head.send(t, write.method, write.path, write.body, asUser(corpus.Owner)); answer.status != http.StatusOK {
-			t.Fatalf("%s: %s", write.what, answer)
+	list := func(what, statement string, args ...any) {
+		t.Helper()
+		if written, err := database.Pool.Exec(ctx, statement, args...); err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("%s %s's access list: %d rows written, %v", what, corpus.PrivateProject, written.RowsAffected(), err)
 		}
 	}
+	list("put "+corpus.Outsider+" on", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text))`, corpus.PrivateProject, corpus.Outsider, corpus.Owner)
+	if answer := pair.head.send(t, http.MethodPut, "/api/v1/asks/"+hidden+"/asked-of", `{"asked_of":"`+corpus.Outsider+`"}`, asUser(corpus.Owner)); answer.status != http.StatusOK {
+		t.Fatalf("hand %s's ask to %s: %s", privateOpen, corpus.Outsider, answer)
+	}
+	list("take "+corpus.Outsider+" off", `delete from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`,
+		corpus.PrivateProject, corpus.Outsider)
 	waiting := pair.head.send(t, http.MethodGet, "/api/v1/asks/"+hidden, "", asUser(corpus.Owner))
 	var handed struct {
 		Ask struct {
