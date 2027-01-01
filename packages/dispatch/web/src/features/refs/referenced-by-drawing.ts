@@ -6,6 +6,7 @@ import {
   type ReferencedByListState,
   type ReferencedByPage,
   referencedByView,
+  stopsShort,
 } from "./referenced-by-pages";
 
 export interface ReferencedByPagesRead {
@@ -26,6 +27,7 @@ export type ReferencedByFooter =
   | { readonly kind: "more"; readonly left: number | undefined; readonly disabled: boolean };
 
 export interface ReferencedByDrawing {
+  readonly filling: boolean;
   readonly loading: boolean;
   readonly empty: boolean;
   readonly rows: number;
@@ -53,6 +55,7 @@ export function referencedByDrawing({
       : undefined;
   return {
     empty: view.empty,
+    filling: pages === undefined ? read.isPending : read.isFetching && stopsShort(pages, window),
     footer,
     loading: read.isPending && !view.failed && unavailable === undefined,
     rows: view.rows,

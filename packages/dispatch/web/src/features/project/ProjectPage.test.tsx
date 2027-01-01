@@ -25,7 +25,7 @@ import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { lostConnectionReads } from "../../api/event-refresh";
 import {
   membersQuery,
   projectAccessQuery,
@@ -2335,7 +2335,7 @@ test("after the connection is lost, an open Finished page keeps the project, say
     const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
     act(() => link.focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Loading finished issues…")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
     expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
@@ -2383,7 +2383,7 @@ function heldFinishedPage(
   return {
     again,
     gap: async () => {
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() =>
         expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument()
       );
@@ -2567,7 +2567,7 @@ test("after the connection is lost, an open Finished page that the reader may no
   );
   try {
     await screen.findByRole("link", { name: "CORE-2 Export invoices" });
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await screen.findByRole("heading", { name: "Page not found" });
     expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument();
     expect(screen.queryByText("Loading finished issues…")).not.toBeInTheDocument();
@@ -2610,7 +2610,7 @@ function finishedPageOverGap(
   return {
     gap: () => {
       later();
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
     },
     holdList: () => {
       const list = Promise.withResolvers<Project[]>();

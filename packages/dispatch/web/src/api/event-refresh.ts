@@ -1342,9 +1342,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-// An answer read before an access change may hold what the reader can no longer see, so these
-// reads drop their data, and any answer still in flight, rather than show it until the next read.
-export const accessSensitiveReads: readonly RefreshTarget[] = [
+export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
   { queryKey: ["project-plans"], discardData: true },
   { queryKey: ["handoffs"], discardData: true },
@@ -1364,7 +1362,7 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
 ];
 
 export const accessChangeReads: readonly RefreshTarget[] = [
-  ...accessSensitiveReads,
+  ...lostConnectionReads,
   { queryKey: ["referenced-by"], discardData: true },
   { queryKey: ["referenced-by-count"], discardData: true },
   {

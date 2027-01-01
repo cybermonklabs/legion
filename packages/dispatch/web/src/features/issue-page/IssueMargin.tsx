@@ -264,7 +264,6 @@ export function IssueMarginPanel({
     attribute: "data-issue-line",
     holder: blocksValue,
     readingAgain: blocking.isPending,
-    rows: blocksValue,
   });
   const firstWaiting = () => blocksValue.current?.querySelector<HTMLElement>("a[href]");
   const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);

@@ -49,7 +49,7 @@ function untilTheReaderActs(holder: HTMLElement): AbortController {
 export function useReadAgainFocus({
   readingAgain,
   holder,
-  rows,
+  rows = holder,
   attribute,
   land = focusInPlace,
 }: ReadAgainPlaces): ReadAgainFocus {
@@ -75,9 +75,10 @@ export function useReadAgainFocus({
     const { control, row: id } = kept.place;
     if (id === undefined || attribute === undefined) return;
     if (document.activeElement !== holder.current) return;
-    const row = rows?.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
+    const row = rows.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
     if (row == null) return;
     const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
+    if (controls.length === 0 && !row.hasAttribute("tabindex")) row.setAttribute("tabindex", "-1");
     land(controls.item(control) ?? controls.item(0) ?? row);
   });
   return {
