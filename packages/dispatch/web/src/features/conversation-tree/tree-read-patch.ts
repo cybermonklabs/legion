@@ -5,6 +5,7 @@ import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
+  type NodeOperation,
   type NodeOperationResult,
   nodeAddress,
 } from "./conversation-wire";
@@ -64,4 +65,15 @@ export function applyAnswer(
       })
     )
   );
+}
+
+export function resultsOf(answer: unknown): readonly NodeOperationResult[] {
+  const nodes = typeof answer === "object" && answer !== null ? Reflect.get(answer, "nodes") : [];
+  return Array.isArray(nodes) ? (nodes as NodeOperationResult[]) : [];
+}
+
+export function textsOf(ops: readonly NodeOperation[]): ReadonlyMap<string, string> {
+  const texts = new Map<string, string>();
+  for (const op of ops) if (op.op === "text") texts.set(op.node, op.text);
+  return texts;
 }

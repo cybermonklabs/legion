@@ -9,7 +9,6 @@ import { conversationTreeKey } from "./conversation-tree-key";
 import {
   hasChecksOf,
   type NodeOperation,
-  type NodeOperationResult,
   type NodeOperationsAnswer,
   nodeAddress,
   nodeChangedOf,
@@ -27,7 +26,7 @@ import {
   storedFrom,
   storedRowId,
 } from "./tree-lines";
-import { applyAnswer, type NodePatch, patchRead } from "./tree-read-patch";
+import { applyAnswer, type NodePatch, patchRead, resultsOf, textsOf } from "./tree-read-patch";
 import { TREE_WORDS } from "./tree-words";
 
 export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
@@ -92,17 +91,6 @@ export interface NodeActs {
   say(row: string, words: string | undefined): void;
   remember(step: UndoStep): void;
   undo(): void;
-}
-
-function resultsOf(answer: unknown): readonly NodeOperationResult[] {
-  const nodes = typeof answer === "object" && answer !== null ? Reflect.get(answer, "nodes") : [];
-  return Array.isArray(nodes) ? (nodes as NodeOperationResult[]) : [];
-}
-
-function textsOf(ops: readonly NodeOperation[]): ReadonlyMap<string, string> {
-  const texts = new Map<string, string>();
-  for (const op of ops) if (op.op === "text") texts.set(op.node, op.text);
-  return texts;
 }
 
 function refusalCode(error: unknown): string | undefined {
