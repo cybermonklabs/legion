@@ -1,7 +1,9 @@
 package live_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -231,19 +233,54 @@ func movesAfterThreeDaysWithoutMail(t *testing.T, s *stand) {
 	old.isServed(t, listenertest.Done, old.Follows)
 	confirmed := old.mail(t, old.Follows, "first")
 	old.awaitConfirmed(t, confirmed)
-	var newer uint64
+	old.endByAge(t, old.mail(t, "notifications.team.other", "of another session"))
 	for range 3 {
-		newer = old.mail(t, "notifications.team.other", "of another session")
+		old.mail(t, "notifications.team.other", "newer, of another session")
 	}
-	if err := old.JS.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: newer}); err != nil {
-		t.Fatal(err)
-	}
-	if first, _ := s.lastNumber(t); first <= confirmed+1 {
-		t.Fatalf("the log begins at %d, and the session has confirmed %d", first, confirmed)
+	first, _ := s.lastNumber(t)
+	if stands := old.consumer(t); stands.AckFloor.Stream != confirmed || first <= confirmed+1 {
+		t.Fatalf("the log begins at %d, and the consumer has confirmed %d, want it at %d and the log to begin later", first, stands.AckFloor.Stream, confirmed)
 	}
 	old.requireMoved(t, moveCase{set: func(*testing.T, *mover) started {
 		return started{source: native.StartSourceLogEnd, topics: []string{old.Follows}}
 	}})
+}
+
+func (m *mover) endByAge(t *testing.T, through uint64) {
+	t.Helper()
+	kept := m.logSettings(t, "INFO", nil)
+	short := maps.Clone(kept)
+	short["max_age"], short["duplicate_window"] = time.Second, time.Second/2
+	m.logSettings(t, "UPDATE", short)
+	testwait.Until(t, "the log to drop what is old", func() (uint64, bool) {
+		first, _ := m.lastNumber(t)
+		return first, first > through
+	})
+	m.logSettings(t, "UPDATE", kept)
+}
+
+func (m *mover) logSettings(t *testing.T, call string, settings map[string]any) map[string]any {
+	t.Helper()
+	var body []byte
+	if settings != nil {
+		raw, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = raw
+	}
+	answer, err := m.Admin.RequestWithContext(testwait.Context(t), "$JS.API.STREAM."+call+"."+bus.Stream, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told struct {
+		Config map[string]any `json:"config"`
+		Error  any            `json:"error"`
+	}
+	if err := json.Unmarshal(answer.Data, &told); err != nil || told.Error != nil {
+		t.Fatalf("the log's settings, asked by %s: %v, %s", call, err, answer.Data)
+	}
+	return told.Config
 }
 
 func TestAMoveSkipsNoMessageThatAServersCopyLacks(t *testing.T) {

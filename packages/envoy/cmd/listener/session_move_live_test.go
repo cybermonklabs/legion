@@ -5,19 +5,27 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestASessionOnTheMoveIsNotServed(t *testing.T) {
@@ -79,6 +87,52 @@ func TestASessionOnTheMoveIsNotServed(t *testing.T) {
 	registerAsTheClientDoes(t, next.port, consumerRegistration(moves, "epoch-2"))
 	for !strings.Contains(string(standIns[moves].Next(t).Msg.Data), "while it moves") {
 	}
+}
+
+func TestAnEdgeClosesTheOpenSocketOfASessionOnTheMove(t *testing.T) {
+	t.Parallel()
+	const moves, stays = "ses_edge_moves", "ses_edge_stays"
+	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
+	account := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uri := testnats.URL(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	records := openMoveRecords(t, uri)
+	started := listenertest.Start(t, listenertest.Options{
+		Binary: listenertest.Binary(t, listenertest.Build{}), NATSURL: uri, MachineID: "edge-moves", PublicURL: true,
+		Env: []string{config.EdgeProjectsEnvVar + "=" + relayLiveProject, EnvBrokerURL + "=" + broker.Server.URL, EnvBrokerAccountTokenFile + "=" + account},
+	})
+	edge := &listenerProcess{Process: started.Process, port: started.Port}
+	edge.waitHealthy(t)
+	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
+	dial := func(session string) (*websocket.Conn, *http.Response, error) {
+		token := "access-token-of-" + session
+		broker.Says(token, relaySocketAnswer(session, caller.JKT(), time.Hour, relayLiveProject))
+		signed := caller.Signed(t, http.MethodGet, "http://"+origin+relaySocketPath(session), token)
+		header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+		dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
+		return dialer.DialContext(testwait.Context(t), "ws://"+origin+relaySocketPath(session), header)
+	}
+	open := map[string]*relaySocketClient{}
+	for _, session := range []string{moves, stays} {
+		conn, response, err := dial(session)
+		if err != nil {
+			t.Fatalf("open the socket of %s: %v (%s)\n%s", session, err, describeUpgrade(response), edge.Output.String())
+		}
+		open[session] = startRelaySocketClient(t, conn)
+		open[session].subscribeOwn(session)
+	}
+
+	records.put(t, moves, moveOpen)
+	if code, reason := open[moves].closeCode(listenerWaitBound(t)); code != websocket.CloseTryAgainLater || reason != "path_elsewhere" {
+		t.Fatalf("the open socket closed %d %q, want %d path_elsewhere", code, reason, websocket.CloseTryAgainLater)
+	}
+	if _, response, err := dial(moves); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a new socket of a session that moves = %v (%s), want 503", err, describeUpgrade(response))
+	}
+	open[stays].stillOpen(time.Second, "a session that stays")
 }
 
 func listenerWithout(t *testing.T, machine string, subjects ...string) (adminURL, listenerURL string) {
