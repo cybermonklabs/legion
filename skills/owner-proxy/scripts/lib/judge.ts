@@ -143,20 +143,21 @@ export async function judgeCommand<WorkItem>(
   if (values["work-json"] === "-") {
     const raw: unknown = JSON.parse(await Bun.stdin.text());
     await preloadJudgePolicies();
-    const work = readWork(raw);
-    const registeredJudge = judgeKindPolicy(work.kind).judgeCommand;
+    const kind = stringField(raw, "kind");
+    const registeredJudge = judgeKindPolicy(kind).judgeCommand;
     if (registeredJudge) {
       const socket = process.env.OWNER_PROXY_REPLAY_SOCKET;
       const localGitHubReplay =
-        (work.kind === "code_owner_reviews" || work.kind === "deployments") &&
+        (kind === "code_owner_reviews" || kind === "deployments") &&
         field(raw, "reason") !== "resume" &&
-        work.entry_id === null &&
-        work.packetDir &&
+        field(raw, "entry_id") === null &&
+        stringField(raw, "packetDir") &&
         !config.ledger.startsWith("dispatch://") &&
         socket &&
         (await lstat(socket)).isSocket();
       if (!localGitHubReplay) return registeredJudge(raw, config);
     }
+    const work = readWork(raw);
     const prepare = () =>
       deps.preparePackets?.(raw as WorkItem, config) ?? Promise.resolve(undefined);
     if (field(raw, "reason") === "resume") {
