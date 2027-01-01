@@ -1,8 +1,8 @@
 The List's hold through its read after a bulk action never reaches the request deadline: the
 bound of `readWithinBound` is about 24 days rather than `REQUEST_DEADLINE_MS`. It fails
-table-controls.e2e.ts "offline, Take out of epic hands the focus to the marked row's checkbox in
-the render the bar goes, never the body or the pager @webkit" in chromium and webkit: the
-selection bar never goes.
+table-controls.e2e.ts "offline, Start next hands the focus to the marked row's checkbox in the
+render the bar goes, never the body or the pager @webkit" in chromium and webkit: the selection bar
+never goes.
 
 --- a/packages/dispatch/web/src/api/read-bound.ts
 +++ b/packages/dispatch/web/src/api/read-bound.ts
