@@ -600,10 +600,14 @@ tool_harness_test(
     src = "daemon-dispatch-skew.test.sh",
     data = [
         "e2e/daemon-dispatch-skew.sh",
+        "e2e/daemon-dispatch-skew-live-go.sh",
         "//bazel/sh:test-lib.sh",
         "//bazel/tools:zig-cc.sh",
     ],
-    tools = ["git"],
+    tools = [
+        "git",
+        "jq",
+    ],
 )
 
 harness_test(

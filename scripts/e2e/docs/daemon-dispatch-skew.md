@@ -16,7 +16,7 @@ Use `--run <regex>` for those commits, including current main.
 `--run <regex>` gives a `go test -run` pattern instead.
 Give exactly one of the two.
 `--count <n>` runs each test `n` times; the default is 1.
-`--out <dir>` keeps the logs in a new or empty directory: `go-test.json`, `go-test.stderr.log` and `verdict.tsv` for a local run, and the files of `daemon-go-job.sh` for a Job.
+`--out <dir>` keeps the logs in a new or empty directory: `go-test.json`, `go-test.stderr.log`, `go-test.exit` and `verdict.tsv` for a local run, and the files of `daemon-go-job.sh` for a Job.
 
 ## A local run
 
@@ -131,6 +131,8 @@ While the tests run, the script prints go test's result lines, the package's own
 Then it prints a `RESULT <name> FAIL|SKIP|MISSING pass=<p>/<count> fail=<f> skip=<s>` line for each test that did not pass every run, a `SUMMARY` line, and a last line `SKEW PASS` or `SKEW FAIL`.
 A failed or skipped test prevents a passing run.
 So do a test that ran fewer times than `--count`, a nonzero go test exit, and a run in which no test reported a result (`SUMMARY UNKNOWN`).
+In a local run, once go test has ended, the script writes go test's own exit status, a whole number and a newline, to `go-test.exit` in `--out`, before its verdict, and prints `go test exited <n>` for people;
+a program that judges the run reads the file, since the log also holds whatever the tests printed.
 In a local run, after go test, the script lists each `.sum` file that go test changed or added in either worktree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
 In a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so such a file means a build read a module that its own commit does not pin, and no verdict on the tests holds.
 The script then prints `daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:` and each file as `<daemon|dispatch>: <status> <path>`, and exits 3 with `SKEW FAIL (exit 3)`, not the exit 1 of a run whose tests failed.
@@ -160,6 +162,8 @@ So a second signal that comes before the cleanup starts does not run a second `e
 `bash scripts/daemon-dispatch-skew.test.sh` runs the real script against historical and current refs in a scratch Git repository.
 It controls Go, service, Oh My Pi and Job execution boundaries without building packages, starting services or submitting Jobs.
 It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, explicit regex selection and missing, skipped, failed and incomplete results.
+It checks that `go-test.exit` holds go test's exit status: 0 for a passing run and for a run with no test, 1 for a go that exits 1 after passing test events, and 1 for a go that prints the text line `go test exited 0` and then exits 1 with no event.
+It runs `failure_arm_rejected` of [`daemon-dispatch-skew-live-go.sh`](daemon-dispatch-skew-live.md#the-pass-decision) on the files of three runs whose selector matches no test: it accepts the run in which go reported no test and exited 0, and refuses the go that printed `go test exited 0` and exited 1, and a go whose one test skipped, whose package output printed `SUMMARY UNKNOWN: no test reported a result` and `SKEW FAIL`, and which exited 0.
 The stand-in `docker` records the effective value of each `docker run` flag, where the last occurrence of a flag counts, and the test requires exactly two CPUs, 2g of memory, the tmpfs data directory, the bridge network and a 1g `/dev/shm`, so a later `--memory 4g` or any other setting fails it.
 The test fails when any argument of any stand-in command holds the password.
 It checks that `psql` gets the password through `PGPASSWORD`, that the four test database URLs carry it, that the env file has mode 0600 and holds the one key `POSTGRES_PASSWORD`, and that two runs use different passwords.

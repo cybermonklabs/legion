@@ -141,17 +141,19 @@ event() { printf '{"Time":"2026-12-31T00:00:09Z","Action":"%s","Package":"%s"%s}
 output() { event output ",\"Output\":\"$1\\n\""; }
 build_output() { printf '{"ImportPath":"%s","Action":"build-output","Output":"%s\\n"}\n' "$1" "$2"; }
 record_has() {
-  local name=$1 events=$2 got
-  shift 2
-  got=$(bash "$failures" "$work/script-$name.log" "$events") || { echo "the failure record exited $? for $name" >&2; exit 1; }
+  local name=$1 events=$2 status=$3 got
+  shift 3
+  got=$(bash "$failures" --status "$status" --package "$event_package" "$work/script-$name.log" "$events") ||
+    { echo "the failure record exited $? for $name" >&2; exit 1; }
   for want in "$@"; do
     [[ $got == *"$want"* ]] || { printf 'the failure record of %s lacks %s:\n%s\n' "$name" "$want" "$got" >&2; exit 1; }
   done
   printf '%s\n' "$got"
 }
 record_empty() {
-  local name=$1 events=$2 got
-  got=$(bash "$failures" "$work/script-$name.log" "$events") || { echo "the failure record exited $? for $name" >&2; exit 1; }
+  local name=$1 events=$2 status=$3 got
+  got=$(bash "$failures" --status "$status" --package "$event_package" "$work/script-$name.log" "$events") ||
+    { echo "the failure record exited $? for $name" >&2; exit 1; }
   [[ -z $got ]] || { printf 'the failure record of %s is not empty:\n%s\n' "$name" "$got" >&2; exit 1; }
 }
 missing_mod='github.com/reearth/ygo@v1.49.5 (replaced by github.com/cybermonklabs/ygo@v1.55.1-legion.33): reading file:///proxy/github.com/cybermonklabs/ygo/@v/v1.55.1-legion.33.mod: no such file or directory'
@@ -169,8 +171,8 @@ printf '# %s\ninternal/leakguard/credentials.go:14:2: %s\nFAIL\t%s [setup failed
   event fail ",\"Elapsed\":0,\"FailedBuild\":\"$dependency\""
 } >"$work/events-setup"
 # With no events file, go's package summary line in the script log stands in for the events.
-record_has setup "$work/no-events" "FAIL${tab}$event_package [setup failed]"
-setup=$(record_has setup "$work/events-setup" "FAIL${tab}$event_package [setup failed]" "$missing_mod" \
+record_has setup "$work/no-events" 1 "FAIL${tab}$event_package [setup failed]"
+setup=$(record_has setup "$work/events-setup" 1 "FAIL${tab}$event_package [setup failed]" "$missing_mod" \
   "=== package $event_package failed, at the build of $dependency" "=== build of $dependency failed")
 printf '%s\n' "$setup"
 [[ ${setup%%$'\n'*} == "FAILED package $event_package, at the build of $dependency" ]] ||
@@ -187,7 +189,7 @@ cp "$work/script-setup.log" "$work/script-build.log"
   output "FAIL\\t$event_package [build failed]"
   event fail ",\"Elapsed\":0,\"FailedBuild\":\"$event_package [$event_package.test]\""
 } >"$work/events-build"
-record_has build "$work/events-build" "FAIL${tab}$event_package [build failed]" 'skew_test.go:3:1: undefined: gone'
+record_has build "$work/events-build" 1 "FAIL${tab}$event_package [build failed]" 'skew_test.go:3:1: undefined: gone'
 cp "$work/script-setup.log" "$work/script-bare.log"
 {
   event start
@@ -198,7 +200,7 @@ cp "$work/script-setup.log" "$work/script-bare.log"
   output "FAIL\\t$event_package\\t0.01s"
   event fail ',"Elapsed":0.01'
 } >"$work/events-bare"
-bare=$(record_has bare "$work/events-bare" "=== package $event_package failed" 'panic: a goroutine outlived its test' \
+bare=$(record_has bare "$work/events-bare" 1 "=== package $event_package failed" 'panic: a goroutine outlived its test' \
   "FAIL${tab}$event_package${tab}0.01s")
 printf '%s\n' "$bare"
 [[ $bare != *'--- PASS'* ]] || { echo 'the failure record of a bare package failure holds a passing test' >&2; exit 1; }
@@ -209,7 +211,7 @@ printf 'SUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n'
   output 'ok'
   event pass ',"Elapsed":4.0'
 } >"$work/events-pass"
-record_empty pass "$work/events-pass"
+record_empty pass "$work/events-pass" 0
 # A package that printed lines that start with FAIL and a tab, and then passed, did not fail, also when
 # the script log holds its copy of those lines.
 printf 'FAIL\tcheckpoint\nFAIL\t%s\t0.01s\nSUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n' \
@@ -220,11 +222,11 @@ printf 'FAIL\tcheckpoint\nFAIL\t%s\t0.01s\nSUMMARY PASS: every selected test pas
   output "FAIL\\t$event_package\\t0.01s"
   event pass ',"Elapsed":4.0'
 } >"$work/events-pass-lines"
-record_empty pass-lines "$work/events-pass-lines"
+record_empty pass-lines "$work/events-pass-lines" 0
 # A stream that stopped before go's terminal event still keeps the package's FAIL line.
 cp "$work/script-setup.log" "$work/script-cut.log"
 head -n 5 "$work/events-setup" >"$work/events-cut"
-record_has cut "$work/events-cut" "=== package $event_package failed" "FAIL${tab}$event_package [setup failed]"
+record_has cut "$work/events-cut" 1 "=== package $event_package failed" "FAIL${tab}$event_package [setup failed]"
 printf '=== output of failed %s\n    skew_test.go:9: wrong version\n=== end of %s\nRESULT %s FAIL\n' \
   "$event_name" "$event_name" "$event_name" >"$work/script-test.log"
 {
@@ -233,7 +235,7 @@ printf '=== output of failed %s\n    skew_test.go:9: wrong version\n=== end of %
   output FAIL
   event fail ',"Elapsed":4.0'
 } >"$work/events-test"
-record_has test "$work/events-test" "=== output of failed $event_name" 'skew_test.go:9: wrong version' "RESULT $event_name FAIL" \
+record_has test "$work/events-test" 1 "=== output of failed $event_name" 'skew_test.go:9: wrong version' "RESULT $event_name FAIL" \
   "=== package $event_package failed"
 # Each block keeps the first and the last 30 lines of its body, and the one-line summaries come first.
 {
@@ -249,7 +251,7 @@ record_has test "$work/events-test" "=== output of failed $event_name" 'skew_tes
   output "FAIL\\t$event_package\\t4.0s"
   event fail ',"Elapsed":4.0'
 } >"$work/events-long"
-long=$(record_has long "$work/events-long" "RESULT $event_name FAIL" "FAILED package $event_package" \
+long=$(record_has long "$work/events-long" 1 "RESULT $event_name FAIL" "FAILED package $event_package" \
   "FAILED build of $dependency" "=== build of $dependency failed" 'long build line 1.' 'long build line 30.' \
   'long build line 71.' 'long build line 100.' "=== end of build of $dependency" "=== output of failed $event_name" \
   'long test line 1.' 'long test line 30.' 'long test line 71.' 'long test line 100.' "=== end of $event_name")
@@ -264,21 +266,54 @@ done
 # Events that do not account for the package give way to the script log's copy of go's FAIL line:
 # an empty events file, one of text alone, and one with go's start event alone.
 : >"$work/events-empty"
-record_has setup "$work/events-empty" "FAIL${tab}$event_package [setup failed]"
+record_has setup "$work/events-empty" 1 "FAIL${tab}$event_package [setup failed]"
 printf 'FAIL\t%s [setup failed]\n' "$event_package" >"$work/events-text"
-record_has setup "$work/events-text" "FAIL${tab}$event_package [setup failed]"
+record_has setup "$work/events-text" 1 "FAIL${tab}$event_package [setup failed]"
 event start >"$work/events-start"
-record_has setup "$work/events-start" "FAIL${tab}$event_package [setup failed]"
+record_has setup "$work/events-start" 1 "FAIL${tab}$event_package [setup failed]"
 # A package whose FAIL line the log holds twice gets one line.
 printf 'FAIL\t%s [setup failed]\nFAIL\t%s [setup failed]\nSUMMARY UNKNOWN: no test reported a result\ngo test exited 1\nSKEW FAIL\n' \
   "$event_package" "$event_package" >"$work/script-twice.log"
-twice=$(record_has twice "$work/events-start" "FAIL${tab}$event_package [setup failed]")
+twice=$(record_has twice "$work/events-start" 1 "FAIL${tab}$event_package [setup failed]")
 [[ $(grep -cFx "FAIL${tab}$event_package [setup failed]" <<<"$twice") == 1 ]] ||
   { echo 'the failure record lists a FAIL line twice that the log holds twice' >&2; exit 1; }
 # When go test exited 0, the log's lines that look like go's FAIL lines are a passing test's output.
 cp "$work/script-pass-lines.log" "$work/script-pass-text.log"
-record_empty pass-text "$work/no-events"
-record_empty pass-text "$work/events-start"
+record_empty pass-text "$work/no-events" 0
+record_empty pass-text "$work/events-start" 0
+
+printf 'go test exited 0\nFAIL\t%s\t0.01s\nSUMMARY UNKNOWN: no test reported a result\nSKEW FAIL\n' "$event_package" >"$work/script-killed.log"
+record_has killed "$work/no-events" UNKNOWN "FAIL${tab}$event_package${tab}0.01s"
+{
+  event start
+  output "FAIL\\t$event_package\\t0.01s"
+} >"$work/events-summary-only"
+printf 'FAIL\t%s\t0.01s\nSUMMARY UNKNOWN: no test reported a result\ngo test exited 0\nSKEW FAIL\n' "$event_package" >"$work/script-summary-only.log"
+record_empty summary-only "$work/events-summary-only" 0
+{
+  printf '=== output of failed %s\n    FAIL\texample.com/never-tested\t0.01s\n=== end of %s\nRESULT %s FAIL\n' \
+    "$event_name" "$event_name" "$event_name"
+  printf 'FAIL\texample.com/never-tested\t0.01s\n'
+} >"$work/script-other-path.log"
+other=$(record_has other-path "$work/events-test" 1 "RESULT $event_name FAIL" "FAILED package $event_package")
+[[ $(grep -c 'never-tested' <<<"$other") == 1 ]] ||
+  { printf 'the failure record lists a path other than the tested package outside its test block:\n%s\n' "$other" >&2; exit 1; }
+[[ $(head -n 2 <<<"$other") == "RESULT $event_name FAIL"$'\n'"FAILED package $event_package" ]] ||
+  { printf 'the failure record does not start with the failed test and the tested package alone:\n%s\n' "$other" >&2; exit 1; }
+cp "$work/script-setup.log" "$work/script-unaccounted.log"
+unaccounted=$(record_has unaccounted "$work/events-summary-only" 1 "FAILED package $event_package" "FAIL${tab}$event_package${tab}0.01s")
+[[ $(grep -cxF "FAILED package $event_package" <<<"$unaccounted") == 1 ]] ||
+  { printf 'the failure record of an unaccounted package does not list it once:\n%s\n' "$unaccounted" >&2; exit 1; }
+printf 'RESULT %s SKIP pass=0/1 fail=0 skip=1\n' "$event_name" >"$work/script-skip.log"
+{
+  event start
+  terminal skip "$event_package" "$event_name"
+  event pass ',"Elapsed":0.1'
+} >"$work/events-skip"
+skipped=$(record_has skip "$work/events-skip" 0 "RESULT $event_name SKIP")
+[[ $skipped != *'FAILED package'* ]] || { printf 'the failure record of a skipped test lists a package:\n%s\n' "$skipped" >&2; exit 1; }
+printf 'SUMMARY UNKNOWN: no test reported a result\nSKEW FAIL\n' >"$work/script-binary.log"
+record_has binary "$work/events-start" 2 "FAILED package $event_package: exit 2, no terminal event"
 
 # The launcher's Go side, daemon-dispatch-skew-live-go.sh, through the functions the launcher calls:
 # each pack's module tree, the Go environment, and the arm's go-failures.txt and go-test-stderr.txt.
@@ -333,14 +368,15 @@ live_refused comma 'or its path holds a character that a GOPROXY file URL would 
   'comma,modules' daemon-commit dispatch-modules
 live_refused wrong-pin "fail: cannot import daemon-pack at commit $second tree $tree" \
   daemon-modules daemon-commit dispatch-modules "$second"
-mkdir -p "$live/kept"
+mkdir -p "$live/kept" "$live/killed"
 printf 'go: downloading example.com/m v1.0.0\nconnecting to postgres://postgres:fixturepassword@192.0.2.2:5432/postgres\n' >"$live/stderr"
+printf '1\n' >"$live/setup.exit"
 (
   # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
   fail() { printf 'fail: %s\n' "$*"; exit 1; }
   # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
   source "$live_go"
-  keep_go_output "$work/script-setup.log" "$live/stderr" "$live/kept" "$work/events-setup"
+  keep_go_output "$work/script-setup.log" "$live/stderr" "$live/kept" "$work/events-setup" "$live/setup.exit" "$event_package"
 ) || { echo 'keep_go_output failed on the setup failure' >&2; exit 1; }
 cat "$live/kept/go-failures.txt" "$live/kept/go-test-stderr.txt"
 [[ $(head -n 1 "$live/kept/go-failures.txt") == "FAILED package $event_package, at the build of $dependency" ]] ||
@@ -348,6 +384,17 @@ cat "$live/kept/go-failures.txt" "$live/kept/go-test-stderr.txt"
 grep -Fx "FAIL${tab}$event_package [setup failed]" "$live/kept/go-failures.txt"
 [[ $(<"$live/kept/go-test-stderr.txt") == 'connecting to postgres://postgres:[redacted]@192.0.2.2:5432/postgres' ]] ||
   { echo "the arm's go-test-stderr.txt keeps a go: downloading line or the password" >&2; exit 1; }
+[[ $(<"$live/kept/go-test.exit") == 1 ]] || { echo "the arm's go-test.exit is not go test's status 1" >&2; exit 1; }
+(
+  # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+  fail() { printf 'fail: %s\n' "$*"; exit 1; }
+  # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+  source "$live_go"
+  keep_go_output "$work/script-killed.log" "$live/no-stderr" "$live/killed" "$work/no-events" "$live/no-status" "$event_package"
+) || { echo 'keep_go_output failed on a killed run' >&2; exit 1; }
+[[ $(<"$live/killed/go-test.exit") == UNKNOWN ]] || { echo "a killed run's go-test.exit is not UNKNOWN" >&2; exit 1; }
+grep -Fx "FAIL${tab}$event_package${tab}0.01s" "$live/killed/go-failures.txt" ||
+  { echo "a killed run's go-failures.txt lacks go's FAIL line for the tested package" >&2; exit 1; }
 # A record of more than 400 lines keeps its first 400 and counts the rest.
 for ((build = 1; build <= 20; build++)); do
   for ((line = 1; line <= 100; line++)); do build_output "example.com/b$build" "build $build line $line."; done
@@ -358,13 +405,33 @@ done >"$work/events-many"
   fail() { printf 'fail: %s\n' "$*"; exit 1; }
   # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
   source "$live_go"
-  keep_go_output "$work/script-pass.log" "$live/stderr" "$live/kept" "$work/events-many"
+  keep_go_output "$work/script-pass.log" "$live/stderr" "$live/kept" "$work/events-many" "$live/setup.exit" "$event_package"
 ) || { echo 'keep_go_output failed on 20 failed builds' >&2; exit 1; }
 [[ $(wc -l <"$live/kept/go-failures.txt") == 401 && $(head -n 1 "$live/kept/go-failures.txt") == 'FAILED build of example.com/b1' &&
   $(sed -n 20p "$live/kept/go-failures.txt") == 'FAILED build of example.com/b9' &&
   $(tail -n 1 "$live/kept/go-failures.txt") =~ ^…\ [0-9]+\ more\ lines\ of\ the\ failure\ record\ left\ out$ ]] ||
   { printf "the arm's go-failures.txt of 20 failed builds is not its first 400 lines and a count:\n" >&2; head -n 25 "$live/kept/go-failures.txt" >&2; exit 1; }
 
+wal() {
+  (
+    # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+    fail() { printf 'fail: %s\n' "$*"; exit 1; }
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$live_go"
+    wal_comparison "$2" "$3"
+  ) >"$work/wal.out" && got=accepted || got=refused
+  cat "$work/wal.out"
+  [[ $got == "$1" ]] || { echo "the WAL comparison $got a pass arm of '$2' bytes beside a failure arm of '$3', want $1" >&2; exit 1; }
+}
+wal accepted 23709872 105568
+wal refused 120000 105568
+wal refused 1048575 0
+wal accepted 1048576 0
+wal refused 1048576 104858
+wal accepted 1048580 104858
+wal refused 'UNKNOWN (psql exited 2)' 105568
+wal refused 23709872 ''
+wal refused -5 0
 
 # Each pack's Go modules: the commit's go.work files and the go.mod and go.sum of each module it uses,
 # fetched by module-proxy.sh with the real go, from a local stand-in for the module proxy.
@@ -495,6 +562,6 @@ grep -F "wrong root tree for $mod_commit" "$work/other-tree.err"
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
-printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, and kept the first and last 30 lines of each long block\n'
-printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, and the first 400 lines and a count of a longer record\n'
+printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
+printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status of go test or UNKNOWN in go-test.exit, and a WAL comparison that refuses a pass arm under 1 MiB or under ten times the failure arm\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download\n'

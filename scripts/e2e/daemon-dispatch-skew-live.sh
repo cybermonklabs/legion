@@ -469,20 +469,15 @@ check_database() {
   before=$(sed -n 's/^wal_lsn_before_go_test=//p' <<<"$lines")
   after=$(sed -n 's/^wal_lsn_after_go_test=//p' <<<"$lines")
   bytes=$(sed -n 's/^wal_bytes_during_go_test=//p' <<<"$lines")
-  if [[ $arm == pass ]]; then
-    [[ $before =~ $lsn ]] || reasons+=("wal_lsn_before_go_test=${before:-missing}")
-    [[ $after =~ $lsn ]] || reasons+=("wal_lsn_after_go_test=${after:-missing}")
-    [[ $bytes =~ ^[1-9][0-9]*$ ]] || reasons+=("wal_bytes_during_go_test=${bytes:-missing}, not a positive count")
-  fi
+  [[ $before =~ $lsn ]] || reasons+=("wal_lsn_before_go_test=${before:-missing}")
+  [[ $after =~ $lsn ]] || reasons+=("wal_lsn_after_go_test=${after:-missing}")
+  [[ $bytes =~ ^(0|[1-9][0-9]*)$ ]] || reasons+=("wal_bytes_during_go_test=${bytes:-missing}, not a count")
   if ((${#reasons[@]})); then
     printf 'database evidence: FAILED: %s\n' "${reasons[@]}"
     return 1
   fi
-  if [[ $arm == pass ]]; then
-    echo "database evidence: the test DSN points at $container on $bridge:5432; the cluster wrote $bytes bytes of WAL during go test, from $before to $after"
-  else
-    echo "database evidence: the test DSN points at $container on $bridge:5432; the WAL readings have no weight in the failure arm"
-  fi
+  printf '%s\n' "$bytes" >"$SKEW_ARM_PRIVATE/wal-bytes" || { echo 'database evidence: UNKNOWN (cannot keep the WAL count)'; return 1; }
+  echo "database evidence: the test DSN points at $container on $bridge:5432; the cluster wrote $bytes bytes of WAL during go test, from $before to $after"
 }
 
 record_samples() {
@@ -513,8 +508,8 @@ run_arm() {
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
   printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
-  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/go-test.json" ||
-    output_status=$?
+  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/go-test.json" \
+    "$SKEW_ARM_PRIVATE/out/go-test.exit" "$package" || output_status=$?
   check_cleanup | tee "$SKEW_ARM_EVIDENCE/cleanup.txt" || cleanup_status=$?
   for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt go-test-stderr.txt; do
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi
@@ -533,10 +528,8 @@ run_arm() {
   fi
 
   if [[ $arm == failure ]]; then
-    if ! { [[ $rc == 1 ]] && grep -Fxq 'go test exited 0' "$log" &&
-      grep -Fxq 'SUMMARY UNKNOWN: no test reported a result' "$log" && grep -Fxq 'SKEW FAIL' "$log"; }; then
+    failure_arm_rejected "$rc" "$SKEW_ARM_PRIVATE/out" "$package" | tee "$SKEW_ARM_EVIDENCE/failure-decision.txt" ||
       arm_error 'failure arm did not reject a selector that matched no Go test'
-    fi
   else
     [[ $rc == 0 ]] || arm_error "pass arm exited $rc"
   fi
@@ -552,3 +545,5 @@ run_arm() {
 
 run_arm pass "^$name\$"
 run_arm failure '^$'
+wal_comparison "$(<"$work/pass/wal-bytes")" "$(<"$work/failure/wal-bytes")" | tee -a "$evidence/pass/database.txt" ||
+  fail 'the pass arm cannot show that its named test wrote to its limited Postgres'

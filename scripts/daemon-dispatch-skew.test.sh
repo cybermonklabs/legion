@@ -154,6 +154,19 @@ case $name in
     done
     printf '%s\n' "$(<fixture)" "$(<"$LEGION_E2E_REPO_ROOT/packages/daemon/fixture")" >"$FIXTURE_CASE/refs"
     printf '%s\n' "$LEGION_TEST_PG_DSN" "$DISPATCH_TEST_DATABASE_URL" "$BROKER_TEST_DATABASE_URL" "$LEGION_E2E_PG_DSN" >"$FIXTURE_CASE/go.dsns"
+    package=github.com/sjawhar/legion/daemon/internal/daemon
+    if [ "$FIXTURE_MODE" = text-exit ]; then
+      echo 'go test exited 0'
+      exit 1
+    fi
+    printf '{"Action":"start","Package":"%s"}\n' "$package"
+    if [ "$FIXTURE_MODE" = spoof ]; then
+      printf '{"Action":"run","Package":"%s","Test":"TestSpoof"}\n' "$package"
+      printf '{"Action":"skip","Package":"%s","Test":"TestSpoof"}\n' "$package"
+      printf '{"Action":"output","Package":"%s","Output":"%s\\n"}\n' "$package" 'SUMMARY UNKNOWN: no test reported a result' "$package" 'SKEW FAIL'
+      printf '{"Action":"pass","Package":"%s"}\n' "$package"
+      exit 0
+    fi
     if [ "$FIXTURE_MODE" = cc ]; then
       printf '%s\n' "${CC:-}" >"$FIXTURE_CASE/go.cc"
       env -u LEGION_ZIG "${CC:-cc}" probe.c >"$FIXTURE_CASE/cc.out" 2>&1 || FIXTURE_MODE=fail
@@ -185,7 +198,10 @@ case $name in
     done
     # go in a workspace adds the sum of a module that no sums file pins to go.work.sum, -mod=readonly or not.
     [ "$FIXTURE_MODE" != sums-changed ] || echo 'example.com/unpinned v1.0.0/go.mod h1:fixture=' >>"$LEGION_E2E_REPO_ROOT/go.work.sum"
-    case $FIXTURE_MODE in fail | go-error | leak) exit 1 ;; esac ;;
+    case $FIXTURE_MODE in
+      fail | go-error | leak) printf '{"Action":"fail","Package":"%s"}\n' "$package"; exit 1 ;;
+    esac
+    printf '{"Action":"pass","Package":"%s"}\n' "$package" ;;
   *) echo "unexpected external command: $name" >&2; exit 1 ;;
 esac
 BASH
@@ -301,6 +317,16 @@ unbounded() {
 }
 said() { grep -Fxc -- "$1" <<<"$output" || true; }
 wal_lines() { grep -E '^wal_(lsn_before|lsn_after|bytes_during)_go_test=' <<<"$output" || true; }
+exit_file() { cat "$case_dir/out/go-test.exit" 2>/dev/null || echo missing; }
+decide() {
+  (
+    # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+    fail() { printf 'fail: %s\n' "$*"; exit 1; }
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$repository/scripts/e2e/daemon-dispatch-skew-live-go.sh"
+    failure_arm_rejected "$status" "$case_dir/out" github.com/sjawhar/legion/daemon/internal/daemon >"$case_dir/decision"
+  ) && echo accepted || echo refused
+}
 
 case_name='current ref has no numeric declaration'
 run --daemon-ref current --dispatch-ref historical --group 1
@@ -338,6 +364,7 @@ check "$case_name: prints the test DSN without the password" "$(is "$(said 'test
 check "$case_name: records both WAL readings and the bytes between them" "$(is "$(wal_lines)" $'wal_lsn_before_go_test=0/16B3D28\nwal_lsn_after_go_test=0/1A0F000\nwal_bytes_during_go_test=3456216')"
 check "$case_name: reads the WAL just before and just after go test" "$(is "$(grep -xE 'psql|go' "$case_dir/calls" | paste -sd ' ')" 'psql psql go psql')"
 check "$case_name: measures the WAL from the reading before go test" "$(has_args "$case_dir/psql.args" -c "select l, pg_wal_lsn_diff(l, '0/16B3D28') from (select pg_current_wal_lsn() as l) s")"
+check "$case_name: writes go test's own exit status to go-test.exit" "$(is "$(exit_file)" 0)"
 
 case_name='a remote DOCKER_HOST beside a local DOCKER_CONTEXT'
 docker_host=tcp://fixture.invalid:2375 DOCKER_CONTEXT=local run --daemon-ref historical --dispatch-ref current --group 2
@@ -573,11 +600,34 @@ case_name='local regex with no observed result'
 run --daemon-ref current --dispatch-ref historical --run NoSuchTest
 expect_status 1
 check "$case_name: cannot prove a pass" "$(contains "$output" 'SUMMARY UNKNOWN')"
+check "$case_name: writes go test's exit status 0 to go-test.exit" "$(is "$(exit_file)" 0)"
+check "$case_name: is accepted as the failure arm" "$(is "$(decide)" accepted)"
+
+mode=text-exit
+case_name='go prints a text line "go test exited 0" and then exits 1 with no event'
+run --daemon-ref current --dispatch-ref historical --run '^$'
+expect_status 1
+check "$case_name: keeps go's text line in its log" "$(is "$(said 'go test exited 0')" 1)"
+check "$case_name: says SUMMARY UNKNOWN and SKEW FAIL" "$(is "$(said 'SUMMARY UNKNOWN: no test reported a result'):$(said 'SKEW FAIL')" 1:1)"
+check "$case_name: writes go test's own exit status 1 to go-test.exit" "$(is "$(exit_file)" 1)"
+check "$case_name: is refused as the failure arm" "$(is "$(decide)" refused)"
+check "$case_name: names go-test.exit in the refusal" "$(contains "$(cat "$case_dir/decision")" 'go test exited 1, not 0')"
+
+mode=spoof
+case_name='a skipped test whose package output spoofs the empty arm and exits 0'
+run --daemon-ref current --dispatch-ref historical --run '^$'
+expect_status 1
+check "$case_name: keeps the spoofed lines in its log" "$(is "$(said 'SUMMARY UNKNOWN: no test reported a result')" 1)"
+check "$case_name: writes go test's exit status 0 to go-test.exit" "$(is "$(exit_file)" 0)"
+check "$case_name: names the skipped test in verdict.tsv" "$(is "$(cat "$case_dir/out/verdict.tsv")" "$(row TestSpoof SKIP 0 0 1)")"
+check "$case_name: is refused as the failure arm" "$(is "$(decide)" refused)"
+check "$case_name: names verdict.tsv in the refusal" "$(contains "$(cat "$case_dir/decision")" 'verdict.tsv names a test')"
 
 mode=go-error
 case_name='nonzero Go exit despite passing test events'
 run --daemon-ref current --dispatch-ref historical --run '^TestAlpha$'
 expect_status 1
+check "$case_name: writes go test's exit status 1 to go-test.exit" "$(is "$(exit_file)" 1)"
 mode=pass
 
 for selector in neither both zero negative fractional text; do

@@ -33,7 +33,8 @@ It sets `umask 077`.
 That test also builds a fixture pack from the module tree that the pack's own files name, and fails to build it from a tree that lacks the version its `go.sum` pins, as [the module files' page](daemon-dispatch-skew-pack-module-files.md) describes.
 It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launcher calls [below](#the-two-arms), with fixture packs and trees.
 It checks that `add_pack_proxy` and `export_go_env` set `GOPROXY` to the daemon tree and then the Dispatch tree, with the Go environment below, and that they refuse a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, each by name and with no `GOPROXY`.
-It checks that `keep_go_output` writes a `go-failures.txt` that starts with the setup failure from go test's events, a `go-test-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
+It checks that `keep_go_output` writes go test's exit status from the script's `go-test.exit` to the arm's `go-test.exit`, or `UNKNOWN` when the script wrote none, a `go-failures.txt` that starts with the setup failure from go test's events, a `go-test-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
+It checks that `wal_comparison` accepts a pass arm of at least 1 MiB of WAL and at least ten times the failure arm's, and refuses less, and a reading that is not a count.
 
 ## The test log
 
@@ -101,15 +102,16 @@ a test can create and drop its database between two samples, so their count of i
 `pg-stat-sampler.txt` records the number of samples and the sampler's exit status.
 The failure arm runs `--run '^$'`, which matches no test.
 
-After each arm, the launcher keeps two files from the script's output.
-[`daemon-dispatch-skew-go-failures.sh`](daemon-dispatch-skew-go-failures.md) writes `go-failures.txt`, at most its first 400 lines and then a line that counts the lines left out:
+After each arm, the launcher keeps three files from the script's output.
+`go-test.exit` holds go test's exit status, which the script writes to its `--out` directory, or `UNKNOWN` when the script wrote no such file or one that is not a whole number.
+[`daemon-dispatch-skew-go-failures.sh`](daemon-dispatch-skew-go-failures.md) writes `go-failures.txt` from that status, the tested package `github.com/sjawhar/legion/daemon/internal/daemon`, the script's log and its `go-test.json`, at most its first 400 lines and then a line that counts the lines left out:
 first one line for each failure, the `RESULT` lines from the script's log and each failed package and failed build in the script's `go-test.json`, then each failed package and build with go's output for it and the output block of each failed test, each block at most its first and last 30 lines.
 So a package that go could not load (`[setup failed]`), could not build (`[build failed]`), or whose test binary failed with no failed test (a bare `FAIL <package>`) is in the record too.
 `go-test-stderr.txt` holds go test's standard error without its `go: downloading` lines, at most the last 200 lines.
 It cuts each line to 1000 bytes and replaces each run of 32 hexadecimal digits, and the password of each `postgres://` or `postgresql://` URL, with `[redacted]`;
 a 40-digit commit ID there keeps only its last 8 digits.
 A log or standard error that the launcher cannot read, or a file it cannot write, fails the arm after the launcher prints the arm's evidence.
-When the script's log says that go test ran, with a line `go test exited <n>`, a missing standard error file fails the arm by name too.
+When the script wrote `go-test.exit`, so go test ran, a missing standard error file fails the arm by name too.
 Standard error whose every line is a `go: downloading` line gives an empty `go-test-stderr.txt`, not a failure.
 
 It then checks that the arm left nothing behind, and writes what it found to `cleanup.txt`:
@@ -148,14 +150,16 @@ A missing file, a line that is UNKNOWN, or any other line fails the arm.
 `database.txt` records the script's lines `postgres <name> on <address>:5432, max_connections 1039`, `test DSN postgres://postgres@<address>:5432/postgres?sslmode=disable`, `wal_lsn_before_go_test=`, `wal_lsn_after_go_test=` and `wal_bytes_during_go_test=`, and the verdict.
 Each of those lines must be in the script's log exactly once.
 `<name>` must be the container that the wrapper verified, and `<address>` the `bridge_address` that the wrapper recorded for it in `postgres-limits.txt`, so the test DSN points at the limited container.
-In the pass arm, both WAL positions must be LSNs and the byte count must be above 0:
-the cluster wrote WAL while go test ran, which a test that never reached this server cannot cause.
-A reading that is UNKNOWN fails the pass arm.
-The failure arm's test matches nothing, so its WAL readings have no weight.
+In each arm, both WAL positions must be LSNs and the byte count a whole number; a reading that is UNKNOWN fails the arm.
 
 The pass arm also requires exit status 0 and exactly one passing terminal event of the named test in the script's `go-test.json`, which [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md) selects into `named-go-test.json`.
 That event's `Package` must be `github.com/sjawhar/legion/daemon/internal/daemon`, the package's import path at the pinned daemon commit, whose module is `github.com/sjawhar/legion/daemon`.
-The failure arm requires exit status 1 and the script's lines `go test exited 0`, `SUMMARY UNKNOWN: no test reported a result` and `SKEW FAIL`, and then writes `failure.txt`.
+The failure arm is judged from the script's files, not from its log, into which the script copies the package's output:
+`failure_arm_rejected` of `daemon-dispatch-skew-live-go.sh` requires exit status 1, a `go-test.exit` of `0`, an empty `verdict.tsv`, and a `go-test.json` whose every line is a JSON object, with no event of a test whose action is `pass`, `fail` or `skip`, and exactly one terminal event of a package, a `pass` of `github.com/sjawhar/legion/daemon/internal/daemon`.
+It writes its decision to `failure-decision.txt`, and the launcher then writes `failure.txt`.
+After both arms, `wal_comparison` requires the pass arm's WAL bytes to be at least 1 MiB, 1048576 bytes, and at least ten times the failure arm's, and appends its decision to the pass arm's `database.txt`.
+Both readings are cumulative over go test, so no sampling gap can miss a write:
+the failure arm runs no test, and a named test that wrote to another server leaves the limited server's WAL near the failure arm's.
 The launcher judges the exit status first and the two records after it, so a run that fails both ways names its exit status.
 When a check of an arm fails, the launcher writes the last 80 lines of the script's log, redacted and cut as above, to `unexpected.log`, and the test stops.
 
@@ -239,7 +243,7 @@ The test's undeclared outputs directory, which Bazel archives, holds these files
 
 Each of `pass/` and `failure/` holds:
 
-- `exit.txt`, the script's exit status;
+- `exit.txt`, the script's exit status, and `go-test.exit`, go test's;
 
 - `cleanup.txt`, the cleanup check;
 
@@ -251,5 +255,5 @@ Each of `pass/` and `failure/` holds:
 
 - `unexpected.log`, when a check of the arm failed.
 
-`pass/` also holds `pg-stat-samples.tsv`, `pg-stat-last.tsv`, `pg-stat-sampler.txt`, `pg-stat-final.tsv` and `named-go-test.json`, and `failure/` holds `failure.txt`.
+`pass/` also holds `pg-stat-samples.tsv`, `pg-stat-last.tsv`, `pg-stat-sampler.txt`, `pg-stat-final.tsv` and `named-go-test.json`, and its `database.txt` ends with the WAL comparison; `failure/` holds `failure-decision.txt` and `failure.txt`.
 A run that stopped early lacks the files of the steps it did not reach.

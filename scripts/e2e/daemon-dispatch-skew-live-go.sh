@@ -51,18 +51,57 @@ export_go_env() {
     tee -a "$sources"
 }
 
-# keep_go_output <script-log> <go-test-stderr> <evidence-directory> <go-test.json>
+# keep_go_output <script-log> <go-test-stderr> <evidence-directory> <go-test.json> <go-test.exit> <package>
 keep_go_output() {
-  local log=$1 stderr=$2 kept=$3 events=$4
+  local log=$1 stderr=$2 kept=$3 events=$4 status_file=$5 package=$6 status
+  if ! read -r status 2>/dev/null <"$status_file" || [[ ! $status =~ ^[0-9]+$ ]]; then status=UNKNOWN; fi
+  printf '%s\n' "$status" >"$kept/go-test.exit" || return 1
   # The record starts with one line for each failure, so it keeps its first 400 lines.
-  bash "$skew_live_dir/daemon-dispatch-skew-go-failures.sh" "$log" "$events" | sanitize_log | cut -b 1-1000 |
+  bash "$skew_live_dir/daemon-dispatch-skew-go-failures.sh" --status "$status" --package "$package" "$log" "$events" |
+    sanitize_log | cut -b 1-1000 |
     awk 'NR <= 400 {print} END {if (NR > 400) print "… " NR - 400 " more lines of the failure record left out"}' \
       >"$kept/go-failures.txt" || return 1
   if [[ -e $stderr ]]; then
     { grep -v '^go: downloading ' "$stderr" || (($? == 1)); } |
       sanitize_log | cut -b 1-1000 | tail -n 200 >"$kept/go-test-stderr.txt" || return 1
-  elif grep -Eq '^go test exited [0-9]+$' "$log"; then
+  elif [[ -e $status_file ]]; then
     echo "daemon-dispatch-skew live: go test ran, and its standard error file $stderr is missing" >&2
     return 1
   fi
+}
+
+failure_arm_rejected() {
+  local rc=$1 out=$2 package=$3 status
+  [[ $rc == 1 ]] || { echo "failure arm: FAILED: the skew script exited $rc, not 1"; return 1; }
+  if ! read -r status 2>/dev/null <"$out/go-test.exit"; then
+    echo "failure arm: FAILED: go-test.exit is UNKNOWN (cannot read $out/go-test.exit)"
+    return 1
+  fi
+  [[ $status == 0 ]] || { echo "failure arm: FAILED: go test exited ${status:-with no status}, not 0"; return 1; }
+  [[ -f $out/verdict.tsv ]] || { echo 'failure arm: FAILED: the skew script wrote no verdict.tsv'; return 1; }
+  [[ ! -s $out/verdict.tsv ]] || { echo "failure arm: FAILED: verdict.tsv names a test: $(head -n 1 "$out/verdict.tsv")"; return 1; }
+  if ! jq -Rse --arg package "$package" '
+    [splits("\n") | select(length > 0) | fromjson] as $events
+    | ($events | all(type == "object"))
+      and ($events | all(.Test == null or (.Action != "pass" and .Action != "fail" and .Action != "skip")))
+      and ($events | map(select(.Test == null and .Package != null and (.Action == "pass" or .Action == "fail" or .Action == "skip"))
+        | {Package, Action}) == [{Package: $package, Action: "pass"}])
+  ' "$out/go-test.json" >/dev/null 2>&1; then
+    echo "failure arm: FAILED: go-test.json is not JSON events with no test result and one terminal event of $package, pass"
+    return 1
+  fi
+  echo "failure arm: the skew script exited 1; go-test.exit is 0; verdict.tsv is empty; go-test.json holds no test result and one terminal event of $package, pass"
+}
+
+wal_comparison() {
+  local pass=$1 failure=$2
+  if [[ ! $pass =~ ^(0|[1-9][0-9]*)$ || ! $failure =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo "WAL comparison: FAILED: the pass arm's bytes '$pass' or the failure arm's bytes '$failure' are no count"
+    return 1
+  fi
+  if ((pass < 1048576 || pass < 10 * failure)); then
+    echo "WAL comparison: FAILED: the pass arm wrote $pass bytes of WAL, the failure arm $failure; the pass arm needs at least 1048576 and at least 10 times the failure arm's"
+    return 1
+  fi
+  echo "WAL comparison: the pass arm wrote $pass bytes of WAL, the failure arm $failure: at least 1048576 and at least 10 times the failure arm's"
 }

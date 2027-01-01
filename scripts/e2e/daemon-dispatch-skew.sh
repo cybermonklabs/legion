@@ -355,6 +355,7 @@ statuses=("${PIPESTATUS[@]}")
 redact <"$work/go-test.stderr.raw" >"$log_dir/go-test.stderr.log"
 stderr_status=$?
 set -e
+printf '%s\n' "${statuses[0]}" >"$log_dir/go-test.exit" || die "could not write $log_dir/go-test.exit"
 wal_after='UNKNOWN (no reading before go test)' wal_bytes='UNKNOWN (no reading before go test)'
 if [[ $wal_before =~ $lsn ]]; then
   if reading=$(pg_query "select l, pg_wal_lsn_diff(l, '$wal_before') from (select pg_current_wal_lsn() as l) s"); then
