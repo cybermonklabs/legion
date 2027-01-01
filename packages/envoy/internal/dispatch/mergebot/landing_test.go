@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -545,6 +546,9 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 				if o := p.GitHubReadiness; o != nil && p.BaseRef == s.DefaultBranch {
 					o.ReadAt = stamp
 					o.Base = g.main
+					// The window's pass at the new main asks the git worker again, as the reader
+					// reads GitHub's facts again: each member's answer is at the main it lands on.
+					mergewindowtest.SetGitClean(p, g.main)
 				}
 			}
 			s.GitHubReadinessCompleteAt = &stamp
