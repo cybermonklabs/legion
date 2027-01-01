@@ -89,7 +89,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			failGitHub(commitPullsRoute, http.StatusInternalServerError)},
 		{"the stored pull request heads of the result's commit", failedReadBeforeMerge,
 			"dispatch: read the stored pull request heads of a commit",
-			plantFailedRead("pull_request_heads", "bool_or(not attribution_complete and issue_key is distinct from $3::text)")},
+			plantFailedRead("pull_request_heads", "bool_or(not attribution_complete and issue_key is distinct from asked.issue_key)")},
 		{"the store of the pull requests GitHub named", failedReadBeforeMerge,
 			"dispatch: store the pull requests GitHub named for a result's commit", plantFailedHeadStore},
 		{"the merges of the check's issue", failedReadDefaultBranch,
