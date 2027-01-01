@@ -16,15 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testing.T) {
+func TestEveryTextRouteAnswersAnAnsweredAskAndItsCopyAlike(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
@@ -32,37 +30,27 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
-	facts.LetRowsDiffer(t, database.Pool)
 	const content = "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An ask past the store's bound", "Context\n")
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An answered ask and its copy", "Context\n")
 	upload := func(name string) model.Artifact {
 		t.Helper()
 		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 			"actor": apitest.SessionActor(), "name": name, "content": content,
 		})
 		if uploaded.Code != http.StatusCreated {
-			t.Fatalf("upload the document %.40s: status=%d body=%.400s", name, uploaded.Code, uploaded.Body.String())
+			t.Fatalf("upload the document %s: status=%d body=%.400s", name, uploaded.Code, uploaded.Body.String())
 		}
 		return apitest.DecodeBody[struct {
 			Artifact model.Artifact `json:"artifact"`
 		}](t, uploaded).Artifact
 	}
-	sourceName := apitest.RandomBlockID(t, graphstore.MaxAddressBytes)
-	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, sourceName)
-	source := upload(sourceName)
+	source := upload("source.md")
 	apitest.AwaitIndexedAskBlock(t, handler, source.ID, "ship", "Ship on Monday?")
 	var askID string
 	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID != nil && *ask.BlockID == "ship" {
 			askID = ask.ID
 		}
-	}
-	var named bool
-	if err := database.Pool.QueryRow(context.Background(), `select node_kind is not null from asks where id = $1::uuid`, askID).Scan(&named); err != nil {
-		t.Fatalf("read whether the row of ask %q names its node: %v", askID, err)
-	}
-	if named {
-		t.Fatalf("the row of ask %s names its node, so the answer is held on the node and this proves nothing", askID)
 	}
 	copied := upload("copy.md")
 	apitest.AwaitTextShows(t, handler, copied.ID, "a copy of the open ask", apitest.Contains(`#ship state="open" copied_from="`+askID+`"`), nil)
@@ -102,7 +90,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		if len(asked.Asks) != 1 || entry.State != "answered" || entry.AnsweredBy != "alice" || entry.AnsweredAt != answeredAt ||
 			entry.Selected == nil || !slices.Equal(*entry.Selected, []string{"Yes"}) || entry.Answer == nil || *entry.Answer != "Monday it is." ||
 			entry.CopiedFrom != document.copiedFrom || entry.CopiedFromDocument != document.copiedFromDocument {
-			t.Errorf("the text of %s with Dispatch-Asks: 1 answers asks %q, want ship answered by alice at %s, with her selection and words, as the ask's row holds them", document.name, apitest.AskLines(asked.Asks), answeredAt)
+			t.Errorf("the text of %s with Dispatch-Asks: 1 answers asks %q, want ship answered by alice at %s, with her selection and words", document.name, apitest.AskLines(asked.Asks), answeredAt)
 		}
 		if apitest.AskLines(kept.Asks) != apitest.AskLines(asked.Asks) {
 			t.Errorf("the text of %s answers asks %q without Dispatch-Asks and %q with it, want the same asks", document.name, apitest.AskLines(kept.Asks), apitest.AskLines(asked.Asks))
@@ -119,7 +107,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"} {
 			got, held := attrs[name]
 			if !opens || held != (want[name] != "") || held && got != want[name] {
-				t.Errorf("the kept form of %s opens ship with %q, which holds %s=%v (held %t), want %q: the state, the person and the time of the ask's row and no answer's words",
+				t.Errorf("the kept form of %s opens ship with %q, which holds %s=%v (held %t), want %q: the state, the person and the time of the answer, and no answer's words",
 					document.name, opener, name, got, held, want[name])
 			}
 		}

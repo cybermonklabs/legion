@@ -112,7 +112,7 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 		Actor: model.Actor{Kind: "user", ID: "carol", Act: &model.ActorAct{TokenID: "t1", TokenName: "laptop", Scopes: []string{"read", "write"}}},
 	}
 	question := func(author model.Actor, project string, parties []string, places graphstore.AskPlaces) ([]graphstore.Node, []graphstore.Tuple) {
-		nodes, facts, _ := graphstore.AskFacts(handID, project, parties, author, handAt, graphstore.NoEvent, places)
+		nodes, facts := graphstore.AskFacts(handID, project, parties, author, handAt, graphstore.NoEvent, places)
 		return nodes, facts
 	}
 	ended := func(t *testing.T, nodes []graphstore.Node, facts []graphstore.Tuple, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time) ([]graphstore.Node, []graphstore.Tuple) {
