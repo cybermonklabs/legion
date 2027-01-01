@@ -69,10 +69,9 @@ test("a file whose last part takes longer than 15 s over HTTP/2 lands in one att
       .poll(async () => (await attempts())[0]?.ended, { timeout: 50_000 })
       .toEqual(expect.any(String));
     const tookMs = performance.now() - pressed;
-    console.log(`upload-http2 landed ms=${Math.round(tookMs)}`);
 
     expect(await attempts()).toEqual([{ ended: "load", key: expect.any(String), status: 201 }]);
-    expect(tookMs, "the line was too fast to show the fault").toBeGreaterThan(34_000);
+    expect(tookMs, "the line was too fast to show the fault").toBeGreaterThan(35_000);
     await expect(page.getByTestId("artifact-slow-http2-bin")).toContainText("1 version");
   });
 });
@@ -94,9 +93,6 @@ test("an upload cut off in its last part over HTTP/2 is given up after the state
       .toBe("abort");
     const gaveUpMs = performance.now() - cut;
     await expect(pendingWrites(page)).toContainText("still trying", { timeout: 15_000 });
-    console.log(
-      `upload-http2 cut gaveUpMs=${Math.round(gaveUpMs)} saidMs=${Math.round(performance.now() - cut)}`
-    );
     expect(gaveUpMs).toBeGreaterThan(20_000);
     expect(gaveUpMs).toBeLessThan(26_000);
   });
