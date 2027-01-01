@@ -372,8 +372,7 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below
-    :is(.ds-control, [data-head-assign] button, [data-inbox-dismiss]):not([role="menu"] *)::before {
+  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -385,7 +384,8 @@ html[data-issue-page-drawn] {
   .ds-press-down [data-byline-badge] > button::after {
     content: "";
     position: absolute;
-    inset: 100% 0 auto;
+    /* The badge has a border of 1 px, and an inset counts from inside it. */
+    inset: calc(100% + 1px) -1px auto;
     height: 8px;
   }
 
