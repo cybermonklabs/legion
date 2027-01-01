@@ -754,9 +754,12 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // may require before production's brokers serve them. These are the reads of another service's
 // consumer on the notifications stream and of the session consumers' bucket, and the controller
 // rights: the controller delivery service and its replies, the controller feed receipts' message read,
-// and the marked-expiry notice with the reads of its durable. cmd/dispatch-grant renders it apart
-// (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a deployment's pin rule
-// counts it on the broker's side alone. A later release moves each entry into Dispatch.
+// the marked-expiry notice with the reads of its durable, and the cutover operator's requests to each
+// worker (bus.ControllerProjectionOperatorPrefix) with their answers (bus.ControllerProjectionReplyPrefix).
+// Dispatch publishes no such request: the ControllerCutoverOperator grant alone does. cmd/dispatch-grant
+// renders it apart (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a
+// deployment's pin rule counts it on the broker's side alone. A later release moves each entry into
+// Dispatch.
 func DispatchStaged() Permissions {
 	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
 	return built(Permissions{
@@ -766,6 +769,7 @@ func DispatchStaged() Permissions {
 			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
 			bus.ControllerDeliveryServicePrefix + "*",
 			bus.ControllerDeliveryReplyPrefix + "*",
+			bus.ControllerProjectionReplyPrefix + "*",
 			topology.MarkedExpirySubject,
 			jsAPI + "CONSUMER.INFO." + markedConsumer,
 			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
@@ -774,6 +778,7 @@ func DispatchStaged() Permissions {
 		Subscribe: []string{
 			bus.ControllerDeliveryServicePrefix + "* " + bus.ControllerDeliveryServiceQueue,
 			bus.ControllerDeliveryReplyPrefix + "*",
+			bus.ControllerProjectionOperatorPrefix + "*",
 		},
 	})
 }
