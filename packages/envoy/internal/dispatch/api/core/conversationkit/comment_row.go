@@ -30,8 +30,8 @@ func CommentRowID() string {
 func ReadNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (core.CommentReads, error) {
 	var reads core.CommentReads
 	b := &pgx.Batch{}
-	b.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&reads.CreatedAt)
+	b.Queue(`select clock_timestamp(), now()`).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&reads.CreatedAt, &reads.Started)
 	})
 	graphstore.QueueScopeOf(b, comment.IssueKey, comment.ArtifactID, &reads.Project, &reads.Parties)
 	index, err := refs.QueueItemIndex(b, refs.ItemComment, comment.ID)
