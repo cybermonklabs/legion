@@ -64,7 +64,6 @@ type Reconcile struct {
 	parentReadEvery   time.Duration
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
-	backfillCarry     *backfillCarry
 	log               *slog.Logger
 	jobConsumer       *jobConsumerRemoval
 }
@@ -287,9 +286,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	checksCtx := withPassJobsListings(ctx)
-	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(checksCtx, owner, repo, settings, now))
-	r.backfillChecksRuns(checksCtx, owner, repo, settings, now)
+	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
+	r.backfillChecksRuns(ctx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
 	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, r.events, AttributionResolveBatch); err != nil {
 		record("attribute stored pull requests", err)
@@ -678,18 +676,6 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 	var failures []string
 	attempted := 0
 	blocked := false
-	// A run created at or after relisted whose store fails holds no progress, where main's pass
-	// holds its progress at the window of any run whose store fails. The next pass's listing starts
-	// at the progress this pass records less reconcileOverlap (sinceThrough), no later than
-	// relisted, so it lists that run again, as main's next pass does, over main's range or a
-	// narrower one. So a failed jobs listing of such a run, of a run whose jobs-unfetchable mark a
-	// former holder lost under the fence among them (main's successor skips that run and records
-	// its progress), widens no later runs listing past main's. A run created before relisted whose
-	// store fails holds the progress, as on main, since no later listing from the recorded progress
-	// would list it again: for a run whose mark a former holder lost, that listing can be wider
-	// than main's, by the pages of the runs created from the last recorded progress less
-	// reconcileOverlap up to main's since, in each pass until GitHub answers its jobs listing.
-	relisted := until.Add(-reconcileOverlap)
 
 	visit := func(windowUntil time.Time, runs []FetchedRun) error {
 		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
@@ -706,9 +692,7 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 			}
 			slog.Warn("dispatch delivery: reconcile run", "repo", repoFull, "run_id", run.RunID, "error", err)
 			failures = append(failures, fmt.Sprintf("run %d: %s", run.RunID, err))
-			if run.CreatedAt.Before(relisted) {
-				windowFailed = true
-			}
+			windowFailed = true
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				blocked = true
 				return fmt.Errorf("%d of %d PR-checks runs attempted before a rate limit stopped the rest: %s: %w",
@@ -756,7 +740,7 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 	if reads != nil {
 		reads.read++
 	}
-	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID, passJobsListingsOf(ctx).sender(run.RunID))
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
 	if err != nil {
 		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
 			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
@@ -818,62 +802,6 @@ func attemptOf(run FetchedRun) int {
 		return 0
 	}
 	return *run.RunAttempt
-}
-
-// passJobsListings holds the runs whose jobs one reconcile pass (runOnce) asked GitHub for (GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs, ListWorkflowRunJobs), by run id alone: every
-// listing the pass sent, whatever GitHub answered (jobs, no jobs, 404, 500) and whichever attempt
-// the listed copy named, since the listing asks for the run's latest attempt (filter=latest). A run
-// is noted as its listing's GET is sent (sender, pageRetrySent), not before: a run whose store
-// failed before its listing, at its upsert say, or whose listing sent no GET, because its token
-// mint failed or the client refused the request, is not one of them, and the same pass's backfill
-// lists its jobs as main's does. The backfill of the same pass (backfillCheckWindow) lists none of
-// their jobs, so a pass lists a run's jobs once; where main's backfill would have listed them in
-// that pass, this one holds its progress at the run and lists them in a later pass
-// (backfillCarry).
-type passJobsListings struct {
-	mu     sync.Mutex
-	listed map[int64]bool
-}
-
-type passJobsListingsKey struct{}
-
-func withPassJobsListings(ctx context.Context) context.Context {
-	return context.WithValue(ctx, passJobsListingsKey{}, &passJobsListings{listed: map[int64]bool{}})
-}
-
-// passJobsListingsOf is the pass's passJobsListings, nil outside a pass, where it notes and holds
-// nothing.
-func passJobsListingsOf(ctx context.Context) *passJobsListings {
-	listed, _ := ctx.Value(passJobsListingsKey{}).(*passJobsListings)
-	return listed
-}
-
-// sender answers what notes runID as a GET of its jobs listing is sent (listWorkflowRunJobs), and
-// nil outside a pass.
-func (p *passJobsListings) sender(runID int64) func() {
-	if p == nil {
-		return nil
-	}
-	return func() { p.note(runID) }
-}
-
-func (p *passJobsListings) note(runID int64) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.listed[runID] = true
-}
-
-func (p *passJobsListings) has(runID int64) bool {
-	if p == nil {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.listed[runID]
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {

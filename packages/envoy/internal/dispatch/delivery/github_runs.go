@@ -360,13 +360,6 @@ type stepItem struct {
 // the listing not whole. A listing that is not whole is taken as it stands. Unlike store.go's
 // ListRunJobs, this reads from GitHub. Each page waits between its tries on waits.
 func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, bool, error) {
-	return listWorkflowRunJobs(ctx, waits, client, owner, repo, runID, nil)
-}
-
-// listWorkflowRunJobs is ListWorkflowRunJobs, calling sent, where it is not nil, as each of the
-// listing's GETs is sent (pageRetrySent), and for no page whose token mint fails or whose request
-// the client refuses before sending it.
-func listWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, sent func()) ([]FetchedJob, bool, error) {
 	total, oneTotal := -1, true
 	decode := func(body []byte) ([]FetchedJob, int, error) {
 		page, pageTotal, err := DecodeJobsPage(body)
@@ -379,7 +372,7 @@ func listWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp
 		return page, pageTotal, err
 	}
 	jobs, err := readActionsItems(decode, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunJobs(ctx, owner, repo, runID, runJobsPageSize, pageRetrySent(waits, sent), decode)
+		return client.ListWorkflowRunJobs(ctx, owner, repo, runID, runJobsPageSize, pageRetry(waits), decode)
 	})
 	if err != nil {
 		return nil, false, err

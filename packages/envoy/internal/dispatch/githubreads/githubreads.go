@@ -58,26 +58,13 @@ type frame struct {
 
 type frameKey struct{}
 
-type sentHookKey struct{}
-
 func Begin(ctx context.Context, read Read) (context.Context, *Attempt) {
 	attempt := &Attempt{read: read}
 	tagged := githubrate.WithCaller(ctx, string(read))
 	return context.WithValue(tagged, frameKey{}, frame{attempt: attempt}), attempt
 }
 
-// OnSent answers ctx with sent, which NoteSent calls for each request made under ctx that the
-// GitHub client sends, as it sends it: once the client has let the request through its own
-// refusals (a rate hold, a permit, a spent budget). A request the client refuses, or never builds,
-// calls sent for nothing. It replaces any sent ctx carried.
-func OnSent(ctx context.Context, sent func()) context.Context {
-	return context.WithValue(ctx, sentHookKey{}, sent)
-}
-
 func NoteSent(ctx context.Context) {
-	if sent, ok := ctx.Value(sentHookKey{}).(func()); ok && sent != nil {
-		sent()
-	}
 	current, ok := ctx.Value(frameKey{}).(frame)
 	if !ok {
 		return

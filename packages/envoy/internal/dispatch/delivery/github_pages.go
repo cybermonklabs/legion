@@ -40,22 +40,6 @@ func pageRetry(waits pageClock) githubapp.PageRetry {
 	}
 }
 
-// pageRetrySent is pageRetry, calling sent, where it is not nil, as each of a page's requests is
-// sent (githubreads.OnSent): the client calls the retry only once it holds the page's token
-// (readListPage), and notes a request sent only once it has let it through its own refusals. A
-// page whose token mint fails, or whose request the client refuses, calls sent for none of its
-// tries.
-func pageRetrySent(waits pageClock, sent func()) githubapp.PageRetry {
-	if sent == nil {
-		return pageRetry(waits)
-	}
-	return func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
-		return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
-			return ask(githubreads.OnSent(asked, sent))
-		})
-	}
-}
-
 func appendPage[Item any](items, page []Item) []Item {
 	if items == nil && len(page) != 0 {
 		return page
