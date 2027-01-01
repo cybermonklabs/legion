@@ -315,6 +315,9 @@ type runtimeLive struct {
 	opened   []runtimeLiveOpened
 	pushed   []string // refs/heads/... the run pushed through the proxy
 	refused  []string
+	// others are the heads of the repository's pull requests that the run did not open, by head, as
+	// the live mode dropped them from GitHub's answers: Dispatch must post on none of them.
+	others map[string]int
 	// forwarded counts Dispatch's calls sent to GitHub.
 	forwarded int
 	// calls are the harness's own GitHub calls (setup and cleanup), gitCalls the proxy's requests.
@@ -490,10 +493,18 @@ func (l *runtimeLive) harnessCall(ctx context.Context, method, path string, payl
 	return status, answer
 }
 
-var runtimeLiveMerge = regexp.MustCompile(`^/pulls/([0-9]+)/merge$`)
+var (
+	runtimeLiveMerge = regexp.MustCompile(`^/pulls/([0-9]+)/merge$`)
+	// runtimeLivePullPath is a path under one pull request or issue; runtimeLivePullList a REST list
+	// of pull requests.
+	runtimeLivePullPath = regexp.MustCompile(`^/(?:pulls|issues)/([0-9]+)(?:/|$)`)
+	runtimeLivePullList = regexp.MustCompile(`^/(?:pulls|commits/[^/]+/pulls)$`)
+)
 
 // answer is serveGitHub's next in the live mode: it answers a call about the repository from GitHub
-// and every other call from the stand-in.
+// and every other call from the stand-in. Of GitHub's pull requests it shows Dispatch only those the
+// run opened, and it refuses a write about any other: the repository's other pull requests are not
+// the rehearsal's to judge, post on or merge.
 func (l *runtimeLive) answer(h *mergeBotRuntime, w http.ResponseWriter, r *http.Request, body []byte) (int, []byte) {
 	route, rest, reason := runtimeLiveRouteOf(l.repo, l.id, r.Method, r.URL.Path, body)
 	switch route {
@@ -502,11 +513,10 @@ func (l *runtimeLive) answer(h *mergeBotRuntime, w http.ResponseWriter, r *http.
 		defer h.mu.Unlock()
 		return h.githubAnswer(w, r, body)
 	case runtimeLiveRefuse:
-		l.mu.Lock()
-		l.refused = append(l.refused, r.Method+" "+r.URL.Path+": "+reason)
-		l.mu.Unlock()
-		h.t.Errorf("the live mode refused %s %s: %s", r.Method, r.URL.Path, reason)
-		return githubMessage(http.StatusForbidden, "the rehearsal's live mode refuses this call: "+reason)
+		return l.refuse(h, r, reason)
+	}
+	if reason := runtimeLiveOthersWrite(r.Method, rest, body, l.opens, l.otherHead); reason != "" {
+		return l.refuse(h, r, reason)
 	}
 	token := l.write
 	if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); route == runtimeLiveChecks || ok && h.broker.TokenProfile(bearer) == brokertokens.GITHUB_DISPATCH_CHECKS {
@@ -527,11 +537,168 @@ func (l *runtimeLive) answer(h *mergeBotRuntime, w http.ResponseWriter, r *http.
 			w.Header().Set(key, strings.ReplaceAll(header.Get(key), l.api, h.githubURL))
 		}
 	}
+	if status == http.StatusOK && (r.URL.Path == "/graphql" && bytes.Contains(body, []byte("pullRequests")) || r.Method == http.MethodGet && runtimeLivePullList.MatchString(rest)) {
+		kept, dropped, err := runtimeLiveRunsPulls(answer, l.opens)
+		if err != nil {
+			h.t.Errorf("the live mode could not keep the run's pull requests alone in GitHub's answer to %s %s: %v", r.Method, r.URL.Path, err)
+			return githubMessage(http.StatusBadGateway, "the rehearsal's live mode could not read GitHub's pull requests: "+err.Error())
+		}
+		l.mu.Lock()
+		if l.others == nil {
+			l.others = map[string]int{}
+		}
+		maps.Copy(l.others, dropped)
+		l.mu.Unlock()
+		answer = kept
+	}
 	if m := runtimeLiveMerge.FindStringSubmatch(rest); m != nil && r.Method == http.MethodPut && status == http.StatusOK {
 		number, _ := strconv.Atoi(m[1])
 		l.merged(h, number, answer)
 	}
 	return status, answer
+}
+
+// refuse fails the test at once with the call and reason, and answers Dispatch 403.
+func (l *runtimeLive) refuse(h *mergeBotRuntime, r *http.Request, reason string) (int, []byte) {
+	l.mu.Lock()
+	l.refused = append(l.refused, r.Method+" "+r.URL.Path+": "+reason)
+	l.mu.Unlock()
+	h.t.Errorf("the live mode refused %s %s: %s", r.Method, r.URL.Path, reason)
+	return githubMessage(http.StatusForbidden, "the rehearsal's live mode refuses this call: "+reason)
+}
+
+// opens reports whether the run opened pull request number.
+func (l *runtimeLive) opens(number int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.opened, func(o runtimeLiveOpened) bool { return o.Number == number })
+}
+
+// otherHead is the pull request whose head is sha, of those the live mode kept from Dispatch.
+func (l *runtimeLive) otherHead(sha string) (int, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	number, ok := l.others[sha]
+	return number, ok
+}
+
+// runtimeLiveOthersWrite answers why a call of Dispatch's writes about a pull request that the run
+// did not open (opened), or "": a write under /pulls/<n> or /issues/<n>, or a check run or commit
+// status on a head that headOf names as another pull request's. rest is the path after the
+// repository's.
+func runtimeLiveOthersWrite(method, rest string, body []byte, opened func(int) bool, headOf func(string) (int, bool)) string {
+	if method == http.MethodGet || method == http.MethodHead {
+		return ""
+	}
+	if m := runtimeLivePullPath.FindStringSubmatch(rest); m != nil {
+		if number, _ := strconv.Atoi(m[1]); !opened(number) {
+			return fmt.Sprintf("%s %s writes about #%d, which the run did not open", method, rest, number)
+		}
+		return ""
+	}
+	var sha string
+	switch {
+	case method == http.MethodPost && rest == "/check-runs":
+		var run struct {
+			HeadSHA string `json:"head_sha"`
+		}
+		_ = json.Unmarshal(body, &run)
+		sha = run.HeadSHA
+	case method == http.MethodPost && strings.HasPrefix(rest, "/statuses/"):
+		sha = strings.TrimPrefix(rest, "/statuses/")
+	}
+	if sha == "" {
+		return ""
+	}
+	if number, ok := headOf(sha); ok && !opened(number) {
+		return fmt.Sprintf("%s %s posts on %s, the head of #%d, which the run did not open", method, rest, sha, number)
+	}
+	return ""
+}
+
+// runtimeLiveRunsPulls keeps, of GitHub's answer, only the pull requests that own names: the nodes
+// of each GraphQL pullRequests connection, whose totalCount it lowers to match, and the items of a
+// REST list of pull requests. It answers the kept answer and the heads of the pull requests it
+// dropped, by number. A connection with a next page is an error: its totalCount counts every page,
+// and the live mode reads one.
+func runtimeLiveRunsPulls(answer []byte, own func(int) bool) ([]byte, map[string]int, error) {
+	decoder := json.NewDecoder(bytes.NewReader(answer))
+	decoder.UseNumber()
+	var document any
+	if err := decoder.Decode(&document); err != nil {
+		return nil, nil, err
+	}
+	dropped := map[string]int{}
+	keep := func(items []any, head func(map[string]any) string) ([]any, error) {
+		kept := []any{}
+		for _, item := range items {
+			pull, _ := item.(map[string]any)
+			number, ok := pull["number"].(json.Number)
+			n, err := number.Int64()
+			if !ok || err != nil {
+				return nil, fmt.Errorf("a pull request without a number: %v", item)
+			}
+			if own(int(n)) {
+				kept = append(kept, item)
+			} else if sha := head(pull); sha != "" {
+				dropped[sha] = int(n)
+			}
+		}
+		return kept, nil
+	}
+	var walk func(any) error
+	walk = func(value any) error {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, inner := range value {
+				connection, ok := inner.(map[string]any)
+				nodes, listed := connection["nodes"].([]any)
+				if key != "pullRequests" || !ok || !listed {
+					if err := walk(inner); err != nil {
+						return err
+					}
+					continue
+				}
+				if page, _ := connection["pageInfo"].(map[string]any); page["hasNextPage"] == true {
+					return errors.New("the open pull requests fill more than one page")
+				}
+				kept, err := keep(nodes, func(pull map[string]any) string { sha, _ := pull["headRefOid"].(string); return sha })
+				if err != nil {
+					return err
+				}
+				connection["nodes"] = kept
+				if total, ok := connection["totalCount"].(json.Number); ok {
+					n, err := total.Int64()
+					if err != nil {
+						return err
+					}
+					connection["totalCount"] = n - int64(len(nodes)-len(kept))
+				}
+			}
+		case []any:
+			for _, inner := range value {
+				if err := walk(inner); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	var err error
+	if list, ok := document.([]any); ok {
+		document, err = keep(list, func(pull map[string]any) string {
+			head, _ := pull["head"].(map[string]any)
+			sha, _ := head["sha"].(string)
+			return sha
+		})
+	} else {
+		err = walk(document)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	kept, err := json.Marshal(document)
+	return kept, dropped, err
 }
 
 // merged takes in a merge GitHub made: the mirror fetches it, the pull request is merged, and
@@ -1384,5 +1551,36 @@ func TestMergeBotRehearsalLiveGuard(t *testing.T) {
 	var pulls []runtimeLiveOpened
 	if err := json.Unmarshal(answer, &pulls); status != http.StatusOK || err != nil || !slices.EqualFunc(pulls, []int{140}, func(o runtimeLiveOpened, n int) bool { return o.Number == n }) {
 		t.Errorf("the pull requests of GET %s that the live mode shows Dispatch: HTTP %d %s, want #140 alone", path, status, answer)
+	}
+	// The live mode refuses, and fails the test on, a write about a pull request the run did not open:
+	// by its number, or by its head as the live mode kept it from Dispatch above.
+	for _, tc := range []struct {
+		method, rest, body string
+		names              string
+	}{
+		{http.MethodPut, "/pulls/102/merge", `{"merge_method":"squash"}`, "#102"},
+		{http.MethodPatch, "/pulls/119", `{"state":"closed"}`, "#119"},
+		{http.MethodPost, "/issues/102/comments", `{"body":"x"}`, "#102"},
+		{http.MethodPost, "/pulls/119/reviews", `{}`, "#119"},
+		{http.MethodPost, "/check-runs", `{"name":"merge-window","head_sha":"` + other + `"}`, "#102"},
+		{http.MethodPost, "/check-runs", `{"name":"merge-bot","head_sha":"` + another + `"}`, "#119"},
+		{http.MethodPost, "/statuses/" + other, `{"state":"success"}`, "#102"},
+		{http.MethodPut, "/pulls/140/merge", `{"merge_method":"squash"}`, ""},
+		{http.MethodPost, "/issues/140/comments", `{"body":"x"}`, ""},
+		{http.MethodPost, "/check-runs", `{"name":"merge-window","head_sha":"` + own + `"}`, ""},
+		{http.MethodPost, "/check-runs", `{"name":"merge-bot","head_sha":"` + strings.Repeat("d", 40) + `"}`, ""},
+		{http.MethodGet, "/pulls/102", "", ""},
+		{http.MethodPost, "/git/refs", `{"ref":"refs/heads/automation/merge-bot/x/1"}`, ""},
+	} {
+		reason := runtimeLiveOthersWrite(tc.method, tc.rest, []byte(tc.body), live.opens, live.otherHead)
+		if tc.names == "" && reason != "" || tc.names != "" && !strings.Contains(reason, tc.names) {
+			t.Errorf("%s %s %s: refusal %q, want one naming %q", tc.method, tc.rest, tc.body, reason, tc.names)
+		}
+	}
+	if _, _, err := runtimeLiveRunsPulls([]byte(`{"data":{"repository":{"pullRequests":{"totalCount":101,"pageInfo":{"hasNextPage":true},"nodes":[{"number":140}]}}}}`), live.opens); err == nil {
+		t.Error("a page of open pull requests with a next page was kept, though its totalCount counts pages the live mode does not read")
+	}
+	if _, _, err := runtimeLiveRunsPulls([]byte(`[{"head":{"sha":"`+other+`"}}]`), live.opens); err == nil {
+		t.Error("a listed pull request without a number was kept")
 	}
 }
