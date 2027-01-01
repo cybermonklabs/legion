@@ -19,6 +19,7 @@ export const LEFT_OUT = {
   blockPin: "the block at its pinned version",
   postBlock: "where the block starts and ends in its post",
   snoozes: "snoozes",
+  checkIn: "the issue's check-in now",
 } as const;
 
 export type LeftOutPart = (typeof LEFT_OUT)[keyof typeof LEFT_OUT];

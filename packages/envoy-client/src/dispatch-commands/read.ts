@@ -72,6 +72,7 @@ import {
   liveAgents,
   logSummary,
   olderServerWarnings,
+  readIssueCheckIn,
   readIssueReferences,
   sessionsNamedBy,
 } from "./render-issue";
@@ -462,6 +463,7 @@ export async function readCommand(
   }
   const readPromise = client.read(issueKey, readEvents, cut);
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
+  const checkInPromise = readIssueCheckIn(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
   const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage] =
@@ -491,7 +493,8 @@ export async function readCommand(
       linkBase,
       coverage,
       agents,
-      cut?.asOf
+      cut?.asOf,
+      await checkInPromise
     ),
     details: { issue: read.issue.key },
     ...showImages(pictures),

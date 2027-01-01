@@ -149,6 +149,7 @@ import {
   type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
+  type IssueReadV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -895,6 +896,16 @@ function sessionCheckIn(
 ): SessionCheckIn {
   return { id, issue_key, thread_id, state, issue_open, interval_hours, prompt, next_due_at, now };
 }
+
+export type IssueCheckIn = Readonly<CheckInView & { issue_key: string }>;
+export type IssueCheckInRead = { readonly check_in: IssueCheckIn | null };
+
+export class DispatchCheckInsUnsupportedError extends Error {
+  constructor() {
+    super("Dispatch does not give an issue's check-in");
+  }
+}
+
 export type CheckInReminder = Readonly<CheckInReminderRecord>;
 
 export type RecordReminderResult =
@@ -2956,6 +2967,32 @@ export class DispatchClient {
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
+  }
+
+  async issueCheckIn(issue: string): Promise<IssueCheckInRead> {
+    let read: Pick<IssueReadV2, "key" | "check_in">;
+    try {
+      read = await this.#read(
+        ["api", "v2", "issues", await this.#resolveIssue(issue)],
+        { include: "check_in" },
+        { noRouteStands: true }
+      );
+    } catch (error) {
+      if (
+        queryKeyUnknown(error, "include") ||
+        (error instanceof DispatchServiceError &&
+          error.status === 400 &&
+          error.code === "INVALID_QUERY" &&
+          error.message.startsWith("include takes ") &&
+          error.message.includes('"check_in"'))
+      ) {
+        throw new DispatchCheckInsUnsupportedError();
+      }
+      throw error;
+    }
+    const { key, check_in: checkIn } = read;
+    if (checkIn === undefined) throw new DispatchCheckInsUnsupportedError();
+    return { check_in: checkIn === null ? null : { ...checkIn, issue_key: key } };
   }
 
   async sessionCheckIns(session: string): Promise<SessionCheckIns> {
