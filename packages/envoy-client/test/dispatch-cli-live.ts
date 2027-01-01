@@ -54,7 +54,12 @@ export interface DispatchCliLive {
   docEdit(issue: string, artifact: string, sentence: string): Promise<string>;
   docEditOps(issue: string, artifact: string, ops: readonly unknown[]): Promise<string>;
   read(issue: string, artifact: string): Promise<string>;
-  runAs(session: string, command: string, args: readonly string[]): Promise<DispatchRun>;
+  runAs(
+    session: string,
+    command: string,
+    args: readonly string[],
+    onFirstLine?: () => void
+  ): Promise<DispatchRun>;
   holdRoles(issue: string, holders: Readonly<Record<string, string>>): Promise<void>;
 }
 
@@ -111,7 +116,8 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   const runAs = async (
     actingSession: string,
     command: string,
-    args: readonly string[]
+    args: readonly string[],
+    onFirstLine?: () => void
   ): Promise<DispatchRun> => {
     const child = Bun.spawn([...COMMAND, command, ...args], {
       env: dispatchCliEnvironment({
@@ -124,8 +130,22 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
       stdout: "pipe",
       stderr: "pipe",
     });
+    let first = onFirstLine;
+    const output = first
+      ? child.stdout.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              if (first && chunk.includes(10)) {
+                first();
+                first = undefined;
+              }
+              controller.enqueue(chunk);
+            },
+          })
+        )
+      : child.stdout;
     const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
+      new Response(output).text(),
       new Response(child.stderr).text(),
       child.exited,
     ]);
