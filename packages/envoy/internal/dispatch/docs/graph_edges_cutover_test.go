@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -517,7 +518,7 @@ func requireTheTupleArmRendersTheList(t *testing.T, rows []graphEdgeRow, unwritt
 	for _, row := range rows {
 		kind := row.kind
 		if row.fromKind == refs.BlockNodeKind && kind == "part_of" && row.toKind == "artifact" {
-			kind = refs.TupleInDocument
+			kind = graphstore.TupleInDocument
 		}
 		answered[kind]++
 		if !slices.Contains(list, kind) {
@@ -1110,7 +1111,7 @@ func writeTheStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 		{graphstore.KindConstraint, constraint}, {graphstore.KindInteraction, run},
 	} {
 		nodes = append(nodes, graphstore.Node{
-			Kind: node[0], ID: node[1], Supertag: node[0],
+			Type: graphseedtest.Type(node[0], node[0]), ID: node[1],
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "CORE",
 			MadeAt: graphEdgeStoredAt, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		})
@@ -1132,10 +1133,10 @@ func writeTheStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 	tuples := make([]graphstore.Tuple, 0, len(edges))
 	rows := make([]graphEdgeRow, 0, len(edges))
 	for _, edge := range edges {
-		tuples = append(tuples, graphstore.Tuple{
-			FromKind: edge.fromKind, FromID: edge.fromID, Kind: edge.kind, ToKind: edge.toKind, ToID: edge.toID,
+		tuples = append(tuples, graphseedtest.Named(edge.kind, graphstore.Tuple{
+			FromKind: edge.fromKind, FromID: edge.fromID, ToKind: edge.toKind, ToID: edge.toID,
 			At: graphEdgeStoredAt, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
-		})
+		}))
 		rows = append(rows, graphEdgeRow{
 			fromKind: edge.fromKind, fromID: edge.fromID, kind: edge.kind, toKind: edge.toKind, toID: edge.toID,
 			createdAt: graphEdgeStoredAt,

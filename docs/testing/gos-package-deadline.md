@@ -151,34 +151,9 @@ Set `project` to the lowercase form of your Dispatch project key and `sha` to th
 Set `owner` to the login or team responsible for the run.
 
 ```sh
-<<<<<<< ccbeb94d7fb3d8ba11221c056e28377935abcbf2
 "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
   --cpus 14 --mem 48Gi --test-disk 32Gi \
   --bazel //packages/envoy/internal/dispatch/store:store_test
-=======
-(
-  set -e
-  shard_count=30
-  part_count=20
-  set --
-  shard=1
-  while [ "$shard" -le "$shard_count" ]; do
-    set -- "$@" "store_test_shard_$shard"
-    shard=$((shard + 1))
-  done
-  part=1
-  while [ "$part" -le "$part_count" ]; do
-    set -- "$@" "store_down_files_${part}_test"
-    part=$((part + 1))
-  done
-  for target in "$@" store_bm25_ranker_test store_builtin_ranker_test \
-    store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test \
-    store_autovacuum_test store_policy_rule_postgres17_test; do
-    "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
-      --bazel "//packages/envoy/internal/dispatch/store:$target"
-  done
-)
->>>>>>> 39a20be423fe275b78a39a66d8dd57f562b89250
 ```
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
