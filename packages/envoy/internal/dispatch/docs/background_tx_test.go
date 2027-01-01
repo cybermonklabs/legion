@@ -165,7 +165,28 @@ func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]bac
 		if wait := f.waited; wait.pid != 0 && !succeeded(wait.sql, wait.pid) {
 			t.Errorf("the statement waiting on the fixture's lock did not succeed on backend %d: %q", wait.pid, wait.sql)
 		}
+		if t.Failed() {
+			trace.log(t, statements, connections, first)
+		}
 	})
+}
+
+func (r *backgroundWireTrace) log(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, first int) {
+	t.Helper()
+	for i := first; i < len(statements); i++ {
+		var pid uint32
+		if conn := connections[i]; conn != nil {
+			pid = conn.PgConn().PID()
+		}
+		t.Logf("wire %d: backend %d, failed %t %s: %.160s", i, pid, statements[i].Failed, statements[i].Code, backgroundSQL(statements[i].SQL))
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, call := range r.calls {
+		if call.end >= first {
+			t.Logf("pgx call [%d, %d) on backend %d, failed %t: %.160q", call.first, call.end, call.conn.PgConn().PID(), call.failed, call.sql)
+		}
+	}
 }
 
 func (f *backgroundCensusFixture) bind(name string) {
