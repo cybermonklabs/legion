@@ -20,7 +20,9 @@ import type {
 } from "claude-code"
 import type { register } from "../hooks/mod"
 import {
+  MOD_ANSWER_MS,
   MOD_PLUGIN_NAME,
+  MOD_POLL_ANSWER_MS,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
@@ -81,6 +83,11 @@ interface Wait {
   readonly wake: () => void
 }
 
+export const isAnswerLimit = (ms: number): boolean =>
+  ms === MOD_ANSWER_MS || ms === MOD_POLL_ANSWER_MS
+
+const neverOver = (): Promise<void> => Promise.withResolvers<void>().promise
+
 export function startClock(): EngineInterface["clock"] {
   let now = Date.now()
   const waits: Wait[] = []
@@ -90,6 +97,7 @@ export function startClock(): EngineInterface["clock"] {
   })
   return {
     sleep(ms, { signal } = {}) {
+      if (isAnswerLimit(ms)) return neverOver()
       const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = now + ms
       const wait: Wait = { due, wake: resolve }
@@ -126,7 +134,12 @@ interface HeldLook {
 
 const realCalls = new WeakMap<(ms: number) => void, () => boolean>()
 
-export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolean } = {}) {
+interface HeldClockRig {
+  readonly holdsLooks?: boolean
+  readonly limitsAnswers?: boolean
+}
+
+export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClockRig = {}) {
   let now = Date.now()
   let waits: readonly HeldWait[] = []
   const looks = new Map<unknown, HeldLook>()
@@ -158,6 +171,7 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
   }
   const clock: EngineInterface["clock"] = {
     sleep(ms, { signal } = {}) {
+      if (!limitsAnswers && isAnswerLimit(ms)) return neverOver()
       const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = now + ms
       if (ms >= HELD_WAIT_MS) {
@@ -255,15 +269,32 @@ export async function comesWithinAMinute(
   return isThere()
 }
 
-export function losesOnePost({ http }: EngineInterface): () => boolean {
+export function losesOnePost(
+  { http }: EngineInterface,
+  route: string = MOD_ROUTE_EVENTS,
+): () => boolean {
   const { fetch } = http
   let isLost = false
   http.fetch = async (url, init) => {
-    if (isLost || !url.endsWith(MOD_ROUTE_EVENTS)) return await fetch(url, init)
+    if (isLost || !url.endsWith(route)) return await fetch(url, init)
     isLost = true
     throw new Error("the server does not answer")
   }
   return () => isLost
+}
+
+export function holdsAnswer({ http }: EngineInterface, route: string, { reaches = true } = {}) {
+  const { fetch } = http
+  const { promise, resolve } = Promise.withResolvers<void>()
+  let isHeld = false
+  http.fetch = async (url, init) => {
+    if (isHeld || !url.endsWith(route)) return await fetch(url, init)
+    isHeld = true
+    const answered = reaches ? fetch(url, init) : undefined
+    await promise
+    return await (answered ?? fetch(url, init))
+  }
+  return { isHeld: () => isHeld, goesOn: () => resolve() }
 }
 
 export function holdsRequest(

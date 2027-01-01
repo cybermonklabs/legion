@@ -24,10 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -169,7 +171,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
 		})
 		if !mounted || !requiredKey {
-			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", callerfixture.ReportWriteRow)
 		}
 		oldPath := strings.TrimPrefix(apitest.LatestReportReadRow, "GET ")
 		if _, mounted := operations[oldPath]["put"]; mounted {
@@ -573,17 +575,19 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 				tag  string
 			}
 			var reads []cachedPublicRead
-			for _, route := range api.ServerRoutesForTest(served) {
-				if route.Method != http.MethodGet || route.Caller.Kind != core.CallerNoneForTest {
+			table := api.ServerRoutesForTest(served)
+			for _, route := range core.RoutesAndEntries(table) {
+				if route.Method != http.MethodGet || route.Caller.Kind != routing.CallerNone {
 					continue
 				}
+				path := testserver.AtPublicAddress(t, table, route, route.Pattern, nil).Target
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {
-					first := apitest.DispatchRequest(t, handler, http.MethodGet, route.Pattern, nil, "")
+					first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
 					if first.Code != http.StatusOK || first.Header().Get(callerheadertest.Header) != "" {
 						t.Fatalf("anonymous read answered %d with caller %q", first.Code, first.Header().Get(callerheadertest.Header))
 					}
 					if tag := first.Header().Get("ETag"); tag != "" {
-						request := httptest.NewRequest(http.MethodGet, route.Pattern, nil)
+						request := httptest.NewRequest(http.MethodGet, path, nil)
 						request.Header.Set("If-None-Match", tag)
 						again := httptest.NewRecorder()
 						handler.ServeHTTP(again, request)
@@ -593,7 +597,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 						}
 					}
 				})
-				read := cachedPublicRead{path: route.Pattern}
+				read := cachedPublicRead{path: path}
 				request := httptest.NewRequest(http.MethodGet, read.path, nil)
 				request.Header = apitest.WithBearer(token)
 				first, origin := readThroughPrivateCache(handler, &read.held, request)

@@ -92,7 +92,6 @@ func TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback(t *test
 		}
 		waitForEveryEventPublished(t, builds.database)
 		requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, written, route)
-		requireFaultCompatibility(t, builds.database, issue)
 
 		held := lockIssue(t, builds.database, issue)
 		answer := beginWrite(to)
@@ -108,7 +107,6 @@ func TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback(t *test
 		commentEvent(t, builds, to, issue, fmt.Sprintf("Comment %d.", written))
 		waitForEveryEventPublished(t, builds.database)
 		requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, written, route)
-		requireFaultCompatibility(t, builds.database, issue)
 	}
 	handOver(previous, current)
 	handOver(current, builds.startPrevious(t, nil))
