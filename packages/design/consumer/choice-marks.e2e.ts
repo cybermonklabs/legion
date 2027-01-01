@@ -81,6 +81,32 @@ test("the mark shows the shared focus outline, and the arrow keys move the choic
   await expect(radio.nth(1)).toBeChecked();
 });
 
+test("paper keeps the colours of a chosen mark, radio and checkbox, and of no empty one", async ({
+  page,
+}) => {
+  await open(page);
+  for (const group of ["One answer", "Several answers"]) {
+    await expect(marks(page, group).nth(0), group).toHaveCSS("print-color-adjust", "exact");
+    await expect(marks(page, group).nth(1), group).toHaveCSS("print-color-adjust", "economy");
+  }
+  await openPage(page, {
+    hash: "held-choices",
+    heading: "Held choices",
+    scheme: "light",
+    width: 1440,
+  });
+  const free = page.getByRole("checkbox", { name: "Free" });
+  await expect(free).toHaveCSS("print-color-adjust", "economy");
+  await free.click();
+  await expect(free.locator("svg")).toHaveCSS("print-color-adjust", "exact");
+  const chosen = page.getByRole("radio", { checked: true }).first();
+  await expect(chosen.locator("span")).toHaveCSS("print-color-adjust", "exact");
+  await expect(page.getByRole("radio", { checked: false }).first()).toHaveCSS(
+    "print-color-adjust",
+    "economy"
+  );
+});
+
 test("under forced colours the browser draws the mark", async ({ browserName, page }) => {
   test.skip(
     browserName !== "chromium",
