@@ -1,9 +1,10 @@
-"""form-zero-phrases.py <replay.json, read for do=phrases alone> <folder> db=<database> sql=one-word-statement.sql do=answers|time|phrases [hours=29] [target=169000] [helpers=4]: form 0 of third-form.md beside today's statement for past-time searches over comments, issues, asks and messages.
+"""form-zero-phrases.py <replay.json, read for do=phrases alone> <folder> db=<database> sql=one-word-statement.sql do=answers|time|phrases|gaps [hours=29] [target=169000] [helpers=4]: form 0 of third-form.md beside today's statement for past-time searches over comments, issues, asks and messages.
 Form 0 stores nothing new. The reading stands in a function of its own (z_places.zero_hot), since today's statement calls functions that forbid helper processes. In it each text is tested once, the few nodes that the reader may not see and the deleted texts are read once, and only the texts at or above the border are handed on, with a count of the rest.
 Everything rare keeps today's own text: status comments in another wording, and texts without an issue (their owner is asked by today's test).
 answers: kept texts, ranks, borders and the number of the others of each kind, each against today's. In each transaction some nodes get an author (this reader, or another), some texts are deleted and some become status comments, and all is taken back. Controls: form 0 without the test of the nodes, and without the deleted texts.
 time: first the COUNT alone (exact, and stopped at 10,001), then form 0 whole, each five at once, in memory and from emptied memory, for P, A1 and an OR of common words that reaches <target> standing texts.
 phrases: the recorded searches numbers=111,75,43,36,35, each of which has a side that is a phrase with places between its words and no neighbours. Four forms: today's, today's through the index of pairs, form 0, and form 0 through the index of pairs (z_pairs_all of pairs-build.py must be here). Answers first, with form 0 without its test of the phrase as the control, then the times, the five searches at once.
+gaps: searches that are one phrase with places between its words and no neighbours, which the pairs cannot narrow. They are made from common words of this database, the second three places behind the first, one for each size in sizes=20000,60000,120000,200000 (standing texts that hold both words), and the recorded search alone=24 beside them. Today's form and form 0, answers first, then the times, five at once of each.
 No word is printed."""
 import json, os, random, re, statistics as S, subprocess, sys, threading, time
 opt = dict(x.split('=', 1) for x in sys.argv[3:]); HERE = os.path.dirname(os.path.abspath(__file__)); dsn = opt.get('dsn') or os.environ['DISPATCH_TEST_DATABASE_URL'].rsplit('/', 1)[0] + '/' + opt['db']; HOURS = float(opt.get('hours', 29)); CAP = int(opt.get('cap', 120)); HELPERS = int(opt.get('helpers', 4)); MARK = '2026-12-31T12:00:00.000000Z'
@@ -175,12 +176,25 @@ def measured(sql):
     text, said, code = run(sql)
     if code: return (None, None, None) if 'statement timeout' in said else stop('a timed search failed: ' + re.sub(r"'[^']*'", "'…'", said)[:200])
     x = json.loads(text)[0]; top = x['Plan']; return x['Planning Time'] + x['Execution Time'], top['Shared Read Blocks'], top['Shared Hit Blocks'] + top['Shared Read Blocks']
-if opt['do'] == 'phrases':
+if opt['do'] in ('phrases', 'gaps'):
     import urllib.parse as U
-    if not sure("select to_regclass('public.z_pairs_all')")[0][0]: stop('the index of pairs is not here')
+    GAPS = opt['do'] == 'gaps'
+    if not GAPS and not sure("select to_regclass('public.z_pairs_all')")[0][0]: stop('the index of pairs is not here')
     source = open(os.path.join(HERE, 'phrase-count.py')).read(); exec(source[source.index('TOKEN = '):source.index('quoted = [')]); unquote = lambda x: re.sub(r"(?s)^'(.*)'(:[*A-D]+)?$", r'\1', x).replace("''", "'")
     rows = {str(r['n']): r for r in json.load(open(sys.argv[1]))}; S_ = []
-    for n in opt.get('numbers', '111,75,43,36,35').split(','):
+    def sized():  # for each size the two words that stand together in about so many texts, of those the sample names
+        known = ', '.join(lit(x[0]) for x in found[:int(opt.get('of', 120))]); told = sure(f"""set work_mem = '512MB'; with s as materialized (select v.kind, v.id, v.event_seq, v.search from public.search_text_versions v tablesample system ({few}) repeatable (7377) where {STANDS(CUT)}), u as materialized (select s.kind, s.id, s.event_seq, l.lexeme, l.positions from s cross join lateral unnest(s.search) l where l.lexeme in ({known}))
+ select a.lexeme, b.lexeme, count(*), count(*) filter (where exists (select from unnest(a.positions) p(at), unnest(b.positions) q(at) where q.at = p.at + 3)) from u a join u b using (kind, id, event_seq) where a.lexeme <> b.lexeme group by 1, 2 having count(*) > 2
+ union all select a.lexeme, a.lexeme, count(*), count(*) filter (where exists (select from unnest(a.positions) p(at), unnest(a.positions) q(at) where q.at = p.at + 3)) from u a group by 1"""); out = []; print(f'PAIRS of common words that stand together in the sample: {len(told):,}, the most in {max([int(t[2]) for t in told] or [0]) / few * 100:,.0f} texts', flush=True)
+        for size_ in map(int, opt.get('sizes', '20000,60000,120000,200000').split(',')):
+            near_ = sorted(told, key=lambda t: (abs(int(t[2]) / few * 100 - size_), -int(t[3]), t[0], t[1]))[:12]; near_ = sorted(near_, key=lambda t: -int(t[3]))[:6]; n_ = [(standing_of(t[0] if t[0] == t[1] else f'{t[0]} {t[1]}')[1], t[0], t[1]) for t in near_]; n_ = [t for t in n_ if t not in [o[1] for o in out]]
+            if n_: out.append((size_, min(n_, key=lambda t: (abs(t[0] - size_), t[1], t[2]))))
+        return out
+    if GAPS:
+        for at_, (size_, (n_, a_, b_)) in enumerate(sized()): S_.append(dict(n=f"{'ABCDEFGH'[at_]}: {n_:,} texts hold {'the one word' if a_ == b_ else 'both words'}", words=f'"{a_} the the {b_}"', kinds=None, project='', at=CUT, gaps=1, zero=None, today=None))
+        r = rows.get(opt.get('alone', '24')); S_ += [dict(n='recorded ' + str(r['n']), words=r['query'], kinds=None if r['kinds'] == 'all' else r['kinds'].split(','), project=dict(U.parse_qsl(U.urlsplit(r['target']).query)).get('project', ''), at=r['as_of'], gaps=1, zero=None, today=None)] if r else []
+        sure('drop function if exists z_places.zero_open_gap' + GIVES + ';\n' + hot('zero_open_gap', phrase=False)); drop += 'drop function if exists z_places.zero_open_gap' + GIVES + ';\n'
+    for n in [] if GAPS else opt.get('numbers', '111,75,43,36,35').split(','):
         r = rows[n]; x = dict(n=n, words=r['query'], kinds=None if r['kinds'] == 'all' else r['kinds'].split(','), project=dict(U.parse_qsl(U.urlsplit(r['target']).query)).get('project', ''), at=r['as_of'])
         tsq = sure(f"prepare z_q{TYPES} as {STATEMENT[:STATEMENT.index('text_versions as not materialized')].rstrip().rstrip(',')} select tsq::text from q;\nexecute z_q({lit(r['query'])}, '', 1, '', '{{}}', '', '', null, null, null);")[0][0]; got = split(tsq)
         if got is None or not all(w for w, _ in got) or not any(p for _, p in got): stop(f'search {n} has no pairs')
@@ -190,9 +204,9 @@ if opt['do'] == 'phrases':
             for col, out in arms.items(): one_ = f'z_places.word_pairs({col}, v.kind)'; close = f"{one_} @> '{{{','.join(map(str, numbers))}}}'::integer[]"; close = close if x['kinds'] and 'issue' not in x['kinds'] else f"({close} or {one_} @> '{{-1}}'::integer[])"; out.append(f"({col} @@ {lit(' & '.join(w))}::tsquery" + (f' and {close})' if p else ')'))
         x['zero'], x['today'] = ('(' + ' or '.join(arms[c]) + ')' for c in ('v.search', 'v.match_search')); S_.append(x)
         for name, how in (('pairs', dict(near=x['zero'])), ('open', dict(near=x['zero'], phrase=False))): f = f'zero_{name}_{n}'; drop += f'drop function if exists z_places.{f}{GIVES};\n'; sure(f'drop function if exists z_places.{f}{GIVES};\n' + hot(f, **how))
-    atexit.register(lambda: run(drop)); FORMS = ('today', "today's with the pairs", 'form 0', 'form 0 with the pairs')
+    atexit.register(lambda: run(drop)); FORMS = ('today', 'form 0') if GAPS else ('today', "today's with the pairs", 'form 0', 'form 0 with the pairs')
     def made(form, x, out_):
-        t, others = today(x['kinds'], x['today'] if 'pairs' in form else None) if form.startswith('today') else zero({'form 0': 'zero_hot', 'form 0 with the pairs': f"zero_pairs_{x['n']}", 'no test of the phrase': f"zero_open_{x['n']}"}[form], x['kinds']); return f"prepare z_s{TYPES} as {t.replace(MARK, x['at'])}{out_.format(others)};\n"
+        t, others = today(x['kinds'], x['today'] if 'pairs' in form else None) if form.startswith('today') else zero({'form 0': 'zero_hot', 'form 0 with the pairs': f"zero_pairs_{x['n']}", 'no test of the phrase': 'zero_open_gap' if GAPS else f"zero_open_{x['n']}"}[form], x['kinds']); return f"prepare z_s{TYPES} as {t.replace(MARK, x['at'])}{out_.format(others)};\n"
     def answer(form, x):
         text, said, code = run(f"begin;\n{PRE}{made(form, x, OUT)}{call(x, VIEWERS['sees all'])}rollback;\n")
         if code and 'statement timeout' not in said: stop('a search failed: ' + re.sub(r"'[^']*'", "'…'", said)[:240])
@@ -209,6 +223,17 @@ if opt['do'] == 'phrases':
         ms, disk, all_ = measured(f"begin;\n{PRE}{made(form, x, SHORT)}explain (analyze, buffers, timing off, format json) {call(x, VIEWERS['sees all'])}rollback;\n")
         if note: got.append(dict(form=form, n=x['n'], how=how, ms=ms, disk=disk, blocks=all_))
     def together(form, how): T = [threading.Thread(target=timed, args=(form, x, how)) for x in S_]; [t.start() for t in T]; [t.join() for t in T]
+    if GAPS:
+        at = lambda v, q: sorted(v)[max(0, -(-int(len(v) * q * 1000) // 1000) - 1)]; inf = lambda v: float('inf') if v is None else v
+        def same_five(form, x, how): T = [threading.Thread(target=timed, args=(form, x, how)) for _ in range(5)]; [t.start() for t in T]; [t.join() for t in T]
+        for x in S_:
+            for form in FORMS:
+                timed(form, x, '', False); [timed(form, x, 'alone, in memory') for _ in range(3)]; [same_five(form, x, 'five at once, in memory') for _ in range(int(opt.get('rounds', 3)) if form != 'today' else 1)]
+                if evict: sure(f'checkpoint; select * from {evict}()'); timed(form, x, 'alone, emptied'); sure(f'checkpoint; select * from {evict}()'); same_five(form, x, 'five at once, emptied')
+                for how in ('alone, in memory', 'five at once, in memory', 'alone, emptied', 'five at once, emptied'):
+                    g = [y for y in got if y['how'] == how and y['form'] == form and y['n'] == x['n']]; v = [inf(y['ms']) for y in g]
+                    if g: print(f"GAP {x['n']}, {form}, {how}: middle {S.median(v):,.0f} ms, 95 of 100 within {at(v, .95):,.0f}, largest {max(v):,.0f}, over 1 s {sum(m > 1000 for m in v)} of {len(v)} | blocks from disk {S.median(y['disk'] or 0 for y in g):,.0f} of {S.median(y['blocks'] or 0 for y in g):,.0f}", flush=True)
+        keep.writelines(json.dumps(y) + '\n' for y in got); keep.flush(); sys.exit(1 if wrong else 2 if not control else 0)
     for form in FORMS: [timed(form, x, '', False) for x in S_]
     for k in range(int(opt.get('rounds', 3))):
         for form in FORMS if k % 2 == 0 else FORMS[::-1]: [timed(form, x, 'alone, in memory') for x in S_]; together(form, 'five at once, in memory')
