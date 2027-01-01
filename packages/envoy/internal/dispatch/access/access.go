@@ -120,11 +120,18 @@ func ResolveArgumentSQL(parameter string) string {
 	return `(select jsonb_build_object(
 		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
-		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
+		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end,
+		'issued', credential.issued)
 		from jsonb_to_record(` + parameter + `::jsonb)
-			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean)
+			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, issued text[])
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
 			as resolved(sees, restricted, private, keep_list))`
+}
+
+// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at a browser: RecordedViewer of
+// them, for a statement that has to say what a stored person finds.
+func RecordedPersonSQL(loginExpr string) string {
+	return ResolveArgumentSQL(`jsonb_build_object('person', ` + loginExpr + `, 'broker', false, 'agent', false)`)
 }
 
 type visibilityCredential struct {
@@ -134,6 +141,7 @@ type visibilityCredential struct {
 	Agent   bool     `json:"agent"`
 	Listed  []string `json:"listed"`
 	Lost    bool     `json:"lost"`
+	Issued  []string `json:"issued"`
 }
 
 // CredentialArgument binds the credential facts that ResolveArgumentSQL needs, without deciding access.
@@ -147,7 +155,7 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "own_sign_in", "open", "all",
-// "sees", "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which passes
+// "sees", "private", "lists", "issued"}. "all" is the server's own viewer (model.ServerViewer), which passes
 // every clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
@@ -179,15 +187,17 @@ type visibilityArgument struct {
 	Sees    []string `json:"sees"`
 	Private bool     `json:"private"`
 	Lists   []string `json:"lists"`
+	Issued  []string `json:"issued"`
 }
 
 // VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
 // clause of this file: its person and session (null where it names none), whether it is a person at
 // their own sign-in, whether it is open and whether it is the server's own (all), the projects it
-// sees, whether any project is private, and the projects its credential's list names (Viewer.Lists).
+// sees, whether any project is private, the projects its credential's list names (Viewer.Lists), and
+// those that its token was issued for (Viewer.Issued, null where it lost none).
 func VisibilityArgument(viewer model.Viewer) []byte {
 	argument := visibilityArgument{SignIn: viewer.AtOwnSignIn, Open: viewer.Open, All: viewer.All,
-		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
+		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
@@ -213,7 +223,7 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	}
 	viewer := model.Viewer{
 		AtOwnSignIn: argument.SignIn, Open: argument.Open, Restricted: !argument.Open, All: argument.All,
-		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists, Issued: argument.Issued,
 	}
 	if argument.Person != nil {
 		viewer.Person = *argument.Person
@@ -319,73 +329,85 @@ func SessionClause(sessionExpr, viewerParam string) string {
 }
 
 // RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
-// stays in place for indexed callers; a roster can group its project pairs
+// stays in place for indexed callers; a roster can read its project pairs
 // and unpack the listener's single JSON record once instead.
+//
+// It compares ids by their bytes (collate "C"). The database's own collation makes each comparison
+// slower, and a roster of thousands of ids makes several for each id and table. The indexes
+// session_projects_session_bytes, agent_sessions_id_bytes and session_reached_projects_session_bytes
+// answer it. session_owners has no index by bytes, so its lookup keeps the collation of
+// session_owners_pair: by bytes it would read the table for each id.
+//
+// rosterIDs holds the ids as one value that PostgreSQL reads once, before the tables. The plan for
+// the ids at hand is then the plan for any others, so PostgreSQL keeps it (blockNodesAddressed in
+// refs/graph.go).
 var RosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
-		select id from unnest($1::text[]) as roster(id)
+		select id collate "C" as id from unnest($1::text[]) as roster(id)
 	), viewer as materialized (
 		select session, sees, open_viewer, all_sessions, has_private,
 			not all_sessions and case when has_private then
 				exists (select 1 from session_projects_filled)
 			else not open_viewer end as check_projects
 		from (
-			select $2::jsonb->>'session' as session, $2::jsonb->'sees' as sees,
+			select $2::jsonb->>'session' as session,
+				case when jsonb_typeof($2::jsonb->'sees') = 'array' then $2::jsonb->'sees' else '[]'::jsonb end as sees,
 				coalesce(($2::jsonb->>'open')::boolean, false) as open_viewer,
 				coalesce(($2::jsonb->>'all')::boolean, false) as all_sessions,
 				coalesce(($2::jsonb->>'private')::boolean, false) as has_private
 		) flags
-	), written as materialized (
-		select pair.session_id,
-			bool_or(viewer.sees ? pair.project_key) as seen,
-			bool_or(not (viewer.sees ? pair.project_key)) as unseen,
-			bool_or(project.visibility = 'private' and not (viewer.sees ? pair.project_key)) as hidden
-		from public.session_projects pair cross join viewer
-		left join public.projects project on project.key = pair.project_key
-		where (select check_projects from viewer) and pair.session_id = any($1::text[])
-		group by pair.session_id
-	), used as materialized (
-		select used.id, not (viewer.sees ?& (used.target_project_keys || used.project_key)) as unseen
-		from public.agent_sessions used cross join viewer
-		where (select open_viewer and check_projects from viewer) and used.id = any($1::text[])
-	), reached as materialized (
-		select distinct pair.session_id
-		from public.session_reached_projects pair cross join viewer
-		where (select open_viewer and check_projects from viewer) and pair.session_id = any($1::text[])
-			and not (viewer.sees ? pair.project_key)
+	), sees as materialized (
+		select jsonb_array_elements_text(sees) as key from viewer
+	), hidden_projects as materialized (
+		select key from public.projects where visibility = 'private' and key not in (select key from sees)
+	), placed as materialized (
+		select id, recorded,
+			case when used_keys is null then project_key in (select key from sees)
+				else (select sees from viewer) ?& (used_keys || project_key) end as seen,
+			used_keys is null and project_key in (select key from hidden_projects) as hidden
+		from (
+			select session_id collate "C" as id, project_key, null::text[] as used_keys, true as recorded
+			from public.session_projects
+			where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+			union all
+			select id collate "C", project_key, target_project_keys, true
+			from public.agent_sessions
+			where (select open_viewer and check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
+			union all
+			select session_id collate "C", project_key, null::text[], false
+			from public.session_reached_projects
+			where (select open_viewer and check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+		) facts
 	), tied as materialized (
-		select distinct owner.session_id
-		from public.session_owners owner
-		where (select open_viewer and check_projects from viewer) and owner.session_id = any($1::text[])
+		select id from (
+			select id from listed
+			where (select open_viewer and check_projects from viewer) and id not in (select id from placed where recorded)
+			offset 0
+		) unrecorded
+		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id collate "default" offset 0)
 	), listener as materialized (
-		select entry.key, entry.value
+		select entry.key collate "C" as id
 		from viewer
 		cross join lateral jsonb_each((
 			select case when jsonb_typeof(projects) = 'object' then projects else '{}'::jsonb end
 			from public.route_roster_session_projects where id = true
 		)) entry
-		where viewer.has_private and viewer.check_projects and (viewer.open_viewer or exists (
-			select 1 from listed left join written on written.session_id = listed.id
-			where written.session_id is null and listed.id is distinct from viewer.session
-		))
+		where viewer.has_private and viewer.check_projects and case
+			when viewer.open_viewer then not entry.value <@ viewer.sees
+			else entry.value <> '[]'::jsonb and entry.value <@ viewer.sees end
 	)
 	select listed.id from listed cross join viewer
-	left join written on written.session_id = listed.id
-	left join used on used.id = listed.id
-	left join reached on reached.session_id = listed.id
-	left join tied on tied.session_id = listed.id
-	left join listener on listener.key = listed.id
 	where viewer.all_sessions or listed.id = viewer.session
 		or (viewer.open_viewer and not viewer.has_private)
 		or (viewer.check_projects and case
 			when viewer.open_viewer then octet_length(listed.id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
-				and not coalesce(written.unseen, false) and not coalesce(used.unseen, false)
-				and reached.session_id is null and coalesce(listener.value <@ viewer.sees, true)
-				and coalesce(written.session_id, used.id, tied.session_id) is not null
-			when written.seen then not viewer.has_private or not coalesce(written.hidden, false)
-			when viewer.has_private and written.session_id is null then
-				listener.value <> '[]'::jsonb and listener.value <@ viewer.sees
+				and listed.id not in (select id from placed where not seen) and listed.id not in (select id from listener)
+				and (listed.id in (select id from placed where recorded) or listed.id in (select id from tied))
+			when listed.id in (select id from placed where seen) then not viewer.has_private or listed.id not in (select id from placed where hidden)
+			when listed.id not in (select id from placed) then listed.id in (select id from listener)
 			else false end)`
+
+const rosterIDs = `(select $1::text[])::text[]`
 
 // SessionContentClause passes a session whose whole conversation the viewer bound at viewerParam may
 // read: the agent view's transcript, and each file and message of a conversation (PartyClause). It
@@ -535,7 +557,10 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 		Broker: actor.Credential.Session != "",
 		Agent:  readsAsAgent(actor),
 		Listed: actor.Credential.Projects,
-		Lost:   actor.Credential.LostProjects,
+		Lost:   actor.Credential.LostEveryProject(),
+	}
+	if lost := actor.Credential.LostProjects; len(lost) > 0 {
+		credential.Issued = slices.Concat(actor.Credential.Projects, lost)
 	}
 	login := ""
 	switch {
@@ -583,7 +608,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	viewer := model.Viewer{AtOwnSignIn: AtOwnSignIn(actor)}
+	viewer := model.Viewer{AtOwnSignIn: AtOwnSignIn(actor), Issued: credential.Issued}
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
 	}
@@ -622,15 +647,15 @@ func Span(ctx context.Context) (end func()) {
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
-// (model.Actor.SameCredential), a credential on both or on neither, the same list, a list lost by
-// both or by neither, a broker's session on both or on neither, and a browser, as Resolve tells one
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, the same
+// lost projects, a broker's session on both or on neither, and a browser, as Resolve tells one
 // from an agent, on both or on neither.
 func ResolvesAlike(a, b model.Actor) bool {
 	if !a.SameCredential(b) || readsAsAgent(a) != readsAsAgent(b) || (a.Credential == nil) != (b.Credential == nil) {
 		return false
 	}
 	return a.Credential == nil ||
-		slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostProjects == b.Credential.LostProjects &&
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && slices.Equal(a.Credential.LostProjects, b.Credential.LostProjects) &&
 			(a.Credential.Session == "") == (b.Credential.Session == "")
 }
 

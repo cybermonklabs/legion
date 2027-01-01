@@ -3,6 +3,7 @@
 package conversations_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
@@ -50,9 +54,14 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 
 		readOthersOnIssue = "ses_p_read_anothers_on_an_issue"
 		readOthersDirect  = "ses_q_read_anothers_conversation"
+
+		lostAll  = "ses_r_token_lost_its_list"
+		lostOne  = "ses_s_token_lost_one_of_two"
+		namedAll = "ses_t_named_after_the_whole_loss"
+		namedOne = "ses_u_named_after_one_loss"
 	)
 	readers := []string{readPast, readDirect, readAnswers, readChanges, readAnswersV2, readAsPerson, readOnIssue, ofNobody, readOthersOnIssue, readOthersDirect}
-	agents := append([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers...)
+	agents := slices.Concat([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers, []string{lostAll, lostOne, namedAll, namedOne})
 	var ended atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessions := []map[string]any{}
@@ -215,6 +224,25 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	t.Run("once its credential named the private project", func(t *testing.T) {
 		check(t, "the member", ofPublic, ofPrivate)
 	})
+	for _, loss := range []struct {
+		proven, named string
+		kept          []string
+	}{{lostAll, namedAll, []string{}}, {lostOne, namedOne, []string{publicProject}}} {
+		answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+		answer.Session, answer.Person = loss.proven, outsider
+		answer.Projects, answer.IssuedProjects = loss.kept, slices.Concat(loss.kept, []string{privateProject})
+		rig.Broker.Says("token-of-"+loss.proven, answer)
+		testserver.PresentWhoami(t, rig.BrokerTokenRig, rig.Caller, "token-of-"+loss.proven)
+		if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
+			Owner: new(outsider), Credential: &model.Credential{Projects: loss.kept, LostProjects: []string{privateProject}},
+		}, loss.named); err != nil {
+			t.Fatalf("name %s: %v", loss.named, err)
+		}
+	}
+	ofPrivate = append(ofPrivate, lostAll, lostOne, namedAll, namedOne)
+	t.Run("after the first use of agents whose tokens had lost the private project", func(t *testing.T) {
+		check(t, "the member", ofPublic, ofPrivate)
+	})
 	cut := apitest.DatabaseCut(t, rig.Database)
 	testserver.SafeHorizon(t, rig.Served)
 	cursor := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t,
@@ -230,6 +258,8 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		{"an agent's token at a hidden agent's answers", "/api/v1/agents/" + hidden + "/answers", agentForPublic, http.StatusOK},
 		{"an agent's token at its answers with a wrong size", "/api/v1/agents/" + readAnswers + "/answers?max_chars=0", agentForBoth, http.StatusBadRequest},
 		{"an agent's token at its answers with a wrong cursor", "/api/v1/agents/" + readChanges + "/answers?after=wrong", agentForBoth, http.StatusBadRequest},
+		{"an agent's token at its conversation's history with a wrong time", "/api/v1/messages/" + conversations[readDirect] + "/history?session=" + readDirect + "&before=wrong", agentForBoth, http.StatusBadRequest},
+		{"an agent's token at its conversation's corrections with a wrong position", "/api/v2/messages/" + conversations[readDirect] + "/corrections?session=" + readDirect + "&after=wrong", agentForBoth, http.StatusBadRequest},
 		{"the member's browser at an unknown agent's answers", "/api/v1/agents/" + unknown + "/answers", "", http.StatusOK},
 		{"the member's browser at an own agent's conversation", "/api/v1/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, "", http.StatusOK},
 	} {
@@ -288,6 +318,12 @@ func newPrivateAnswersFixture(t *testing.T) (f *testserver.AnswersFixture, token
 	t.Helper()
 	f = testserver.NewAnswersFixture(t)
 	token = apitest.MintPersonalToken(t, f.Handler, "alice", "an agent's token", []string{}).Token
+	makeAnswersPrivate(t, f)
+	return f, token
+}
+
+func makeAnswersPrivate(t *testing.T, f *testserver.AnswersFixture) {
+	t.Helper()
 	apitest.AccessWrite(t, f.Database, "make the project private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, f.Deps.Events, "ANS", "alice", model.BrowserActor("alice")); err != nil {
 			return err
@@ -296,7 +332,28 @@ func newPrivateAnswersFixture(t *testing.T) (f *testserver.AnswersFixture, token
 		return err
 	})
 	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
-	return f, token
+}
+
+func TestTheAnswersOfAnAgentWithoutARecordShowOnlyWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	const agent = apitest.AnswersSession
+	f := testserver.NewAnswersFixture(t)
+	cursor := f.List(t, agent, "").Cursor
+	message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "bob")
+	f.PublishOutbox(t)
+	testserver.SafeHorizon(t, f.Served)
+	check := func(when string, shown bool) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/agents/" + agent + "/answers", "/api/v1/agents/" + agent + "/answers?after=" + url.QueryEscape(cursor), "/api/v2/agents/" + agent + "/answers"} {
+			response := apitest.WantStatus(t, "the sender's read of "+path, apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+			if strings.Contains(response.Body.String(), message) != shown {
+				t.Errorf("%s the sender's read of %s answers %s, want their message %s: %t", when, path, response.Body, message, shown)
+			}
+		}
+	}
+	check("while every project is public", true)
+	makeAnswersPrivate(t, f)
+	check("while a project is private", false)
 }
 
 func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) {
@@ -355,6 +412,101 @@ func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestAnAgentsAnswersGoOnWithoutTheRecordOfItsUseOnlyWhereTheyAreWhole(t *testing.T) {
+	t.Parallel()
+	const agent = apitest.AnswersSession
+	for name, given := range map[string]struct {
+		public bool
+		record string
+		whole  bool
+	}{
+		"while a project is private, an agent that nothing records":     {},
+		"while a project is private, an agent on record for its person": {record: `insert into agent_sessions (id, person) values ($1, 'alice')`, whole: true},
+		"while a project is private, an agent on record for no person":  {record: `insert into agent_sessions (id) values ($1)`, whole: true},
+		"while every project is public, an agent that nothing records":  {public: true, whole: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewAnswersFixture(t)
+			token := apitest.MintPersonalToken(t, f.Handler, "alice", "an agent's token", []string{}).Token
+			if !given.public {
+				makeAnswersPrivate(t, f)
+			}
+			cursor := f.List(t, agent, "").Cursor
+			message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
+			f.PublishOutbox(t)
+			testserver.SafeHorizon(t, f.Served)
+			if given.record != "" {
+				apitest.SeedExec(t, f.Database, "put the agent on record", given.record, agent)
+			}
+			reads := func(when string, whole bool) {
+				t.Helper()
+				for _, path := range []string{"/api/v1/agents/" + agent + "/answers?after=" + url.QueryEscape(cursor), "/api/v1/agents/" + agent + "/answers", "/api/v2/agents/" + agent + "/answers"} {
+					response := apitest.AgentRequest(t, f.Handler, http.MethodGet, path, nil, token)
+					if whole {
+						if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), message) {
+							t.Errorf("%s the agent's read of %s answers %d %s, want the message %s", when, path, response.Code, response.Body, message)
+						}
+						continue
+					}
+					if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), "retry the request") || strings.Contains(response.Body.String(), "cursor") {
+						t.Errorf("%s the agent's read of %s answers %d %s, want an error to retry, with no cursor", when, path, response.Code, response.Body)
+					}
+				}
+			}
+			recorded := func() (uses int) {
+				t.Helper()
+				if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from agent_sessions where id = $1 and 'alice' = any(used_without_list_by)`, agent).Scan(&uses); err != nil {
+					t.Fatal(err)
+				}
+				return uses
+			}
+
+			apitest.SeedExec(t, f.Database, "refuse each write of a session's use", `alter table agent_sessions add constraint test_use_refused check (false) not valid`)
+			reads("while its use can't be recorded", given.whole)
+			if uses := recorded(); uses != 0 {
+				t.Errorf("%d uses of the agent are recorded: each record was to fail", uses)
+			}
+			apitest.SeedExec(t, f.Database, "take the writes of a session's use again", `alter table agent_sessions drop constraint test_use_refused`)
+			reads("once its use can be recorded", true)
+			if uses := recorded(); uses != 1 {
+				t.Errorf("%d uses of the agent are recorded, want one", uses)
+			}
+		})
+	}
+}
+
+func TestAnAgentsAnswersWaitForTheRecordOfItsUse(t *testing.T) {
+	t.Parallel()
+	const agent = apitest.AnswersSession
+	f, token := newPrivateAnswersFixture(t)
+	message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
+	f.PublishOutbox(t)
+	testserver.SafeHorizon(t, f.Served)
+	hold, err := f.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+	if _, err := store.RecordSessionUse(t.Context(), hold, store.SessionUse{Session: agent}); err != nil {
+		t.Fatalf("hold the first use of the agent: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v1/agents/"+agent+"/answers", nil, token)
+	}()
+	testwait.Quiet(t, "the answers of an agent whose first use is held", answered, time.Second,
+		"a first try that gives up after 200 ms leaves no lock or statement that tells it from the second one")
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	response := testwait.Receive(t, "the agent's answers once its use can be recorded", answered)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), message) {
+		t.Errorf("the agent's read answers %d %s once its use can be recorded, want the message %s", response.Code, response.Body, message)
+	}
+	testserver.WantSessionUse(t, f.Database, agent, "", "", "alice")
 }
 
 func TestAnAgentRepliesToItsDirectMessageOnceItReadItsAnswers(t *testing.T) {
