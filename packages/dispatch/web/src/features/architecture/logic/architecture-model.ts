@@ -1,6 +1,7 @@
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
+  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
   ArchitectureTreeIssueRef,
   ArchitectureTreeSource,
@@ -30,6 +31,34 @@ export function childComponents(
   parent: string | null
 ): ArchitectureTreeComponent[] {
   return components.filter((component) => component.parent === parent);
+}
+
+export function dependencyEdges(
+  component: Pick<ArchitectureTreeComponent, "dependencies" | "depends_on">
+): readonly ArchitectureTreeDependency[] {
+  return component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
+}
+
+export type DependencyTarget = ArchitectureTreeDependency & { readonly title: string | undefined };
+
+export function dependencyTargets(
+  tree: Pick<ArchitectureTree, "components">,
+  component: Pick<ArchitectureTreeComponent, "dependencies" | "depends_on">
+): DependencyTarget[] {
+  const titles = new Map((tree.components ?? []).map(({ id, title }) => [id, title]));
+  return dependencyEdges(component).map(({ id, kind }) => ({ id, kind, title: titles.get(id) }));
+}
+
+export function dependents(
+  tree: Pick<ArchitectureTree, "components">,
+  id: string
+): DependencyTarget[] {
+  return (tree.components ?? []).flatMap((component) => {
+    const edge = dependencyEdges(component).find((candidate) => candidate.id === id);
+    return edge === undefined || component.id === id
+      ? []
+      : [{ id: component.id, kind: edge.kind, title: component.title }];
+  });
 }
 
 export function descendantComponents(
