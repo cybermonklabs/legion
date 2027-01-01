@@ -112,7 +112,6 @@ var controllerDeliveryRepeatable = map[string]bool{
 	ControllerDeliveryBatchFinishOperation:          true,
 	ControllerDeliveryBeginClaimOperation:           false,
 	ControllerDeliveryCompleteOperation:             false,
-	ControllerDeliveryInitializeOperation:           false,
 	ControllerDeliveryReturnArchitectOperation:      false,
 	ControllerDeliveryAcceptArchitectOperation:      false,
 	ControllerDeliveryArchitectDispositionOperation: false,
@@ -128,7 +127,7 @@ func controllerDeliveryResend(operation string) time.Duration {
 
 // ServeControllerDelivery registers one member of the reservation authority's request queue.
 func (c *Client) ServeControllerDelivery(ctx context.Context, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) (*nats.Subscription, error) {
-	return c.SubscribeCore(ControllerDeliveryServicePrefix+"*", controllerDeliveryResponder(ctx, c.log(), handle), ControllerDeliveryServiceQueue)
+	return c.SubscribeCore(ControllerDeliveryServicePrefix+"*", controllerDeliveryResponder(ctx, c.log(), ControllerDeliveryServicePrefix, ControllerDeliveryReplyPrefix, handle), ControllerDeliveryServiceQueue)
 }
 
 // SubscribeControllerDeliveryOperation registers one exact operation on a dedicated core connection.
@@ -137,15 +136,25 @@ func SubscribeControllerDeliveryOperation(ctx context.Context, conn *nats.Conn, 
 		return nil, fmt.Errorf("invalid controller delivery operation %q", operation)
 	}
 	return conn.QueueSubscribe(ControllerDeliveryServicePrefix+operation, ControllerDeliveryServiceQueue,
-		controllerDeliveryResponder(ctx, slog.Default(), handle))
+		controllerDeliveryResponder(ctx, slog.Default(), ControllerDeliveryServicePrefix, ControllerDeliveryReplyPrefix, handle))
 }
 
-func controllerDeliveryResponder(ctx context.Context, logger *slog.Logger, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) nats.MsgHandler {
+// SubscribeControllerProjectionOperation registers one exact cutover operator operation on a
+// dedicated core connection. It answers only a reply subject under ControllerProjectionReplyPrefix.
+func SubscribeControllerProjectionOperation(ctx context.Context, conn *nats.Conn, operation string, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) (*nats.Subscription, error) {
+	if !ConcreteSubject(operation) || strings.Contains(operation, ".") {
+		return nil, fmt.Errorf("invalid controller projection operation %q", operation)
+	}
+	return conn.Subscribe(ControllerProjectionOperatorPrefix+operation,
+		controllerDeliveryResponder(ctx, slog.Default(), ControllerProjectionOperatorPrefix, ControllerProjectionReplyPrefix, handle))
+}
+
+func controllerDeliveryResponder(ctx context.Context, logger *slog.Logger, servicePrefix, replyPrefix string, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) nats.MsgHandler {
 	return func(message *nats.Msg) {
-		if ctx.Err() != nil || !ControllerDeliveryReplyMatches(message.Reply, ControllerDeliveryReplyPrefix) {
+		if ctx.Err() != nil || !ControllerDeliveryReplyMatches(message.Reply, replyPrefix) {
 			return
 		}
-		operation, found := strings.CutPrefix(message.Subject, ControllerDeliveryServicePrefix)
+		operation, found := strings.CutPrefix(message.Subject, servicePrefix)
 		if !found || !ConcreteSubject(operation) || strings.Contains(operation, ".") {
 			return
 		}

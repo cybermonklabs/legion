@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A Dispatch worker with `DISPATCH_WORKER_OUTBOX_HOLD=on` answers the cutover operator's
+  `envoy.dispatch.controller-projection.install-projection-<process>`: it reads the role bucket
+  again and replaces the controller memberships with it, and raises the epoch of each session whose
+  membership changed. It refuses once any worker's outbox release is recorded, while a claim change
+  or a reservation of a changed session is unresolved, and when a controller holder changed after
+  its read; the last two are worth asking again. `verify-projection-<process>` returns the digest of
+  a fresh read of the role bucket, the digest of the stored memberships and the count of pending
+  claim changes, held or released. The first outbox release of any worker is now stored in
+  `controller_delivery_projection` (migration `20270101051724`, three columns that allow null).
+time: 2027-01-01T05:28:39Z
+custom:
+  Issue: INFRA-9487
