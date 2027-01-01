@@ -249,7 +249,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
 // the candidate-migrated one, and compares the runs. added holds each column that the candidate
 // migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
-// level below a test that has a name newColumnSubtests returns, and says so.
+// level below a test that has a name newColumnSubtests returns, with every subtest below it, and says so.
 func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
@@ -270,7 +270,7 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 		if len(quoted) > 1 {
 			noun = "columns"
 		}
-		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test. go test gives that name to a subtest named for the %s %s, which the candidate migrations add, and no subtest of that name ran on the untouched %s schema\n", name, noun, strings.Join(quoted, " and "), release)
+		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test, with every subtest below it. go test gives that name to a subtest named for the %s %s, which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched %s schema\n", name, noun, strings.Join(quoted, " and "), release)
 	}
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
@@ -283,17 +283,20 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 // candidate-migrated schema such a test runs a subtest for each column the candidate adds, which has no
 // untouched result to compare, and its failure also fails the test.
 //
-// A name stays in the run, so the comparison judges its subtest, when an untouched subtest one level
-// below a test has that name, or has the part of the name before one of its # characters. go test gives
-// a later subtest of one name that name followed by #01, #02 and so on (unique in match.go), so a new
-// column's subtest can move an untouched subtest to such a name. When a new column's subtest takes an
-// untouched name, as go test names subtests for "launch failures" and launch_failures both
-// launch_failures, the comparison refuses. A name that holds / makes no skip of its own, since the skip
-// pattern matches one element of a subtest name.
+// A name stays in the run, so the comparison judges its subtest, when the first element below a test of
+// an untouched subtest's name is that name, or is the part of the name before one of its # characters.
+// go test leaves out every subtest below a left-out one, also one that t.Run names <name>/<more>, so
+// the first element of a subtest below one counts too. go test gives a later subtest of one name that
+// name followed by #01, #02 and so on (unique in match.go), so a new column's subtest can move an
+// untouched subtest to such a name. When a new column's subtest takes an untouched name, as go test
+// names subtests for "launch failures" and launch_failures both launch_failures, the comparison
+// refuses. A name that holds / makes no skip of its own, since the skip pattern matches one element of
+// a subtest name.
 func newColumnSubtests(baseline replaySuite, added []string) []string {
 	untouched := map[string]bool{}
 	for _, test := range baseline.cases {
-		if _, subtest, ok := strings.Cut(test.name, "/"); ok && !strings.Contains(subtest, "/") {
+		if _, below, ok := strings.Cut(test.name, "/"); ok {
+			subtest, _, _ := strings.Cut(below, "/")
 			untouched[subtest] = true
 		}
 	}
@@ -364,7 +367,7 @@ func addedColumns(sql string) []string {
 }
 
 // runReplayTests runs each replayed package's test binary and merges the results. It leaves out each
-// subtest one level below a test whose name is in skip.
+// subtest one level below a test whose name is in skip, with every subtest below it.
 func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int, skip []string) (replaySuite, error) {
 	type result struct {
 		suite replaySuite
@@ -411,14 +414,16 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	if err := databases.Close(); err != nil {
 		return replaySuite{}, err
 	}
-	// go test splits a -test.skip pattern at each | and / outside parentheses and tries the alternatives in
-	// order: it skips a test when the first alternative that matches its name matches all of it. An
-	// alternative that starts with / matches each top-level test in part, so it must come after
-	// replayTestSkip, or the two old catalog assertions would run; it matches all of a name only for a
-	// subtest one level down whose own name its second element matches. go test first rewrites each
-	// element of the pattern as it rewrites a subtest name, so each name in skip must already be go
-	// test's name for its subtest: from a control character, the rewrite makes a regexp escape such as
-	// \a, which matches that character and not the text \a in the subtest name.
+	// go test splits a -test.skip pattern at each | and / that is outside parentheses and brackets and
+	// follows no backslash, and tries the alternatives in order: it skips a test when the first
+	// alternative that matches its name matches all of it. An alternative that starts with / matches each
+	// top-level test in part, so it must come after replayTestSkip, or the two old catalog assertions would
+	// run; it matches all of a name for a subtest one level down whose own name its second element
+	// matches, and for every subtest below that one, since go test reads no element of a name past the
+	// pattern's last. go test first rewrites each element of the pattern as it rewrites a subtest name,
+	// so each name in skip must already be go test's name for its subtest: from a control character, the
+	// rewrite makes a regexp escape such as \a, which matches that character and not the text \a in the
+	// subtest name.
 	pattern := replayTestSkip
 	if len(skip) > 0 {
 		pattern += "|/^(" + strings.Join(replayQuoted(skip), "|") + ")$"
