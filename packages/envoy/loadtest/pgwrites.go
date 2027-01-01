@@ -16,6 +16,8 @@ const searchRecordsFile = "search-records.csv"
 var searchRecordsColumns = []string{"searched_at", "source", "shape", "status", "http_status", "fallback_reason", "total_us", "embed_us", "steps",
 	"keyword_read", "as_of", "member_kind", "named_project"}
 
+const searchRecordsColumnsBeforeLists = 9
+
 type pgWritesReading struct {
 	inserted, updated, deleted, walBytes, statementsWALBytes, checkpointsTimed, checkpointsRequested int64
 }
