@@ -6,7 +6,7 @@ import { dispatchReplaySource } from "../kinds/dispatch/source.ts";
 import { type GitHubReviewDelivery, registeredKind, registeredSources } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
-import { sendFailure } from "./failure-delivery.ts";
+import { sendFailureWithDestination } from "./failure-delivery.ts";
 import { deliverFailure } from "./failure-report.ts";
 import { acquireExclusiveFlock } from "./file-flock.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
@@ -75,8 +75,7 @@ export async function runWakeCommand(
   const dispatchFallback = configuredShadowDispatchFallback(config, () => records, append);
   const scopedSources = () =>
     registeredSources().flatMap((source) => {
-      if (githubDelivery && (source.kind !== "code_owner_reviews" || !source.readGitHubEvent))
-        return [];
+      if (githubDelivery && (source.kind !== "code_owner_reviews" || !source.namedRead)) return [];
       const scope = scopeSource(source, config, () => records, claimedGraphAsks, dispatchFallback);
       return scope ? [scope] : [];
     });
@@ -143,7 +142,7 @@ export async function runWakeCommand(
     append,
     session,
     report: (failure, previous) =>
-      deliverFailure(config, failure, undefined, sendFailure, previous),
+      deliverFailure(config, failure, undefined, sendFailureWithDestination, previous),
     dispatch: dispatchActive ? dispatchReplaySource(config, dispatchFallback) : undefined,
   };
   const result = await runWake(runtime);
