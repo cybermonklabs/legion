@@ -616,6 +616,62 @@ func TestAnAnswerAfterAGroupsUnansweredReadQueuesThatRepository(t *testing.T) {
 	})
 }
 
+// A flapping label outage, the review's trace: the first repository answers and the second does
+// not until second 365, then the first stops answering and the rest answer. Head confirms the
+// first repository in its first recovery probe and does not read it again, so its next probe reads
+// the rest of the group where main's probes stop at the first repository: by second 485 head
+// sends at most 33 repository reads (main at most 28). Over the trace's 2 hours head sends no
+// more than main's least count, as main probes until every repository answers at once.
+func TestAFlappingLabelOutageReadsNoMoreThanMainOverItsTrace(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const first, second = "acme/a", "acme/b"
+		gated := []string{first, second}
+		for i := 1; i <= 10; i++ {
+			gated = append(gated, fmt.Sprintf("acme/c%02d", i))
+		}
+		start := time.Now()
+		flip := 365 * time.Second
+		stand.readStatus = func(repo, _ string) int {
+			flipped := time.Since(start) >= flip
+			if repo == first && flipped || repo == second && !flipped {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, gated)
+		if err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.startRecovery(ctx)
+		time.Sleep(time.Until(start.Add(364 * time.Second)))
+		_, _ = labels.AddHeld(ctx, first, 7)
+		synctest.Wait()
+		if reads, left := len(stand.probeCalls()), parkedLabelRepositories(probes); reads < 2*brokerStartupProbeCap+2 || slices.Contains(left, first) || len(left) != len(gated)-1 {
+			t.Fatalf("control: after the start and the write of %s at 364s, %d reads with %v parked, want at least %d and every repository but %s parked",
+				first, reads, left, 2*brokerStartupProbeCap+2, first)
+		}
+		time.Sleep(time.Until(start.Add(485 * time.Second)))
+		synctest.Wait()
+		if reads := len(stand.probeCalls()); reads > 33 {
+			t.Fatalf("by 485s head sent %d repository reads, want at most the named 33 (main at most 28)", reads)
+		}
+		window := 2 * time.Hour
+		time.Sleep(time.Until(start.Add(window)))
+		synctest.Wait()
+		mainLeast, at := 0, time.Duration(0)
+		for backoff := brokerBackoff(); at <= window; at += backoff.Next() {
+			mainLeast++
+		}
+		if reads, left := len(stand.probeCalls()), parkedLabelRepositories(probes); reads > mainLeast || len(left) != 0 {
+			t.Fatalf("over %s head sent %d repository reads with %v parked, want every repository confirmed and at most main's least %d: main probes until every repository answers at once, and each of its probes reads %s",
+				window, reads, left, mainLeast, first)
+		}
+	})
+}
+
 func TestTheBrokerProbeCapsKeepTheRulingsValues(t *testing.T) {
 	t.Parallel()
 	if brokerStartupProbeCap != 10 || brokerRecoverySpacing != 2*time.Minute || brokerHourlyRecovery != 24*time.Hour {
