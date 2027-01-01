@@ -3,7 +3,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
-import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { type HandledIdentity, REPEAT_LINES } from "@legion/envoy-client/host/identity"
 import type { RecordView } from "@legion/envoy-client/host/records"
 
 export interface UnnamedLine {
@@ -28,7 +28,7 @@ const LINE_BEFORE_MARK_MAX_MS = 5 * 60_000
 
 export function spokenWords(text: string): string {
   return comparableLines(text)
-    .filter((line) => line !== PICTURE_PLACEHOLDER && line !== MAY_BE_A_REPEAT)
+    .filter((line) => line !== PICTURE_PLACEHOLDER && !REPEAT_LINES.includes(line))
     .join("\n")
 }
 
