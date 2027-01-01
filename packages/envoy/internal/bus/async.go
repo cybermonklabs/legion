@@ -868,7 +868,7 @@ func (w *window) acked(ack *nats.PubAck, subject string, sentAt time.Time) Store
 }
 
 func (w *window) ackFailed(err error, msg *nats.Msg, sentAt time.Time, sent *openPublish) (StoredAck, error) {
-	if heard := sent.uncertain(); heard != nil && w.current() && !serverAnswered(err) {
+	if heard := sent.uncertain(); heard != nil && w.current() && !answeredBeside(err) {
 		return w.definiteAck(msg, heard, sentAt)
 	}
 	if !w.current() || errors.Is(err, nats.ErrDisconnected) {

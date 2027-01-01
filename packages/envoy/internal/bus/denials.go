@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -363,6 +364,11 @@ func answeredBeside(err error) bool {
 	return err == nil || serverAnswered(err) || errors.Is(err, nats.ErrNoResponders)
 }
 
+func noResponder(err error) bool {
+	var translated nats.JetStreamError
+	return errors.Is(err, nats.ErrNoResponders) || errors.As(err, &translated) && translated == nats.ErrJetStreamNotEnabled
+}
+
 func sentNothing(err error) bool {
 	return RequestUnsent(err) || errors.Is(err, ErrWindowEndedBeforePublish) || errors.Is(err, ErrUnsent)
 }
@@ -602,7 +608,7 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 	if errors.Is(verdict, errNoDefiniteAnswer) {
 		return none, false, nil
 	}
-	if errors.Is(verdict, nats.ErrNoResponders) {
+	if noResponder(verdict) {
 		return none, true, uncertainOver(err, verdict)
 	}
 	if errors.Is(verdict, ErrPublishDenied) {
@@ -690,7 +696,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		if denial := refusalOn(ctx, owner, nc); denial != nil {
 			return none, denial
 		}
-		if !errors.Is(got.err, errNoDefiniteAnswer) && (ctx.Err() != nil || endedUnanswered(got.err) || closedUnanswered(ctx, owner, nc)) {
+		if !errors.Is(got.err, errNoDefiniteAnswer) && (endedUnanswered(got.err) || !repliedOn(nc) && (ctx.Err() != nil || closedUnanswered(ctx, owner, nc))) {
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err
@@ -739,19 +745,19 @@ func endedUnanswered(err error) bool {
 		errors.Is(err, nats.ErrSlowConsumer) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded) || errors.Is(err, nats.ErrInvalidConnection)
 }
 
+func repliedOn(nc *nats.Conn) bool {
+	return atomic.LoadUint64(&nc.InMsgs) > 0
+}
+
 func closedUnanswered(ctx context.Context, owner *Client, nc *nats.Conn) bool {
-	type link struct {
-		connected bool
-		received  uint64
-	}
-	read := make(chan link, 1)
+	connected := make(chan bool, 1)
 	go func() {
 		owner.beforeDefiniteStatusForTest(nc)
-		read <- link{connected: nc.IsConnected(), received: nc.Stats().InMsgs}
+		connected <- nc.IsConnected()
 	}()
 	select {
-	case got := <-read:
-		return !got.connected && got.received == 0
+	case got := <-connected:
+		return !got
 	case <-ctx.Done():
 		return true
 	}
