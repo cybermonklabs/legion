@@ -73,7 +73,7 @@ import {
   useRefusedVersion,
 } from "../writes/second-press";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import {
   answerAskInput,
   answersThisQuestion,
