@@ -149,7 +149,8 @@ func (b *inbox) nowRead(sessions iter.Seq[string], words uint64, isWhole bool) (
 func (b *inbox) leaves(session string) {
 	delete(b.others, session)
 	b.regiven.endsStretches(b.calls, func(of string) bool { return of == session })
-	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == session })
+	isIts := func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == session }
+	b.items, b.kept = slices.DeleteFunc(b.items, isIts), slices.DeleteFunc(b.kept, func(i *boxItem) bool { return i.session() == session })
 }
 
 func partOf(p native.SessionMailPage, m *mailbox) native.SessionMailPage {
