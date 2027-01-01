@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -539,6 +540,120 @@ func TestAnExpiryWriteBetweenAClaimsTwoLooksLeavesTheRecordItsTopics(t *testing.
 			record := storedRecord(t, s.known, stopScopeSession)
 			if record.Expiry == nil || !slices.Contains(record.Expiry.Follows, follow) || len(record.Expiry.Notices) != notices {
 				t.Errorf("the record's expiry facts are %+v, want the follow %+v and %d notices", record.Expiry, follow, notices)
+			}
+		})
+	}
+}
+
+func (s stopScopeRig) updates(t *testing.T, change func(*KnownSession)) {
+	t.Helper()
+	if err := s.known.UpdateExpiry(testwait.Context(t), stopScopeSession, func(record *KnownSession, _ uint64) error {
+		change(record)
+		return nil
+	}); err != nil {
+		t.Fatalf("write the record between: %v", err)
+	}
+}
+
+// claimsBesideARegistration records the scope of a claim beside a registration of PRIV alone, which writes its entry before
+// the claim's write of the record, and runs between before the claim's second look at the entry.
+func (s stopScopeRig) claimsBesideARegistration(t *testing.T, between func()) {
+	t.Helper()
+	claim, looks := s.claimsLive(t, "INFRA", "PRIV"), 0
+	live := func(ctx context.Context) (SessionEntry, bool, error) {
+		entry, found, err := s.r.StoredByWriter(ctx, stopScopeSession)
+		switch looks++; looks {
+		case 1:
+			s.registersLive(t, "admission-b", "PRIV")
+		case 2:
+			between()
+		}
+		return entry, found, err
+	}
+	if err := s.known.RecordClaimScopeWithin(testwait.Context(t), stopScopeSession, TokenProjects{Named: []string{"INFRA", "PRIV"}}, claim, live, nil); err != nil {
+		t.Fatalf("write the claim's scope on the known-session record: %v", err)
+	}
+	if looks != 3 {
+		t.Fatalf("the claim looked at the entry %d times, want its write, its second look and that look's write", looks)
+	}
+}
+
+func TestAReturnBetweenAClaimsTwoLooksStaysInTheRecord(t *testing.T) {
+	t.Parallel()
+	const stream = "the-stream"
+	follow := ExpiryFollow{Topic: stopScopeTopic, AfterSequence: 150}
+	for _, row := range []struct {
+		name    string
+		between bool
+	}{
+		{name: "control: the return is noted before the claim"},
+		{name: "the return is noted between the looks", between: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", "PRIV")
+			s.updates(t, func(record *KnownSession) {
+				record.Expiry = &KnownExpiry{StreamID: stream, Follows: []ExpiryFollow{follow}}
+			})
+			returns := func() {
+				s.updates(t, func(record *KnownSession) {
+					record.Return(7, stream, 50, []string{stopScopeTopic})
+					record.Returned.Ready, record.Returned.Told = true, true
+				})
+			}
+			between := func() {}
+			if row.between {
+				between = returns
+			} else {
+				returns()
+			}
+			s.claimsBesideARegistration(t, between)
+
+			s.requireScope(t, "PRIV")
+			s.requireTitleAndTopic(t)
+			record := storedRecord(t, s.known, stopScopeSession)
+			if want := (KnownReturn{Stay: 7, Ready: true, Told: true}); record.Returned == nil || *record.Returned != want {
+				t.Errorf("the record's return is %+v, want %+v", record.Returned, want)
+			}
+			if record.Expiry == nil || slices.Contains(record.Expiry.Follows, follow) {
+				t.Errorf("the record's expiry facts are %+v, want no start of the topic after message %d, since the return begins it at 50", record.Expiry, follow.AfterSequence)
+			}
+		})
+	}
+}
+
+func TestWhatAnotherWriterChangesBetweenAClaimsTwoLooksStays(t *testing.T) {
+	t.Parallel()
+	ofTheClaim := []string{"SessionID", "Title", "Capabilities", "Topics", "LastSeen", "Scope"}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[KnownSession]()) {
+		if slices.Contains(ofTheClaim, field.Name) {
+			continue
+		}
+		t.Run(field.Name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", "PRIV")
+			changed := reflect.New(field.Type).Elem()
+			s.claimsBesideARegistration(t, func() {
+				s.updates(t, func(record *KnownSession) {
+					held := reflect.ValueOf(record).Elem().FieldByIndex(field.Index)
+					switch held.Kind() {
+					case reflect.String:
+						changed.SetString(held.String() + "-changed")
+					case reflect.Bool:
+						changed.SetBool(!held.Bool())
+					case reflect.Pointer:
+						changed.Set(reflect.New(field.Type.Elem()))
+					default:
+						t.Fatalf("give this test another value for %s, which is a %s", field.Name, field.Type)
+					}
+					held.Set(changed)
+				})
+			})
+			record := storedRecord(t, s.known, stopScopeSession)
+			if got := reflect.ValueOf(record).FieldByIndex(field.Index); !reflect.DeepEqual(got.Interface(), changed.Interface()) {
+				t.Errorf("after the claim's second look the record's %s is %+v, want %+v, as the other writer left it", field.Name, got, changed)
 			}
 		})
 	}

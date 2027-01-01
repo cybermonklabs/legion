@@ -161,7 +161,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	var restored *session.RestoredTopics
 	if len(refused) > 0 {
 		mutation := &interestMutation{sent: sent}
-		followed := d.followedBeforeRemoval(ctx, sessionID)
+		before, unread := d.followedBeforeRemoval(ctx, sessionID)
 		removal, err := d.registry.RemoveTopics(ctx, sessionID, refused, mutation)
 		if err != nil {
 			failedStep, failure = "remove the stored topics of a private project", err
@@ -174,7 +174,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			var kept []string
 			kept, failure = keepNewerTopics(ctx, d, hold, held, removal, mutation)
 			failedStep, rowChanged = "keep the topics of a newer registration", true
-			restored = d.restoredTopics(kept, followed)
+			restored = d.restoredTopics(sessionID, kept, before, unread, logger)
 		}
 	}
 	if failure == nil {

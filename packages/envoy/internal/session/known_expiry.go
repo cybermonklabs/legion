@@ -289,18 +289,25 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
-func (e *KnownExpiry) withFollowsOf(before *KnownExpiry) *KnownExpiry {
-	if e == nil || before == nil || e.StreamID != before.StreamID {
-		return e
+func (k *KnownSession) takeStartsBack(before KnownSession, topics []string) {
+	if k.Expiry == nil || before.Expiry == nil || k.Expiry.StreamID != before.Expiry.StreamID || k.Returned.stay() != before.Returned.stay() {
+		return
 	}
-	next := *e
-	next.Follows = slices.Clone(e.Follows)
-	for _, follow := range before.Follows {
-		if !slices.ContainsFunc(next.Follows, func(held ExpiryFollow) bool { return held.Topic == follow.Topic }) {
+	next := *k.Expiry
+	next.Follows = slices.Clone(next.Follows)
+	for _, follow := range before.Expiry.Follows {
+		if slices.Contains(topics, follow.Topic) && !slices.ContainsFunc(next.Follows, func(held ExpiryFollow) bool { return held.Topic == follow.Topic }) {
 			next.Follows = append(next.Follows, follow)
 		}
 	}
-	return &next
+	k.Expiry = &next
+}
+
+func (r *KnownReturn) stay() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.Stay
 }
 
 func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
@@ -402,29 +409,29 @@ func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID 
 	return held, err
 }
 
-// ReadExpiry is the expiry part of the record that the bucket's leader holds, read from all of its chunks, and nil
-// where the record has none. The listener's own copy can be behind the walk of another listener, and a consumer that
-// starts after a message which the copy does not name yet never sends it. The error is ErrKnownSessionsUnavailable where
-// the store is not open or the bucket is gone, and wraps kvchunk.ErrDamaged where the record cannot be read whole. Any
-// other error leaves it unknown what the record holds.
-func (s *KnownSessions) ReadExpiry(ctx context.Context, sessionID string) (*KnownExpiry, error) {
+// ReadWhole is the record that the bucket's leader holds, read from all of its chunks. Where the leader holds none, it is
+// one with the session's id alone. The listener's own copy can be behind what another listener has just written: the
+// expiry walk's facts, and a consumer that starts after a message which the copy does not name yet never sends it. The
+// error is ErrKnownSessionsUnavailable where the store is not open or the bucket is gone, and wraps kvchunk.ErrDamaged
+// where the record cannot be read whole. Any other error leaves it unknown what the record holds.
+func (s *KnownSessions) ReadWhole(ctx context.Context, sessionID string) (KnownSession, error) {
 	watcher := s.watch()
 	if watcher == nil {
-		return nil, ErrKnownSessionsUnavailable
+		return KnownSession{}, ErrKnownSessionsUnavailable
 	}
 	kv, _ := watcher.Handle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
-			return nil, ErrKnownSessionsUnavailable
+			return KnownSession{}, ErrKnownSessionsUnavailable
 		}
-		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
 	prior, err := s.priorOf(ctx, kv, sessionID, stored)
 	if err != nil {
-		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
-	return prior.record.Expiry, nil
+	return prior.record, nil
 }
 
 // UpdateExpiry runs change on the record the bucket's leader holds and writes what it changed over

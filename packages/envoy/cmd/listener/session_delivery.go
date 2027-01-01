@@ -1868,22 +1868,25 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
-func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID string) *session.KnownExpiry {
+func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID string) (before session.KnownSession, unread error) {
 	ctx, cancel := d.clk().WithTimeout(ctx, knownRecordLeaderRead)
 	defer cancel()
-	followed, err := d.known.ReadExpiry(ctx, sessionID)
-	if err != nil {
-		copied, _ := d.known.Get(sessionID)
-		return copied.Expiry
+	before, unread = d.known.ReadWhole(ctx, sessionID)
+	if unread != nil {
+		before, _ = d.known.Get(sessionID)
 	}
-	return followed
+	return before, unread
 }
 
-func (d *listenerDeps) restoredTopics(topics []string, followed *session.KnownExpiry) *session.RestoredTopics {
+func (d *listenerDeps) restoredTopics(sessionID string, topics []string, before session.KnownSession, unread error, logger *logging.Logger) *session.RestoredTopics {
 	if len(topics) == 0 {
 		return nil
 	}
-	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Followed: followed}
+	if unread != nil {
+		logger.Warn("listener gives topics back to a known-session record with the starts that its own copy holds, because the bucket's leader did not answer before they were taken off",
+			slog.String("session_id", sessionID), slog.Any("topics", topics), slog.String("error", unread.Error()))
+	}
+	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Before: before}
 }
 
 func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSession) []string {

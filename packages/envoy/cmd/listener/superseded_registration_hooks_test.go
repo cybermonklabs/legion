@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -251,6 +253,28 @@ func (c *accessCase) requireFollowedAfter(t *testing.T, topic string, sequence u
 	}
 }
 
+func (c *accessCase) returns(t *testing.T, topic string) {
+	t.Helper()
+	if err := c.rig.deps.known.UpdateExpiry(testwait.Context(t), accessSession, func(record *session.KnownSession, _ uint64) error {
+		record.Return(7, "stream-followed-after", 20, []string{topic})
+		return nil
+	}); err != nil {
+		t.Fatalf("note that the session came back: %v", err)
+	}
+}
+
+func (c *accessCase) requireReturned(t *testing.T, topic string) {
+	t.Helper()
+	record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+	if err != nil || !found {
+		t.Fatalf("read the known-session record: found %t, %v", found, err)
+	}
+	if record.Returned == nil || record.Returned.Stay != 7 || record.Expiry == nil ||
+		slices.ContainsFunc(record.Expiry.Follows, func(follow session.ExpiryFollow) bool { return follow.Topic == topic }) {
+		t.Errorf("the known-session record holds the return %+v and the evidence %+v; want stay 7 and no start of %s of its own", record.Returned, record.Expiry, topic)
+	}
+}
+
 func (c *accessCase) requireStoredProjects(t *testing.T, want ...string) {
 	t.Helper()
 	entry, found, err := c.rig.deps.sessions.StoredByWriter(testwait.Context(t), accessSession)
@@ -412,8 +436,10 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 		name                     string
 		stops, unread, elsewhere bool
 		behind, unanswered       bool
+		returns                  bool
 	}{
 		{name: "the session goes on"},
+		{name: "the session comes back from the native path before the topic is stored again", returns: true},
 		{name: "the session goes on, and another listener has just recorded where it began to follow the topic", behind: true},
 		{name: "the session goes on, and the record's leader does not say where it began to follow the topic", unanswered: true},
 		{name: "the session stops before the topic is judged again", stops: true, unread: true},
@@ -422,7 +448,9 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			c, logs := newPrivateAccessCase(t, 20*time.Millisecond), &logtest.Buffer{}
+			c.rig.harness.config.logger = logging.NewWithWriter("test", logs)
+			c.private.rebuildRoutes()
 			newer, projects := c.rig, both
 			var armed, started, removed, newerEnded, restored, stopped, asked atomic.Bool
 			atRecord, ended := stopsAWrite(t), make(chan *httptest.ResponseRecorder, 1)
@@ -478,6 +506,9 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 					atRecord.release()
 					requireStatus(t, testwait.Receive(t, "the newer registration to end", ended), http.StatusOK, "the newer registration")
 					c.requireRecordFollowsPriv(t, false)
+					if row.returns {
+						c.returns(t, c.topics("PRIV")[0])
+					}
 					newerEnded.Store(true)
 				case newerEnded.Load() && restored.CompareAndSwap(false, true) && row.stops:
 					if row.unread {
@@ -524,7 +555,14 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 			}
 			c.requireRowFollowsPriv(t, true)
 			c.requireRecordFollowsPriv(t, true)
-			c.requireFollowedAfter(t, c.topics("PRIV")[0], 41)
+			if row.returns {
+				c.requireReturned(t, c.topics("PRIV")[0])
+			} else {
+				c.requireFollowedAfter(t, c.topics("PRIV")[0], 41)
+			}
+			if said := strings.Contains(logs.String(), "with the starts that its own copy holds"); said != row.unanswered {
+				t.Errorf("the listener logged that it takes the start from its own copy: %t, want %t", said, row.unanswered)
+			}
 		})
 	}
 }

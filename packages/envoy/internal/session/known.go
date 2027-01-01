@@ -675,11 +675,12 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 }
 
 // RestoredTopics is the topics that a caller took out of a session's interest row and stored there
-// again. Allowed answers which of them a record may name. Followed is the evidence of the record that
-// named them before they were taken out: a topic that comes back keeps the start that it had there.
+// again. Allowed answers which of them a record may name. Before is the record that named them before
+// they were taken out: a topic that comes back keeps the start that it had there, unless the session
+// has come back from the native path since, which begins the account of its topics anew.
 type RestoredTopics struct {
-	Allowed  func(record KnownSession) []string
-	Followed *KnownExpiry
+	Allowed func(record KnownSession) []string
+	Before  KnownSession
 }
 
 // ReconcileTopicsWithin intersects a known record's full topic evidence with row's leader topics,
@@ -755,9 +756,10 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 // already, so that a claim which looked at the entry before them loses its write and looks again. A
 // registration without a key leaves such a record unwritten (recordRegistration), and the write of one with a
 // key can still be under way. So a claim that wrote reads the entry once
-// more, and where a registration or a later claim has written its own projects there, copies those,
-// onto the record that the claim's write replaced where nothing but an expiry write has written it since,
-// so the topics that the registration found recorded stay, beside what the expiry write recorded.
+// more, and where a registration or a later claim has written its own projects there, copies those.
+// Where nothing but an expiry write has written the record since, that write first takes back what the
+// claim's write changed on it, so the topics that the registration found recorded stay. Every other field
+// stays as the record then has it.
 // Neither write touches a record of another person or key than the claim's check read: the registration
 // that made it so records itself. The second one also leaves a record that names no person: a
 // registration has cleared it and records itself too, and until then the record names the entry that it
@@ -791,9 +793,9 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 			return knownWrite{}, false
 		}
 		if held.origin == claimed {
-			stood := held.record
-			held.record = replaced
-			held.record.LastSeen, held.record.Expiry = stood.LastSeen, stood.Expiry.withFollowsOf(replaced.Expiry)
+			held.record.Scope, held.record.Title, held.record.Capabilities = replaced.Scope, replaced.Title, replaced.Capabilities
+			held.record.Topics = replaced.Topics
+			held.record.takeStartsBack(replaced, replaced.Topics)
 		}
 		return entryScopeWrite(entry, found)
 	}, sent)

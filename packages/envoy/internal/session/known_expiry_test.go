@@ -841,18 +841,18 @@ func TestTheExpiryPartOfARecordInChunksIsRead(t *testing.T) {
 	if err := raw.Delete(kvchunktest.HeadLayout(t, raw, damaged).Keys()[0]); err != nil {
 		t.Fatalf("delete a chunk of the record of %s: %v", damaged, err)
 	}
-	expiry, err := known.ReadExpiry(testwait.Context(t), sessionID)
-	if err != nil || expiry.OldestOwed(stream, 1) != 7 {
-		t.Errorf("the record in chunks answers %+v, %v, want the owed message 7", expiry, err)
+	record, err := known.ReadWhole(testwait.Context(t), sessionID)
+	if err != nil || record.Expiry.OldestOwed(stream, 1) != 7 {
+		t.Errorf("the record in chunks answers %+v, %v, want the owed message 7", record.Expiry, err)
 	}
-	if expiry, err := known.ReadExpiry(testwait.Context(t), damaged); !errors.Is(err, kvchunk.ErrDamaged) {
-		t.Errorf("the record with a lost chunk answers %+v, %v, want kvchunk.ErrDamaged", expiry, err)
+	if record, err := known.ReadWhole(testwait.Context(t), damaged); !errors.Is(err, kvchunk.ErrDamaged) {
+		t.Errorf("the record with a lost chunk answers %+v, %v, want kvchunk.ErrDamaged", record.Expiry, err)
 	}
-	if expiry, err := known.ReadExpiry(testwait.Context(t), "ses_owed_no_record"); err != nil || expiry != nil {
-		t.Errorf("a session with no record answers %+v, %v, want nothing", expiry, err)
+	if record, err := known.ReadWhole(testwait.Context(t), "ses_owed_no_record"); err != nil || record.Expiry != nil {
+		t.Errorf("a session with no record answers %+v, %v, want nothing", record.Expiry, err)
 	}
 	var unopened *KnownSessions
-	if _, err := unopened.ReadExpiry(testwait.Context(t), sessionID); !errors.Is(err, ErrKnownSessionsUnavailable) {
+	if _, err := unopened.ReadWhole(testwait.Context(t), sessionID); !errors.Is(err, ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that is not open answers %v, want ErrKnownSessionsUnavailable", err)
 	}
 }

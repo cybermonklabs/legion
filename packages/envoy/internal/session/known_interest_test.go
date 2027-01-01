@@ -152,6 +152,7 @@ func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
 		streamID       string
 		registers      [][]string
 		without, taken bool
+		returns        bool
 		want           []ExpiryFollow
 	}{
 		{name: "the record was completed without it", without: true, want: []ExpiryFollow{{Topic: returned, AfterSequence: 41}}},
@@ -159,6 +160,8 @@ func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
 		{name: "a registration follows it from a later point", streamID: stream, registers: [][]string{{kept}, both}, want: []ExpiryFollow{{Topic: returned, AfterSequence: 90}}},
 		{name: "a registration on a stream that was made again", streamID: "stream-b", registers: [][]string{{kept}}},
 		{name: "the row lost it again", without: true, taken: true},
+		{name: "the session came back from the native path", returns: true},
+		{name: "the record was completed without it, and the session came back from the native path", without: true, returns: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -177,9 +180,9 @@ func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
 			}
 			registerAfter(stream, 5, []string{kept})
 			registerAfter(stream, 41, both)
-			before := storedRecord(t, known, sessionID).Expiry
-			if want := []ExpiryFollow{{Topic: returned, AfterSequence: 41}}; before == nil || !slices.Equal(before.Follows, want) {
-				t.Fatalf("UNKNOWN: the record holds the evidence %+v before the topic is taken out, want the points %+v", before, want)
+			before := storedRecord(t, known, sessionID)
+			if want := []ExpiryFollow{{Topic: returned, AfterSequence: 41}}; before.Expiry == nil || !slices.Equal(before.Expiry.Follows, want) {
+				t.Fatalf("UNKNOWN: the record holds the evidence %+v before the topic is taken out, want the points %+v", before.Expiry, want)
 			}
 
 			if row.without {
@@ -188,11 +191,19 @@ func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
 			for _, topics := range row.registers {
 				registerAfter(row.streamID, 90, topics)
 			}
+			if row.returns {
+				if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+					record.Return(7, stream, 20, both)
+					return nil
+				}); err != nil {
+					t.Fatalf("note the return: %v", err)
+				}
+			}
 			rowTopics := both
 			if row.taken {
 				rowTopics = []string{kept}
 			}
-			reconcile(rowTopics, &RestoredTopics{Allowed: func(KnownSession) []string { return []string{returned} }, Followed: before})
+			reconcile(rowTopics, &RestoredTopics{Allowed: func(KnownSession) []string { return []string{returned} }, Before: before})
 
 			record := storedRecord(t, known, sessionID)
 			if !slices.Equal(record.Topics, rowTopics) || !slices.Equal(record.Expiry.Follows, row.want) {

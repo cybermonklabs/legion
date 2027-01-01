@@ -4922,8 +4922,8 @@ nothing, and where it holds no record, or a delete or purge marker, they create 
 record. An interest change sets the record's topics to the record's ∩ the interest row's, both
 read from the bucket's leader, the record first, and touches no other field but the time.
 A topic that a refused registration, or an edge listener's pass, took off the row and stored there again (`store.TopicRemoval.Restore`) is also given back to a record whose own projects allow it, while the row holds it and whatever entry the session has by then (`listenerDeps.allowedByRecord`, `cmd/listener/session_delivery.go`).
-It keeps the sequence after which the session follows it, unless the record holds one for the topic by then (`session.RestoredTopics`).
-The listener reads that sequence from the record at the bucket's leader just before it takes the topic off, because its own copy can lack what another listener has just recorded; where the leader gives no answer within 250 ms, it takes the sequence from its copy (`listenerDeps.followedBeforeRemoval`).
+It keeps the sequence after which the session follows it, unless the record holds one for the topic by then, or the session has come back from the native path since, which begins the account of its topics anew (`session.RestoredTopics`).
+The listener reads that sequence from the record at the bucket's leader just before it takes the topic off, because its own copy can lack what another listener has just recorded; where the leader gives no answer within 250 ms, it takes the sequence from its copy and logs that where it gives a topic back (`listenerDeps.followedBeforeRemoval`).
 A removal
 that took a topic off the row, or named one the row no longer holds, writes the record even where
 its topics stay as they are, so a registration's write held behind it meets a new revision, and

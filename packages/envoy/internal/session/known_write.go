@@ -64,10 +64,12 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSes
 	case !held.found:
 		return KnownSession{}, false
 	case w.kind == knownInterest:
-		if w.restored != nil {
-			held.record.Expiry = held.record.Expiry.withFollowsOf(w.restored.Followed)
+		var back []string
+		if w.restored != nil && held.full && !held.damaged {
+			back = w.restored.Allowed(held.record)
+			held.record.takeStartsBack(w.restored.Before, back)
 		}
-		return w.reconciled(held, expired, now)
+		return w.reconciled(held, back, expired, now)
 	case expired:
 		return KnownSession{}, false
 	case w.kind == knownScope:
@@ -102,12 +104,11 @@ func registrationScope(projects TokenProjects, brokerToken bool, registration st
 	return scope
 }
 
-func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSession, bool) {
+func (w knownWrite) reconciled(held knownHeld, back []string, expired bool, now int64) (KnownSession, bool) {
 	next := held.record
 	next.Topics = slices.DeleteFunc(slices.Clone(held.record.Topics), func(topic string) bool { return !slices.Contains(held.rowTopics, topic) })
 	changed := w.rowChanged || held.damaged || len(next.Topics) < len(held.record.Topics)
-	if w.restored != nil && held.full && !held.damaged {
-		back := w.restored.Allowed(held.record)
+	if len(back) > 0 {
 		topics := slices.DeleteFunc(slices.Clone(held.rowTopics), func(topic string) bool {
 			return !slices.Contains(next.Topics, topic) && !slices.Contains(back, topic)
 		})
