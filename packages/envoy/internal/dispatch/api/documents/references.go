@@ -17,7 +17,7 @@ func (s *Server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

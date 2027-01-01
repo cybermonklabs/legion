@@ -162,7 +162,7 @@ func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) fl
 	ctx := context.Background()
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
-		if _, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, []string{}, summary); err != nil {
+		if _, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, nil, []string{}, summary); err != nil {
 			failed = err
 		}
 	})
@@ -195,7 +195,7 @@ func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGro
 	t.Helper()
 	ctx := context.Background()
 	faults := func() string {
-		body, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, []string{}, false)
+		body, _, err := api.ServerReadPrioritiesForTest(corpus.server, ctx, nil, []string{}, false)
 		if err != nil {
 			t.Fatalf("read the priorities: %v", err)
 		}
