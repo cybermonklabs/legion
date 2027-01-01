@@ -12,7 +12,7 @@ import { api } from "../../api/client";
 import { AuthGate } from "../../app";
 import "../issue-page/IssuePage";
 import "../margin/Margin";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 

@@ -184,8 +184,6 @@ const TAB_CHORDS: readonly TabChord[] = [
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
-/** One distance below the tab row for the first line of a panel: the room that the row's second
- *  line gave before the row became one. */
 const BELOW_THE_TABS = "pt-2";
 const DOCUMENT_PANEL = `space-y-6 ${BELOW_THE_TABS}`;
 const PAGE_ERROR = "issue-page-error";
@@ -260,7 +258,6 @@ function SpecDocument({
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   besideTree: boolean;
   issueKey: string;
-  /** The form of the coverage that the rest of the page reads. */
   trees: boolean;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, trees));
@@ -510,7 +507,6 @@ function IssueDetail({
     </WholeIssueRead.Provider>
   );
 
-  // The head and Details read the issue with its files, under a key of its own.
   const withFiles = { exact: true, queryKey: issueQuery(route.key, true).queryKey };
   const readAgain = () =>
     Promise.all([

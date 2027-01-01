@@ -3,13 +3,13 @@ import type {
   Artifact,
   Decision,
   DecisionEntry,
-  DecisionLink,
+  IssueCoverage,
   IssueDecisions,
   IssueDetails,
 } from "@legion/contracts";
-import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
-import type { TreeNode } from "../issue-tree";
-import type { NodeType } from "../page-words";
+import { decision, KEY, type MadeDecision } from "../decision-card/decision-fixture";
+import type { TreeNode } from "./issue-tree";
+import type { NodeType } from "./page-words";
 
 export const SPEC_SLUG = "spec";
 
@@ -107,87 +107,7 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-export function issueTree(children: readonly TreeNode[]): TreeNode {
-  return node({ children: [...children], id: KEY, type: "issue" });
-}
-
-export const specRef = (block: string) => `dispatch://${KEY}/spec#b-${block}`;
-
 export const askRef = (id: string) => `dispatch://${KEY}/ask/${id}`;
-
-export function statement(block: string, partial: Partial<TreeNode> = {}): TreeNode {
-  return node({
-    id: `${SPEC_SLUG}#b-${block}`,
-    reference: specRef(block),
-    text: `The page draws ${block}. It draws nothing else.`,
-    type: "requirement",
-    ...partial,
-  });
-}
-
-export function ask(id: string, partial: Partial<TreeNode> = {}): TreeNode {
-  return node({
-    at: "2026-11-10T08:00:00Z",
-    author: AGENT,
-    id,
-    reference: askRef(id),
-    text: `Question ${id}?`,
-    type: "ask",
-    ...partial,
-  });
-}
-
-export function openAsk(id: string, waiting = true, partial: Partial<TreeNode> = {}): TreeNode {
-  return ask(id, { question: true, state: "open", waiting, ...partial });
-}
-
-export function answeredAsk(
-  id: string,
-  answer: { at: string; by?: Actor; selected?: string[]; text: string },
-  partial: Partial<TreeNode> = {}
-): TreeNode {
-  return ask(id, {
-    answer: {
-      at: answer.at,
-      by: answer.by ?? READER_ACTOR,
-      selected: answer.selected ?? [],
-      text: answer.text,
-    },
-    state: "answered",
-    ...partial,
-  });
-}
-
-export function decisionNode(block: string, partial: Partial<TreeNode> = {}): TreeNode {
-  return node({
-    id: `${SPEC_SLUG}#b-${block}`,
-    reference: specRef(block),
-    text: `The decision ${block}.`,
-    type: "decision",
-    ...partial,
-  });
-}
-
-export function shaped(ref: string, stale = false): DecisionLink {
-  return {
-    changed_since_tie: !stale,
-    created_at: "2026-11-10T00:00:00Z",
-    created_version: 1,
-    from_block: "d",
-    stale,
-    to: {
-      changed_at: null,
-      changed_by: null,
-      id: ref,
-      kind: "block",
-      made_at: null,
-      made_by: null,
-      parent: null,
-      parent_version: null,
-      ref,
-    },
-  };
-}
 
 export function personDecision(id: string, partial: Partial<Decision> = {}): Decision {
   return decision("", {
@@ -262,5 +182,22 @@ export function decisionsRead(
     document: null,
     entries: made.map((row) => entryOf(row, spec)),
     open_questions: [],
+  };
+}
+
+export function coverageRead(blocks: readonly string[]): IssueCoverage {
+  return {
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: blocks.map((block) => ({
+      block_id: block,
+      checks: 1,
+      gaps: [],
+      plan_tasks: 1,
+      ref: `dispatch://${KEY}/${SPEC_SLUG}#b-${block}`,
+      text: `**${block.toUpperCase()}.** The page draws ${block}.`,
+    })),
+    spec_artifact_id: "artifact-spec",
   };
 }

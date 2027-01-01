@@ -35,6 +35,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { enterPresses, ONCE } from "../../__tests__/held-enter";
+import { framesByHand, type HeldFrames } from "../../__tests__/held-frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
@@ -49,10 +50,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import * as queries from "../../api/queries";
-import {
-  issueStepsQuery,
-  userStateQuery,
-} from "../../api/queries";
+import { issueStepsQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
@@ -81,7 +79,6 @@ import { dialogOpen } from "../shell/useDialog";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
-import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DetailsDrawerPane,
   DetailsDrawerShell,
@@ -95,6 +92,7 @@ import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focu
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { presetPath } from "./issue-address";
+import { issueDetails } from "./issue-read-fixtures";
 import {
   DETAILS_ATTRIBUTE,
   type MarginDrawer,
@@ -102,7 +100,6 @@ import {
   useMarginDrawer,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { PROPERTY_GROUP_NAMES } from "./page-structure";
 import {

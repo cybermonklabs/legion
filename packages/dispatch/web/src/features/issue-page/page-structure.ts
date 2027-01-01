@@ -1,3 +1,5 @@
+import { pageQuietText } from "../../theme/shell-classes";
+
 export function freeze<T>(value: T): T {
   for (const held of Object.values(value as Record<string, unknown>)) {
     if (typeof held === "object" && held !== null) {
@@ -53,3 +55,4 @@ export const KEY_REPORTS = freeze({
   whole_tree: "The tree is already showing the whole issue.",
   agents_thread: "This thread is in the history, in Details.",
 } as const);
+export const CAP = `text-xs font-semibold ${pageQuietText}`;

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { framesByHand } from "../features/issue-page/outline-fixtures";
+import { framesByHand } from "../__tests__/held-frames";
 import { AnchoringHold } from "./native-anchoring";
 
 for (const firstReleased of ["first", "second"] as const) {

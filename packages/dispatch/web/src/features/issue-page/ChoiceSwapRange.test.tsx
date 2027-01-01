@@ -11,14 +11,13 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
+import { framesByHand } from "../../__tests__/held-frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { whoAmIQuery } from "../../api/queries";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { ChoiceSwapRange } from "./ChoiceSwapRange";
 import { useIssuePageChoice } from "./choice";
-import { framesByHand } from "./outline-fixtures";
 import type { IssuePageChoice } from "./stored-choice";
 
 const KEY = userPreferenceStorageKey("alice", "issue.page");

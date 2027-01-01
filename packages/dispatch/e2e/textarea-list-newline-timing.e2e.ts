@@ -36,7 +36,7 @@ async function pressWithin(field: Locator, key: string, press: number): Promise<
   );
 }
 
-for (const box of boxes) {
+for (const box of [...boxes, "issue page composer"] as const) {
   // SLOW(>=2s): Opens the real writing box, loads a text of the box's size and presses its newline key ten times at its end, undoing each press.
   test(`${box}: the newline key at the end of a long text's last list item answers within ${ANSWER_MS} ms at the ninth-fastest of ${PRESSES} presses`, async ({
     page,

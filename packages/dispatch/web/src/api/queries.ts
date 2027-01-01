@@ -439,6 +439,18 @@ export const issueStepsQuery = (key: string) =>
 
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
+export const issueCommentsQuery = (key: string) =>
+  queryOptions({
+    queryKey: issueCommentsKey(key),
+    queryFn: () => api.listComments(key),
+  });
+
+export const issueMessagesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue-messages", key],
+    queryFn: () => api.listIssueMessages(key),
+  });
+
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],

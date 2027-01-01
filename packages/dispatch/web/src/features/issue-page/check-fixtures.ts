@@ -1,9 +1,4 @@
 import type { CheckBlock, CheckResult } from "@legion/contracts";
-import { checkStanding } from "../../../lib/check-state";
-import { checkFacts, resultFacts } from "../check-node-facts";
-import type { TreeNode } from "../issue-tree";
-import type { NodeType } from "../page-words";
-import { blockNodeId } from "../statement-rules";
 
 export const ISSUE_KEY = "CORE-1";
 
@@ -12,24 +7,6 @@ export const COMMIT = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 export const OTHER_COMMIT = "99887766554433221100ffeeddccbbaa99887766";
 
 export const VERIFICATION_SLUG = "verification-md";
-export const SPEC_SLUG = "spec";
-
-export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
-  return {
-    alsoUnder: [],
-    children: [],
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: 0,
-    question: false,
-    replaced: false,
-    text: partial.id,
-    transcluded: false,
-    waiting: false,
-    ...partial,
-  };
-}
 
 export function check(partial: Partial<CheckBlock> & { block_id: string }): CheckBlock {
   const blockId = partial.block_id;
@@ -77,40 +54,4 @@ export function result(partial: Partial<CheckResult> & { id: string }): CheckRes
     verdict: "pass",
     ...partial,
   };
-}
-
-export function checkNode(block: CheckBlock): TreeNode {
-  return node({
-    children: (block.results ?? []).map((recorded) =>
-      node({
-        at: recorded.created_at,
-        author: recorded.actor,
-        facts: resultFacts(recorded),
-        id: recorded.id,
-        text: recorded.observed,
-        type: "result",
-      })
-    ),
-    facts: checkFacts(block),
-    id: blockNodeId(VERIFICATION_SLUG, block.block_id),
-    reference: block.ref,
-    state: checkStanding(block).state,
-    text: block.text,
-    type: "check",
-  });
-}
-
-export function statementNode(
-  blockId: string,
-  text: string,
-  checks: readonly TreeNode[] = []
-): TreeNode {
-  return node({
-    children: checks,
-    id: blockNodeId(SPEC_SLUG, blockId),
-    reference: `dispatch://${ISSUE_KEY}/${SPEC_SLUG}#b-${blockId}`,
-    statement: true,
-    text,
-    type: "requirement",
-  });
 }

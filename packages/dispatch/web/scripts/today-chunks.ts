@@ -28,15 +28,12 @@ const NOT_ON_TODAY: readonly string[] = [
   "RowText.tsx",
   "waiting.ts",
   "decision-review.ts",
-  "tree-drafts.ts",
   "issue-tree.ts",
-  "useIssueTree.ts",
-  "verification-filter/statement-state.ts",
 ];
 const PAGE_WORDS_PART = /^page-words-[^/]+\.ts$/;
 
 const ON_DASHBOARD: readonly string[] = ["page-words.ts", "RowText.tsx"];
-const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts", "tree-drafts.ts"];
+const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts"];
 
 const NOT_AT_ENTRY: readonly string[] = ["packages/dispatch/web/src/features/inbox/AskCard.tsx"];
 

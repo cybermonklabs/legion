@@ -25,7 +25,7 @@ import { activityDescription } from "../activity/activity-model";
 import { DocumentRuntime } from "../doc/runtime";
 import { DocumentPage } from "../document/DocumentPage";
 import { renderRecipients } from "../inbox/ask-recipients-fixture";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { SubscribersList } from "../issue-page/subscribers-list";
 import { useIssueSubscribers } from "../issue-page/useIssueSubscribers";

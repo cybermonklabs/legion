@@ -61,6 +61,14 @@ export function awayAddressOf(away: AwayDraft): AwayAddress {
   return { anchor: away.anchor, replyTo: away.replyTo, statement: away.statement };
 }
 
+export function awayKey({ anchor, replyTo, statement }: AwayDraft): string {
+  return JSON.stringify({
+    anchor: [anchor?.artifact, anchor?.mark_id, anchor?.quote, anchor?.occurrence],
+    replyTo: replyTo?.id,
+    statement: [statement?.artifact, statement?.quote],
+  } satisfies Record<keyof AwayAddress, unknown>);
+}
+
 export function awayDraftOf(held: HeldSend): AwayDraft {
   const { anchor, kind, owner, replyTo, statement } = held.request;
   return { anchor, ask: held.draft.ask, draft: held.draft.draft, kind, owner, replyTo, statement };

@@ -16,9 +16,9 @@ import {
   DECLARED_WORDS,
   GLYPH_NAMES,
   GLYPH_TOKENS,
+  NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
   type NodeType,
-  nodeStateWords,
   PRESET_NAMES,
   PRESET_ORDER,
   wordsIn,
@@ -410,7 +410,9 @@ function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string
       );
     }
 
-    const states = nodeStateWords(type as NodeType);
+    const states = (
+      NODE_STATE_WORDS as Partial<Record<NodeType, Readonly<Record<string, string>>>>
+    )[type as NodeType];
     if (states === undefined) {
       expect(
         row.state,

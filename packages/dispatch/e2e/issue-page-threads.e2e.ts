@@ -1562,7 +1562,7 @@ test("an opened record drawn again after the shell's fallback focuses the addres
         "the shell took the page away rather than hiding it under its fallback"
       ).toHaveCount(1);
       await page.goBack();
-      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`).
+      // The page replaces a message's address with its record's own.
       await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
         "data-thread-record",
         seed.messages.agents

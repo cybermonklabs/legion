@@ -363,8 +363,6 @@ step_admission() {
       ;;
     packages/dispatch/web/src/features/issue-page/issue-address.ts)
       [[ "$text" != *"decisions: ${quoted_word},"* ]] || printf 'the Decisions filter of the issue page'"'"'s address' ;;
-    packages/dispatch/web/src/features/issue-page/useIssueTree.ts)
-      [[ "$text" != *"[${quoted_word}, key]"* ]] || printf 'the query key of the Decisions read' ;;
     packages/dispatch/e2e/issue-page-d.e2e.ts)
       [[ "$text" != *"presetToggle(page, ${quoted_word})"* &&
         "$text" != *"addressOf(key, ${quoted_word})"* &&
@@ -491,17 +489,6 @@ step_admission() {
         printf 'test material: the Decisions read route'
       fi
       ;;
-    packages/dispatch/web/src/features/issue-page/useIssueTree.test.tsx)
-      if [[ ("$bare" == "| ${quoted_word}" && "$declaration" == TreeRead) ||
-        ("$bare" == "${quoted_word}," && "$declaration" == TREE_READS) || "$text" == *"answered(${quoted_word});"* ]]; then
-        printf 'test material: the Decisions read the issue tree waits on'
-      elif [[ "$text" == *"{ role: ${quoted_word} }"* ]]; then
-        printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)'
-      fi
-      ;;
-    packages/dispatch/web/src/features/issue-page/issue-tree.test.ts)
-      [[ "$bare" != "role: ${quoted_word}," ]] ||
-        printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)' ;;
     packages/dispatch/web/src/features/issue/gated-steps.test.ts)
       [[ "$text" != *"gatedStepEntries(gating(${quoted_word}, "* ]] ||
         printf 'test material: a stored step list holding the retired step, which GATED_STEPS still reads (contract-read-side)' ;;

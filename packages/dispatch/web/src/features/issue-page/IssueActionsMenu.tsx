@@ -20,13 +20,12 @@ const MARK_UNIT = "failed";
 export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] }): ReactNode {
   const [open, setOpen] = useState(false);
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
-  const wrapper = useRef<HTMLDivElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const openField = useRef<(() => void) | null>(null);
   usePanelNesting(popup, control, () => setOpen(false));
   const marks = actions.filter((action) => action.marked === true).length;
   return (
-    <div className="relative flex shrink-0" ref={wrapper}>
+    <div className="flex shrink-0">
       <PaletteScope name="page">
         <Menu
           onOpenChange={(next) => {
@@ -58,12 +57,6 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
             align="start"
             aria-label={CONTROL_LABELS.issue_actions}
             className={pageMenu}
-            container={wrapper}
-            onBlur={({ relatedTarget }) => {
-              if (relatedTarget !== null && wrapper.current?.contains(relatedTarget) === false) {
-                setOpen(false);
-              }
-            }}
             ref={setPopup}
           >
             {actions.map(({ disabled, id, marked, opensField, refused, run, text }) => (

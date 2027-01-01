@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test";
 import { issueDocuments } from "../features/issue/issue-documents";
-import {
-  artifact,
-  issueDetails,
-  READER_ACTOR,
-} from "../features/issue-page/decisions-filter/decisions-fixtures";
+import { artifact, issueDetails, READER_ACTOR } from "../features/issue-page/issue-read-fixtures";
 import type { IssueRoute } from "../features/refs/page-routes";
 import { versionsNewestFirst } from "./artifact-version";
 import { documentsRead, pageIssueRead } from "./queries";

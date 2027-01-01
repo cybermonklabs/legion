@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { pressClearanceAround, pressClearanceInComposer } from "../../theme/shell-classes";
+import { pressClearanceAround } from "../../theme/shell-classes";
 import { StopTrying } from "./StopTrying";
 
 export function LateStatus({
@@ -22,7 +22,7 @@ export function LateStatus({
 }): ReactNode {
   return (
     <div
-      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3 ${pressClearanceAround} ${pressClearanceInComposer}`}
+      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3 ${pressClearanceAround}`}
     >
       <p className={`text-sm ${tone}`} role={live ? "status" : undefined} {...marks}>
         {text}

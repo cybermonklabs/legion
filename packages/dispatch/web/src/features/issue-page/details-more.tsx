@@ -1,5 +1,4 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
-import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
@@ -10,13 +9,13 @@ import {
   useNavigationType,
 } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { keptConversationSwitch } from "../issue/conversation-switch";
 import { stateForIssue } from "../issue/pins";
-import { type ItemRoute, isItemRoute } from "../issue/useItemLanding";
-import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import type { ItemRoute } from "../issue/useItemLanding";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { useKeymap } from "../shell/keymap";
 import { isPageMainFocus } from "../shell/roving";
@@ -34,14 +33,13 @@ import {
   HISTORY_HEADING_LANDED_EVENT,
 } from "./history-landing";
 import { IssueHistory } from "./IssueHistory";
-import { type IssueAddress, issueAddress } from "./issue-address";
+import { addressedItem } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { CONTROL_LABELS } from "./page-words";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { type ContinuedFollowing, useFollowing } from "./slots/following";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
@@ -81,11 +79,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const { navigator } = useContext(UNSAFE_NavigationContext);
   const route = parseIssuePath(pathname);
   const addressed =
-    route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
+    route === undefined ? undefined : addressedItem(route, search, primarySpec(issue)?.slug);
   const named =
-    route === undefined || addressed === undefined
+    addressed === undefined || addressed.inDocument || addressed.kind === "mark"
       ? undefined
-      : addressedItem(route, search, addressed);
+      : { id: addressed.id, key: issue.key, kind: addressed.kind };
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
   const item = named !== undefined && turn?.following === following ? turn : undefined;
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
@@ -259,19 +257,6 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       ) : null}
     </>
   );
-}
-
-function addressedItem(
-  route: IssueRoute,
-  search: string,
-  address: Pick<IssueAddress, "documentItem" | "target">
-): ItemRoute | undefined {
-  if (address.target?.kind !== "item" || address.documentItem !== undefined) return undefined;
-  if (isItemRoute(route)) return route;
-  const item = itemFromSearch(search);
-  return item === null || item === undefined
-    ? undefined
-    : { id: item.id, key: route.key, kind: item.kind };
 }
 
 function AddressedHistoryTurn({
