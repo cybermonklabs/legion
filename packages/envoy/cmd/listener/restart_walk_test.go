@@ -236,7 +236,7 @@ func (w *walk) startsFirst(unread bool) []string {
 		w.live.passing = passing
 		return w.judges(nil)
 	}
-	if w.slow != nil || w.open != nil || w.current == nil && w.pending {
+	if w.slow != nil || w.open != nil || w.current == nil && (w.pending || w.cut) {
 		return w.judges(nil)
 	}
 	return w.calls(func() walkAnswer { return w.restarts(w.live.pass, walkRestart{}) })
@@ -578,14 +578,20 @@ func (w *walk) passEvents(add func(string, func(*walk) []string), creates bool) 
 		})
 	}
 	calls("cannot read the consumer", walkRestart{end: endUnread})
+	if w.mode == walkFixed && creates && !w.pending {
+		calls("finds none, and its create is "+string(endRecordUnread), walkRestart{end: endRecordUnread})
+	}
 	switch {
 	case w.open != nil && w.open.landed != nil:
 		calls("takes the consumer of the open operation", walkRestart{})
-	case (w.open == nil || w.open.deletes) && creates && !w.pending:
+	case (w.open == nil || w.open.deletes) && creates && !w.pending && !w.cut:
 		calls("finds none", walkRestart{})
 	case creates:
 		for _, end := range w.ends(walkRelay) {
 			calls("creates, and that is "+string(end), walkRestart{end: end})
+		}
+		if w.mode == walkFixed && len(w.adrift) > 0 {
+			calls("creates, and that is "+string(endRacedLate), walkRestart{end: endRacedLate})
 		}
 	default:
 		calls("keeps the consumer", walkRestart{})
@@ -696,6 +702,9 @@ func (w *walk) otherProcess(add func(string, func(*walk) []string)) {
 	}
 	if w.current != nil {
 		quiet("the consumer vanishes", func(w *walk) { w.current, w.undead = nil, nil })
+		if w.mode == walkFixed {
+			quiet("another process deletes the consumer to make it again, and stops", func(w *walk) { w.current, w.undead, w.cut = nil, nil, true })
+		}
 	}
 	for i, create := range w.adrift {
 		if w.mode == walkFixed && w.current == nil || w.open != nil && w.open.landed == nil && w.open.sent == create {

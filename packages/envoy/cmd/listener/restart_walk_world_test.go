@@ -134,6 +134,7 @@ type walkWorld struct {
 	recorded string
 	open     *walkOperation
 	pending  bool
+	cut      bool
 	adrift   []*walkCreate
 	gaps     bool
 	undead   *walkConsumer
@@ -175,7 +176,7 @@ func (w *walkWorld) consumer(name string, by *walkCreate) *walkConsumer {
 }
 
 func (w *walkWorld) publish(c *walkConsumer) {
-	w.current, w.recorded, w.open, w.adrift, w.undead = c, c.name, nil, nil, nil
+	w.current, w.recorded, w.open, w.cut, w.adrift, w.undead = c, c.name, nil, false, nil, nil
 }
 
 func (w *walkWorld) writeEntry(entry walkEntry) walkChange {
@@ -212,6 +213,8 @@ const (
 	endLimitAnswered   walkEnd = "refused at the consumer limit, and answered once the old consumer is deleted"
 	endLimitAbsent     walkEnd = "refused at the consumer limit, and not landed once the old consumer is deleted"
 	endUnread          walkEnd = "never sent, since the read before it failed"
+	endRecordUnread    walkEnd = "never sent, since the read of the resume record failed"
+	endRacedLate       walkEnd = "refused, an earlier create with no answer landed first"
 	endReserved        walkEnd = "stays reserved"
 	endGone            walkEnd = "goes before its next read"
 	endFails           walkEnd = "fails once it found that one"
@@ -363,13 +366,18 @@ func (w *walkWorld) creates(a *walkAnswer, call walkCall, end walkEnd) {
 		if end == endAtLimit {
 			w.current = nil
 		}
-	case endRaced:
-		w.publish(w.consumer(create.name, nil))
+	case endRaced, endRacedLate:
+		c := w.consumer(create.name, nil)
+		if end == endRacedLate {
+			c = w.consumer(create.name, w.adrift[0])
+		}
+		w.publish(c)
 		a.refused(create)
 		if call.by == walkRelay {
-			return
+			w.seq++
+			a.reading = w.seq
 		}
-		if call.by == walkRepair {
+		if call.by != walkRegistration {
 			a.found(w.current)
 		}
 		w.pending = false
@@ -446,8 +454,11 @@ func (w *walkWorld) restarts(pass *walkPass, how walkRestart) (a walkAnswer) {
 		}
 		w.creates(&a, call, end)
 		return a
-	case w.current == nil && w.pending:
-		a.none(true)
+	case end == endRecordUnread:
+		a.none(false)
+		return a
+	case w.current == nil && (w.pending || w.cut):
+		a.none(w.pending)
 		w.creates(&a, call, end)
 		return a
 	case w.current == nil:
@@ -599,7 +610,7 @@ func (w *walkWorld) deletes(lands bool, end walkEnd) (a walkAnswer) {
 		w.publish(w.consumer(w.name(), nil))
 		a.found(w.current)
 	}
-	w.pending = false
+	w.pending, w.cut = false, false
 	if a.given = lands; lands {
 		w.current, w.recorded, w.adrift, w.undead = nil, "", nil, nil
 	}

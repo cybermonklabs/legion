@@ -173,6 +173,7 @@ type walkState struct {
 	recorded string
 	open     *walkOperation
 	pending  bool
+	cut      bool
 	gaps     bool
 	adrift   []*walkCreate
 	undead   *walkConsumer
@@ -194,7 +195,7 @@ type walkState struct {
 
 func (w *walk) state() (state walkState, marks, orders []uint64) {
 	looks := &w.p.relays.looks
-	state = walkState{runs: w.runs, live: w.live, current: w.current, recorded: w.recorded, open: w.open, pending: w.pending, gaps: w.gaps, adrift: w.adrift, undead: w.undead,
+	state = walkState{runs: w.runs, live: w.live, current: w.current, recorded: w.recorded, open: w.open, pending: w.pending, cut: w.cut, gaps: w.gaps, adrift: w.adrift, undead: w.undead,
 		entry: w.entry, unheard: w.unheard, bound: w.bound, loses: w.loses, gains: w.gains, listed: w.listed, listedAt: w.listedAt, slow: w.slow, slowSent: w.p.sent[w.slow],
 		landing: w.landing, oracle: *w.o, seen: looks.seen[walkSessionID], relay: looks.latest[walkSessionID], called: w.listed != nil && w.p.called()}
 	for _, run := range w.runs {

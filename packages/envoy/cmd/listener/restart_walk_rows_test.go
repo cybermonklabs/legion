@@ -38,7 +38,7 @@ var walkRows = []walkRow{
 		thePassReplaces + "not landed, and the next refused", thePassLooks, theOtherFinishes, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "the restart's create is refused, since another process was first", modes: []walkMode{walkFixed}, events: []string{
-		thePassReplaces + "refused, another process was first", thePassLooks, thePassKeeps, thePassLooks, thePassStarts,
+		thePassReplaces + "refused, another process was first", thePassLooks, thePassStarts, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "the restart's create is refused, and another process finishes the replacement", modes: []walkMode{walkFresh}, events: []string{
 		thePassReplaces + "refused", thePassLooks, theOtherFinishes, thePassKeeps, thePassLooks, thePassStarts,
