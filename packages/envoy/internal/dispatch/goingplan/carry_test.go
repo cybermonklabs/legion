@@ -66,6 +66,23 @@ func TestCarryProposesTheApprovedRowsThatDidNotRun(t *testing.T) {
 	}
 }
 
+func TestCarryLeavesOutOnlyTheRowsThatNeedARecordAFailedRowDidNotMake(t *testing.T) {
+	t.Parallel()
+	failed := stoppedPlan()
+	failed.Rows[0].State = "failed"
+	failed.Rows = append(failed.Rows, carriedRow(6, "approved", issueCall(http.MethodPatch, "/api/v2/issues/FERRY-6", `{"title":"After the note"}`, 1), `{}`))
+	proposal, from, err := Carry(failed, nil)
+	if err != nil {
+		t.Fatalf("a plan with a failed row that made no record carries nothing: %v; want the rows that do not need that record", err)
+	}
+	if want := []int{2, 3, 4}; !reflect.DeepEqual(from, want) || len(proposal.Changes) != len(want) {
+		t.Fatalf("the carried rows came from %v (%d changes), want %v: the comment on the failed row's issue and the row that needs the comment are left out, the rest carried", from, len(proposal.Changes), want)
+	}
+	if _, err := proposalInputs(proposal.Changes); err != nil {
+		t.Fatalf("the carried proposal is no valid proposal: %v", err)
+	}
+}
+
 func TestCarryCarriesNothingWhereNoApprovedRowIsLeft(t *testing.T) {
 	t.Parallel()
 	done := stoppedPlan()
