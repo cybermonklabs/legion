@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -22,7 +23,7 @@ func daemonOfAStranger(t *testing.T, tour *testserver.RouteTour, issue apitest.T
 	token.Person = stranger.Login
 	const daemonToken = "the-daemon-of-a-person-who-does-not-see-its-project"
 	tour.BrokerSays(daemonToken, token)
-	makeSightProjectPrivate(t, tour, project)
+	testserver.MakeProjectPrivateFor(t, tour.Database, *api.ServerDepsForTest(tour.Served), project, "alice")
 	apitest.WantStatus(t, "the daemon's person reads the issue",
 		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, stranger.Login), http.StatusNotFound)
 	return testserver.TourCaller{Token: daemonToken, Broker: caller}

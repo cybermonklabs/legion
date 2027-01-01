@@ -521,7 +521,7 @@ func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
 	const member, unlisted, restricted = "alice", "bob", "restricted@example.com"
 	teamProject := core.LegionProjectOfForTest(taker.Issue.Key)
 	testserver.SeedMember(t, source.Database, *api.ServerDepsForTest(source.Served), restricted, "restricted", teamProject)
-	makeSightProjectPrivate(t, source.RouteTour, teamProject)
+	testserver.MakeProjectPrivateFor(t, source.RouteTour.Database, *api.ServerDepsForTest(source.RouteTour.Served), teamProject, "alice")
 	for _, reader := range []struct {
 		name, person, session string
 		status                int
@@ -589,6 +589,6 @@ func (f reportedRun) readers(t *testing.T) []addressedRequest {
 func (f reportedRun) hiddenIssue(t *testing.T) (key string, stranger testserver.TourCaller) {
 	t.Helper()
 	key = f.rig.RouteTour.Issue(t).Key
-	makeSightProjectPrivate(t, f.rig.RouteTour, core.LegionProjectOfForTest(key))
+	testserver.MakeProjectPrivateFor(t, f.rig.RouteTour.Database, *api.ServerDepsForTest(f.rig.RouteTour.Served), core.LegionProjectOfForTest(key), "alice")
 	return key, testserver.TourPerson("mallory")
 }
