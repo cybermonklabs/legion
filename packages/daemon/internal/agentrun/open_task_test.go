@@ -89,6 +89,11 @@ func TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen(t *testing.T) {
 	}{
 		"it says nothing":   {func(r *rig) agentruntest.Outcome { return agentruntest.Outcome{} }, true},
 		"it saved a report": {func(r *rig) agentruntest.Outcome { r.save(report()); return agentruntest.Outcome{} }, false},
+		"Dispatch has not answered its saved report": {func(r *rig) agentruntest.Outcome {
+			r.daemon.dispatchAway(true)
+			r.save(report())
+			return agentruntest.Outcome{}
+		}, false},
 		"it declared a wait": {func(r *rig) agentruntest.Outcome {
 			r.save(waitUntil(firstLaunch, time.Now().Add(time.Hour)))
 			return agentruntest.Outcome{}
@@ -125,7 +130,12 @@ func TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen(t *testing.T) {
 				r = worker(t, func() agentruntest.Outcome { r.startTask(firstLaunch); return tc.turn(r) })
 				r.daemon.receipt = accepted
 				r.launch()
-				r.says("m1")
+				r.turn("m1", "Do m1.").next()
+				if name == "it says nothing" {
+					synctest.Wait()
+					wantPrompts(t, r, "Do m1.", asksReport)
+				}
+				pass(time.Minute)
 				if !tc.asked {
 					wantPrompts(t, r, "Do m1.")
 					wantSilent(t, r)
@@ -136,6 +146,8 @@ func TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen(t *testing.T) {
 				r.says("m2")
 				wantPrompts(t, r, "Do m1.", asksReport, "Do m2.")
 				wantSilent(t, r, firstLaunch, firstLaunch)
+				r.says("m3")
+				wantPrompts(t, r, "Do m1.", asksReport, "Do m2.", "Do m3.")
 			})
 		})
 	}
@@ -197,6 +209,9 @@ func TestAWorkerIsAskedAgainOnlyAfterANewWait(t *testing.T) {
 		r.launch()
 		r.says("m1")
 		wantPrompts(t, r, "Do m1.")
+		if got := len(r.daemon.ends()); got != 1 {
+			t.Fatalf("the worker recorded %d turns before any other message, want only the turn that declared the wait", got)
+		}
 		r.says("m2")
 		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport)
 		r.says("m3")
@@ -1166,11 +1181,17 @@ func TestATurnThatShowsNoSilenceIsNotJudged(t *testing.T) {
 		during  func(r *rig)
 		ends    agentruntest.Outcome
 	}{
-		"the agent is an architect":  {prepare: func(r *rig) { r.settings.Agent.Role = "architect" }},
-		"the agent is a controller":  {prepare: func(r *rig) { r.settings.Agent.Issue = "" }},
-		"a person stopped the turn":  {during: func(r *rig) { r.stopTurn(r.running()) }},
-		"the turn failed":            {prepare: func(r *rig) { r.settings.NewTries = 0 }, ends: agentruntest.Overloaded()},
-		"a message waits for an end": {during: func(r *rig) { r.turn("m2", "Do m2.") }},
+		"the agent is an architect": {prepare: func(r *rig) { r.settings.Agent.Role = "architect" }},
+		"the agent is a controller": {prepare: func(r *rig) { r.settings.Agent.Issue = "" }},
+		"a person stopped the turn": {during: func(r *rig) { r.stopTurn(r.running()) }},
+		"the turn failed":           {prepare: func(r *rig) { r.settings.NewTries = 0 }, ends: agentruntest.Overloaded()},
+		"a message receives busy": {during: func(r *rig) {
+			answer := r.turn("m2", "Do m2.").next()
+			busy, ok := answer.(launcherwire.TurnBusy)
+			if !ok || busy.Turn != r.running() {
+				r.t.Fatalf("the delivery answered %+v, want busy for turn %s", answer, r.running())
+			}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

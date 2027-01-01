@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, FullMembersOnly: true,
+		Read: core.ReadNoHistory,
 		Description: "The session that holds each role of this issue by session, as the Legion daemon last " +
 			"published it: " + issueRoleHoldersText + ", two sessions of one role among them, each {role, session, " +
 			"claim, works_step, recorded_at}, ordered by role then session. The one-session-per-role fold is at GET " +

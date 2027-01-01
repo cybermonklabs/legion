@@ -47,7 +47,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	t.Run("outbox", func(t *testing.T) {
 		t.Parallel()
 		hub := testnatscallout.StartEndingLogins(t, "dispatch/example-dispatch/*")
-		path, err := dialOutbox([]string{hub.URL()}, hub.Environment, natscred.EnvironmentCredential(hub.Environment), natsgrant.DispatchOutboxInbox("example-dispatch"), nil, envoybustest.WithReconnectWait(time.Hour), envoybustest.WithLogger(envoybustest.Logger(t)))
+		path, err := dialOutbox([]string{hub.URL()}, hub.Environment, natscred.EnvironmentCredential(hub.Environment), natsgrant.DispatchOutboxInbox("example-dispatch"), unobserved, envoybustest.WithReconnectWait(time.Hour), envoybustest.WithLogger(envoybustest.Logger(t)))
 		require.NoError(t, err)
 		t.Cleanup(path.Close)
 		hub.RequireBackAfterTwoCuts(t, "dispatch-outbox", path.Connected)

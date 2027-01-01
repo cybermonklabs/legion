@@ -700,7 +700,7 @@ func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
 		public, internal      apicode.Code
 	}{
 		{"a member who is not on the list of the team's project", unlisted, "agent-of-an-unlisted-person", http.StatusForbidden, apicode.RunReportForbidden, apicode.RunReportForbidden},
-		{"a restricted member who is on that list and does not see the issue", restricted, "agent-of-a-restricted-member", http.StatusNotFound, apicode.IssueNotFound, apicode.IssueNotFound},
+		{"a restricted member who is on that list and does not see the issue", restricted, "agent-of-a-restricted-member", http.StatusForbidden, apicode.RestrictedMember, apicode.RestrictedMember},
 		{"a member who sees both", member, "agent-of-a-member", http.StatusNotFound, apicode.RunReportMissing, apicode.RunHasNoReport},
 	} {
 		answer := apitest.LiveNamedToken(broker.Jkt)

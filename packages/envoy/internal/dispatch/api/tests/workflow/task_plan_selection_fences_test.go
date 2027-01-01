@@ -33,10 +33,20 @@ import (
 func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	path := "/plans/" + uuid.NewString()
+	empty := map[string]any{"source": "default", "generation": 1, "tasks": []any{}}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, empty),
+		http.StatusBadRequest, apicode.PlanInput.Name(), "tasks is empty")
+	cancel := apitest.WithFields(empty, map[string]any{
+		"cancellations": []report.PlanTaskCancellation{{Task: "legacy", Reason: "The work is no longer needed."}},
+	})
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, cancel),
+		http.StatusBadRequest, apicode.PlanInput.Name())
 	legacy := map[string]any{"source": "default", "generation": 1,
 		"tasks": []map[string]any{{"id": "legacy", "steps": []string{"implementer"}}}}
 	original := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "record a step plan",
 		rig.Call(t, http.MethodPut, path, rig.Daemon, legacy), http.StatusOK))
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon,
+		apitest.WithFields(cancel, map[string]any{"generation": 2})), http.StatusBadRequest, apicode.PlanInput.Name())
 
 	taskID := uuid.NewString()
 	apitest.WantStatus(t, "select a structured task plan before claiming plan custody",
@@ -573,6 +583,7 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 	}{
 		{name: "reviewer", role: "reviewer", declaredType: "review", launchType: "review"},
 		{name: "explicit", role: "implementer", declaredType: "implementation", launchType: "implementation"},
+		{name: "explicit_testing", role: "tester", declaredType: "testing", launchType: "testing"},
 		{name: "repository", role: "repo-checker", launchType: "implementation"},
 		{name: "plan_defined_implementation", role: "plan-checker", declaredType: "implementation", launchType: "implementation"},
 		{name: "same_author", role: "repo-checker", launchType: "implementation", sameAuthor: true},
@@ -1229,10 +1240,10 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 					"source": "owner", "artifact_id": doc.ID, "version": 1, "tasks": definitions,
 				}))
 			}
-			apitest.WantStatus(t, "acceptance text is not the default work", writeDoc("wrong.md", "", "Accept without evidence.", tasks), http.StatusBadRequest)
 			structural := []map[string]any{apitest.WithFields(tasks[0], map[string]any{"merges": false}), tasks[1]}
 			apitest.WantStatus(t, "the assigned plan structure cannot change", writeDoc("graph.md", "Refine implementation.", "", structural), http.StatusBadRequest)
-			if after := read(); after.Document != nil || after.Tasks[0].TaskKey() != held.Tasks[0].TaskKey() {
+			apitest.WantStatus(t, "acceptance text is not the default work", writeDoc("wrong.md", "", "Accept without evidence.", tasks), http.StatusBadRequest)
+			if after := read(); !reflect.DeepEqual(after.Tasks, held.Tasks) || after.Document != nil {
 				t.Fatalf("a refused edit replaced selected work: %+v", after)
 			}
 			apitest.WantStatus(t, "revise the default work's text", writeDoc("work.md", "Refine implementation.", "", tasks), http.StatusOK)
@@ -1240,6 +1251,14 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			if after.Document == nil || after.Tasks[0].Text != "Refine implementation." || after.Tasks[1].Text != "" ||
 				after.Tasks[0].TaskKey() != held.Tasks[0].TaskKey() || after.Tasks[1].TaskKey() != held.Tasks[1].TaskKey() {
 				t.Fatalf("reloading the edit did not keep the fixed task identities: %+v", after)
+			}
+			for i, task := range after.Tasks {
+				task.BlockID = held.Tasks[i].BlockID
+				task.Text = held.Tasks[i].Text
+				task.SlotKey = held.Tasks[i].SlotKey
+				if !reflect.DeepEqual(task, held.Tasks[i]) {
+					t.Fatalf("the text edit changed task %d's definition: got %+v, want %+v", i, task, held.Tasks[i])
+				}
 			}
 		})
 	}
