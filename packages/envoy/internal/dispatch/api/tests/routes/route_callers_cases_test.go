@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -194,6 +195,43 @@ func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
 	table[0].By.Finds = []string{"issue"}
 	if writes := writesOfADaemon(table); len(writes) != 0 {
 		t.Errorf("the writes of a daemon are %v where the choice finds the key, want none", writes)
+	}
+}
+
+// A dry run is for the case whose own query takes dry_run, and for the dry run that a case states
+// beside it. It is for no other case.
+func TestADryRunOfAStepIsForTheCaseThatTakesIt(t *testing.T) {
+	t.Parallel()
+	type dryRun struct {
+		DryRun *bool `query:"dry_run"`
+	}
+	entry := func(pattern string, query any) core.Case {
+		return core.Case{Path: map[string]string{"key": "issue"}, Entry: core.RouteRowForTest{
+			Method: http.MethodPost, Pattern: pattern, Versions: core.OnlyV2ForAPI, Query: query}}
+	}
+	served := requestkit.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Query: dryRun{}, By: core.CaseChoice{Value: "kind"},
+		Cases:  core.Cases{"note": entry("/issues/{key}/made-up-notes", dryRun{}), "notice": entry("/issues/{key}/made-up-notices", nil), "split": entry("/issues/{key}/made-up-splits", nil)},
+		DryRun: core.Cases{"split": entry("/issues/{key}/made-up-split-checks", nil)},
+	})[0]
+	tour := &testserver.RouteTour{}
+	for _, kind := range []string{"note", "notice", "split"} {
+		for _, dry := range []string{"", "true"} {
+			request := testserver.TourRequest{Body: map[string]any{"kind": kind, "issue": "TEST-1"}}
+			if dry != "" {
+				request.Query = url.Values{"dry_run": {dry}}
+			}
+			var chosen []string
+			for _, entry := range served.Entries {
+				if request.Chooses(t, tour, served, entry) {
+					chosen = append(chosen, entry.Title())
+				}
+			}
+			want := map[string][]string{"note": {"note"}, "note true": {"note"}, "notice": {"notice"}, "split": {"split"}, "split true": {"split, dry run"}}[strings.TrimSpace(kind+" "+dry)]
+			if !slices.Equal(chosen, want) {
+				t.Errorf("a step for %s with dry_run %q is for %q, want %q", kind, dry, chosen, want)
+			}
+		}
 	}
 }
 

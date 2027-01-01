@@ -329,12 +329,24 @@ func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry
 	}
 }
 
-// Chooses says that request, of a tour's step at the address of served, is for entry by its words. No
-// walk judges a choice that reads the store, and it says so there too.
+// Chooses says that request, of a tour's step at the address of served, is for entry by its words. A
+// dry run is for the entry of its own where the case has one, and else for an entry whose own query
+// takes dry_run, as the switch has it. No walk judges a choice that reads the store, and it says so there
+// too.
 func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.ApiRouteForTest, entry core.CaseEntry) bool {
 	t.Helper()
 	sent := tour.Request(t, served, request, "").URL
-	return (sent.Query().Get("dry_run") == "true") == entry.DryRun && caseFault(served, entry, Asked{served.Method, sent.String(), request.Body}) == ""
+	dry := sent.Query().Get("dry_run") == "true"
+	if dry && !entry.DryRun {
+		query, err := core.V2QuerySchemaFor(reflect.TypeOf(entry.Route.Query))
+		if err != nil {
+			t.Fatalf("read the query of %s %s: %v", entry.Route.Method, entry.Route.Pattern, err)
+		}
+		if _, takes := query.Field("dry_run"); !takes {
+			return false
+		}
+	}
+	return (dry || !entry.DryRun) && caseFault(served, entry, Asked{served.Method, sent.String(), request.Body}) == ""
 }
 
 // With is request with value in field, where served reads it: in the path, the query or the body.
