@@ -34,6 +34,7 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../focus-place";
+import { openerAround } from "../panel-nesting";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
@@ -341,7 +342,7 @@ export function useInboxHandOff({
   );
 
   const noteItemFocus = (event: FocusEvent) => {
-    const element = event.target;
+    const element = openerAround(event.target);
     if (paneSelection.paneId !== undefined && paneRef.current?.contains(element)) {
       const id = paneSelection.paneId;
       const item = byId.get(id) ?? paneSelection.retainedRow(id);

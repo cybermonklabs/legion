@@ -26,6 +26,13 @@ export function panelOf(trigger: Element): HTMLElement | null {
   return null;
 }
 
+export function openerAround(element: Element): Element {
+  for (const [panel, { anchorRef }] of openPanels) {
+    if (panel.contains(element)) return anchorRef.current ?? element;
+  }
+  return element;
+}
+
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
 
 export function tellPanelsDialogOpens(dialog: HTMLElement): void {
