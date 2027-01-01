@@ -1,3 +1,4 @@
+import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -6,7 +7,6 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";
-import { LabelPill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { capabilityLabel } from "../conversation/delivery";
@@ -62,7 +62,7 @@ export function BroadcastsPage(): ReactNode {
                   <p
                     className={`flex flex-wrap items-center gap-2 self-stretch text-xs ${textMutedOnCanvas}`}
                   >
-                    <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
+                    <ChipText label={capabilityLabel(sent.delivery)} tone="muted" />
                     <Timestamp at={sent.created_at} />
                     <span>
                       {sent.replies} of {sent.recipients} answered

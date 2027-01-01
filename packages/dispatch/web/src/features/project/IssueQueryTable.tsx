@@ -1,5 +1,5 @@
 import type { IssueSummary } from "@legion/contracts";
-import { Button, SortButton } from "@legion/design/ui";
+import { Button, ChipText, SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,9 +14,9 @@ import {
 } from "../../components/DataTable";
 import { IssueRow } from "../../components/list/IssueRow";
 import { StatusGlyph } from "../../components/list/status";
-import { Pill } from "../../components/Pill";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { PagePalette } from "../../components/tooltips";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
 import { issueStatuses, statusText } from "./board-model";
@@ -256,13 +256,13 @@ export function IssueQueryTable({
     >
       {description === "" ? null : (
         <div className="flex flex-wrap gap-2" ref={layout.attachAbove}>
-          {chips.map(([field, values]) =>
-            values.length === 0 ? null : (
-              <Pill key={field}>
-                {field}: {values.join(", ")}
-              </Pill>
-            )
-          )}
+          <PagePalette>
+            {chips.map(([field, values]) =>
+              values.length === 0 ? null : (
+                <ChipText key={field} label={`${field}: ${values.join(", ")}`} tone="muted" wrap />
+              )
+            )}
+          </PagePalette>
         </div>
       )}
       {isError ? (

@@ -1,7 +1,7 @@
+import { ChipText } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { IssueProgress, ProgressCount } from "../../api/types";
-import { pillClassName } from "../../components/Pill";
 import { progressBarFill, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 
@@ -57,14 +57,13 @@ export function ProgressChips({
             <span className="whitespace-nowrap">{`${count.done}/${count.total} ${countNoun(count.total, noun)}`}</span>
           </span>
         ) : (
-          <span
-            className={pillClassName("label")}
-            data-testid={`issue-progress-${noun}`}
+          <ChipText
             key={noun}
+            label={`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
+            marks={{ "data-testid": `issue-progress-${noun}` }}
             title={countTitle(count, noun)}
-          >
-            {`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
-          </span>
+            tone="muted"
+          />
         )
       )}
     </>

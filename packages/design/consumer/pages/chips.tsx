@@ -144,6 +144,16 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         <Chip label="Rewritten" onClick={onPress} size="page" />
         <ChipSize label="Rewritten" />
       </div>
+      <div className={CONTROL_WRAP} data-row="line size">
+        <ChipText label="1204" tone="muted" />
+        <ChipSize label="1204" size="line" />
+      </div>
+      <div className={CONTROL_WRAP} data-row="labels">
+        <ChipText label="api" tone="muted" />
+        <ChipText label="2 unread replies" wrap />
+        <ChipText tone="status">In progress</ChipText>
+        <ChipText label="Read" tight tone="muted" />
+      </div>
       <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
         <ChipText label="Approved v1" tone="success" />
         <ChipText label="Not requested" tone="draft" wrap />

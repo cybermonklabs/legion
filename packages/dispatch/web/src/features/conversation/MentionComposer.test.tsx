@@ -2044,6 +2044,8 @@ test.each([
     expect(chips.map((chip) => chip.getAttribute("data-palette"))).toEqual(
       chips.map(() => palette)
     );
+    const red = chips.filter((chip) => chip.classList.contains("text-badge-danger-ink"));
+    expect(red.map((chip) => chip.textContent)).toEqual(["Blocking"]);
   } finally {
     view.unmount();
   }
