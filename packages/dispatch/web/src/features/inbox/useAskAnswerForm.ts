@@ -33,6 +33,7 @@ import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { ownWords } from "../../lib/own-words";
 import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { compareTimestamps } from "../../lib/timestamps";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -64,7 +65,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { ownWords } from "../threads/quote-reply";
+import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "../writes/draft-store";
 import type { WriteFailure } from "../writes/keyed-write";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
@@ -102,7 +103,6 @@ import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
-import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
