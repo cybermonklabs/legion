@@ -391,7 +391,7 @@ func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 	}
-	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
+	needsParticipant := !caller.Credential.Holds(model.ScopePerson)
 	if needsParticipant {
 		if session == "" {
 			core.WriteError(w, r, apicode.SessionRequired,
