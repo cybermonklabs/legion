@@ -19,6 +19,7 @@ BZL
 unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
 export HOME=$work XDG_CONFIG_HOME=$work/.config
+unset CHECKER_REFUSAL REPLAY_REFUSES GO_BUILD_FAILS DOCKER_RUN_FAILS DOCKER_RM_FAILS RM_FAILS WANT_DOCKER WANT_CALLS
 export LEGION_TEST_PG_DSN=postgres://replay.invalid/unused
 export CHECKER_CALLS=$work/checker-calls DOCKER_CALLS=$work/docker-calls REPLAY_DSN=$work/replay-dsn
 mkdir -p "$work/bin" "$work/tmp" "$work/rm-fails"
