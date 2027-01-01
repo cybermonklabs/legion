@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "repository": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "role"
+  ],
+  "type": "object"
+}

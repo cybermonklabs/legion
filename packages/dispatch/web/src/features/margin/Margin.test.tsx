@@ -469,6 +469,58 @@ test("focusItemForMark opens the matching thread in the compact sheet", async ()
   }
 });
 
+test("the phone's Review button counts each open suggestion beside the open asks, and its name says so", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const suggested: Comment = {
+    ...comment,
+    anchor: { ...comment.anchor, mark_id: "m-3" } as Comment["anchor"],
+    body: "Suggested replacement.",
+    id: "comment-suggested",
+    suggestion: { accepted: null, replace_with: "red" },
+  };
+  const rejected: Comment = {
+    ...suggested,
+    id: "comment-rejected",
+    resolved: true,
+    resolved_at: "2026-09-09T00:01:00Z",
+    resolved_by: { id: "alice", kind: "user" },
+    suggestion: { accepted: false, replace_with: "blue" },
+  };
+  queryClient.setQueryData(["issue", issue.key], issue);
+  seedMarginAsks(queryClient, [anchoredAsk]);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+    comment,
+    suggested,
+    rejected,
+  ]);
+  const getAsk = answerAskThreads(anchoredAsk);
+  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const toggle = await screen.findByRole("button", { name: /review panel/ });
+    await waitFor(() =>
+      expect(toggle).toHaveAccessibleName("Open review panel (1 open ask, 1 open suggestion)")
+    );
+    expect(toggle).toHaveTextContent("Review (2)");
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    getAsk.mockRestore();
+  }
+});
+
 test("Margin hides an open ask composer when its issue closes", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
