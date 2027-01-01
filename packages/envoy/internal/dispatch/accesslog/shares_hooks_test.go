@@ -169,7 +169,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 		{
 			name:        "a broker token that names no actor, by its session",
 			request:     direct,
-			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "ses_broker_1") },
+			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "ses_broker_1", "ses_broker_1") },
 			kind:        "session",
 			key:         "ses_broker_1",
 			lineCarries: []string{"caller_kind=session", "caller=ses_broker_1", "credential=broker-token:alice@d.example"},
@@ -178,7 +178,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 		{
 			name:        "a broker token that proves no session, by the address",
 			request:     direct,
-			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "") },
+			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "", "") },
 			kind:        "address",
 			key:         "192.0.2.1",
 			lineCarries: []string{"caller_kind=broker-token", "caller=alice@d.example", "address=192.0.2.1"},
@@ -189,7 +189,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			name:    "a broker token then its session",
 			request: direct,
 			note: func(ctx context.Context) {
-				NoteBrokerToken(ctx, "alice@d.example", "ses_broker_2")
+				NoteBrokerToken(ctx, "alice@d.example", "ses_broker_2", "ses_broker_2")
 				Note(ctx, KindSession, "ses_broker_2")
 			},
 			kind:        "session",

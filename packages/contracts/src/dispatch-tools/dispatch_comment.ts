@@ -22,7 +22,7 @@ export function dispatch_comment() {
       "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
       "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
-      "If you omit all three selectors, the command uses the issue --under names, else LEGION_ISSUE. Explicit selectors must agree. " +
+      "If you omit all three selectors, the command uses the issue or document a --reply-to reference names, else the issue --under names, else LEGION_ISSUE. Explicit selectors must agree. " +
       "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
       "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
       WRITE_REFUSAL_RETRY,
@@ -69,7 +69,10 @@ export function dispatch_comment() {
       reply_to: z
         .string()
         .describe(
-          "Pass a comment ID to reply in its thread. Use dispatch://KEY/comment/<id>#b-<block id> to reply to a passage. " +
+          "Pass a comment ID to reply in its thread. " +
+            "The CLI also takes a unique start of the ID, at least 8 hex characters, which it looks up on the issue or document of the call, " +
+            "or a reference: dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<document>/comment/<id>. " +
+            "Add #b-<block id> to a reference to reply to a passage. " +
             "Give a whole ID without issue, project, artifact, quote or ref to post in that comment's conversation, including a direct conversation. " +
             "Replies can reach thread participants and the issue's routed session. Use --reply-to-ask to reply directly to an ask."
         )

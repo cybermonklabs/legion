@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,10 +40,10 @@ func TestThePhraseBoundCasesWritesAndSearchesAtACutRunInTheRaceBuild(t *testing.
 
 	phrase := `"` + strings.Join(searchcorpus.PhraseWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + apitest.Keywords(phrase).Encode()
-	atTheCut, err := asof.Bind(core.SearchAsOfQueryForTest(store.TextVersions{Cut: cut.Time()}, true, core.SearchKindsForTest(0)), cut)
+	atTheCut, err := asof.Bind(searchkit.SearchAsOfQueryForTest(store.TextVersions{Cut: cut.Time()}, true, searchkit.SearchKindsForTest(0)), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	phraseKeywordStatement(t, statements, w.handler, target, "", core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), corpus.Needles)
+	phraseKeywordStatement(t, statements, w.handler, target, "", searchkit.SearchStatementsKeywordForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))), corpus.Needles)
 	phraseKeywordStatement(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), atTheCut, corpus.Needles)
 }

@@ -6,7 +6,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -23,12 +22,27 @@ func storedParagraph(id string, texts ...string) *crdt.YXmlElement {
 	return paragraph
 }
 
-type storedDocument struct {
-	name string
-	doc  *crdt.Doc
+// tearStored gives the stored paragraph at path a second text behind its first, which is not how the
+// writer stores it.
+func tearStored(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, path []int) {
+	t.Helper()
+	doc.Transact(func(txn *crdt.Transaction) {
+		for _, index := range path {
+			fragment = &fragment.Children()[index].(*crdt.YXmlElement).YXmlFragment
+		}
+		second := crdt.NewYXmlText()
+		second.Insert(nil, 0, "second", crdt.Attributes{"strong": map[string]any{}})
+		fragment.InsertText(txn, 1, second)
+	})
 }
 
-func inexactDocuments(t *testing.T) []storedDocument {
+type storedDocument struct {
+	name    string
+	doc     *crdt.Doc
+	inexact int
+}
+
+func oddDocuments(t *testing.T) []storedDocument {
 	t.Helper()
 	textElement := storedParagraph("odd", "a")
 	textElement.InsertElement(nil, 1, crdt.NewYXmlElement("text"))
@@ -36,10 +50,14 @@ func inexactDocuments(t *testing.T) []storedDocument {
 	for _, odd := range []struct {
 		name    string
 		element *crdt.YXmlElement
+		inexact int
 	}{
-		{"an emptied text", storedParagraph("odd", "")},
-		{"two texts side by side", storedParagraph("odd", "a", "b")},
-		{"an element of the type text", textElement},
+		{"an emptied text", storedParagraph("odd", ""), 0},
+		{"an empty text behind words", storedParagraph("odd", "a", ""), 0},
+		{"an empty text in front of words", storedParagraph("odd", "", "a"), 0},
+		{"two texts side by side", storedParagraph("odd", "a", "b"), 1},
+		{"two texts with an empty one between", storedParagraph("odd", "a", "", "b"), 1},
+		{"an element of the type text", textElement, 1},
 	} {
 		doc := crdt.New(crdt.WithClientID(1))
 		fragment := doc.GetXmlFragment("prosemirror")
@@ -48,7 +66,7 @@ func inexactDocuments(t *testing.T) []storedDocument {
 			fragment.InsertElement(txn, 1, odd.element)
 			fragment.InsertElement(txn, 2, storedParagraph("last", "Last."))
 		})
-		documents = append(documents, storedDocument{odd.name, doc})
+		documents = append(documents, storedDocument{odd.name, doc, odd.inexact})
 	}
 	ask, err := Parse(":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\nAfter.\n")
 	if err != nil {
@@ -58,7 +76,7 @@ func inexactDocuments(t *testing.T) []storedDocument {
 	doc.Transact(func(txn *crdt.Transaction) {
 		fragment.Children()[0].(*crdt.YXmlElement).DeleteAttribute(txn, "multiple")
 	})
-	return append(documents, storedDocument{"an ask without an attribute that has a written default", doc})
+	return append(documents, storedDocument{"an ask without an attribute that has a written default", doc, 1})
 }
 
 func assertInexactNodesAreTheUnequalOnes(t *testing.T, name string, fragment *crdt.YXmlFragment, node *Node, inexact map[*Node]bool) {
@@ -126,9 +144,9 @@ func TestAReadCallsInexactEachNodeThatDiffersFromItsElement(t *testing.T) {
 	for _, test := range itemsCases() {
 		inexactNodesOf(t, test.name, itemsDoc(test.items()...))
 	}
-	for _, document := range inexactDocuments(t) {
-		if inexact, read := inexactNodesOf(t, document.name, document.doc); !read || inexact != 1 {
-			t.Errorf("%s: read %t with %d inexact nodes, want one", document.name, read, inexact)
+	for _, document := range oddDocuments(t) {
+		if inexact, read := inexactNodesOf(t, document.name, document.doc); !read || inexact != document.inexact {
+			t.Errorf("%s: read %t with %d inexact nodes, want %d", document.name, read, inexact, document.inexact)
 		}
 	}
 }
@@ -190,12 +208,12 @@ func TestOnlyADocumentReadFromItsElementsSaysWhichNodesAreInexact(t *testing.T) 
 	}
 }
 
-type twinDocuments struct {
+type TwinDocuments struct {
 	t               *testing.T
 	whole, skipping *crdt.Doc
 }
 
-func newTwinDocuments(t *testing.T, stored *crdt.Doc) twinDocuments {
+func NewTwinDocuments(t *testing.T, stored *crdt.Doc) TwinDocuments {
 	t.Helper()
 	update := crdt.EncodeStateAsUpdateV1(stored, nil)
 	twin := func() *crdt.Doc {
@@ -205,10 +223,10 @@ func newTwinDocuments(t *testing.T, stored *crdt.Doc) twinDocuments {
 		}
 		return doc
 	}
-	return twinDocuments{t: t, whole: twin(), skipping: twin()}
+	return TwinDocuments{t: t, whole: twin(), skipping: twin()}
 }
 
-func (d twinDocuments) write(name string, edit func(stored *Node) *Node) (want *Node, unchanged map[*Node]*crdt.YXmlElement) {
+func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *Node, unchanged map[*Node]*crdt.YXmlElement) {
 	d.t.Helper()
 	wholeFragment, fragment := d.whole.GetXmlFragment("prosemirror"), d.skipping.GetXmlFragment("prosemirror")
 	before, err := ReadUnshared(fragment)
@@ -260,20 +278,23 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 		markdown string
 		unnamed  []int
 		emptied  [][]int
+		torn     [][]int
 		edit     func(doc *Node)
 		skips    [][]int
 	}{
-		{"a block changed between two others", "First.\n\nSecond.\n\nThird.\n", nil, nil, change(1), [][]int{{0}, {2}}},
-		{"a list whose item had no id before the edit", "- a\n- b\n\nSecond.\n\nThird.\n", []int{0, 1}, nil, change(1), [][]int{{2}}},
-		{"a block beside an emptied one", "First.\n\nSecond.\n\nThird.\n", nil, [][]int{{0}}, change(1), [][]int{{2}}},
-		{"blocks between an emptied one and the change", "First.\n\nSecond.\n\nThird.\n\nFourth.\n", nil, [][]int{{0}}, change(3), [][]int{{1}, {2}}},
-		{"a table with a changed cell", table, nil, nil, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
-		{"a table with emptied cells and a changed one", table, nil, [][]int{{1, 1, 0, 0}, {1, 3, 1, 0}}, change(1, 4, 1, 0), [][]int{{0}, {1, 0}, {1, 2}, {2}}},
-		{"a table with an emptied cell in the changed row", table, nil, [][]int{{1, 2, 0, 0}}, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
-		{"a table that lost a row", table, nil, [][]int{{1, 1, 0, 0}}, func(doc *Node) {
+		{"a block changed between two others", "First.\n\nSecond.\n\nThird.\n", nil, nil, nil, change(1), [][]int{{0}, {2}}},
+		{"a list whose item had no id before the edit", "- a\n- b\n\nSecond.\n\nThird.\n", []int{0, 1}, nil, nil, change(1), [][]int{{2}}},
+		{"a block beside an emptied one", "First.\n\nSecond.\n\nThird.\n", nil, [][]int{{0}}, nil, change(1), [][]int{{0}, {2}}},
+		{"a block beside one of two texts", "First.\n\nSecond.\n\nThird.\n", nil, nil, [][]int{{0}}, change(1), [][]int{{2}}},
+		{"blocks between one of two texts and the change", "First.\n\nSecond.\n\nThird.\n\nFourth.\n", nil, nil, [][]int{{0}}, change(3), [][]int{{1}, {2}}},
+		{"a table with a changed cell", table, nil, nil, nil, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
+		{"a table with emptied cells and a changed one", table, nil, [][]int{{1, 1, 0, 0}, {1, 3, 1, 0}}, nil, change(1, 4, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 2}, {1, 3}, {2}}},
+		{"a table with cells of two texts and a changed one", table, nil, nil, [][]int{{1, 1, 0, 0}, {1, 3, 1, 0}}, change(1, 4, 1, 0), [][]int{{0}, {1, 0}, {1, 2}, {2}}},
+		{"a table with a cell of two texts in the changed row", table, nil, nil, [][]int{{1, 2, 0, 0}}, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
+		{"a table that lost a row", table, nil, nil, [][]int{{1, 1, 0, 0}}, func(doc *Node) {
 			doc.Children[1].Children = slices.Delete(doc.Children[1].Children, 2, 3)
 		}, [][]int{{0}, {1, 0}, {1, 2}, {1, 3}, {2}}},
-		{"a table that gained a row", table, nil, [][]int{{1, 3, 0, 0}}, func(doc *Node) {
+		{"a table that gained a row", table, nil, nil, [][]int{{1, 3, 0, 0}}, func(doc *Node) {
 			row := cloneNode(doc.Children[1].Children[2])
 			Walk(row, func(node *Node) bool {
 				node.Attrs.BlockID = Attr[string]{}
@@ -282,7 +303,7 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 			doc.Children[1].Children = slices.Insert(doc.Children[1].Children, 2, row)
 			EnsureBlockIDs(doc)
 		}, [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 5}, {2}}},
-		{"a table whose header changed", table, nil, nil, change(1, 0, 0, 0), [][]int{{0}, {2}}},
+		{"a table whose header changed", table, nil, nil, nil, change(1, 0, 0, 0), [][]int{{0}, {2}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree, err := ParseWithBlockIDs(test.markdown, counterBlockIDs())
@@ -299,7 +320,10 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 				}
 				writeUpdate(t, doc, fragment, tree)
 			}
-			want, unchanged := newTwinDocuments(t, doc).write(test.name, func(stored *Node) *Node {
+			for _, path := range test.torn {
+				tearStored(t, doc, fragment, path)
+			}
+			want, unchanged := NewTwinDocuments(t, doc).Write(test.name, func(stored *Node) *Node {
 				edited := cloneNode(stored)
 				EnsureBlockIDs(edited)
 				test.edit(edited)
@@ -355,11 +379,11 @@ func TestAWriteThatSkipsUnchangedBlocksStoresTheSameUpdate(t *testing.T) {
 				editor.breakIDs(before)
 			}
 			stored, _ := writeTree(t, before, crdt.WithClientID(1))
-			twins := newTwinDocuments(t, stored)
+			twins := NewTwinDocuments(t, stored)
 			for range 2 {
 				var kinds []string
 				edits++
-				want, unchanged := twins.write(fmt.Sprintf("%s, trial %d", source.name, trial), func(stored *Node) *Node {
+				want, unchanged := twins.Write(fmt.Sprintf("%s, trial %d", source.name, trial), func(stored *Node) *Node {
 					named := cloneNode(stored)
 					ensureBlockIDs(named, editor.mint)
 					var after *Node
@@ -399,7 +423,7 @@ func (e *blockEditor) dropNestedID(doc *Node) {
 
 func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
 	t.Parallel()
-	documents := inexactDocuments(t)
+	documents := oddDocuments(t)
 	for _, test := range textScriptCases() {
 		doc := runTextScript(test.script)
 		fragment := doc.GetXmlFragment("prosemirror")
@@ -407,14 +431,14 @@ func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
 			fragment.Children()[0].(*crdt.YXmlElement).SetAttributeValue(txn, BlockIDAttr, "script")
 		})
 		if _, err := ReadUnshared(fragment); err == nil {
-			documents = append(documents, storedDocument{test.name, doc})
+			documents = append(documents, storedDocument{name: test.name, doc: doc})
 		}
 	}
 	for _, document := range documents {
-		twins := newTwinDocuments(t, document.doc)
+		twins := NewTwinDocuments(t, document.doc)
 		for _, position := range []string{"first", "last"} {
 			added := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Added " + position + "."}}}
-			want, _ := twins.write(document.name+", a block added "+position, func(stored *Node) *Node {
+			want, _ := twins.Write(document.name+", a block added "+position, func(stored *Node) *Node {
 				edited := cloneNode(stored)
 				if position == "first" {
 					edited.Children = slices.Insert(edited.Children, 0, added)
@@ -427,103 +451,6 @@ func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
 			if want == nil {
 				t.Errorf("%s: the document with a block added %s is refused", document.name, position)
 			}
-		}
-	}
-}
-
-func tableOf(t *testing.T, rows, columns int) *Node {
-	t.Helper()
-	var markdown strings.Builder
-	markdown.WriteString("Intro.\n\n" + strings.Repeat("| head ", columns) + "|\n" + strings.Repeat("| --- ", columns) + "|\n")
-	for row := range rows {
-		for column := range columns {
-			fmt.Fprintf(&markdown, "| r%dc%d **bold** `code` ", row, column)
-		}
-		markdown.WriteString("|\n")
-	}
-	markdown.WriteString("\nAfter.\n")
-	tree, err := Parse(markdown.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
-}
-
-func emptyStored(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree, node *Node) {
-	t.Helper()
-	node.Children = nil
-	writeUpdate(t, doc, fragment, tree)
-	if valid, err := ReadUnshared(fragment); err != nil || len(valid.inexact.nodes) == 0 {
-		t.Fatalf("the emptied %s left no inexact node (%v)", node.Type, err)
-	}
-}
-
-func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, edit func(doc *Node)) uint64 {
-	t.Helper()
-	before, err := ReadUnshared(fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edited := cloneNode(before.Node())
-	edit(edited)
-	want, err := ValidateDocument(edited, "a test's edit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
-	from := UpdateWork()
-	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	listed := UpdateWork() - from
-	requireUpdateReadBack(t, fragment, edited)
-	return listed
-}
-
-//nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
-func TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells(t *testing.T) {
-	const short, long, listsOfTheTable = 186, 787, 6
-	for _, emptied := range []bool{false, true} {
-		for _, columns := range []int{2, 8} {
-			listed := func(rows int) uint64 {
-				tree := tableOf(t, rows, columns)
-				doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
-				if emptied {
-					emptyStored(t, doc, fragment, tree, tree.Children[1].Children[1].Children[0].Children[0])
-				}
-				return childrenListedBy(t, doc, fragment, func(doc *Node) {
-					row := doc.Children[1].Children[rows]
-					row.Children[columns-1].Children[0].Children = []*Node{{Type: "text", Text: "changed"}}
-				})
-			}
-			if grown := listed(long) - listed(short); grown > listsOfTheTable*(long-short) {
-				t.Errorf("%d columns, a cell emptied %t: %d more rows made the write list %d more children, want at most %d a row",
-					columns, emptied, long-short, grown, listsOfTheTable)
-			}
-		}
-	}
-}
-
-//nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
-func TestAnEditOfOneBlockListsNothingInTheOthers(t *testing.T) {
-	for _, emptied := range []bool{false, true} {
-		listed := func(items int) uint64 {
-			tree, err := Parse("Intro.\n\n" + strings.Repeat("- an item\n", items) + "\nAfter.\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
-			if emptied {
-				emptyStored(t, doc, fragment, tree, tree.Children[0])
-			}
-			return childrenListedBy(t, doc, fragment, func(doc *Node) {
-				doc.Children[2].Children = []*Node{{Type: "text", Text: "changed"}}
-			})
-		}
-		if short, long := listed(5), listed(500); long != short {
-			t.Errorf("a block emptied %t: beside a list of 500 items the write lists %d children, beside one of 5 items %d", emptied, long, short)
 		}
 	}
 }

@@ -23,26 +23,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type idleRigTaskWork struct {
-	rig        *idleWakeRig
-	t          *testing.T
-	fail       func(format string, args ...any)
-	publish    func(subject string, data []byte)
-	project    string
-	mu         sync.Mutex
-	held       map[string][]idleRigTaskGiven
-	runs       map[string]string
-	folds      map[string]int
-	launches   map[string][]dispatch.WorkflowLaunch
-	attempts   map[string]string
-	teams      map[string]string
-	slots      map[string]idleRigTaskSlot
-	takes      map[string]idleRigTaskTake
-	executions map[string]idleRigTaskExecution
+	rig         *idleWakeRig
+	t           *testing.T
+	fail        func(format string, args ...any)
+	publish     func(subject string, data []byte)
+	project     string
+	mu          sync.Mutex
+	held        map[string][]idleRigTaskGiven
+	runs        map[string]string
+	folds       map[string]int
+	launches    map[string][]dispatch.WorkflowLaunch
+	attempts    map[string]string
+	teams       map[string]string
+	slots       map[string]idleRigTaskSlot
+	takes       map[string]idleRigTaskTake
+	executions  map[string]idleRigTaskExecution
+	reports     map[string]report.Receipt
+	reportsRead map[string]int
 }
 
 type idleRigTaskGiven struct {
@@ -140,6 +143,41 @@ func (w *idleRigTaskWork) foldsOf(issue, attempt string) int {
 	return w.folds[issue+"/"+attempt]
 }
 
+// reportTask has Dispatch hold an accepted report of the role's current attempt, for the launch the
+// daemon bound last, and announces the change of the issue's task. It returns the attempt, or why it
+// reported nothing: the rig holds no current attempt of the task, or the daemon bound no launch of it.
+func (w *idleRigTaskWork) reportTask(issue string, role claim.Role) (attempt, none string) {
+	w.mu.Lock()
+	at := slices.IndexFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == string(role) })
+	if at < 0 || w.held[issue][at].attempt == "" {
+		w.mu.Unlock()
+		return "", fmt.Sprintf("the rig holds no current attempt of the %s task of %s", role, issue)
+	}
+	attempt = w.held[issue][at].attempt
+	rows := w.launches[issue+"/"+attempt]
+	if len(rows) == 0 {
+		w.mu.Unlock()
+		return "", fmt.Sprintf("the daemon bound no launch of attempt %s of the %s task of %s", attempt, role, issue)
+	}
+	last := rows[len(rows)-1]
+	if w.reports == nil {
+		w.reports, w.reportsRead = map[string]report.Receipt{}, map[string]int{}
+	}
+	w.reports[issue+"/"+attempt] = report.Receipt{ID: "report-" + attempt, Issue: issue, Run: attempt, Launch: last.Number,
+		Session: last.Session, Status: report.Accepted}
+	publish := w.taskChangedLocked(issue, string(role), map[string]string{"kind": "system", "id": "task-workflow"})
+	w.mu.Unlock()
+	publish()
+	return attempt, ""
+}
+
+// reportReadsOf is how many workflow snapshots that hold the report of the attempt Dispatch served.
+func (w *idleRigTaskWork) reportReadsOf(issue, attempt string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.reportsRead[issue+"/"+attempt]
+}
+
 func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
 	issue, attempt, number, ours := w.launchOf(path)
@@ -160,7 +198,7 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
 		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
 		w.answerRelease(key, task, operation, rw, req)
-	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") && len(w.givenTo(key)) != 0 && !w.rig.board.feeds(key):
 		w.serveEventLog(key, rw, req)
 	default:
@@ -205,7 +243,7 @@ func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req 
 		page = append(page, raw)
 	}
 	board.mu.Unlock()
-	w.answer(rw, req, page)
+	w.answer(rw, req, dispatchtest.Page(req.URL.Query(), page))
 }
 
 const liveLastEventPosition = 1<<31 - 1
@@ -242,11 +280,17 @@ func (w *idleRigTaskWork) release(key, task, operation string, asked idleRigTask
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	given := idleRigTaskGiven{key: task}
-	if at := slices.IndexFunc(w.held[key], func(held idleRigTaskGiven) bool { return held.key == task }); at >= 0 {
+	at := slices.IndexFunc(w.held[key], func(held idleRigTaskGiven) bool { return held.key == task })
+	if at >= 0 {
 		given = w.held[key][at]
 	}
 	slot, published := w.slots[key+"/"+task], func() {}
-	if status, refused := taskFakeReleaseRefusal(operation, given, slot, asked.TeamRun, asked.Attempt, asked.ReleaseID); refused != "" {
+	status, refused := taskFakeReleaseRefusal(operation, given, slot, asked.TeamRun, asked.Attempt, asked.ReleaseID)
+	if at < 0 && status != http.StatusBadRequest {
+		// Dispatch checks a release's input before it looks up the task (workflow_tasks.go, closeTask and openTask).
+		status, refused = http.StatusNotFound, "no task or attempt with that identity"
+	}
+	if refused != "" {
 		return dispatch.TaskRelease{}, status, refused, published
 	}
 	if operation == "close" {
@@ -631,8 +675,7 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 }
 
 func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req *http.Request) {
-	answered := httptest.NewRecorder()
-	w.rig.board.ServeHTTP(answered, req)
+	answered, snapshot, folded, err := w.readWorkflow(key, req)
 	for name, values := range answered.Header() {
 		rw.Header()[name] = values
 	}
@@ -641,13 +684,11 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 		_, _ = rw.Write(answered.Body.Bytes())
 		return
 	}
-	var snapshot dispatch.WorkflowSnapshot
-	if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil {
+	if err != nil {
 		w.t.Errorf("read the workflow of %s the board answered: %v", key, err)
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	folded := w.foldTasks(key, &snapshot)
 	if !w.answer(rw, req, snapshot) {
 		return
 	}
@@ -658,9 +699,31 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 	}
 }
 
+// readWorkflow reads the board's workflow of key and folds the fake's tasks into it under one hold of w.mu. Dispatch
+// reads the issue's revision and its task slots in one repeatable-read transaction, and a release holds w.mu while it
+// appends its task change to the board, so the answer shows a release whole or not at all.
+func (w *idleRigTaskWork) readWorkflow(key string, req *http.Request) (*httptest.ResponseRecorder, dispatch.WorkflowSnapshot, []string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	answered := httptest.NewRecorder()
+	w.rig.board.ServeHTTP(answered, req)
+	var snapshot dispatch.WorkflowSnapshot
+	if answered.Code != http.StatusOK {
+		return answered, snapshot, nil, nil
+	}
+	if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil {
+		return answered, snapshot, nil, err
+	}
+	return answered, snapshot, w.foldTasksLocked(key, &snapshot), nil
+}
+
 func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.foldTasksLocked(key, snapshot)
+}
+
+func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.WorkflowSnapshot) []string {
 	given := w.held[key]
 	if len(given) == 0 || !snapshot.Open || !slices.Contains(liveInFlight, snapshot.Status) {
 		return nil
@@ -687,9 +750,14 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 		}
 		folded = append(folded, task.earlier...)
 		if task.attempt != "" {
-			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
+			current := dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
+				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])}
+			if receipt, reported := w.reports[key+"/"+task.attempt]; reported {
+				current.Report = &receipt
+				w.reportsRead[key+"/"+task.attempt]++
+			}
+			snapshot.Attempts = append(snapshot.Attempts, current)
 			folded = append(folded, task.attempt)
 		}
 	}

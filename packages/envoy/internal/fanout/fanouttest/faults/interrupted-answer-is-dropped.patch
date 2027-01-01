@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/hold.go b/packages/envoy/internal/fanout/fanouttest/hold.go
+--- a/packages/envoy/internal/fanout/fanouttest/hold.go
++++ b/packages/envoy/internal/fanout/fanouttest/hold.go
+@@ -83,10 +83,7 @@
+ // needs none.
+ func letRun(writes heldWrites, call uint64) error {
+ 	err := writes.letRun(call)
+-	for errors.Is(err, syscall.EINTR) {
+-		err = writes.letRun(call)
+-	}
+-	if errors.Is(err, syscall.ENOENT) {
++	if errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.ENOENT) {
+ 		return nil
+ 	}
+ 	return err

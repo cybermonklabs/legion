@@ -43,8 +43,6 @@ type Compaction struct {
 	Reason string
 }
 
-// cancelTimeout is longer than a person's stop waits, because Claude Code can need more than four seconds
-// to end a turn. It is shorter than the 30 seconds that the daemon waits for the answer.
 const cancelTimeout = 20 * time.Second
 
 func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (bool, error) {
@@ -95,13 +93,10 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	return r.turn, nil
 }
 
-// compactPrompt is the command that Claude Code and Codex both take. Codex reads no instructions.
 func compactPrompt(instructions string) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace("/compact " + instructions))}
 }
 
-// compacting is what the program said of the compaction that a turn is for. The answer to the prompt
-// says nothing of it: Claude Code ends such a turn with end_turn also when nothing was compacted.
 type compacting struct {
 	status  acp.CompactionStatus
 	failure string

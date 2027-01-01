@@ -578,6 +578,21 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 	}
 }
 
+func TestALauncherStartFileIsAPathUnderTheGenerationsDirectory(t *testing.T) {
+	for _, name := range []string{"LEGION_BOOT_TOKEN", "omp-rules/rules/github-api-budget.md"} {
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		if err := start.Validate(); err != nil {
+			t.Errorf("a start writing the file %q was refused: %v", name, err)
+		}
+	}
+	for _, name := range []string{"", ".", "..", "../out", "/abs", "omp-rules//rules", "omp-rules/../out", "omp-rules/./rules", "omp-rules/", "omp\x00rules"} {
+		start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Files: map[string]string{name: "text"}}
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a start writing the file %q validated as %v, want ErrMalformedFrame", name, err)
+		}
+	}
+}
+
 func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
 	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
 	if err := start.Validate(); err != nil {

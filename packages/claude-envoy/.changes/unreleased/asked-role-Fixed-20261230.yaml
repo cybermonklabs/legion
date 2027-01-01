@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A role that an agent asked for just before its plugin stopped is no longer lost: the next start
+  claims it again, without taking it from another session, and tells the agent if it cannot have it.
+time: 2026-12-30T21:00:00Z
+custom:
+  Issue: INFRA-8612

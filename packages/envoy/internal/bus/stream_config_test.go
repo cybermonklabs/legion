@@ -165,7 +165,7 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	desiredConfig := oldConfig
 	desiredConfig.MaxAge = 72 * time.Hour
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, heldNoConsumer, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), plainCalls{js}, heldNoConsumer, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -220,7 +220,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), plainCalls{otherJS}, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment creates the stream: %v", err)
 	}
 
@@ -231,7 +231,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	t.Cleanup(client.Close)
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
 
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), plainCalls{otherJS}, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment restarts: %v", err)
 	}
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
@@ -296,7 +296,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 			if err := js.DeleteStream(Stream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 				t.Fatalf("reset stream: %v", err)
 			}
-			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, consumerNamesOn(nil, conn), &tc.deployed, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), plainCalls{js}, consumerNamesOn(nil, conn), &tc.deployed, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("the deployed binary creates the stream: %v", err)
 			}
 			for _, step := range []struct {
@@ -307,7 +307,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 				{name: "the rollback starts", cfg: tc.deployed},
 				{name: "the new binary starts again", cfg: tc.start},
 			} {
-				if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, consumerNamesOn(nil, conn), &step.cfg, capsAnUnsetStream, atStart); err != nil {
+				if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), plainCalls{js}, consumerNamesOn(nil, conn), &step.cfg, capsAnUnsetStream, atStart); err != nil {
 					t.Fatalf("%s: %v", step.name, err)
 				}
 				info, err := js.StreamInfo(Stream)
@@ -371,7 +371,7 @@ func TestEnsureStreamWithConfigNamesEverySubjectThatReplacedAnOverlappingOne(t *
 	own := *streamCfg
 	own.Subjects = []string{"notifications.agent.>", "notifications.legion.*", "notifications.legion.*.*"}
 	js := &streamInfoJetStream{config: deployed}
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, plainCalls{js}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 	records := logs.recordsWithMsg(t, "envoy nats stream subject replaced by an overlapping one")
@@ -395,7 +395,7 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	own := *streamCfg
 	own.Subjects = []string{"notifications.legion.*"}
 	js := &streamInfoJetStream{config: deployed, updateErr: errors.New("update refused")}
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, heldNoConsumer, &own, capsAnUnsetStream, atStart); err == nil {
+	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, plainCalls{js}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err == nil {
 		t.Fatal("ensure stream succeeded, want the update's error")
 	}
 	for _, message := range []string{
@@ -408,7 +408,7 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	}
 }
 
-func streamTestJetStream(t *testing.T) (nats.JetStreamContext, consumerNamesPages) {
+func streamTestJetStream(t *testing.T) (servedJetStream, consumerNamesPages) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -416,7 +416,7 @@ func streamTestJetStream(t *testing.T) (nats.JetStreamContext, consumerNamesPage
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return js, consumerNamesOn(nil, conn)
+	return plainCalls{js}, consumerNamesOn(nil, conn)
 }
 
 func answeredStart(t *testing.T) context.Context {
@@ -545,7 +545,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	}
 	other := *streamCfg
 	other.Subjects = append(slices.Clone(streamCfg.Subjects), "notifications.retired.>")
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), plainCalls{otherJS}, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment starts: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
@@ -561,7 +561,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 		t.Fatalf("stream id = %q after a restart, want %q", got, id)
 	}
 
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), &createdMeanwhileJetStream{JetStreamContext: otherJS}, consumerNamesOn(nil, otherConn), streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), plainCalls{&createdMeanwhileJetStream{JetStreamContext: otherJS}}, consumerNamesOn(nil, otherConn), streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start that found no stream before another created it: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
@@ -605,7 +605,7 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 		Created: time.Date(2026, 10, 27, 9, 30, 0, 123456789, time.UTC),
 	}}
 	for _, start := range []string{"the listener", "the provisioning step"} {
-		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, heldNoConsumer, streamCfg, capsAnUnsetStream, atStart); err != nil {
+		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), plainCalls{js}, heldNoConsumer, streamCfg, capsAnUnsetStream, atStart); err != nil {
 			t.Fatalf("%s starts: %v", start, err)
 		}
 	}

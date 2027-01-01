@@ -36,6 +36,7 @@ import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
 import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
+import { pressOnce } from "../ui/press-once";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 import {
@@ -503,6 +504,7 @@ function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
         className={`${BADGE_PRESS} ${BADGE_PILL} ${FAILED_BADGE} hover:border-danger`}
         data-design-focus=""
         onClick={value.onRetry}
+        onKeyDown={pressOnce()}
         title={tooltips ? reason : undefined}
         type="button"
       >
@@ -523,6 +525,7 @@ function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
       }`}
       data-design-focus=""
       onClick={value.onToggle}
+      onKeyDown={pressOnce()}
       title={tooltips ? hint : undefined}
       type="button"
     >
@@ -709,7 +712,7 @@ function useCompactKind(
 function MarkPlace({ mark }: { readonly mark: CardHeaderMark }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:gap-0 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
+      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:min-h-9 [&>label]:gap-0 md:[&>label]:min-h-7 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
       data-place="mark"
     >
       <Checkbox

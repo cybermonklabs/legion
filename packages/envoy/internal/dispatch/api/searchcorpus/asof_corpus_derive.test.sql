@@ -19,7 +19,6 @@
 -- functions those triggers call, and the tables two of them keep (artifact_version_counts, which
 -- the triggers of artifact_versions write, 20261203071001, and issue_sessions, which the insert
 -- trigger of events writes, 20261204124951).
-begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
 
@@ -481,4 +480,3 @@ alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
         public.issue_sessions, public.asks, public.comments, public.messages;
-commit;

@@ -175,25 +175,31 @@ function ReferencesDisclosure({
 
 function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
   return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
-    ? textSourceOf(node.kind, node.id, node.issue_key, node.question_document)
+    ? textSourceOf(
+        node.kind,
+        node.id,
+        node.issue_key,
+        node.question_document,
+        node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+      )
     : undefined;
 }
 
 function NodeName({
+  children,
   deleted,
   edited,
   href,
-  name,
 }: {
+  children: ReactNode;
   deleted: PostDeletion | null;
   edited: string | null | undefined;
   href: string | undefined;
-  name: string;
 }): ReactNode {
   const drawn =
     deleted === null ? (
       <>
-        {name}
+        {children}
         <EditedMark at={edited} className={`font-normal ${textMutedOnSurface}`} />
       </>
     ) : (
@@ -225,7 +231,9 @@ function ReferenceLinkRow({
   return (
     <li className={`rounded-lg border p-3 text-sm ${borderDefault}`}>
       {source === undefined || deleted !== null ? (
-        <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
+        <NodeName deleted={deleted} edited={node.edited_at} href={href}>
+          {row.name}
+        </NodeName>
       ) : (
         <PlainText
           taskComments={EMPTY_CUT}
@@ -235,7 +243,9 @@ function ReferenceLinkRow({
           tree={row.name_tree}
         >
           {(name) => (
-            <NodeName deleted={null} edited={node.edited_at} href={href} name={name ?? ""} />
+            <NodeName deleted={null} edited={node.edited_at} href={href}>
+              {name ?? ""}
+            </NodeName>
           )}
         </PlainText>
       )}

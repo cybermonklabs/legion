@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In Done, an answered question whose read failed shows its question above the failure and Retry, so the reader can tell which question failed.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758

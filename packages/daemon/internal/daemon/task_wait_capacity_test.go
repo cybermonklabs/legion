@@ -258,10 +258,10 @@ func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Changed grant dependency"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]string{"default_repository": "acme/widgets"}, nil)
 	blocker := createBlockersIssue(t, board.base, cfg.Project, "An issue dependency", "", nil)
 	setDispatchStatus(t, board.base, blocker, "done")
 	dependencies := []string{blocker}
@@ -498,10 +498,10 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Returned task capacity"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]string{"default_repository": "acme/widgets"}, nil)
 	create := func(title, parent, status string) string {
 		t.Helper()
 		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}}
@@ -779,8 +779,9 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
-	path := "/api/v1/issues/" + issue
-	var intercepted atomic.Bool
+	path := "/api/v2/issues/" + issue
+	var patchMu sync.Mutex
+	var intercepted bool
 	changeIssue := func(ctx context.Context) error {
 		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+changeKey, strings.NewReader(edit))
 		if err != nil {
@@ -811,15 +812,21 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		return nil
 	}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPatch && request.URL.Path == path && intercepted.CompareAndSwap(false, true) {
-			if !afterCheck {
-				if err := changeIssue(request.Context()); err != nil {
-					t.Errorf("write the intervening issue change: %v", err)
-					http.Error(w, "could not write issue change", http.StatusInternalServerError)
-					return
+		if request.Method == http.MethodPatch && request.URL.Path == path {
+			// An owed pass and a reconciliation can check the same reservation.
+			patchMu.Lock()
+			defer patchMu.Unlock()
+			if !intercepted {
+				intercepted = true
+				if !afterCheck {
+					if err := changeIssue(request.Context()); err != nil {
+						t.Errorf("write the intervening issue change: %v", err)
+						http.Error(w, "could not write issue change", http.StatusInternalServerError)
+						return
+					}
 				}
+				request.Header.Set("X-Test-Observe-Grant", "1")
 			}
-			request.Header.Set("X-Test-Observe-Grant", "1")
 		}
 		proxy.ServeHTTP(w, request)
 	}))
@@ -833,6 +840,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	t.Helper()
 	retained := terminalStatus == ""
 	ctx := t.Context()
+	clock := new(hourClock)
 	natsURL := testnats.URL(t)
 	github := blockersGitHub(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
@@ -852,7 +860,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			sent <- sentWait{request: message, at: time.Now()}
+			sent <- sentWait{request: message, at: clock.Now()}
 			_, _ = io.WriteString(w, `{}`)
 			return
 		}
@@ -861,10 +869,10 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	t.Cleanup(envoy.Close)
 	cfg.EnvoyURL = envoy.URL
 
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Task wait capacity"}, nil)
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]string{"default_repository": "acme/widgets"}, nil)
 	var issue scratchIssue
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": cfg.Project, "title": "Run independent checks", "labels": []string{"legion"}}, &issue)
@@ -924,7 +932,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -952,6 +960,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	o := fakeRuntime(rt, built)
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.outboxSweep = 100 * time.Millisecond
+	o.outboxNow = clock.Now
 	var sup *supervisor
 	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	o.supervising = func(s *supervisor, facts func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
@@ -1108,7 +1117,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	var status int
 	var body []byte
 	var waitID string
-	deadline := time.Now().UTC().Truncate(time.Second).Add(30 * time.Second)
+	deadline := clock.Now().UTC().Truncate(time.Second).Add(30 * time.Second)
 	request.WakeAt = deadline.Format(time.RFC3339)
 	if retained {
 		declareRetainedWait(t, built.store.Pool(), apply, issue.Key, generation, request)
@@ -1283,7 +1292,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		return row
 	}
 	beforeRestart := readWake()
-	if !time.Now().Before(deadline) {
+	if !clock.Now().Before(deadline) {
 		t.Fatal("the deadline arrived before the daemon could be restarted")
 	}
 	d.stop()
@@ -1342,7 +1351,8 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		t.Fatalf("a deadline message arrived before the retry window: %+v", message)
 	default:
 	}
-	message := testwait.ReceiveWithin(t, time.Until(deadline)+taskCutoverObservation, "the original task deadline delivery", "the daemon restarted while the wait stood", sent)
+	clock.pass(max(0, deadline.Sub(clock.Now())))
+	message := testwait.ReceiveWithin(t, taskCutoverObservation, "the original task deadline delivery", "the daemon restarted while the wait stood", sent)
 	if message.at.Before(deadline) || message.request.TargetSession != a.launch.Session ||
 		!strings.Contains(message.request.Message, waitID) || message.request.Handoff == nil || *message.request.Handoff || message.request.IdempotencyKey == "" {
 		t.Fatalf("deadline message changed time, session, identity or delivery mode: %+v, want deadline %s and wait %s", message, deadline, waitID)

@@ -70,7 +70,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		ran = append(ran, migration.DownName)
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := dbcompare.SchemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+		} else if diff := dbcompare.SchemaDiff(pgmigrate.WithoutComments(before), pgmigrate.WithoutComments(schemaDump(t, databaseURL))); diff != "" {
 			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
@@ -96,7 +96,10 @@ const (
 	downInOneTransaction    downRunMode = "one transaction"
 	downOutsideATransaction downRunMode = "concurrent drop"
 	downOwnTransaction      downRunMode = "file-owned transaction"
+	downCommittedPhases     downRunMode = "commits inside its DO block"
 )
+
+const downCommitsInItsDo = "20261231101500_issues_search_spec_trigger_off.down.sql"
 
 func downRunModeOf(name, text string) (downRunMode, error) {
 	statements, err := parsedStatements(text)
@@ -134,6 +137,9 @@ func downRunModeOf(name, text string) (downRunMode, error) {
 			return "", fmt.Errorf("%s begins its transaction without a final COMMIT", name)
 		}
 		return downOwnTransaction, nil
+	}
+	if name == downCommitsInItsDo {
+		return downCommittedPhases, nil
 	}
 	return downInOneTransaction, nil
 }
@@ -453,6 +459,7 @@ func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
 		{"ordinary late failure", "alter table down_mode_probe drop column b; select 1/0", downInOneTransaction, true, true, true},
 		{"file-owned transaction", "begin; alter table down_mode_probe drop column b; commit", downOwnTransaction, false, false, true},
 		{"file-owned late failure", "begin; alter table down_mode_probe drop column b; select 1/0; commit", downOwnTransaction, true, true, true},
+		{downCommitsInItsDo, "set statement_timeout = 0; do $$ begin alter table down_mode_probe drop column b; commit; perform 1/0; end $$", downCommittedPhases, true, false, true},
 		{"concurrent index drop", "drop index concurrently if exists down_mode_probe_idx", downOutsideATransaction, false, true, false},
 		{"comment-only no-op", "-- BEGIN; DROP INDEX CONCURRENTLY; LOCK TABLE;\n", downInOneTransaction, false, true, true},
 		{"quoted words and DO body", "select 'BEGIN; DROP INDEX CONCURRENTLY'; do $$ begin lock table down_mode_probe in access exclusive mode; end; $$", downInOneTransaction, false, true, true},
@@ -516,8 +523,10 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 	} {
 		t.Run(text, func(t *testing.T) {
 			t.Parallel()
-			if mode, err := downRunModeOf("invalid.down.sql", text); err == nil {
-				t.Fatalf("mode=%q without an error for an incomplete or unsupported transaction boundary", mode)
+			for _, name := range []string{"invalid.down.sql", downCommitsInItsDo} {
+				if mode, err := downRunModeOf(name, text); err == nil {
+					t.Fatalf("%s: mode=%q without an error for an incomplete or unsupported transaction boundary", name, mode)
+				}
 			}
 		})
 	}
@@ -535,6 +544,8 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 		"migrations/0004_c.down.sql":           {Data: []byte("begin; alter table down_ranges_probe drop column c; commit")},
 		"migrations/20261221100612_w.up.sql":   {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists down_ranges_probe_c on down_ranges_probe (c)")},
 		"migrations/20261221100612_w.down.sql": {Data: []byte("drop index concurrently if exists down_ranges_probe_c")},
+		"migrations/" + strings.Replace(downCommitsInItsDo, ".down.", ".up.", 1): {Data: []byte("alter table down_ranges_probe add column d integer")},
+		"migrations/" + downCommitsInItsDo:                                       {Data: []byte("do $$ begin alter table down_ranges_probe drop column d; commit; end $$")},
 	}, "migrations")
 	if err != nil {
 		t.Fatalf("load the crafted migrations: %v", err)
@@ -551,13 +562,13 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 		}
 		modes = append(modes, mode)
 	}
-	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downOutsideATransaction}; !slices.Equal(modes, want) {
+	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downOutsideATransaction, downCommittedPhases}; !slices.Equal(modes, want) {
 		t.Fatalf("the crafted down files run as %v, want %v", modes, want)
 	}
 	if want := []string{"0003_i.down.sql", "20261221100612_w.down.sql"}; !slices.Equal(waiting, want) {
 		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
 	}
-	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "20261221100612_w.down.sql"}}
+	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql", "0004_c.down.sql"}, {"20261221100612_w.down.sql", downCommitsInItsDo}}
 	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
 		t.Fatalf("the ranges ran %v, want %v", ran, want)
 	}

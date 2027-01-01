@@ -181,12 +181,12 @@ async function asPerson(method: string, path: string, body?: Json): Promise<unkn
   return text === "" ? undefined : JSON.parse(text);
 }
 
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Architecture kinds" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Architecture kinds" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 
 async function treeComponents(): Promise<Json[]> {
-  const path = `/api/v1/projects/${project}/architecture`;
+  const path = `/api/v2/projects/${project}/architecture`;
   const components = member(await asPerson("GET", path), "components");
   if (!Array.isArray(components)) throw new Error(`GET ${path} answers no list components`);
   return components as Json[];

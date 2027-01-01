@@ -1,0 +1,200 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+)
+
+func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	ctx := context.Background()
+	set := fstest.MapFS{}
+	files := Migrations()
+	entries, err := fs.ReadDir(files, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		version, _, _ := strings.Cut(entry.Name(), "_")
+		if version >= "20261225000000" {
+			continue
+		}
+		data, err := fs.ReadFile(files, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	if err := database.MigrateSet(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const repo = "acme/queue"
+	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	later := at.Add(time.Hour)
+	first := `[{"number":8,"head":"h8","group":"g8","position":2,"state":"QUEUED","against_held":true},{"number":7,"head":"h7","group":"g7","position":1,"state":"AWAITING_CHECKS"},{"position":3,"state":"UNMERGEABLE"}]`
+	second := `[{"number":7,"head":"new7","group":"new-group","position":4,"state":"LOCKED","against_held":true},{"number":8,"head":"h8","position":5,"state":"QUEUED"}]`
+	exec(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)`, repo, at, first)
+	exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,$2,'[{"group_sha":"old-history","entries":[]}]')`, repo, at)
+	exec(`insert into merge_window_passes(repo,completed,pending,failures) values($1,'complete','pending',3)`, repo)
+	const stagingID = "00000000-0000-4000-8000-000000000077"
+	exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,sha)
+		values($1,$2,'00000000-0000-4000-8000-000000000078','base',
+		'[{"number":7,"head":"first"},{"number":8,"head":"second"},{"number":9,"head":"third"}]','["commit"]','built')`, repo, stagingID)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	type queueEntry struct {
+		Number      int    `json:"number,omitempty"`
+		Head        string `json:"head,omitempty"`
+		Group       string `json:"group,omitempty"`
+		Position    int    `json:"position,omitempty"`
+		State       string `json:"state,omitempty"`
+		AgainstHeld bool   `json:"against_held,omitempty"`
+	}
+	type readEntry struct {
+		Number   int    `json:"number,omitempty"`
+		Head     string `json:"head,omitempty"`
+		Position int    `json:"position"`
+	}
+	type readGroup struct {
+		GroupSHA string      `json:"group_sha,omitempty"`
+		Entries  []readEntry `json:"entries"`
+	}
+	checkQueue := func(expectedAt time.Time, document string) {
+		t.Helper()
+		var expected []queueEntry
+		if err := json.Unmarshal([]byte(document), &expected); err != nil {
+			t.Fatal(err)
+		}
+		var oldAt, newAt time.Time
+		var old, current []queueEntry
+		var groups []readGroup
+		if err := database.Pool.QueryRow(ctx, `select read_at,entries from merge_window_queues where repo=$1`, repo).Scan(&oldAt, &old); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.Pool.QueryRow(ctx, `select read_at,entries,groups from merge_bot_queue_reads where repo=$1 and entries is not null order by read_at desc limit 1`, repo).Scan(&newAt, &current, &groups); err != nil {
+			t.Fatal(err)
+		}
+		if !oldAt.Equal(expectedAt) || !newAt.Equal(expectedAt) || !reflect.DeepEqual(old, expected) || !reflect.DeepEqual(current, expected) {
+			t.Fatalf("queue rows retained=(%v,%+v), current=(%v,%+v); want (%v,%+v)", oldAt, old, newAt, current, expectedAt, expected)
+		}
+		wantGroups := []readGroup{}
+		places := map[string]int{}
+		for _, entry := range expected {
+			place, ok := places[entry.Group]
+			if !ok {
+				place = len(wantGroups)
+				places[entry.Group] = place
+				wantGroups = append(wantGroups, readGroup{GroupSHA: entry.Group})
+			}
+			wantGroups[place].Entries = append(wantGroups[place].Entries, readEntry{Number: entry.Number, Head: entry.Head, Position: entry.Position})
+		}
+		if !reflect.DeepEqual(groups, wantGroups) {
+			t.Fatalf("queue groups = %+v; want %+v", groups, wantGroups)
+		}
+	}
+	checkQueue(at, first)
+	exec(`update merge_window_queues set entries=$2::jsonb where repo=$1`, repo, second)
+	checkQueue(at, second)
+	for _, previous := range []struct {
+		at       time.Time
+		document string
+	}{{at, first}, {later, second}, {later, second}} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)
+			on conflict(repo) do update set read_at=excluded.read_at,entries=excluded.entries`,
+			repo, previous.at, previous.document); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `insert into merge_bot_queue_reads(repo,read_at,groups)
+			values($1,$2,public.merge_window_queue_groups($3::jsonb))
+			on conflict(repo,read_at) do update set groups=excluded.groups`,
+			repo, previous.at, previous.document); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		checkQueue(previous.at, previous.document)
+	}
+	for range 2 {
+		exec(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)
+			on conflict(repo) do update set read_at=excluded.read_at,entries=excluded.entries`, repo, later, first)
+		checkQueue(later, first)
+	}
+	exec(`delete from merge_window_queues where repo=$1`, repo)
+	var visible int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_queue_reads where repo=$1 and entries is not null`, repo).Scan(&visible); err != nil || visible != 0 {
+		t.Fatalf("queue rows after retained delete = %d, %v; want none", visible, err)
+	}
+	exec(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)`, repo, later, second)
+	checkQueue(later, second)
+	exec(`delete from merge_bot_queue_reads where repo=$1 and read_at=$2`, repo, later)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_window_queues where repo=$1`, repo).Scan(&visible); err != nil || visible != 0 {
+		t.Fatalf("retained queues after current delete = %d, %v; want none", visible, err)
+	}
+	for _, document := range []string{first, second, second} {
+		exec(`insert into merge_bot_queue_reads(repo,read_at,groups,entries) values($1,$2,public.merge_window_queue_groups($3::jsonb),$3::jsonb)
+			on conflict(repo,read_at) do update set groups=excluded.groups,entries=excluded.entries`, repo, later, document)
+		checkQueue(later, document)
+	}
+	exec(`update merge_bot_queue_reads set groups=public.merge_window_queue_groups($3::jsonb),entries=$3::jsonb where repo=$1 and read_at=$2`, repo, later, first)
+	checkQueue(later, first)
+	exec(`insert into merge_bot_queue_reads(repo,read_at,groups,entries) values($1,$2,'[]','[]')`, repo, at.Add(-time.Hour))
+	checkQueue(later, first)
+	var completed, pending string
+	var failures int
+	if err := database.Pool.QueryRow(ctx, `select completed,pending,failures from merge_window_passes where repo=$1`, repo).Scan(&completed, &pending, &failures); err != nil || completed != "complete" || pending != "pending" || failures != 3 {
+		t.Fatalf("separate pass row = %q,%q,%d,%v; want complete,pending,3", completed, pending, failures, err)
+	}
+
+	var retained []string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(concat_ws(' ', prefix_length, prefix_key, is_whole) order by prefix_length),'{}')
+		from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, stagingID).Scan(&retained); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`1 [[7, "first"]] f`,
+		`2 [[7, "first"], [8, "second"]] f`,
+		`3 [[7, "first"], [8, "second"], [9, "third"]] t`,
+	}
+	if !reflect.DeepEqual(retained, want) {
+		t.Fatalf("retained prefixes = %v; want %v", retained, want)
+	}
+}
+
+func TestTheDeliveryRecordsWaitForPublicToLoseTheirTriggerFunctions(t *testing.T) {
+	t.Parallel()
+	const version = 20261229080701
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, version))
+	execFixture(t, ctx, database, "give PUBLIC a function back", `grant execute on function public.delivery_runs_changed() to public`)
+	err := database.MigrateThrough(ctx, version)
+	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "PUBLIC may execute delivery_runs_changed(),") {
+		t.Fatalf("the migration answers %v, want it refused for delivery_runs_changed alone", err)
+	}
+	execFixture(t, ctx, database, "take the function from PUBLIC", `revoke execute on function public.delivery_runs_changed() from public`)
+	if err := database.MigrateThrough(ctx, version); err != nil {
+		t.Errorf("the migration once PUBLIC has none of the functions: %v", err)
+	}
+}

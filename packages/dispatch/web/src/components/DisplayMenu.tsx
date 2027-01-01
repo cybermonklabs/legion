@@ -29,7 +29,6 @@ export interface DisplayMenuProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
-  readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
   readonly triggerClassName?: string;
@@ -48,7 +47,6 @@ export function DisplayMenu({
   onOpenChange,
   open,
   openOnArrow,
-  role,
   sections,
   size,
   triggerClassName,
@@ -66,7 +64,7 @@ export function DisplayMenu({
         };
   return (
     <PanelTrigger
-      align={role === undefined ? "left" : "right"}
+      align={appearance?.kind === "item" ? "right" : "left"}
       {...face}
       control={CONTROL.displayMenu}
       handOffOnPress={!closeOnChoice}
@@ -74,7 +72,6 @@ export function DisplayMenu({
       open={open}
       openOnArrow={openOnArrow}
       panelLabel={label}
-      role={role}
       size={size}
     >
       {(close) => (

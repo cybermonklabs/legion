@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -126,7 +127,7 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 						"last_seq": issueRowRevision, "labels": labels, "parent": parent, "children": []any{}})
 					return true
 				}
-				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" && after != "" {
+				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+key+"/events" && after != "" {
 					if tc.fresh {
 						freshReads = append(freshReads, after)
 						return serveQuietHistory(w, req, key, history[len(history)-1].Seq)
@@ -143,7 +144,7 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 							page = append(page, event.raw())
 						}
 					}
-					_ = json.NewEncoder(w).Encode(page)
+					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), page))
 					return true
 				}
 				return false

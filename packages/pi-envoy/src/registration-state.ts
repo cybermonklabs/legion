@@ -1,13 +1,18 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { messageFor } from "@legion/envoy-client/errors";
 import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import {
   EnvoyApiError,
   type EnvoyClient,
+  listenerRoleKey,
   newClientInstanceID,
   type RoleClaimRetryState,
   roleHeldBy,
+  type SetRoleInput,
+  type SetRoleResult,
   type SubscribeInput,
   type SubscribeResult,
+  UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
@@ -17,16 +22,21 @@ import {
   type RoleHolderRead,
   type UnregisterTopics,
 } from "./listener-reads";
-import { listenerRoleKey } from "./listener-role-name";
 import type { RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
-import { createQueue, type RunningTask, refuseStep, type TaskQueue } from "./task-queue";
+import {
+  createQueue,
+  type RunningTask,
+  refuseStep,
+  stepWasRefused,
+  type TaskQueue,
+} from "./task-queue";
 
 export type RegistrationInput = Omit<SubscribeInput, "clientInstanceID">;
 
 export type RoleClaimOutcome =
   | { readonly claimed: true; readonly warnings: readonly string[] }
-  | { readonly claimed: false };
+  | { readonly claimed: false; readonly holder: string };
 
 export interface RegistrationStateLog {
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
@@ -46,6 +56,7 @@ function logClaimWarnings(
 export interface DialLimit {
   readonly deadlineAt: number;
   readonly stopped: () => boolean;
+  readonly redialed?: () => void;
 }
 
 export interface RegistrationStateDeps {
@@ -71,14 +82,25 @@ export interface RegistrationStateDeps {
   readonly roleTopics: RoleTopicFollows;
 }
 
+const holderText = (holder: string): string =>
+  holder === UNNAMED_HOLDER ? holder : `session ${holder}`;
+
 interface RoleEnded {
   readonly role: string;
   readonly pluginHeld: boolean;
 }
 
+export interface LeftHold {
+  readonly role: string;
+  readonly sessionID: string;
+  readonly leftBy: string | undefined;
+  readonly unanswered: boolean;
+}
+
 interface RoleReassertion {
   readonly decided: boolean;
   readonly regain?: RoleRegainReason;
+  readonly lostTo?: string;
 }
 
 export interface TaskHandle {
@@ -95,10 +117,12 @@ export interface TaskHandle {
 
   readonly handBackHeldRole: (tellUser: boolean) => Promise<RoleEnded | undefined>;
   readonly settleEndedHolds: (wanted: string | undefined) => Promise<boolean>;
+  readonly giveBackLeft: (left: LeftHold) => Promise<boolean>;
   readonly claimRole: (
     role: string,
     options?: {
       readonly soft?: boolean;
+      readonly keepsHeldRole?: boolean;
       readonly previousSessionID?: string;
       readonly retryUnansweredConditionally?: boolean;
       readonly retryState?: RoleClaimRetryState;
@@ -112,6 +136,8 @@ export interface TaskHandle {
   readonly unregisterTopics: UnregisterTopics;
 
   readonly connect: () => Promise<SessionInbound>;
+  readonly onStartReleased: (watcher: () => void) => void;
+  readonly releaseStart: () => boolean;
   readonly subscribe: (topic: string) => Promise<boolean>;
 }
 
@@ -168,6 +194,10 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     clientInstanceID,
     warn: (message, context) => deps.log.warn(message, context),
   });
+  const askedFor = new Set<string>();
+  const askedKey = (role: string, sessionID: string): string =>
+    `${listenerRoleKey(role)}@${sessionID}`;
+  let claimEnded: Promise<void> = Promise.resolve();
   const refusedRoles = new Map<string, string>();
   let roleNoticesFor: string | undefined;
   const roleNoticeSubjects = new Set<string>();
@@ -235,10 +265,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   };
 
   const createHandle = (
-    live: () => boolean,
+    givenUp: AbortSignal,
     deadlineAt: number,
     stopped: () => boolean
   ): RunningTask<TaskHandle, TaskRefusal> => {
+    const live = (): boolean => !givenUp.aborted;
     let bound: string | undefined;
     let boundVisit: RegistrationVisit | undefined;
     let refused = false;
@@ -276,6 +307,17 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         throw new Error("this queued task has not named the session it acts for (actFor)");
       }
       return bound;
+    };
+
+    const sendClaim = async (
+      claim: Omit<SetRoleInput, "clientInstanceID" | "signal">
+    ): Promise<SetRoleResult> => {
+      await claimEnded;
+      guard();
+      const sent = deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+      const ended = (): void => undefined;
+      claimEnded = sent.then(ended, ended);
+      return sent;
     };
 
     const handBackHeldRole = async (tellUser: boolean): Promise<RoleEnded | undefined> => {
@@ -324,10 +366,23 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return restored;
     };
 
+    const handBackLeftRole = async (topic: string, role: string, left: string): Promise<void> => {
+      try {
+        await holds.handBack(topic, left);
+      } catch (error) {
+        throw new Error(
+          `role ${role} is still held by session ${left}, which this process left, and could not be handed back: ${messageFor(error)}`,
+          { cause: error }
+        );
+      }
+      holds.forgetHoldsOf(topic);
+    };
+
     const claimRole = async (
       role: string,
       options: {
         readonly soft?: boolean;
+        readonly keepsHeldRole?: boolean;
         readonly previousSessionID?: string;
         readonly retryUnansweredConditionally?: boolean;
         readonly retryState?: RoleClaimRetryState;
@@ -342,15 +397,30 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
-      const result = await deps.client().setRole({
-        sessionID: id,
-        role,
-        soft: options.soft,
-        previousSessionID: options.previousSessionID,
-        retryUnansweredConditionally: options.retryUnansweredConditionally,
-        retryState: options.retryState,
-        clientInstanceID,
-      });
+      const ask = (): Promise<SetRoleResult> =>
+        sendClaim({
+          sessionID: id,
+          role,
+          soft: options.soft,
+          previousSessionID: options.previousSessionID,
+          retryUnansweredConditionally: options.retryUnansweredConditionally,
+          retryState: options.retryState,
+        }).catch((error: unknown) => {
+          if (!live() && !stepWasRefused(error)) holds.recordEndedHold(topic, id);
+          throw error;
+        });
+      askedFor.add(askedKey(role, id));
+      let result = await ask();
+      if (
+        !result.claimed &&
+        !options.soft &&
+        result.holder !== id &&
+        askedFor.has(askedKey(role, result.holder))
+      ) {
+        guard();
+        await handBackLeftRole(topic, role, result.holder);
+        result = await ask();
+      }
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began while the claim was in flight`
       );
@@ -374,12 +444,15 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
       if (!result.claimed && !options.soft) {
-        throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
+        throw new Error(
+          `role ${role} is held by ${holderText(result.holder)}; the claim was refused`
+        );
       }
       if (!result.claimed) {
-        if (result.holder === id) return { claimed: false };
+        const { holder } = result;
+        if (holder === id || options.keepsHeldRole) return { claimed: false, holder };
         endRole();
-        const waitingOnReap = await holds.observeAbandonedHold(topic, role, result.holder, live);
+        const waitingOnReap = await holds.observeAbandonedHold(topic, role, holder, live);
         refuseOnceStopping(
           `the role move that claimed ${role} for session ${id} ended: the session's stop began before the refusal was recorded`
         );
@@ -395,9 +468,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
             : waitingOnReap
               ? "envoy: role still held by a session this process left; claiming again once the listener reaps it"
               : "envoy: role held by another live session; not reclaimed",
-          { role, sessionID: id, holder: result.holder }
+          { role, sessionID: id, holder }
         );
-        return { claimed: false };
+        return { claimed: false, holder };
       }
       await moveHold(topic, id, previousTopic, previousHoldID, () =>
         deps.appendRoleClaimEntry({
@@ -410,6 +483,43 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
       return { claimed: true, warnings: result.warnings };
+    };
+
+    const listenerReads = createListenerReads({ guard, client: deps.client, log: deps.log });
+
+    const giveBackLeft = async ({
+      role,
+      sessionID,
+      leftBy,
+      unanswered,
+    }: LeftHold): Promise<boolean> => {
+      const id = actingFor();
+      const isLeft = (other: string | undefined): boolean =>
+        other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);
+      if (isLeft(heldRole())) return true;
+      const topic = ROLE_TOPIC_PREFIX + role;
+      if (leftBy === clientInstanceID && !unanswered) return !holds.owes(topic, sessionID);
+      guard();
+      if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
+      try {
+        if (leftBy === undefined) {
+          if (sessionID !== id) return true;
+          const read = await listenerReads.readRoleHolder(role);
+          if (!read.known) return false;
+          if (read.holder !== id) return true;
+          const claimed = await sendClaim({ sessionID: id, role, soft: true });
+          if (!claimed.claimed) return claimed.holder !== id;
+        }
+        await holds.handBack(topic, sessionID, leftBy);
+        return true;
+      } catch (error) {
+        guard();
+        deps.log.warn(
+          "envoy: a role this session left was not handed back; the next pass hands it back",
+          { role, sessionID, error: messageFor(error) }
+        );
+        return false;
+      }
     };
 
     const reassertRole = async (role: string, afterOutage: boolean): Promise<RoleReassertion> => {
@@ -430,7 +540,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (roleHeldBy(holding, id, clientInstanceID)) {
         return afterOutage ? { decided: true, regain: "reregistered" } : { decided: true };
       }
-      const result = await client.setRole({ sessionID: id, role, soft: true, clientInstanceID });
+      const result = await sendClaim({ sessionID: id, role, soft: true });
       guard();
       if (!stillHolds()) return { decided: false };
       if (!result.claimed) {
@@ -445,10 +555,10 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           holder: result.holder,
         });
         deps.notify(
-          `envoy: role ${role} is now held by session ${result.holder}; this session no longer holds it`,
+          `envoy: role ${role} is now held by ${holderText(result.holder)}; this session no longer holds it`,
           "warning"
         );
-        return { decided: true };
+        return { decided: true, lostTo: result.holder };
       }
       logClaimWarnings(deps.log, role, id, result.warnings);
       deps.log.warn("envoy: role re-asserted after the listener lost the claim", {
@@ -459,9 +569,18 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return { decided: true, regain: "reclaimed" };
     };
 
+    let startReleased: (() => void) | undefined;
+    const releaseStart = (): boolean => {
+      startReleased?.();
+      return startReleased !== undefined;
+    };
     const dial = async (): Promise<SessionInbound> => {
       guard();
-      const dialled = await deps.dial({ deadlineAt, stopped: () => !acting() });
+      const dialled = await deps.dial({
+        deadlineAt,
+        stopped: () => !acting(),
+        redialed: releaseStart,
+      });
       if (!acting()) {
         await dialled.close().catch(() => {});
         refuse(
@@ -530,6 +649,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       },
       handBackHeldRole,
       settleEndedHolds,
+      giveBackLeft,
       claimRole,
       reassertRole,
       noteNoticesClosed: (role) => {
@@ -546,8 +666,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           "warning"
         );
       },
-      ...createListenerReads({ guard, client: deps.client, log: deps.log }),
+      ...listenerReads,
       connect,
+      onStartReleased: (watcher) => {
+        startReleased = watcher;
+      },
+      releaseStart,
       subscribe: async (topic) => {
         guard();
         const opened = await deps.subscribeTopic(topic, connect);
@@ -561,11 +685,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
   return {
     clientInstanceID,
-    passes: createQueue(deps.deadlineMs, (live, deadlineAt) =>
-      createHandle(live, deadlineAt, () => false)
+    passes: createQueue(deps.deadlineMs, (givenUp, deadlineAt) =>
+      createHandle(givenUp, deadlineAt, () => false)
     ),
-    roleMoves: createQueue(deps.deadlineMs, (live, deadlineAt) =>
-      createHandle(live, deadlineAt, deps.stopping)
+    roleMoves: createQueue(deps.deadlineMs, (givenUp, deadlineAt) =>
+      createHandle(givenUp, deadlineAt, deps.stopping)
     ),
 
     refreshRegistration,

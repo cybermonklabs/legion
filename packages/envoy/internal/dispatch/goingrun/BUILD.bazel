@@ -14,7 +14,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingrun",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
@@ -36,6 +38,7 @@ go_test(
     embed = [":goingrun"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

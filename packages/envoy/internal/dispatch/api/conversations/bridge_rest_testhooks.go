@@ -9,7 +9,7 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ConversationVisibilityForTest = conversationVisibility
+var ConversationViewerForTest = conversationViewer
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
@@ -55,3 +55,11 @@ type SendOutcomeFieldsForTest struct {
 var SettlementBoundHitForTest = settlementBoundHit
 
 var SettlementTxBeforeForTest = (*settlementTx).before
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var MessageReplyChainsQueryForTest = messageReplyChainsQuery
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

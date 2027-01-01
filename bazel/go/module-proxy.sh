@@ -37,19 +37,9 @@ export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
 echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 
-# The go commands below read proxy.golang.org and sum.golang.org, and go does not try a read again
-# when the network breaks it off: in ci run 52580760472 (job 162701568257), proxy.golang.org ended a
-# zip read with "stream error: ... INTERNAL_ERROR", and this action and the job failed with it.
-# fetch runs one such command, and runs it again when its error output shows a network break and no
-# failed verification: at most fetch_tries tries in all. Each try is a new go process over the same
-# GOMODCACHE, so it reads what the try before did not finish, and go verifies each zip and go.mod
-# against the same sums. A checksum mismatch is never tried again; fetch names the sums line whose
-# hash go refused. Only the last try's output is kept. A break is matched at the end of go's line
-# where its words also end a parse error: "unexpected EOF" ends a broken read, but a go.mod with an
-# open quote reads "unexpected EOF in string".
 fetch_tries=3
 fetch_wait=${GO_MODULE_PROXY_RETRY_WAIT:-5}
-fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|temporary failure in name resolution|server misbehaving|: (429|500|502|503|504) '
+fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|network is unreachable|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|server misbehaving|: (429|500|502|503|504) '
 fetch() {
   local try=1 status what=$*
   [ "$1" != "$go" ] || what="go ${*:2}"
@@ -74,10 +64,6 @@ fetch() {
   done
 }
 
-# For each module version go refused with a checksum mismatch in fetch's last try, the sums line that
-# pins it with the hash go refused, as <file>:<line> below the tree. go prints that hash on the line
-# after "verifying <module>@<version>: checksum mismatch" and "downloaded:", as "<sums file>: h1:...";
-# another sums line may pin the same version with the hash go downloaded, and is not named.
 refused_pins() {
   local module version hash at
   awk '
@@ -165,6 +151,15 @@ if [ "$mode" = graph ]; then
   exit 0
 fi
 
+# Nothing here reads the module trees that go mod download unpacks. go takes a module directory that
+# is there already, beside the zip and its .ziphash, as unpacked, so each version whose zip the sums
+# pin gets an empty one first. This relies on the pinned Go's cache layout; look at it again when Go
+# is updated.
+LC_ALL=C awk 'NF == 3 && $3 ~ /^h1:/ && $1 ~ /^[A-Za-z0-9][A-Za-z0-9._~+\/-]*$/ && $1 !~ /\/\.\.?(\/|$)/ && $2 ~ /^v[A-Za-z0-9.+-]+$/ {
+  s = $1 "@" $2; e = ""
+  for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); e = e (c ~ /[A-Z]/ ? "!" tolower(c) : c) }
+  print e
+}' "$work/sums" | (mkdir -p "$GOMODCACHE" && cd "$GOMODCACHE" && xargs -r -d '\n' mkdir -p --)
 cd "$tree"
 if [ "$mode" = sums ]; then
   awk -v who="$who" 'NF && (NF != 3 || $1 ~ /^-/ || $2 !~ /^v/ || $3 !~ /^h1:/) {
@@ -217,16 +212,19 @@ else
   echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
 fi
 
+# Moved, not copied: the scratch lies beside the output, on the same disk, which would hold each
+# zip twice.
 mkdir -p "$out"
-(cd "$download" && find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-  xargs -0 -r cp --parents -t "$out")
-cd "$download"
-find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
+rm -rf -- "$download/sumdb"
+find "$download" -mindepth 1 -maxdepth 1 -exec mv -t "$out" -- {} +
+cd "$out"
+find . -type f ! -name '*.mod' ! -name '*.zip' ! -name '*.info' -delete
+find . -mindepth 1 -type d -empty -delete
+find . -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
   [ -n "$version" ] || {
     echo "$who: $info names no Version" >&2
     exit 1
   }
-  mkdir -p "$out/${info%/*}"
-  printf '{"Version":"%s"}\n' "$version" > "$out/$info"
+  printf '{"Version":"%s"}\n' "$version" > "$info"
 done

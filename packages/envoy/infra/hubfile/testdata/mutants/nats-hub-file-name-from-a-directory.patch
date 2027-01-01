@@ -1,0 +1,14 @@
+# nats-hub-file-name-from-a-directory: a ConfigMap that gives a file in a directory counts as one that gives the hub's file.
+# package: ./infra/hubfile/
+# must fail: TestAFileInADirectoryIsNotTheHubsFile
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -101,7 +101,7 @@
+ 	var names []string
+ 	for _, projection := range projections {
+ 		held := projection.ConfigMap
+-		if held != nil && (len(held.Items) == 0 || slices.ContainsFunc(held.Items, func(item corev1.KeyToPath) bool { return path.Clean(item.Path) == authConf })) {
++		if held != nil && (len(held.Items) == 0 || slices.ContainsFunc(held.Items, func(item corev1.KeyToPath) bool { return path.Base(item.Path) == authConf })) {
+ 			names = append(names, held.Name)
+ 		}
+ 	}

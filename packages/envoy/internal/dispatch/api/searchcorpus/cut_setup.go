@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -39,7 +40,7 @@ func DeriveAsOfCorpus(ctx context.Context, database *store.Store) (bool, map[str
 		return false, nil, nil
 	}
 	if !filled {
-		if _, err := database.Pool.Exec(ctx, corpusDerivation); err != nil {
+		if err := storetest.RunScript(ctx, database.Pool, "begin;\n"+corpusDerivation+"\ncommit;"); err != nil {
 			return false, nil, fmt.Errorf("derive the present tables from the copy: %w", err)
 		}
 		for _, table := range derivedTables {

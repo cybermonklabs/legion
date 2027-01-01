@@ -82,6 +82,21 @@ func TestAgentFrameBoundsTheEncodedEnvelope(t *testing.T) {
 	}
 }
 
+func TestAnAgentRefusalHasTheCodeItWasWrittenWith(t *testing.T) {
+	t.Parallel()
+	for _, code := range []apicode.Code{apicode.AgentRowWaits, apicode.ParentCycle} {
+		refusal := apirefusal.AgentError(code, "refused", "")
+		if !refusal.HasCode(code) || refusal.HasCode(apicode.AgentCallFailed) || refusal.HasCode(apicode.SigninFailed) {
+			t.Errorf("a refusal of %s has its own code %t, another frame code %t and a server code %t; want its own alone",
+				code, refusal.HasCode(code), refusal.HasCode(apicode.AgentCallFailed), refusal.HasCode(apicode.SigninFailed))
+		}
+	}
+	var none *apirefusal.AgentRefusal
+	if none.HasCode(apicode.AgentCallFailed) || (&apirefusal.AgentRefusal{}).HasCode(apicode.SigninFailed) {
+		t.Error("no refusal, or one with no code, has a code")
+	}
+}
+
 //nolint:paralleltest // each of its subtests swaps the default logger (recordLogs, logtest.SetDefault).
 func TestAgentRefusalRejectsCodesWithNoAgentName(t *testing.T) {
 	const canary = "credential-from-invalid-agent-refusal"

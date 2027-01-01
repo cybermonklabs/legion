@@ -55,6 +55,8 @@ interface TrialConfig {
 
 const BUCKETS = 10_000;
 const ASSIGNEE_TTL_MS = 10 * 60_000;
+export const ASSIGNEE_READ_MS = 5_000;
+export const ANOTHER_ASSIGNEE = "another assignee";
 
 type AssigneeCache = Map<string, { readonly value: string | undefined; readonly at: number }>;
 
@@ -147,10 +149,17 @@ export interface TrialDependencies {
   readonly assignees?: AssigneeCache;
 }
 
+export interface TrialSeat {
+  readonly experiment: string;
+  readonly issueKey: string;
+  readonly arm: string;
+}
+
 interface TrialInput {
   readonly model?: TrialModel;
   readonly subagent: boolean;
   readonly issueKey?: string;
+  readonly tookPart?: (seat: TrialSeat) => boolean | undefined;
   readonly tools?: readonly string[];
 }
 
@@ -163,17 +172,12 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     const info = statSync(path);
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`;
   };
-  const config = (): { config?: TrialConfig; error?: string } => {
+  const config = (): { config?: TrialConfig; error?: string; gone?: boolean } => {
     if (!deps.configPath) return { error: "no trial file" };
     try {
       const stamp = stampOf(deps.configPath);
       if (cached?.stamp !== stamp) {
-        let text: string;
-        try {
-          text = readFileSync(deps.configPath, "utf8");
-        } catch (readError) {
-          return { error: `cannot read the trial file: ${String(readError)}` };
-        }
+        const text = readFileSync(deps.configPath, "utf8");
         try {
           cached = {
             stamp,
@@ -185,7 +189,10 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       }
       return cached;
     } catch (error) {
-      return { error: `cannot read the trial file: ${String(error)}` };
+      return {
+        error: `cannot read the trial file: ${String(error)}`,
+        gone: error instanceof Error && "code" in error && error.code === "ENOENT",
+      };
     }
   };
   const module = (path: string): Promise<VendorBaseModule> => {
@@ -197,6 +204,10 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     return loaded.module;
   };
   const lookupGenerations = generationsFor(assignees);
+  const remember = (issueKey: string, value: string | undefined, at: number): void => {
+    assignees.set(issueKey, { value, at });
+    deps.onAssigned?.(issueKey, value);
+  };
   const assignee = async (issueKey: string): Promise<string | undefined> => {
     const hit = assignees.get(issueKey);
     if (hit && deps.now() - hit.at < ASSIGNEE_TTL_MS) return hit.value;
@@ -205,8 +216,7 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     try {
       const value = await deps.assigneeOf(issueKey);
       if (lookupGenerations.get(issueKey) === gen) {
-        assignees.set(issueKey, { value, at: deps.now() });
-        deps.onAssigned?.(issueKey, value);
+        remember(issueKey, value, deps.now());
       }
       const current = assignees.get(issueKey);
       return current && deps.now() - current.at < ASSIGNEE_TTL_MS ? current.value : value;
@@ -217,24 +227,30 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
         throw error;
       }
       if (lookupGenerations.get(issueKey) === gen) {
-        assignees.set(issueKey, { value: hit.value, at: deps.now() });
+        remember(issueKey, hit.value, deps.now());
         return hit.value;
       }
       const current = assignees.get(issueKey);
       return current && deps.now() - current.at < ASSIGNEE_TTL_MS ? current.value : hit.value;
     }
   };
-  const decide = async (
-    issueKey: string | undefined
-  ): Promise<{ exposure: TrialExposure; config?: TrialConfig }> => {
+  const decide = async ({
+    issueKey,
+    tookPart,
+  }: Pick<TrialInput, "issueKey" | "tookPart">): Promise<{
+    exposure: TrialExposure;
+    config?: TrialConfig;
+    undecided: boolean;
+  }> => {
     const read = config();
     if (!read.config)
       return {
+        undecided: read.gone !== true,
         exposure: {
           experiment: null,
           arm: null,
           issueKey: issueKey ?? null,
-          status: "failed",
+          status: read.gone ? "inactive" : "failed",
           detail: read.error,
         },
       };
@@ -242,14 +258,24 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     const base = { experiment: trial.experiment, issueKey: issueKey ?? null };
     const now = deps.now();
     if (now < trial.start || now >= trial.end)
-      return { exposure: { ...base, arm: null, status: "inactive" } };
+      return { undecided: false, exposure: { ...base, arm: null, status: "inactive" } };
     if (!issueKey)
-      return { exposure: { ...base, arm: null, status: "excluded", detail: "no issue key" } };
+      return {
+        undecided: true,
+        exposure: { ...base, arm: null, status: "excluded", detail: "no issue key" },
+      };
+    const arm = assignArm(trial, issueKey);
+    if (!assignees.has(issueKey)) {
+      const recorded = tookPart?.({ experiment: trial.experiment, issueKey, arm });
+      if (recorded !== undefined)
+        remember(issueKey, recorded ? trial.assignee : undefined, Number.NEGATIVE_INFINITY);
+    }
     let owner: string | undefined;
     try {
       owner = await assignee(issueKey);
     } catch (error) {
       return {
+        undecided: arm === trial.vendorArm,
         exposure: {
           ...base,
           arm: null,
@@ -259,9 +285,12 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       };
     }
     if (owner !== trial.assignee)
-      return { exposure: { ...base, arm: null, status: "excluded", detail: "another assignee" } };
-    const arm = assignArm(trial, issueKey);
+      return {
+        undecided: false,
+        exposure: { ...base, arm: null, status: "excluded", detail: ANOTHER_ASSIGNEE },
+      };
     return {
+      undecided: false,
       exposure: { ...base, arm, status: arm === trial.vendorArm ? "applied" : "control" },
       config: trial,
     };
@@ -272,24 +301,33 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
 
     async blocks(
       input: TrialInput & { readonly blocks: readonly string[] }
-    ): Promise<{ blocks?: string[]; exposure: TrialExposure }> {
-      const { exposure, config: trial } = await decide(input.issueKey);
-      if (!trial || exposure.status !== "applied") return { exposure };
+    ): Promise<{ blocks?: string[]; exposure: TrialExposure; undecided: boolean }> {
+      const { exposure, config: trial, undecided } = await decide(input);
+      if (!trial || exposure.status !== "applied") return { exposure, undecided };
       try {
         const vendor = await module(trial.module);
-        const blocks = vendor.vendorBase(input.blocks, input.model, { subagent: input.subagent, ...(input.tools ? { tools: input.tools } : {}) });
+        const blocks = vendor.vendorBase(input.blocks, input.model, {
+          subagent: input.subagent,
+          ...(input.tools ? { tools: input.tools } : {}),
+        });
         const version = vendor.VERSION;
-        if (!blocks) return { exposure: { ...exposure, status: "not_applicable", version } };
-        return { blocks, exposure: { ...exposure, version } };
+        if (!blocks) {
+          return { exposure: { ...exposure, status: "not_applicable", version }, undecided };
+        }
+        return { blocks, exposure: { ...exposure, version }, undecided };
       } catch (error) {
-        return { exposure: { ...exposure, status: "failed", detail: String(error) } };
+        return {
+          exposure: { ...exposure, status: "failed", detail: String(error) },
+          undecided: true,
+        };
       }
     },
 
     async payload<T>(
       input: TrialInput & { readonly payload: T }
-    ): Promise<{ payload?: T; failure?: TrialExposure }> {
-      const { exposure, config: trial } = await decide(input.issueKey);
+    ): Promise<{ payload?: T; exposure?: TrialExposure }> {
+      const { exposure, config: trial } = await decide(input);
+      if (exposure.detail === ANOTHER_ASSIGNEE) return { exposure };
       if (!trial || exposure.status !== "applied") return {};
       try {
         const vendor = await module(trial.module);
@@ -297,9 +335,11 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
           subagent: input.subagent,
           ...(input.tools ? { tools: input.tools } : {}),
         });
-        return payload === undefined ? {} : { payload };
+        return payload === undefined
+          ? {}
+          : { payload, exposure: { ...exposure, version: vendor.VERSION } };
       } catch (error) {
-        return { failure: { ...exposure, status: "failed", detail: `request: ${String(error)}` } };
+        return { exposure: { ...exposure, status: "failed", detail: `request: ${String(error)}` } };
       }
     },
   };

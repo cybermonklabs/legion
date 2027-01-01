@@ -1,0 +1,10 @@
+# nats-mailrules-unread-replay-is-too-old: an unread copy without its time is skipped as older than since.
+# package: ./internal/catchup/mailrules/
+# must fail: TestReplayJudgesEachCopyNow/unread_copy_without_time
+--- a/packages/envoy/internal/catchup/mailrules/give_again.go
++++ b/packages/envoy/internal/catchup/mailrules/give_again.go
+@@ -117,3 +117,3 @@
+-	if copy.State != "present" || copy.LogAt == 0 {
++	if (copy.State != "present" || copy.LogAt == 0) && copy.LogAt >= stretch.Since {
+ 		return "later"
+ 	}

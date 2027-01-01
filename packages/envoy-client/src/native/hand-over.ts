@@ -11,7 +11,6 @@ import {
   type Named,
   giveNext as nextOf,
   put,
-  putNext,
   type Row,
   reached,
   takeWord,
@@ -40,8 +39,8 @@ export interface HandOver extends Row<RoleItem> {
   readonly endings: readonly Ending[];
   readonly endedInRead: ReadonlySet<string>;
   readonly toldNewer: ReadonlySet<string>;
-  readonly savedGap: number;
-  readonly toldUnreadable: ReadonlySet<string>;
+  readonly shownGaps: ReadonlySet<number>;
+  readonly heldAtGap: ReadonlySet<string>;
   readonly reading: boolean;
   readonly next: bigint | undefined;
   readonly owed: boolean;
@@ -59,8 +58,8 @@ export function newHandOver(): HandOver {
     endings: [],
     endedInRead: NONE,
     toldNewer: NONE,
-    savedGap: 0,
-    toldUnreadable: NONE,
+    shownGaps: new Set(),
+    heldAtGap: NONE,
     reading: false,
     next: undefined,
     owed: false,
@@ -94,7 +93,6 @@ export function lose(state: HandOver): HandOver {
       untimed({ key, item, place, since })
     ),
     held: false,
-    toldUnreadable: NONE,
     toldNewer: NONE,
   };
 }
@@ -128,7 +126,7 @@ export function repeatRead(state: HandOver, after: bigint): HandOver {
 }
 
 export function takePage(
-  state: HandOver,
+  before: HandOver,
   after: bigint,
   page: RoleMailPage,
   read: (mail: RoleMailCopy) => CopyReading
@@ -136,11 +134,15 @@ export function takePage(
   readonly state: HandOver;
   readonly refusals: readonly Extract<Ending, { kind: "refuse" }>[];
   readonly newer: readonly NewerCopy[];
-  readonly unreadable: readonly string[];
+  readonly isDropped: boolean;
 } {
-  if (state.owed && after !== 0n) {
-    const row = putGap(state, page.gap_at, state.savedGap, after);
-    return { state: { ...state, ...row, reading: false }, refusals: [], newer: [], unreadable: [] };
+  const { gap_at } = page;
+  const isNewGap = gap_at !== null && !before.shownGaps.has(gap_at);
+  const state = isNewGap ? putGap(before, gap_at) : before;
+  const isDropped = isNewGap && after !== 0n;
+  if (after !== 0n && (isDropped || state.owed)) {
+    const again = { ...state, reading: false, next: undefined, owed: true };
+    return { state: again, refusals: [], newer: [], isDropped };
   }
   const end = page.more ? page.next : undefined;
   const brought = new Set(page.copies.map((mail) => mail.copy));
@@ -149,40 +151,39 @@ export function takePage(
     const { copy, seq } = item.mail;
     return brought.has(copy) || seq <= after || (end !== undefined && seq > end);
   });
+  const heldAtGap = new Set(
+    entries.map(({ key }) => key).filter((key) => state.heldAtGap.has(key))
+  );
   const inWork = new Set([...state.endings.map((end) => end.copy), ...state.endedInRead]);
   for (const { item, place } of entries) {
-    if (item.kind === "copy" && place.kind !== "gone") inWork.add(item.mail.copy);
+    if (item.kind !== "gap" && place.kind !== "gone") inWork.add(item.mail.copy);
   }
   const known: Named<RoleItem>[] = [];
   const refusals: Extract<Ending, { kind: "refuse" }>[] = [];
   const newer: NewerCopy[] = [];
-  const unreadable: string[] = [];
   const toldNewer = new Set(state.toldNewer);
-  const toldUnreadable = new Set(state.toldUnreadable);
   for (const mail of page.copies) {
     if (inWork.has(mail.copy)) continue;
+    inWork.add(mail.copy);
     const reading = read(mail);
     if ("newer" in reading) {
       if (!toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
       toldNewer.add(mail.copy);
     } else if ("known" in reading) {
       known.push({ key: mail.copy, item: { kind: "copy", mail, envelope: reading.known } });
+    } else if (reading.never.kind === "unreadable") {
+      known.push({ key: mail.copy, item: { kind: "unreadable", mail } });
     } else {
       refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
-      if (reading.never.kind === "unreadable") {
-        if (!toldUnreadable.has(mail.copy)) unreadable.push(mail.copy);
-        toldUnreadable.add(mail.copy);
-      }
     }
   }
-  const row = put({ ...state, entries }, known, isStoredBefore);
   return {
     state: {
       ...state,
-      ...putGap(row, page.gap_at, state.savedGap, after),
+      ...put({ ...state, entries }, known, inOrder(heldAtGap)),
+      heldAtGap,
       endings: [...state.endings, ...refusals],
       toldNewer,
-      toldUnreadable,
       reading: false,
       next: end,
       owed: false,
@@ -190,19 +191,18 @@ export function takePage(
     },
     refusals,
     newer,
-    unreadable,
+    isDropped,
   };
 }
 
-function putGap(
-  row: Row<RoleItem>,
-  at: number | null,
-  saved: number,
-  after: bigint
-): Row<RoleItem> {
-  if (at === null || at <= saved) return row;
-  const isEarlier = (item: RoleItem) => item.kind === "gap" || item.mail.seq <= after;
-  return putNext(row, { key: `gap ${at}`, item: { kind: "gap", at } }, isEarlier);
+function putGap(state: HandOver, at: number): HandOver {
+  const row = put(state, [{ key: `gap ${at}`, item: { kind: "gap", at } }], () => false);
+  return {
+    ...state,
+    ...row,
+    shownGaps: new Set([...state.shownGaps, at]),
+    heldAtGap: new Set(state.entries.map((entry) => entry.key)),
+  };
 }
 
 export function giveNext(
@@ -240,24 +240,19 @@ export function takeAnswer(
       state: { ...answered, ...forgetFrom(left, index, isCopy), next: undefined, owed: true },
     };
   }
-  if (item.kind === "gap") {
-    return { state: { ...answered, savedGap: Math.max(state.savedGap, item.at) } };
-  }
-  if (state.isOfOther) return { state: answered };
+  if (item.kind === "gap" || state.isOfOther) return { state: answered };
   const { copy, seq } = item.mail;
+  const reason = item.kind === "unreadable" ? { kind: item.kind } : refusalOf(word);
   const end: Ending =
-    word === "handled" || word === "handled-before"
-      ? { kind: "receipt", copy, seq }
-      : {
-          kind: "refuse",
-          copy,
-          seq,
-          reason:
-            typeof word === "string"
-              ? { kind: "host_refused" }
-              : { kind: "agent_input_refused", case: word.never },
-        };
+    reason === undefined ? { kind: "receipt", copy, seq } : { kind: "refuse", copy, seq, reason };
   return { state: { ...answered, endings: [...state.endings, end] }, end };
+}
+
+function refusalOf(word: HostWord): RefusalReason | undefined {
+  if (word === "handled" || word === "handled-before") return undefined;
+  return typeof word === "string"
+    ? { kind: "host_refused" }
+    : { kind: "agent_input_refused", case: word.never };
 }
 
 export function takeFailure(
@@ -278,11 +273,17 @@ export function ended(state: HandOver, copy: string): HandOver {
 }
 
 function isCopy({ kind }: RoleItem): boolean {
-  return kind === "copy";
+  return kind !== "gap";
 }
 
-function isStoredBefore(one: RoleItem, other: RoleItem): boolean {
-  return one.kind === "copy" && other.kind === "copy" && one.mail.seq < other.mail.seq;
+function inOrder(heldAtGap: ReadonlySet<string>): (one: RoleItem, other: RoleItem) => boolean {
+  const seqOf = (item: RoleItem) =>
+    item.kind === "gap" || heldAtGap.has(item.mail.copy) ? undefined : item.mail.seq;
+  return (one, other) => {
+    const seq = seqOf(one);
+    const next = seqOf(other);
+    return seq !== undefined && next !== undefined && seq < next;
+  };
 }
 
 function untimed(entry: Entry<RoleItem>): Entry<RoleItem> {

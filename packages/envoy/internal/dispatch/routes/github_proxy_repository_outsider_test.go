@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -19,17 +21,28 @@ import (
 )
 
 // TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames: VAULT is private and names one of two full
-// members. The other one is answered, byte for byte, what GitHub answers for what it does not have: for
-// an issue of GitHub's or a pull request that an issue of VAULT's links, or that names a key of VAULT's
-// in its title or branch, whichever issue it is stored under, and also where GitHub alone knows it and
-// the listed member's read is kept, or where only the answer as an issue still names VAULT's key; for the checks and the workflow runs of a commit that is, or was,
-// the head of such pull requests alone; for a repository that only VAULT names, by an issue or as its
-// default; and, as GitHub's own 404, for any of these numbers under the name that its repository had
-// before. Beside each stands what both members go on reading: a number that an issue of HUB's holds or
-// links, in VAULT's own repository too, one whose title names a key of HUB's or of no project, a commit
-// that a pull request of HUB's also has, and a repository that no project names. The listed member
-// reads it all, and so does the other one while VAULT is public. Where GitHub fails to answer the
-// branch of a pull request read as an issue, the other one is told of the failure and not of the title.
+// members. The other one is answered, byte for byte, what GitHub answers for what it does not have:
+//   - for an issue of GitHub's or a pull request that an issue of VAULT's links, also beside a link of
+//     HUB's: by its own address, also with a slash or a query at its end, or by that of its files, of a
+//     comment or of a review;
+//   - for one that names a key of VAULT's in its title or branch, whichever issue holds or links it, also
+//     where GitHub alone knows it and the listed member's read is kept, or where only the answer as an
+//     issue still names the key;
+//   - for the checks and the workflow runs of a commit that is, or was, the head of such pull requests
+//     alone;
+//   - for a repository that only VAULT names, by an issue or as its default.
+//
+// GitHub's own 404 comes instead for such a number under the name that its repository had before, and
+// for an issue under the number that it had before. It also comes in a repository that only VAULT names,
+// for a number that an issue of HUB's holds or links, where GitHub does not have the number or where only
+// GitHub's title names VAULT's key.
+//
+// Beside each stands what both members go on reading: a number that an issue of HUB's holds or links, in
+// VAULT's own repository too, also by the address of its files or of a comment, one that only begins a
+// number that VAULT's issue links, one whose title names a key of HUB's or of no project, a commit that a
+// pull request of HUB's also has, and a repository that no project names. The listed member reads it all,
+// and so does the other one while VAULT is public. Where GitHub fails to answer the branch of a pull request
+// read as an issue, the other one is told of the failure and not of the title.
 func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -74,17 +87,28 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		"https://github.com/Acme/Web/issues/807": "VAULT-1", "https://github.com/acme/web/pull/808": "VAULT-1", "https://github.com/acme/web/issues/809": "HUB-1",
 		"https://github.com/acme/web/pull/816": "HUB-1", "https://github.com/acme/vault/issues/903": "HUB-1", "https://github.com/acme/vault/pull/905": "HUB-1",
 		"https://github.com/acme/vault/pull/906": "HUB-1", "https://github.com/acme/vault/pull/907": "HUB-1",
-		"http://github.com/acme/web/pull/822": "VAULT-1",
+		"https://github.com/acme/web/pull/834/files": "VAULT-1", "https://github.com/acme/web/pull/835#issuecomment-4001": "VAULT-1",
+		"https://github.com/Acme/Web/pull/836#pullrequestreview-4002": "VAULT-1", "https://github.com/acme/web/pull/837/": "VAULT-1",
+		"https://github.com/acme/web/issues/838#issuecomment-4003": "VAULT-1", "https://github.com/acme/web/pull/839?diff=split": "VAULT-1",
+		"https://github.com/Acme/Web.git/pull/840/files": "VAULT-1",
+		"https://github.com/acme/web/pull/8120/files":    "VAULT-1", "https://github.com/acme/web-next/pull/812#issuecomment-4004": "VAULT-1",
+		"https://github.com/acme/vault/pull/918/files": "HUB-1", "https://github.com/acme/vault/issues/919#issuecomment-4005": "HUB-1",
+		"http://github.com/acme/web/pull/822": "VAULT-1", "https://github.com/acme/web/pull/807": "HUB-1", "https://github.com/acme/web/issues/808": "HUB-1",
+		"https://github.com/acme/vault/issues/902": "VAULT-1", "https://github.com/acme/vault/pull/902": "HUB-1",
+		"https://github.com/acme/web/issues/825": "VAULT-1", "http://github.com/acme/web/issues/825": "HUB-1", "https://github.com/acme/web/pull/815": "HUB-1",
+		"https://github.com/acme/vault/pull/888": "HUB-1",
 	} {
 		proxyExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
 	}
-	for number, issue := range map[int]string{801: "VAULT-1", 802: "HUB-1", 803: "VAULT-1", 808: "HUB-1", 812: "", 813: "", 814: "HUB-1", 815: "", 816: "HUB-1", 904: "HUB-1", 905: "HUB-1", 906: ""} {
+	for number, issue := range map[int]string{801: "VAULT-1", 802: "HUB-1", 803: "VAULT-1", 808: "HUB-1", 812: "", 813: "", 814: "HUB-1", 815: "", 816: "HUB-1", 826: "HUB-1", 904: "HUB-1", 905: "HUB-1", 906: ""} {
 		seedProxyHead(t, database, number, issue, true)
 	}
+	seedProxyHead(t, database, 908, "HUB-1", false)
+	proxyExec(t, database, "put #908 in VAULT's repository, with the title it had before", `update pull_request_heads set repo = 'acme/vault', title = 'caracal draft' where number = 908`)
 	proxyExec(t, database, "name VAULT-1 in two branches", `update pull_request_heads set head_ref = 'vault-1-gharial' where number in (816, 905)`)
 	proxyExec(t, database, "name VAULT-1 in the branch of a delivery", `insert into delivery_pull_requests (repo, number, title, url, author, created_at, issue_key,
 		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-		values ('acme/web', 814, $1, 'https://github.com/acme/web/pull/814', 'octocat', now(), 'HUB-1', '{}', '{}', '{VAULT-1}', '{}')`, proxyPullTitles[814])
+		values ('acme/web', 814, $1, 'https://github.com/acme/web/pull/814', 'octocat', now(), 'HUB-1', '{}', '{}', '{VAULT-1}', '{}')`, proxyTitles[814])
 	hiddenHead, sharedHead, visibleHead, linkedHead := "abcdef"+strings.Repeat("1", 34), "abcdee"+strings.Repeat("2", 34), strings.Repeat("4", 40), strings.Repeat("5", 40)
 	hiddenFormer, sharedFormer, noHead, looseHead := strings.Repeat("6", 40), strings.Repeat("7", 40), strings.Repeat("3", 40), strings.Repeat("8", 40)
 	proxyExec(t, database, "give #812 and #815, which no issue holds, one head", `update pull_request_heads set head_sha = $1 where number in (812, 815)`, looseHead)
@@ -101,7 +125,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	runs := func(repo, commit string) string { return "repos/" + repo + "/actions/runs?head_sha=" + commit }
 	const web, vault, burrow, none, oldWeb, oldVault = "acme/web", "acme/vault", "acme/burrow", "acme/none", "acme/old-web", "acme/old-vault"
 	missing := map[proxyRead]string{}
-	for _, at := range []int{807, 808, 813, 814, 815, 816, 817, 818, 822} {
+	for _, at := range []int{801, 807, 808, 813, 814, 815, 816, 817, 818, 822, 826, 834, 835, 836, 837, 838, 839, 840} {
 		for _, kind := range []string{"pulls", "issues"} {
 			missing[proxyRead{number(web, kind, at), ""}] = number(web, kind, 888)
 		}
@@ -110,14 +134,21 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		missing[proxyRead{number(oldWeb, kind, 801), ""}] = number(oldWeb, kind, 888)
 		missing[proxyRead{number(oldVault, kind, 901), ""}] = number(oldVault, kind, 888)
 		missing[proxyRead{number(vault, kind, 907), ""}] = number(web, kind, 888)
+		missing[proxyRead{number(vault, kind, 908), ""}] = number(web, kind, 888)
 		missing[proxyRead{number(burrow, kind, 901), ""}] = number(none, kind, 901)
 	}
 	missing[proxyRead{number(oldWeb, "issues", proxyTransferred), ""}] = number(oldWeb, "issues", 888)
+	missing[proxyRead{number(web, "issues", 825), ""}] = number(web, "issues", 888)
 	missing[proxyRead{number(web, "issues", 823), ""}] = number(web, "issues", 888)
+	missing[proxyRead{number(web, "issues", 824), ""}] = number(web, "issues", 888)
 	for _, commit := range []string{hiddenHead, hiddenFormer, hiddenHead[:9], strings.ToUpper(hiddenHead[:9])} {
 		missing[proxyRead{checks(web, commit), ""}] = checks(web, proxyNoCommit[:len(commit)])
 	}
 	missing[proxyRead{checks(web, hiddenHead), githubapi.SourceGitHub}] = checks(web, proxyNoCommit)
+	for _, at := range []int{808, 814, 816, 826} {
+		missing[proxyRead{checks(web, fmt.Sprintf("%040d", at)), ""}] = checks(web, proxyNoCommit)
+		missing[proxyRead{runs(web, fmt.Sprintf("%040d", at)), ""}] = runs(web, proxyNoCommit)
+	}
 	for _, commit := range []string{hiddenHead, hiddenFormer, strings.ToUpper(hiddenHead)} {
 		missing[proxyRead{runs(web, commit), ""}] = runs(web, proxyNoCommit)
 	}
@@ -134,7 +165,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	open := []proxyRead{
 		{number(web, "issues", 809), ""}, {number(web, "issues", 805), ""}, {number(web, "pulls", 812), ""}, {number(web, "pulls", 819), ""}, {number(web, "issues", 819), ""}, {number(web, "pulls", 823), ""},
 		{checks(web, sharedHead), ""}, {checks(web, sharedFormer), ""}, {checks(web, noHead), ""}, {checks(web, looseHead), ""}, {runs(web, looseHead), ""}, {runs(web, sharedHead), ""}, {runs(web, noHead), ""},
-		{number(vault, "issues", 903), ""}, {number(vault, "pulls", 904), ""}, {checks(vault, visibleHead), ""}, {runs(vault, visibleHead), ""},
+		{number(vault, "issues", 903), ""}, {number(vault, "pulls", 918), ""}, {number(vault, "issues", 919), ""}, {number(vault, "pulls", 904), ""}, {checks(vault, visibleHead), ""}, {runs(vault, visibleHead), ""},
 		{number(oldWeb, "pulls", 802), ""}, {number(oldWeb, "issues", 802), ""}, {number(oldVault, "issues", 903), ""},
 		{number(vault, "pulls", 906), ""}, {checks(vault, linkedHead), ""}, {runs(vault, linkedHead), ""},
 		{"repos/acme/open/pulls/901", ""}, {checks("acme/open", noHead), ""}, {runs("acme/open", noHead), ""},
@@ -149,7 +180,11 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		return got
 	}
 	unread := proxyRead{number(web, "issues", proxyUnreadPull), ""}
-	before := answers(proxyListed, append(all, unread))
+	var gone []proxyRead
+	for _, repo := range []string{web, vault, oldWeb, oldVault} {
+		gone = append(gone, proxyRead{number(repo, "pulls", 888), ""}, proxyRead{number(repo, "issues", 888), ""})
+	}
+	before := answers(proxyListed, slices.Concat(all, gone, []proxyRead{unread}))
 	requireBefore := func(what, login string, reads []proxyRead) {
 		t.Helper()
 		for read, answer := range answers(login, reads) {
@@ -159,14 +194,21 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		}
 	}
 	for read, answer := range before {
-		if !strings.HasPrefix(answer, "200 ") {
-			t.Errorf("before VAULT is private: %s answers %q, want a 200", read, answer)
+		want := "200 "
+		if slices.Contains(gone, read) {
+			want = "404 "
 		}
+		if !strings.HasPrefix(answer, want) {
+			t.Errorf("before VAULT is private: %s answers %q, want a %s", read, answer, want)
+		}
+	}
+	if ofCommit := before[proxyRead{runs(web, hiddenHead), ""}]; !strings.Contains(ofCommit, hiddenHead+".yaml") {
+		t.Errorf("before VAULT is private: the workflow runs of %s are %q, want one of the file that is named after it", hiddenHead, ofCommit)
 	}
 
 	setProxyVisibility(t, database, "VAULT", model.ProjectPrivate)
 	requireBefore("the listed member once VAULT is private", proxyListed, all)
-	requireBefore("the outsider once VAULT is private", proxyOutside, open)
+	requireBefore("the outsider once VAULT is private", proxyOutside, slices.Concat(open, gone))
 	named := regexp.MustCompile(`acme/(vault|burrow|none)|no commit found for sha: [0-9a-f]+`)
 	for read, answer := range answers(proxyOutside, hidden) {
 		twin := proxyRead{missing[read], ""}

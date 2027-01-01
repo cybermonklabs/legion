@@ -36,7 +36,7 @@ func TestACommentListAnswersWithOneBodyPastTheLinkBoundAsItsText(t *testing.T) {
 		t.Fatalf("the list answers status %d with %d comments: %v", answer.Code, len(comments), err)
 	}
 	for _, comment := range comments {
-		held := treeStrings(t, comment.Tree)
+		held := apitest.TreeStrings(t, comment.Tree)
 		switch comment.Body {
 		case before, after:
 			if want := strings.TrimSuffix(comment.Body[strings.Index(comment.Body, "(")+1:], ")."); !slices.Contains(held, want) {

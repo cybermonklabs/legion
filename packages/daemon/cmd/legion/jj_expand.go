@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var jjBuiltins = []string{
@@ -18,34 +20,6 @@ var jjBuiltins = []string{
 	"prev", "rebase", "redo", "resolve", "restore", "revert", "root", "run", "show", "sign",
 	"simplify-parents", "sparse", "split", "squash", "status", "tag", "undo", "unsign", "util", "version",
 	"workspace",
-}
-
-var jjWordValues = []string{"-R", "--repository", "--at-operation", "--at-op", "--color", "--config", "--config-file"}
-
-var jjWordFlags = []string{"--ignore-working-copy", "--no-integrate-operation", "--ignore-immutable", "--debug", "--quiet", "--no-pager"}
-
-func jjCommandWord(args []string) int {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if _, offset, ok := jjOption(arg, jjWordValues); ok {
-			if offset < 0 {
-				i++
-			}
-			continue
-		}
-		switch {
-		case slices.Contains(jjWordFlags, arg), arg == "--", jjHelpWord(arg):
-		case len(arg) > 1 && arg[0] == '-':
-			return -1
-		default:
-			return i
-		}
-	}
-	return -1
-}
-
-func jjHelpWord(arg string) bool {
-	return arg == "--help" || arg == "--version" || strings.HasPrefix(arg, "-h") || strings.HasPrefix(arg, "-V")
 }
 
 func jjCompleting() bool {
@@ -164,7 +138,7 @@ type jjExpansion struct {
 func (a jjAliases) resolveAliases(line []string) ([]string, error) {
 	var chain []jjExpansion
 	for {
-		at := jjCommandWord(line)
+		at := workspace.JJCommandWord(line)
 		if at < 0 || a.builtin(line[at]) {
 			return line, nil
 		}
@@ -195,9 +169,9 @@ func (a jjAliases) resolveAliases(line []string) ([]string, error) {
 }
 
 func expandJJ(args []string, next string, env []string, stderr io.Writer) (line []string, read bool, err error) {
-	at := jjCommandWord(args)
+	at := workspace.JJCommandWord(args)
 	switch {
-	case at < 0 && slices.ContainsFunc(args, jjHelpWord):
+	case at < 0 && slices.ContainsFunc(args, workspace.JJHelpWord):
 		return nil, false, nil
 	case at >= 0 && slices.Contains(jjBuiltins, args[at]):
 		return args, false, nil
@@ -209,8 +183,8 @@ func expandJJ(args []string, next string, env []string, stderr io.Writer) (line 
 	if line, err = aliases.resolveAliases(args); err != nil {
 		return nil, true, err
 	}
-	if jjCommandWord(line) < 0 {
-		if slices.ContainsFunc(line, jjHelpWord) {
+	if workspace.JJCommandWord(line) < 0 {
+		if slices.ContainsFunc(line, workspace.JJHelpWord) {
 			return nil, true, nil
 		}
 		words, err := aliases.defaultCommand()
@@ -221,7 +195,7 @@ func expandJJ(args []string, next string, env []string, stderr io.Writer) (line 
 			return nil, true, err
 		}
 	}
-	if at := jjCommandWord(line); at < 0 || !aliases.builtin(line[at]) {
+	if at := workspace.JJCommandWord(line); at < 0 || !aliases.builtin(line[at]) {
 		return nil, true, nil
 	}
 	return line, true, nil

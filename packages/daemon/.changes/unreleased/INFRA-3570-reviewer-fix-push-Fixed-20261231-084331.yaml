@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The reviewer part of the role prompts (`roles/reviewer.md`) now says to push
+  nothing to the reviewed branch while a CI fix runs: only the fix agent pushes
+  there until it reports, as the tester and implementer parts already say.
+time: 2026-12-31T08:43:31Z
+custom:
+  Issue: INFRA-3570

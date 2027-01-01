@@ -496,6 +496,17 @@ describe("the subagents frame", () => {
     }
   });
 
+  test("a subagent names the call that started it by that call's id, or names none", () => {
+    const named = { ...frame, subagents: [{ ...child, toolCallId: "call_1" }] };
+    expect(isAgentStreamSubagentsFrame(named)).toBe(true);
+    expect(isAgentStreamSubagentsFrame(frame)).toBe(true);
+    const refused = [7, "", "x".repeat(1_000)].map((toolCallId) => ({
+      ...frame,
+      subagents: [{ ...child, toolCallId }],
+    }));
+    expect(refused.filter(isAgentStreamSubagentsFrame)).toEqual([]);
+  });
+
   test("a subagent this reader does not know refuses the frame", () => {
     const refused = [
       { ...frame, kind: "plan" },

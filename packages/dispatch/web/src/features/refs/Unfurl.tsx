@@ -16,6 +16,7 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
+import { renderPlainHeadline } from "./plain-text";
 import { ReferenceHostIs } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
@@ -43,24 +44,6 @@ interface GitHubIssue {
 
 const CARD_BODY_CLASS = `mt-1 ${textSecondaryOnSurface}`;
 
-function cardRecord(
-  route: DispatchReferenceRoute,
-  questionDocument: string | null | undefined
-): TextSource | undefined {
-  if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
-    return { document: questionDocument, id: route.id, issue: route.key, kind: route.kind };
-  }
-  if (route.kind === "document" && route.item !== undefined) {
-    return {
-      document: questionDocument,
-      id: route.item.id,
-      issue: undefined,
-      kind: route.item.kind,
-    };
-  }
-  return undefined;
-}
-
 interface DispatchCard {
   readonly reference: string;
   readonly route: DispatchReferenceRoute;
@@ -81,7 +64,7 @@ type ReferenceCard =
   | { readonly dispatch?: undefined; readonly github: GitHubReference };
 
 function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
-  const { title, deleted, description, descriptionTree, edited, questionDocument } =
+  const { title, headline, source, deleted, description, descriptionTree, edited } =
     useReferenceTarget(card.route, { text: true });
   const href = useReferenceHref(card.route);
 
@@ -93,9 +76,8 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
       >
         {deleted === null ? (
           <>
-            <span className={`block font-medium ${linkText}`}>
-              {}
-              {title ?? card.text}
+            <span className={`block font-medium ${linkText}`} data-reference-card-heading="">
+              {renderPlainHeadline(headline?.text ?? title, headline) ?? card.text}
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
@@ -104,7 +86,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
-                source={cardRecord(card.route, questionDocument)}
+                source={source}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
                 wholeText={targetTextIsWhole(card.route)}

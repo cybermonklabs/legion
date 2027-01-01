@@ -35,7 +35,7 @@ import {
   distinctKeys,
   dropFirstAnswer,
   runClockUntil,
-  watchStoredPuts,
+  watchWritesUnder,
 } from "./keyed-writes";
 import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
@@ -45,8 +45,8 @@ import { asUser } from "./users";
 function snoozeRequest(page: Page, askId: string) {
   return page.waitForRequest(
     (request) =>
-      request.method() === "PUT" &&
-      new URL(request.url()).pathname === `/api/v1/me/asks/${askId}/snooze`
+      request.method() === "PATCH" &&
+      new URL(request.url()).pathname === `/api/v2/me/marks/ask/${askId}`
   );
 }
 // SLOW(>=2s): each row seeds asks on the real stack and waits for a snooze write or its refusal.
@@ -123,7 +123,7 @@ test.describe("inbox selection", () => {
       const rows = page.locator("[data-inbox-row]");
       const first = await askIdOf(page, 0);
 
-      await page.route(`**/api/v1/me/asks/${first}/snooze`, (route) =>
+      await page.route(`**/api/v2/me/marks/ask/${first}`, (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
           contentType: "application/json",
@@ -162,7 +162,7 @@ test.describe("inbox selection", () => {
       const takenAsk = await askIdOf(page, 1);
       const held = Promise.withResolvers<void>();
       const requested = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/me/asks/${refusedAsk}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk}`, async (route) => {
         requested.resolve();
         await held.promise;
         return route.fulfill({
@@ -211,7 +211,7 @@ test.describe("inbox selection", () => {
       const page = await context.newPage();
       const held = Promise.withResolvers<void>();
       const requested = Promise.withResolvers<void>();
-      await page.route(`**/api/v1/me/asks/${refusedAsk.id}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk.id}`, async (route) => {
         requested.resolve();
         await held.promise;
         return route.fulfill({
@@ -301,7 +301,7 @@ test.describe("inbox selection", () => {
       const held = new Promise<void>((resolve) => {
         refuse = resolve;
       });
-      await page.route(`**/api/v1/me/asks/${refusedAsk.id}/snooze`, async (route) => {
+      await page.route(`**/api/v2/me/marks/ask/${refusedAsk.id}`, async (route) => {
         await held;
         return route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
@@ -369,7 +369,7 @@ test.describe("inbox selection", () => {
       await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
       await expect(bar).toContainText("1 selected");
 
-      await page.route("**/api/v1/me/asks/*/snooze", (route) =>
+      await page.route("**/api/v2/me/marks/ask/*", (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
           contentType: "application/json",
@@ -412,9 +412,9 @@ test.describe("inbox selection", () => {
       await openInbox(page, 2);
       const rows = page.locator("[data-inbox-row]");
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
-      const path = `/api/v1/me/asks/${live.id}/snooze`;
-      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
-      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
+      const path = `/api/v2/me/marks/ask/${live.id}`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PATCH");
+      const writes = watchWritesUnder(page, ["/api/v2/me/marks/ask"]);
 
       await markFromKeyboard(page, 2);
       await expect(bar).toContainText("2 selected");
@@ -429,7 +429,7 @@ test.describe("inbox selection", () => {
 
       await page.mouse.move(0, 0);
       await page.keyboard.press("h");
-      const retry = answerTo(page, "PUT", path);
+      const retry = answerTo(page, "PATCH", path);
       await pickFromList(listTrigger(bar, "Snooze selected asks"), "Next week");
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);
@@ -453,13 +453,13 @@ test.describe("inbox selection", () => {
       await page.clock.install();
       await openInbox(page);
       const held = Promise.withResolvers<void>();
-      const path = `/api/v1/me/asks/${await askIdOf(page, 0)}/snooze`;
-      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PUT");
-      await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
+      const path = `/api/v2/me/marks/ask/${await askIdOf(page, 0)}`;
+      const firstAnswer = dropFirstAnswer(page, `**${path}`, "PATCH");
+      await page.route("**/api/v2/me/marks/ask/*", async (route) => {
         await held.promise;
         return route.fallback();
       });
-      const writes = await watchStoredPuts(page, "**/api/v1/me/asks/*/snooze");
+      const writes = watchWritesUnder(page, ["/api/v2/me/marks/ask"]);
 
       await markFromKeyboard(page, 2);
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
@@ -477,7 +477,7 @@ test.describe("inbox selection", () => {
       expect(distinctKeys(writes)).toHaveLength(2);
       expect(writes).toHaveLength(2);
 
-      const retry = answerTo(page, "PUT", path);
+      const retry = answerTo(page, "PATCH", path);
       held.resolve();
       expect((await runClockUntil(page, retry)).status()).toBe(200);
       expect(await firstAnswer).toBe(200);

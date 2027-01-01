@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -43,7 +44,7 @@ func crossedEvent(t *testing.T, subject, title string, ids ...string) []byte {
 	if len(ids) > 0 {
 		payload["references_changed"] = crossedReferences(ids...)
 	}
-	return routed(t, issueEvent("PUB", "issue.updated", payload), subject, "")
+	return dispatchEventFrame(t, "PUB", "issue.updated", payload, subject, "")
 }
 
 func alteredEvent(t *testing.T, data []byte, alter func(*contracts.Envelope)) []byte {
@@ -59,10 +60,10 @@ func alteredEvent(t *testing.T, data []byte, alter func(*contracts.Envelope)) []
 func statusCommentEvent(t *testing.T, subject, filler, issue string, ids ...string) []byte {
 	t.Helper()
 	body := "Dispatch moved this issue: " + filler + "\n- " + issue
-	return alteredEvent(t, routed(t, issueEvent("PUB", "comment.created", map[string]any{
+	return alteredEvent(t, dispatchEventFrame(t, "PUB", "comment.created", map[string]any{
 		"id": "c-1", "body": body, "author": map[string]string{"kind": "system", "id": contracts.DispatchStatusCommentActor},
 		"references_changed": crossedReferences(ids...),
-	}), subject, ""), func(item *contracts.Envelope) {
+	}, subject, ""), func(item *contracts.Envelope) {
 		item.PayloadSummary = contracts.DispatchPayloadSummary("PUB-1", "comment.created", body)
 	})
 }
@@ -232,6 +233,37 @@ func TestAnOversizedEventIsCutForItsRegistrationAndForItsSocketsToken(t *testing
 			answer(rig.client, frame)
 			requireFenceNext(t, rig.relay, rig.client, session, seq)
 		})
+	}
+}
+
+// A pause probe's notice names the projects that the registration holds at the probe, not those that
+// the frame's first copy was judged by. Control: a probe that leaves the frame's projects as they were.
+func TestAProbesNoticeNamesTheProjectsOfTheRegistrationAtTheProbe(t *testing.T) {
+	t.Parallel()
+	const limit = 4 << 10
+	const session = "ses_notice_probe_projects"
+	fake := clocktest.New(time.Unix(0, 0))
+	window := newNoticeAckWindow(t)
+	rig := newCrossedNoticeRig(t, testnats.URL(t), limit, session, []string{"ALT", "PUB"}, []string{"PUB"}, window.configure,
+		func(relays *sessionRelays) { relays.clock = fake })
+	rig.register(t)
+	window.require(t, rig.relay.consumers, session)
+	rig.store(t, crossedEvent(t, contracts.LegacyAgentSubject(session), strings.Repeat("t", limit)))
+	next := func(copied, projects string) *natsgo.Msg {
+		t.Helper()
+		relayed := nextRelayed(t, rig.relayed)
+		if named := relayed.Header[bus.RelayHeaderProjects]; !relayNoticeClaimed(relayed.Data) || !slices.Equal(named, []string{projects}) {
+			t.Fatalf("%s names %s %q in %.300s, want a notice that names %q", copied, bus.RelayHeaderProjects, named, relayed.Data, projects)
+		}
+		return relayed
+	}
+	first := next("the first copy", "ALT PUB")
+
+	expireReceiptWait(t, fake)
+	fake.AwaitArmedAt(t, "the paused relay's first probe", fake.Now().Add(relayPauseFirst))
+	requireStatus(t, rig.edge.subscribe(t, rig.edge.namedToken(session, "PUB"), session), http.StatusOK, "register the session again with a token of fewer projects")
+	if probe := next("the probe's copy", "PUB"); probe.Reply != first.Reply {
+		t.Fatalf("UNKNOWN: the second notice answers on %s and the first on %s, want one subject, since a probe sends its frame again", probe.Reply, first.Reply)
 	}
 }
 

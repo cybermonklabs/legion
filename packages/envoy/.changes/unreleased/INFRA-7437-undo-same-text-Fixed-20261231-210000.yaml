@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  After an Undo or Redo in a document, the page on which it was pressed, every other open page and the
+  stored text hold the same text. Where an earlier Undo had already brought the text back, the letters
+  could stand in another order everywhere but on that page.
+  An Undo in a line that an earlier Undo had brought back and that somebody else then deleted no longer
+  fails.
+time: 2026-12-31T21:00:00Z
+custom:
+  Issue: INFRA-7437

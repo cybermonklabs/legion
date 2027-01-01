@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -22,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const bootReadsOwner = "cybermonklabs"
@@ -135,7 +134,7 @@ func (g *bootReadsGitHub) set(path string, value any) {
 
 func (g *bootReadsGitHub) awaitStatusRead(n int) {
 	g.t.Helper()
-	bootReadsAwait(g.t, fmt.Sprintf("GraphQL read %d of %s at H1", n, bootReadsMarked), func() (string, bool) {
+	testwait.Until(g.t, fmt.Sprintf("GraphQL read %d of %s at H1", n, bootReadsMarked), func() (string, bool) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		return fmt.Sprintf("%d reads", g.statusReads), g.statusReads >= n

@@ -89,7 +89,7 @@ Each item below names a case and how it is driven, then what must hold for it to
   When it fails, the run stops there, since every later case reads what the sync imported:
   a note that writes an edge with no kind fails here, with the parser's refusal as `last_error`
 
-- `the-tree-answers-each-kind` — `GET /api/v1/projects/ACME/architecture`
+- `the-tree-answers-each-kind` — `GET /api/v2/projects/ACME/architecture`
 
   each component's `dependencies` is its note's edges, each `{id, kind}` with the kind its note writes, compared as a whole set per note, and no edge answers a kind other than `build` or `runtime`.
   A component that answers no `dependencies` reads as each of its `depends_on` targets with no kind

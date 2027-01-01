@@ -17,7 +17,8 @@ body: |-
   SEARCH_TIMEOUT` naming the search's bound. All the reads after the page but the display trees'
   run in one snapshot on one connection, which reads the reader's access again, so an item of a
   project that the reader lost while the search ran keeps what the page had and gets nothing
-  newer.
+  newer. The meaning stage's read of the vector fill's record runs under what is left of the
+  stage's bound.
 time: 2026-12-24T20:43:54Z
 custom:
   Issue: INFRA-7302

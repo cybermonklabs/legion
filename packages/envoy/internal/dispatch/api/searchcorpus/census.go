@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -52,10 +54,22 @@ func FromArchive(ctx context.Context, database *store.Store) error {
 // which contain generated UUIDs or physical transaction IDs. For search_text_versions_spec.fill_token
 // it records whether the token matches the fill cursor, since only that comparison affects searches.
 func Digest(ctx context.Context, database *store.Store, tables []string) (string, error) {
+	return digestRows(ctx, database.Pool, tables)
+}
+
+type digestReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func digestRows(ctx context.Context, conn digestReader, tables []string) (string, error) {
+	return digestRowsWith(ctx, conn, tables, digestQuery)
+}
+
+func digestRowsWith(ctx context.Context, conn digestReader, tables []string, query func(string) string) (string, error) {
 	sum := sha256.New()
 	for _, table := range slices.Sorted(slices.Values(tables)) {
 		var digest string
-		if err := database.Pool.QueryRow(ctx, digestQuery(table)).Scan(&digest); err != nil {
+		if err := conn.QueryRow(ctx, query(table)).Scan(&digest); err != nil {
 			return "", fmt.Errorf("digest the rows of %s: %w", table, err)
 		}
 		fmt.Fprintf(sum, "%q %s\n", table, digest)
@@ -76,9 +90,63 @@ func digestQuery(table string) string {
 		columns = `(to_jsonb(t) - 'fill_token') || jsonb_build_object('fill_token_current',
 			t.fill_token = (select token from public.search_text_versions_fill where id = 1))`
 	}
+	return rowDigestQuery(table, "("+columns+")::text")
+}
+
+func rowDigestQuery(table, value string) string {
 	return `select md5(coalesce(string_agg(row_digest, '' order by row_digest collate "C"), ''))
-		  from (select md5((` + columns + `)::text) as row_digest
+		  from (select md5(` + value + `) as row_digest
 		          from ` + pgx.Identifier{"public", table}.Sanitize() + ` t) rows`
+}
+
+func archiveDigest(ctx context.Context, conn digestReader, tables []string) (string, error) {
+	omitted := map[string]string{
+		"artifact_versions":         "id",
+		"search_coverage_issues":    "inputs",
+		"search_text_versions_fill": "token",
+		"search_text_versions_spec": "fill_token",
+	}
+	var columns map[string][]string
+	if err := conn.QueryRow(ctx, `
+		select jsonb_object_agg(relname, columns)
+		  from (
+		    select c.relname, array_agg(a.attname order by a.attnum) as columns
+		      from pg_catalog.pg_class c
+		      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		      join pg_catalog.pg_attribute a on a.attrelid = c.oid
+		     where n.nspname = 'public' and c.relname::text = any($1::text[])
+		       and a.attnum > 0 and not a.attisdropped
+		     group by c.relname
+		  ) shapes`, slices.Sorted(maps.Keys(omitted))).Scan(&columns); err != nil {
+		return "", fmt.Errorf("read the nearest archive table columns: %w", err)
+	}
+	rows := make(map[string]string, len(omitted))
+	for table, skip := range omitted {
+		names := columns[table]
+		if len(names) < 2 || !slices.Contains(names, skip) {
+			return "", fmt.Errorf("missing archive digest columns for %s", table)
+		}
+		var fields []string
+		for _, name := range names {
+			if name != skip {
+				fields = append(fields, pgx.Identifier{"t", name}.Sanitize())
+			}
+		}
+		if table == "search_text_versions_spec" {
+			fields = append(fields, `t.fill_token = (select token from public.search_text_versions_fill where id = 1)`)
+		}
+		rows[table] = "row(" + strings.Join(fields, ", ") + ")"
+	}
+
+	// PostgreSQL sends the same typed fields without rendering large vectors and text as JSON.
+	// The database clones come from the same migrated cluster, so their type IDs agree.
+	return digestRowsWith(ctx, conn, tables, func(table string) string {
+		row := rows[table]
+		if row == "" {
+			row = "t"
+		}
+		return rowDigestQuery(table, "pg_catalog.record_send("+row+")")
+	})
 }
 
 // keepCensus writes corpus, as JSON, as key's row of CensusTable, after every write and measure of

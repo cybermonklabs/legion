@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -27,38 +29,33 @@ import (
 )
 
 const (
-	proxyListed  = "listed@d.example"
-	proxyOutside = "outside@d.example"
-	// proxyNoCommit is a commit that the GitHub of these tests does not have.
+	proxyListed   = "listed@d.example"
+	proxyOutside  = "outside@d.example"
 	proxyNoCommit = "9999999999999999999999999999999999999999"
 )
 
-var proxyPullTitles = map[int]string{
+var proxyTitles = map[int]string{
 	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep",
 	807: "tapir report", 808: "tapir branch", 809: "quince report", 810: "serval audit", 811: "dingo audit",
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
-	822: "okapi report", 823: "tanager draft",
+	822: "okapi report", 823: "tanager draft", 824: "VAULT-1: numbat report", 825: "siskin report", 826: "VAULT-1: tamarin draft",
+	834: "markhor files", 835: "kowari comment", 836: "tuatara review", 837: "zebu slash", 838: "dugong issue", 839: "potoroo query", 840: "bilby clone",
 	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft",
+	908: "VAULT-1: caracal draft", 918: "medlar files", 919: "medlar comment",
 }
 
-// proxyIssueTitles are the titles that GitHub answers for pull requests read as issues, where the
-// title changed between that read and the one as a pull request.
 var proxyIssueTitles = map[int]string{823: "VAULT-1: tanager draft"}
 
-// proxyPullBranches are the branches of pull requests that GitHub alone knows.
 var proxyPullBranches = map[int]string{818: "vault-1-gharial", 819: "hub-1-quince"}
 
 const (
-	// proxyIssueAlone is an issue of GitHub's that is no pull request.
-	proxyIssueAlone = 809
-	// proxyUnreadPull is a pull request that the GitHub of these tests answers as an issue alone.
-	proxyUnreadPull = 820
-	// proxyTransferred is the number, under an old name, of an issue that is #807 now.
+	proxyUnreadPull  = 820
 	proxyTransferred = 821
 )
 
-// proxyRenamed are the old names that the GitHub of these tests answers with what stands under the new.
+var proxyIssuesAlone = []int{809, 824, 825}
+
 var proxyRenamed = map[string]string{"acme/old-web": "acme/web", "acme/old-vault": "acme/vault"}
 
 func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
@@ -74,16 +71,16 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 		if now, renamed := proxyRenamed[repository]; renamed {
 			repository = now
 			if number == proxyTransferred {
-				number = 807
+				number = 825
 			}
 		}
-		title, ok := proxyPullTitles[number]
+		title, ok := proxyTitles[number]
 		asPull := strings.Contains(r.URL.Path, "/pulls/")
 		if asPull && number == proxyUnreadPull {
 			answer(w, http.StatusBadGateway, `{"message":"Server Error"}`)
 			return
 		}
-		if !ok || asPull && number == proxyIssueAlone {
+		if !ok || asPull && slices.Contains(proxyIssuesAlone, number) {
 			documentation := "issues/issues#get-an-issue"
 			if asPull {
 				documentation = "pulls/pulls#get-a-pull-request"
@@ -94,7 +91,7 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 		kind := fmt.Sprintf(`"repository_url":"https://api.github.com/repos/%s"`, repository)
 		if asPull {
 			kind = fmt.Sprintf(`"head":{"ref":%q},"base":{"repo":{"full_name":%q}}`, proxyPullBranches[number], repository)
-		} else if number != proxyIssueAlone {
+		} else if !slices.Contains(proxyIssuesAlone, number) {
 			kind += `,"pull_request":{}`
 			title = cmp.Or(proxyIssueTitles[number], title)
 		}
@@ -146,7 +143,7 @@ func seedProxyHead(t *testing.T, database *store.Store, number int, issue string
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
 			checked_at, facts_at, pull_repository_id, pull_request_id)
 		values ('acme/web', $1::integer, $2, 'feature', 'main', 'open', nullif($3, ''), $4, $5, now(), now(), case when $6 then now() end, 8, $1::integer)`,
-		number, fmt.Sprintf("%040d", number), issue, proxyPullTitles[number], fmt.Sprintf("https://github.com/acme/web/pull/%d", number), asFacts)
+		number, fmt.Sprintf("%040d", number), issue, proxyTitles[number], fmt.Sprintf("https://github.com/acme/web/pull/%d", number), asFacts)
 }
 
 func setProxyVisibility(t *testing.T, database *store.Store, project, visibility string) {
@@ -226,7 +223,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	seedProxyHead(t, database, 811, "VAULT-1", true)
 	merged := time.Now().UTC()
 	for number, issue := range map[int]string{806: "VAULT-1", 810: "VAULT-1", 811: "HUB-1"} {
-		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: number, Title: proxyPullTitles[number],
+		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: number, Title: proxyTitles[number],
 			URL: fmt.Sprintf("https://github.com/acme/web/pull/%d", number), Author: "octocat", CreatedAt: &merged, MergedAt: &merged, IssueKey: &issue}); err != nil {
 			t.Fatalf("store the delivery of acme/web#%d: %v", number, err)
 		}

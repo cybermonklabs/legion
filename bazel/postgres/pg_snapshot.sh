@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# != 7)); then
-  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER TAR OUT
-Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory, stop it, and write its cluster to OUT, the same bytes from the same inputs on machines with one GNU libc version." >&2
+if (($# < 7)); then
+  echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER TAR OUT [BUILDER_ARG ...]
+Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory and arguments, stop it, and write its cluster to OUT." >&2
   exit 2
 fi
 launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4 builder=$5 tar=$6 out=$7
 libc=$(LC_ALL=C getconf GNU_LIBC_VERSION)
-FIXED_CLOCK=$("$builder" clock)
+FIXED_CLOCK=$("$builder" clock "${@:8}")
 export FIXED_CLOCK
 work=$(mktemp -d /tmp/pg-snapshot.XXXXXXXX)
 data=$work/pg-5432
@@ -48,60 +48,33 @@ if [[ $collation != "c|en_US.utf8|${libc#glibc }" ]]; then
 fi
 printf 'PostgreSQL snapshot: %s; collation %s\n' "$libc" "$collation"
 
-"$builder" "$work" || fail "$builder failed"
+pack_cluster() {
+  local directory=$1 output=$2
+  (umask 077 && printf '%s\n' "$libc" >"$directory/made-with-libc")
+  (cd "$directory" && find . -mindepth 1 ! -name postmaster.opts ! -name pgstat.stat ! -name pg_internal.init -print0) |
+    LC_ALL=C sort -z |
+    "$tar" --zstd -cf "$output" --null --no-recursion -T - --format=ustar --mtime=@0 \
+      --uid=0 --gid=0 --uname='' --gname='' -C "$directory"
+}
+
+"$builder" "$work" "${@:8}" || fail "$builder failed"
 "$bin/pg_ctl" -D "$data" -w -m fast stop
 if [[ ${PG_SNAPSHOT_CHECK_FILL:-} == 1 ]]; then
-  # The fill's triggers store transaction IDs. Independent copies of the stopped base have
-  # the same next ID, so the check can compare every byte, including the stored IDs.
-  cp -a --reflink=auto -- "$data" "$work/fresh"
-  key=$("$builder" dump-key)
-  for side in checked fresh; do
-    if [[ ${PG_SNAPSHOT_STEPPED_CLOCK:-} == 1 ]]; then
-      printf '\0\0\0\0\0\0\0\0' >"$FIXED_CLOCK_STEP"
-    fi
-    # At this path pg_ctl can reuse the initial server's command line from postmaster.opts.
-    LD_PRELOAD=$clock LOCPATH="$PWD/${locale%/C.utf8/LC_CTYPE}" TZ=UTC \
-      "$bin/pg_ctl" -D "$data" -l "$log" -w restart || fail "start the $side copy"
-    filled=$("$builder" fill-copy "$work") || fail "fill the $side copy"
-    [[ $filled != *$'\n'* ]] || fail "the $side copy must report its filled templates on one line"
-    read -r -a templates <<<"$filled"
-    ((${#templates[@]} > 0)) || fail "the $side copy returned no filled templates"
-    for template in "${templates[@]}"; do
-      [[ $template =~ ^dispatch_snapshot_[0-9a-f]{16}$ ]] || fail "invalid filled template name"
-      dump=$work/$side-$template.dump
-      [[ ! -e $dump ]] || fail "duplicate filled template $template in the $side copy"
-      "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
-        -c "alter database \"$template\" with allow_connections true" || fail "open the $side template to dump it"
-      "$bin/pg_dump" --no-password --restrict-key="$key" -h "$work" -U postgres -d "$template" \
-        >"$dump" || fail "dump the $side template"
-      [[ -s $dump ]] || fail "empty dump of $template in the $side copy"
-      "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
-        -c "alter database \"$template\" with allow_connections false" || fail "close the $side template"
-    done
-    "$bin/pg_ctl" -D "$data" -w -m fast stop
-    if [[ $side == checked ]]; then
-      checked_templates=$filled
-      mv -- "$data" "$work/checked"
-      mv -- "$work/fresh" "$data"
-    fi
-  done
-  [[ $checked_templates == "$filled" ]] || fail "the checked and fresh copies hold different templates"
-  for template in "${templates[@]}"; do
-    cmp -- "$work/checked-$template.dump" "$work/fresh-$template.dump" || fail "the $template dumps differ"
-    printf 'snapshot dump check: %s independently filled copies agree on all %s bytes\n' \
-      "$template" "$(wc -c <"$work/checked-$template.dump")"
-  done
-  mv -- "$data" "$work/fresh"
-  mv -- "$work/checked" "$data"
+  pack_cluster "$data" "${PG_SNAPSHOT_REFERENCE:?}"
+  cp -- "$work/snapshot-fill-source" "${PG_SNAPSHOT_FILL_SOURCE:?}"
+  if [[ ${PG_SNAPSHOT_STEPPED_CLOCK:-} == 1 ]]; then
+    printf '\0\0\0\0\0\0\0\0' >"$FIXED_CLOCK_STEP"
+  fi
+  LD_PRELOAD=$clock LOCPATH="$PWD/${locale%/C.utf8/LC_CTYPE}" TZ=UTC \
+    "$bin/pg_ctl" -D "$data" -l "$log" -w restart || fail "start the candidate copy"
+  "$builder" fill-copy "$work" || fail "fill the candidate copy"
+  "$bin/pg_ctl" -D "$data" -w -m fast stop
 fi
 # PostgreSQL leaves unset bytes between the records of its log. The stopped cluster needs no record.
 LD_PRELOAD=$clock "$bin/pg_resetwal" -D "$data"
-# pg_server.sh reads it before it starts a copy. The archive holds the file's mode.
-(umask 077 && printf '%s\n' "$libc" >"$data/made-with-libc")
-
-# Left out: the command line, with this directory's name; the statistics, with their timings; and the
-# relation caches, with memory addresses. A server writes each again.
-(cd "$data" && find . -mindepth 1 ! -name postmaster.opts ! -name pgstat.stat ! -name pg_internal.init -print0) |
-  LC_ALL=C sort -z |
-  "$tar" --zstd -cf "$out" --null --no-recursion -T - --format=ustar --mtime=@0 \
-    --uid=0 --gid=0 --uname='' --gname='' -C "$data"
+pack_cluster "$data" "$out"
+if [[ ${PG_SNAPSHOT_CHECK_FILL:-} == 1 ]]; then
+  digest=$(sha256sum -- "$out")
+  printf '%s\n' "${digest%% *}" >"${PG_SNAPSHOT_ARCHIVE_DIGEST:?}"
+  printf '%s\n' "${work##*/}" >"${PG_SNAPSHOT_FILL_EXECUTION:?}"
+fi

@@ -51,6 +51,15 @@ import {
 } from "@legion/contracts/dispatch-text-rules";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 import { readRenderableFrame } from "./renderable-frame";
+import {
+  type CallSubagents,
+  rememberedAfter,
+  rememberList,
+  rememberResults,
+  resultSubagents,
+  type SubagentMemory,
+  withoutSubagents,
+} from "./subagent-memory";
 
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
 
@@ -70,6 +79,7 @@ export interface AgentConversation {
   readonly turn?: AgentStreamTurnFrame;
   readonly plan?: AgentStreamPlanFrame;
   readonly subagents?: AgentStreamSubagentsFrame;
+  readonly rememberedSubagents?: SubagentMemory | undefined;
   readonly applied: Readonly<Record<string, number>>;
 }
 
@@ -96,6 +106,12 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
   return {
     ...header,
     applied,
+    rememberedSubagents: rememberedAfter(
+      state.rememberedSubagents,
+      state.subagents,
+      boundary,
+      (toolCallId) => Object.hasOwn(applied, `t:${toolCallId}`)
+    ),
     messages: state.messages.filter(({ id }) => Object.hasOwn(applied, `m:${id}`)),
     results: Object.fromEntries(
       Object.entries(state.results).filter(([id]) => Object.hasOwn(applied, `t:${id}`))
@@ -142,6 +158,21 @@ function latestRowEach(frame: AgentStreamSubagentsFrame): AgentStreamSubagentsFr
   return { ...frame, subagents: frame.subagents.filter(({ id }, index) => last.get(id) === index) };
 }
 
+const callsOf = new WeakMap<readonly AgentStreamMessage[], ReadonlySet<string>>();
+
+function loadedCalls(messages: readonly AgentStreamMessage[]): ReadonlySet<string> {
+  let calls = callsOf.get(messages);
+  if (calls === undefined) {
+    calls = new Set(
+      messages.flatMap(({ parts }) =>
+        parts.flatMap((part) => (part.type === "tool-call" ? [part.toolCallId] : []))
+      )
+    );
+    callsOf.set(messages, calls);
+  }
+  return calls;
+}
+
 export function applyRenderableFrame(
   previous: AgentConversation,
   frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
@@ -155,12 +186,25 @@ export function applyRenderableFrame(
   const cleared = state.applied.conversation ?? 0;
   if (frame.kind === "tool-result") {
     if (frame.seq <= cleared) return state;
-    const key = `t:${frame.result.toolCallId}`;
-    if ((state.applied[key] ?? 0) >= frame.seq) return state;
+    const { toolCallId } = frame.result;
+    const key = `t:${toolCallId}`;
+    const rememberedSubagents = rememberResults(state.rememberedSubagents, state.subagents, [
+      [toolCallId, resultSubagents(frame.result)],
+    ]);
+    if ((state.applied[key] ?? 0) >= frame.seq) {
+      return rememberedSubagents === state.rememberedSubagents
+        ? state
+        : { ...state, rememberedSubagents };
+    }
+    const result = withoutSubagents(frame.result);
+    const onlySubagents =
+      result !== frame.result &&
+      JSON.stringify(result) === JSON.stringify(state.results[toolCallId]);
     return {
       ...state,
       applied: { ...state.applied, [key]: frame.seq },
-      results: { ...state.results, [frame.result.toolCallId]: frame.result },
+      rememberedSubagents,
+      results: onlySubagents ? state.results : { ...state.results, [toolCallId]: result },
     };
   }
   if (frame.kind === "commands") {
@@ -191,7 +235,15 @@ export function applyRenderableFrame(
   }
   if (frame.kind === "subagents") {
     if (state.subagents !== undefined && state.subagents.seq >= frame.seq) return state;
-    return { ...state, subagents: latestRowEach(frame) };
+    const subagents = latestRowEach(frame);
+    const loaded = loadedCalls(state.messages);
+    const rememberedSubagents = rememberList(
+      state.rememberedSubagents,
+      state.subagents,
+      subagents,
+      (toolCallId) => loaded.has(toolCallId) || Object.hasOwn(state.results, toolCallId)
+    );
+    return { ...state, rememberedSubagents, subagents };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     const key = "context";
@@ -397,6 +449,14 @@ export function mergeReplay(
       return pictured === known ? [] : [[id, pictured]];
     }
   );
+  const fence = state.applied.conversation ?? 0;
+  const rememberedSubagents = rememberResults(
+    state.rememberedSubagents,
+    state.subagents,
+    Object.keys(replay.results)
+      .filter((id) => (replay.applied[`t:${id}`] ?? 0) > fence)
+      .map((id) => [id, replay.rememberedSubagents?.get(id)] as const)
+  );
   const context = accept("context") ? replay.context : state.context;
   const commands = accept("commands") ? replay.commands : state.commands;
   const settings = accept("settings") ? replay.settings : state.settings;
@@ -404,7 +464,12 @@ export function mergeReplay(
     replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
       ? replay.turn
       : state.turn;
-  if (applied === undefined && !messagesChanged && incomingResults.length === 0) {
+  if (
+    applied === undefined &&
+    !messagesChanged &&
+    incomingResults.length === 0 &&
+    rememberedSubagents === state.rememberedSubagents
+  ) {
     return turn === undefined || turn === state.turn ? state : { ...state, turn };
   }
   const { context: _context, ...previous } = state;
@@ -412,6 +477,7 @@ export function mergeReplay(
     ...previous,
     applied: applied ?? state.applied,
     commands,
+    rememberedSubagents,
     messages:
       messagesChanged && byID !== undefined
         ? [...byID.values()].sort(compareMessages)
@@ -438,6 +504,7 @@ export function mergeHistory(
   const known = new Map(state.messages.map((message) => [message.id, message]));
   let updated: Map<string, AgentStreamMessage> | undefined;
   let pictured: Record<string, AgentStreamToolResult> | undefined;
+  const named: (readonly [string, CallSubagents | undefined])[] = [];
   let older = EMPTY_CONVERSATION;
   for (const value of frames) {
     const frame = readRenderableFrame(value);
@@ -457,6 +524,7 @@ export function mergeHistory(
         updated.set(previous.id, next);
       }
     } else if (frame.kind === "tool-result") {
+      named.push([frame.result.toolCallId, resultSubagents(frame.result)]);
       const result = state.results[frame.result.toolCallId];
       if (result === undefined || pageResultShows(state, frame.result)) {
         older = applyRenderableFrame(older, frame);
@@ -469,7 +537,13 @@ export function mergeHistory(
       }
     }
   }
-  if (older === EMPTY_CONVERSATION && updated === undefined && pictured === undefined) {
+  const rememberedSubagents = rememberResults(state.rememberedSubagents, state.subagents, named);
+  if (
+    older === EMPTY_CONVERSATION &&
+    updated === undefined &&
+    pictured === undefined &&
+    rememberedSubagents === state.rememberedSubagents
+  ) {
     return state;
   }
   const kept =
@@ -485,6 +559,7 @@ export function mergeHistory(
   return {
     ...state,
     ...(historyMessages === undefined ? {} : { historyMessages }),
+    rememberedSubagents,
     messages:
       older.messages.length === 0 ? kept : [...older.messages, ...kept].sort(compareMessages),
     results:

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -81,9 +83,9 @@ func startServer(ctx context.Context, database *store.Store) (searchcorpus.API, 
 		ServerURL:       serverURL,
 		Docs:            documents,
 		Events:          broker,
-		GraphDepsInput:  api.GraphDepsInput{QuestionMapETagKeys: keys.Derive(graph.QuestionMapETagKeyInfo)},
-		GitHubDepsInput: api.GitHubDepsInput{GitHubTokenKeys: keys},
-		SearchDepsInput: api.SearchDepsInput{Embedder: searchcorpus.Embedder{}},
+		GraphDepsInput:  graph.GraphDepsInput{QuestionMapETagKeys: keys.Derive(graph.QuestionMapETagKeyInfo)},
+		GitHubDepsInput: apigithub.GitHubDepsInput{GitHubTokenKeys: keys},
+		SearchDepsInput: search.SearchDepsInput{Embedder: searchcorpus.Embedder{}},
 		Logger:          logger,
 	})
 	if err != nil {

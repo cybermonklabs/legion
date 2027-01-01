@@ -777,7 +777,7 @@ func accessCaseAskRows() []accessCaseRow {
 		accessCaseNamesRow("5", "GET /api/v1/inbox (an open ask on the private project's document)", bob, accessCaseBob,
 			http.MethodGet, "/api/v1/inbox", "", "{document_ask}"),
 		accessCaseNamesRow("5", sessionAnswersRoute, bob, accessCaseBob, http.MethodGet,
-			"/api/v1/agents/"+apitest.BrokerTestSession+"/answers", "", "{list_ask}"),
+			"/api/v1/agents/{list_session}/answers", "", "{list_ask}"),
 		accessCaseCountRow("5", "GET /api/v2/projects/{key}/asks/waiting-count", bob, accessCaseBob,
 			"/api/v2/projects/{project}/asks/waiting-count"),
 		accessCaseAskedOfRow(),
@@ -917,33 +917,53 @@ func accessCaseEventHeadRow() accessCaseRow {
 }
 
 func accessCaseNodeRows() []accessCaseRow {
-	bob := apitest.UnlistedPerson
-	under := func(issue string) string { return "/api/v1/issues/" + issue }
-	lens := url.PathEscape(graphstore.KindLens + "/" + accessCasePrivateLens)
-	finding := func(*accessCaseWorld) string { return `{"text":"The import holds a lock."}` }
-	risk := func(*accessCaseWorld) string {
-		return `{"lens":"dispatch://lens/` + accessCasePrivateLens +
-			`","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
-	}
 	return []accessCaseRow{
-		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
-			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/nodes/{id}/findings",
-			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/nodes/" + lens + "/findings" }, finding,
-			accessCaseStatementsControl{
-				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/nodes/" + lens + "/findings" },
-				body:   finding,
-				status: http.StatusCreated,
-			}),
-		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
-			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/risks",
-			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/risks" }, risk,
-			accessCaseStatementsControl{
-				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/risks" },
-				body:   risk,
-				status: http.StatusBadRequest,
-				code:   "INVALID_POINTER",
-			}),
+		accessCaseLensWriteRow("POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
+			func(issue, lens string) string {
+				return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(graphstore.KindLens+"/"+lens) + "/findings"
+			},
+			func(string) string { return `{"text":"The import holds a lock."}` }, http.StatusCreated, ""),
+		accessCaseLensWriteRow("POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
+			func(issue, _ string) string { return "/api/v1/issues/" + issue + "/risks" },
+			func(lens string) string {
+				return `{"lens":"dispatch://lens/` + lens + `","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
+			}, http.StatusBadRequest, "INVALID_POINTER"),
 	}
+}
+
+func accessCaseLensWriteRow(request string, path func(issue, lens string) string, body func(lens string) string, status int, code string) accessCaseRow {
+	const number = "9"
+	reader := apitest.UnlistedPerson
+	return accessCaseRow{number: number, request: request, reader: reader,
+		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
+			t.Helper()
+			key := func(what string) string { return accessCaseKey(number, request, reader, what) }
+			stored := func() (rows int64) {
+				t.Helper()
+				if err := world.Database.Pool.QueryRow(t.Context(), `select (select count(*) from graph_nodes)
+					+ (select count(*) from graph_tuples) + (select count(*) from events)`).Scan(&rows); err != nil {
+					t.Fatalf("count what a write of a lens stores: %v", err)
+				}
+				return rows
+			}
+			before := stored()
+			twin := accessCaseBob.send(t, world, http.MethodPost, path(world.shown.issue, accessCaseMissingLens), body(accessCaseMissingLens), key("twin"))
+			notes.Take(world, "a lens nobody holds", reader, twin)
+			hidden := accessCaseBob.send(t, world, http.MethodPost, path(world.shown.issue, accessCasePrivateLens), body(accessCasePrivateLens), key("hidden"))
+			notes.Take(world, "the private project's lens", reader, hidden)
+			wrote := stored() != before
+			owner := accessCaseAlice.send(t, world, http.MethodPost, path(world.hidden.issue, accessCasePrivateLens), body(accessCasePrivateLens), key(apitest.BrokerTestPerson))
+			notes.Take(world, "the control on "+world.hidden.project, apitest.BrokerTestPerson, owner)
+			if got := apitest.GateRefusalOf(owner).Code; owner.Code != status || code != "" && got != code {
+				t.Errorf("%s / %s: alice's control is answered %d %s, want %d %s: the route did not reach the private lens, so this reading sees nothing",
+					number, request, owner.Code, strings.TrimSpace(owner.Body.String()), status, code)
+			}
+			same := accessCaseReplacer(world.absent, world.absent, []string{key("twin"), key("hidden")})
+			if len(apitest.AnswerDifferences(hidden, twin, same)) == 0 && !wrote {
+				return accessCaseHidden
+			}
+			return accessCaseLeaks
+		}}
 }
 
 func accessCaseIssueListRows() []accessCaseRow {
@@ -1195,8 +1215,8 @@ func TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps(t *testing.T)
 		return seen[0].body
 	}
 	const (
-		first  = "42.1735689600000000"
-		second = "42.1735689600000001"
+		first  = "r1:42.1735689600000000"
+		second = "r1:42.1735689600000001"
 	)
 	response := func(cursor string) string { return `{"items":[],"total":0,"cursor": ` + strconv.Quote(cursor) + `}` }
 	for _, pair := range []struct {
@@ -1205,16 +1225,17 @@ func TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps(t *testing.T)
 	}{
 		{"same_event_at_different_times", response(first), response(second), true},
 		{"same_event_with_different_unsettled_times", response(first + ".1735689599000000"), response(second + ".1735689599000001"), true},
-		{"different_event_IDs", response(first), response("43.1735689600000000"), false},
-		{"zero_created_at", response(first), response("42.0"), false},
-		{"missing_created_at", response("42.0"), response("42"), false},
+		{"different_event_IDs", response(first), response("r1:43.1735689600000000"), false},
+		{"zero_created_at", response(first), response("r1:42.0"), false},
+		{"missing_created_at", response("r1:42.0"), response("r1:42"), false},
 		{"missing_unsettled", response(first), response(first + ".1735689599000000"), false},
 		{"malformed_zero_unsettled", response(first), response(first + ".0"), false},
-		{"malformed_timestamp", response(first), response("42.01735689600000000"), false},
-		{"malformed_overflow", response(first), response("42.9223372036854775808"), false},
+		{"malformed_timestamp", response(first), response("r1:42.01735689600000000"), false},
+		{"malformed_overflow", response(first), response("r1:42.9223372036854775808"), false},
+		{"legacy_cursor", response("42.1735689600000000"), response("42.1735689600000001"), false},
 		{"missing_cursor", response(first), `{"items":[],"total":0}`, false},
 		{"empty_cursor", response(""), `{"items":[],"total":0}`, false},
-		{"duplicate_cursor", `{"cursor":"` + first + `","cursor":"42.0"}`, `{"cursor":"` + second + `","cursor":"42.0"}`, false},
+		{"duplicate_cursor", `{"cursor":"` + first + `","cursor":"r1:42.0"}`, `{"cursor":"` + second + `","cursor":"r1:42.0"}`, false},
 		{"nested_cursor", `{"cursor":"` + first + `","items":[{"cursor":"` + first + `"}]}`, `{"cursor":"` + first + `","items":[{"cursor":"` + second + `"}]}`, false},
 		{"cursor_shaped_text", `{"cursor":"` + first + `","items":[{"text":"cursor ` + first + `"}]}`, `{"cursor":"` + first + `","items":[{"text":"cursor ` + second + `"}]}`, false},
 	} {

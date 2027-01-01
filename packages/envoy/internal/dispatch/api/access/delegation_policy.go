@@ -1,0 +1,75 @@
+package access
+
+import (
+	"fmt"
+
+	"net/http"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+// DelegationPolicyFaults returns one fault for each route of table whose grant to a delegation-only
+// token that token's gate cannot enforce. It judges the body of a row alone: an /api/v1 route file
+// declares none, and the gate reads that body itself.
+func DelegationPolicyFaults(table []core.ApiRoute) []string {
+	var faults []string
+	for _, route := range table {
+		if fault := delegationFault(route); fault != "" {
+			faults = append(faults, route.Method+" "+route.Pattern+" "+fault)
+		}
+	}
+	slices.Sort(faults)
+	return faults
+}
+
+func delegationFault(route core.ApiRoute) string {
+	operation, state, body := route.Delegation, route.DelegationState, route.Body
+	switch {
+	case operation == "" && state == "" && !route.DelegationRead:
+		return ""
+	case route.DelegationRead && (operation != "" || state != ""):
+		return "mixes a computation read with a write"
+	case route.DelegationRead && (route.Method != http.MethodPost || (route.Kind != core.KindComputation && !route.StoresNothing)):
+		return "states a computation read but is no POST computation that stores nothing"
+	case !route.DelegationRead && DelegationMembers(operation) == nil:
+		return "names no text answer operation"
+	case route.Version == core.ApiV1 && !route.Columns:
+		return ""
+	case !route.Decoded():
+		return "states a delegation grant, and the decoder does not read it"
+	case route.DelegationRead:
+		return ""
+	case state == "" && body.Kind == core.BodyStateUnion:
+		return "names no state for a delegated write, and takes several operations by state"
+	case state != "" && (body.Kind != core.BodyStateUnion || body.Arms[state] == nil):
+		return fmt.Sprintf("names the state %s for a delegated write, which it does not declare", state)
+	case state == "" && body.Kind != core.BodyJSON:
+		return "does not read a text answer's JSON body"
+	}
+	return ""
+}
+
+var (
+	delegationCommentMembers      = []string{"body", "actor", "anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "turn"}
+	delegationCommentReplyMembers = []string{"body", "actor", "target", "attempt", "reply_to_block", "quote", "occurrence"}
+	delegationMessageMembers      = []string{"body", "actor", "in_reply_to", "in_reply_to_block", "quote", "occurrence"}
+	delegationMessageReplyMembers = []string{"body", "actor", "attempt", "in_reply_to_block", "quote", "occurrence"}
+	delegationResolveMembers      = []string{"actor"}
+)
+
+func DelegationMembers(operation core.DelegationWriteForAPI) []string {
+	switch operation {
+	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
+		return delegationCommentMembers
+	case core.DelegationCommentReplyForAPI:
+		return delegationCommentReplyMembers
+	case core.DelegationIssueMessageForAPI:
+		return delegationMessageMembers
+	case core.DelegationMessageReplyForAPI:
+		return delegationMessageReplyMembers
+	case core.DelegationResolveForAPI:
+		return delegationResolveMembers
+	}
+	return nil
+}
