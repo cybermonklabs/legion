@@ -90,11 +90,7 @@ type branchParameterFields struct {
 type requiredSetIdentity struct {
 	Repo                string             `json:"repo"`
 	Profile             string             `json:"profile"`
-	DispatchAppID       *int64             `json:"dispatch_app_id,omitempty"`
 	Target              *requiredSetTarget `json:"target,omitempty"`
-	BeforeTaken         *time.Time         `json:"before_taken,omitempty"`
-	RollbackStarted     *time.Time         `json:"rollback_started,omitempty"`
-	CIWorkflow          workflowFile       `json:"ci_workflow"`
 	MainRulesScope      *branchObservation `json:"main_rules_scope,omitempty"`
 	MainProtectionScope *branchObservation `json:"main_protection_scope,omitempty"`
 }
@@ -119,14 +115,6 @@ type protectionResponse struct {
 			AppID   *int64 `json:"app_id"`
 		} `json:"checks" strict:"optional"`
 	} `json:"required_status_checks" strict:"optional"`
-}
-
-type workflowFile struct {
-	Repo string `json:"repo,omitempty"`
-	Path string `json:"path"`
-	Ref  string `json:"ref"`
-	SHA  string `json:"sha"`
-	Text string `json:"text"`
 }
 
 type stagingRecord struct {
@@ -200,6 +188,10 @@ type stagingRead struct {
 	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`
 	Pushes    []stagingPushRead `json:"pushes"`
+	// MainRuns are the build service's runs of main that Dispatch records for a staging the build
+	// service tested. A record that holds none, not even an empty list, did not read them, so an
+	// empty list is kept when the record is written.
+	MainRuns []buildMainRead `json:"main_runs,omitzero" strict:"optional"`
 }
 
 type stagingPushRead struct {
@@ -210,6 +202,8 @@ type stagingPushRead struct {
 	SentAt     *time.Time         `json:"sent_at,omitempty"`
 	Run        int64              `json:"run"`
 	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
+	// Build is the build service's run of a push of a staging the build service tested.
+	Build *buildService `json:"build,omitempty"`
 }
 
 type goalJournalRow struct {
@@ -285,13 +279,9 @@ type goalRecord struct {
 	FirstGroupAt       time.Time        `json:"first_group_at"`
 	PullRequests       []pullRequest    `json:"pull_requests"`
 	Merged             []int            `json:"merged"`
-	MergedBefore       []int            `json:"merged_before"`
 	MainHistory        *goalHistory     `json:"main_history"`
 	Groups             []groupRecord    `json:"groups"`
 	Runs               []workflowRun    `json:"runs"`
-	JobMinutes         json.RawMessage  `json:"job_minutes,omitempty"`
-	JobMinutesFile     string           `json:"job_minutes_file,omitempty"`
-	JobMinutesError    string           `json:"job_minutes_error,omitempty"`
 	Stagings           []stagingRead    `json:"stagings"`
 	Journal            []goalJournalRow `json:"journal"`
 	Landed             []landedRecord   `json:"landed"`
