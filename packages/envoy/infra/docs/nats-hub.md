@@ -2683,12 +2683,10 @@ A refusal names each server, each account and the kind of what differs:
 ### The comparison on another build of nats-server
 
 **Before you give a hub's servers another build of nats-server,** show that the comparison holds on that build.
-At a commit of this repository, on Linux, give the test the absolute path of the finished program:
+At a commit of this repository, on Linux, name the absolute path of the finished program in the shell and run the test with `bazel run`:
 
 ```bash
-bazel test //packages/envoy/infra/serversbuild:serversbuild_natslive_test \
-  --test_env=NATS_SERVER_PROGRAM=/path/to/nats-server \
-  --nocache_test_results --test_output=all --test_arg=-test.v
+NATS_SERVER_PROGRAM=/path/to/nats-server bazel run //packages/envoy/infra/serversbuild:serversbuild_natslive
 ```
 
 The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
@@ -2696,11 +2694,10 @@ It compares them with the file in both ways: signed in to the hub, and at the mo
 Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
 
 - The log holds the SHA-256 of the program, and the version and the commit that each server reports.
-- Bazel knows the program by its path alone.
-  Without `--nocache_test_results` it can repeat the result of another program that had the same path.
-- Keep the program outside `/tmp`, since Bazel's `linux-sandbox` gives each test an empty `/tmp` of its own.
+- `bazel run` gives the test the shell's environment and keeps no result, so each run compares the program that the path names at that time.
+- The target is no test (`go_test_by_hand`, `bazel/go/by_hand.bzl`), so no test run selects it: a full run of `main` runs the manual test targets too, and it has no such program.
 - The test fails where `NATS_SERVER_PROGRAM` is empty or not set.
-- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way.
+- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way and leaves this test out.
   It fails where the variable is set, so that it cannot pass in place of this one.
 
 ### The comparison in a deploy
