@@ -1,9 +1,10 @@
 import { Chip, type ChoiceTone } from "./Chip";
 import { CONTROL_WRAP } from "./control-size";
+import type { MarkedValue } from "./marked-value";
 
 interface ChoiceChip<Value extends string = string> {
   readonly label: string;
-  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+  readonly marks?: MarkedValue["marks"];
   readonly value: Value;
   readonly tone?: ChoiceTone;
 }
@@ -11,6 +12,7 @@ interface ChoiceChip<Value extends string = string> {
 export interface ChoiceChipsProps<Value extends string = string> {
   readonly choices: readonly ChoiceChip<Value>[];
   readonly label?: string;
+  readonly marks?: MarkedValue["marks"];
   readonly onChange: (value: NoInfer<Value>) => void;
   readonly smallOnPhone?: boolean;
   readonly value: NoInfer<Value>;
@@ -19,10 +21,10 @@ export interface ChoiceChipsProps<Value extends string = string> {
 export function ChoiceChips<Value extends string>({
   choices,
   label,
+  marks,
   onChange,
   smallOnPhone = false,
   value,
-  ...marks
 }: ChoiceChipsProps<Value>) {
   const Row = label === undefined ? "div" : "fieldset";
   return (
