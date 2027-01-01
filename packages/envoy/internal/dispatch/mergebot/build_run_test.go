@@ -23,6 +23,7 @@ type buildStagings struct {
 	ended                []StagingVerdict
 	unknown              []string
 	stalled              []string
+	stalledAt            []StagingProgress
 	pushes               []StagingPush
 	pushParents          []buildPushParent
 	cancels              map[string]int
@@ -61,8 +62,9 @@ func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UU
 	return true, nil
 }
 
-func (s *buildStagings) EndStalledStaging(_ context.Context, _ string, _ uuid.UUID, _ StagingProgress, reason, _ string, _ map[int]string) (bool, error) {
+func (s *buildStagings) EndStalledStaging(_ context.Context, _ string, _ uuid.UUID, expected StagingProgress, reason, _ string, _ map[int]string) (bool, error) {
 	s.stalled = append(s.stalled, reason)
+	s.stalledAt = append(s.stalledAt, expected)
 	return true, nil
 }
 

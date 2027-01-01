@@ -51,10 +51,19 @@ func (r *buildRig) baseFails(labels ...string) {
 
 func (r *buildRig) failWithFiles(labels ...string) {
 	r.t.Helper()
+	r.failWithEditedFiles(nil, labels...)
+}
+
+func (r *buildRig) failWithEditedFiles(edit func(label string, f *FailedTargetsFile), labels ...string) {
+	r.t.Helper()
 	parts := r.toParts(jobRun{})
 	for i, label := range labels {
 		objects := r.partObjects(i+1, 3, map[string]string{label: "failed"})
-		objects[BuildFailedObject] = mustJSON(r.failureOf(label))
+		file := r.failureOf(label)
+		if edit != nil {
+			edit(label, file)
+		}
+		objects[BuildFailedObject] = mustJSON(file)
 		r.run(parts[i], jobRun{objects: objects})
 	}
 }
@@ -156,23 +165,29 @@ func TestBuildRestartKeepsTheBaseFailuresLeftOut(t *testing.T) {
 	}
 }
 
-// A restarted placeholder cause whose base builds cannot be read again, or no longer give the
-// failures that the cause left out, gives no verdict: the bot tries again, and StagingStallAfter
-// after the run's result the staging ends stalled, with no member judged. No cause drops a failure
-// that the base already has.
+// A restarted placeholder cause whose base builds cannot be read again, are gone, or no longer give
+// the failures that the cause left out, gives no verdict: the bot tries again, and
+// StagingStallAfter after the run's result the staging ends stalled at the judged push, with no
+// member judged. No cause drops a failure that the base already has. A gone base build counts as
+// lost before the bot reads the members' changes, so a member read that keeps failing cannot hold
+// the staging open.
 func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 	t.Parallel()
-	for _, lost := range []string{"unreadable", "gone"} {
+	for _, lost := range []string{"unreadable", "gone", "gone_beside_a_part_that_reads_members", "changed"} {
 		t.Run(lost, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
 			r.baseFails("//a:a_test")
-			r.failWithFiles("//a:a_test", "//b:b_test")
+			r.failWithEditedFiles(func(label string, f *FailedTargetsFile) {
+				if lost == "gone_beside_a_part_that_reads_members" && label == "//b:b_test" {
+					f.Infrastructure, f.InfrastructureExit = "the worker lost its disk", 1
+				}
+			}, "//a:a_test", "//b:b_test")
 			b, stagings := r.bot()
 			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"b/b.go"}}}}
 			r.stepBot(b)
-			if len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun {
-				t.Fatalf("pushes %+v; want the second run", stagings.pushes)
+			if len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun || !slices.Equal(stagings.pushes[0].Named, []string{"//b:b_test"}) {
+				t.Fatalf("pushes %+v; want the second run of //b:b_test alone", stagings.pushes)
 			}
 			stagings.pushes = nil
 			r.draftInWindow(b, 2)
@@ -183,6 +198,12 @@ func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 				r.jr.events = slices.DeleteFunc(r.jr.events, func(e BuildEvent) bool { return e.Staging == rigBaseBuild.Staging })
 			}
 			r.jr.mu.Unlock()
+			switch lost {
+			case "gone_beside_a_part_that_reads_members":
+				b.StagingGitHub = memberChanges{err: errors.New("GitHub answered 502")}
+			case "changed":
+				r.baseFails("//c:c_test")
+			}
 			if err := r.stepBotErr(b); err == nil || len(stagings.ended)+len(stagings.unknown)+len(stagings.stalled) != 0 {
 				t.Fatalf("step: %v; ends %v %v %v; want an error and no end before StagingStallAfter", err, stagings.ended, stagings.unknown, stagings.stalled)
 			}
@@ -192,6 +213,9 @@ func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 			}
 			if len(stagings.stalled) != 1 || len(stagings.ended)+len(stagings.unknown) != 0 {
 				t.Fatalf("stalled %v, ends %v %v, departures %+v; want the staging stalled, with no member judged", stagings.stalled, stagings.ended, stagings.unknown, stagings.left)
+			}
+			if got := stagings.stalledAt[0]; got != r.s.Progress() || got.Push != r.push.N || got.SHA != r.s.SHA {
+				t.Fatalf("stalled at %+v; want the judged push %d of staging commit %s (%+v)", got, r.push.N, r.s.SHA, r.s.Progress())
 			}
 		})
 	}
