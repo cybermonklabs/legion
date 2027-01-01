@@ -28,7 +28,7 @@ func TestSubscribeGivesTodaysRowAndKeepsPartialRefusals(t *testing.T) {
 			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"],"warnings":["w1"],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}]}`},
 		{"a followed topic refused", infraAll + `,{"topic":"notifications.github.acme.private.pr.7","source":"live"}`,
 			`{"added":["notifications.team.example"],"already":[],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}],"warnings":[]}`,
-			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}]}`},
+			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.github.acme.private.pr.7","notifications.team.example"],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}]}`},
 		{"all added", infraAll,
 			added,
 			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"]}`},
