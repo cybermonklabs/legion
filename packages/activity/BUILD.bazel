@@ -64,6 +64,30 @@ _SURFACE_TEST_TARGETS = {
     if paths
 }
 
+# Surfaces whose tests took more than half of the 60 s small timeout as one run on CI. The listed
+# files, their slowest, run as a second target of the surface, bun_test_<surface>_2, so each run
+# stays under the timeout. The experiment surface's one run reached the 60 s timeout on CI.
+_SURFACE_SECOND_RUNS = {
+    "experiment": [
+        "server/surfaces/experiment/comparison-answers.test.ts",
+        "server/surfaces/experiment/comparison-warm.test.ts",
+        "server/surfaces/experiment/record-read.test.ts",
+        "server/surfaces/experiment/storage.test.ts",
+        "server/surfaces/experiment/v2-issues.test.ts",
+        "server/surfaces/experiment/v2-lane.test.ts",
+        "server/surfaces/experiment/v2-membership.test.ts",
+        "server/surfaces/experiment/v2-message-guard.test.ts",
+        "server/surfaces/experiment/v2-time-split.test.ts",
+        "server/surfaces/experiment/v2-uncertified-work.test.ts",
+        "server/surfaces/experiment/v2.test.ts",
+    ],
+}
+
+_SECOND_RUN_TARGETS = {
+    name: "bun_test_" + name.replace("-", "_") + "_2"
+    for name in _SURFACE_SECOND_RUNS
+}
+
 _COLLIDING_SURFACE_LANES = [
     name
     for name, target in _SURFACE_TEST_TARGETS.items()
@@ -72,7 +96,7 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_store",
         "bun_test_service",
         "bun_test_warming",
-    ] or any([
+    ] or target in _SECOND_RUN_TARGETS.values() or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
     ])
@@ -178,11 +202,28 @@ bun_test(
     bun_test(
         name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
         size = "small",
-        srcs = _SURFACE_TESTS[name],
+        srcs = [path for path in _SURFACE_TESTS[name] if path not in _SURFACE_SECOND_RUNS.get(name, [])],
         bun_args = ["--isolate"] if name == "timeline" else [],
         data = _TEST_DATA,
     )
     for name, target in _SURFACE_TEST_TARGETS.items()
+]
+
+[
+    bun_test(
+        name = target,
+        size = "small",
+        srcs = _SURFACE_SECOND_RUNS[name] if all([
+            path in _SURFACE_TESTS.get(name, [])
+            for path in _SURFACE_SECOND_RUNS[name]
+        ]) else fail(
+            "A surface's second run lists only that surface's test files. " + name + " lists " +
+            ", ".join(_SURFACE_SECOND_RUNS[name]),
+        ),
+        bun_args = ["--isolate"] if name == "timeline" else [],
+        data = _TEST_DATA,
+    )
+    for name, target in _SECOND_RUN_TARGETS.items()
 ]
 
 bun_script_test(
