@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -384,7 +383,7 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	}
 
 	sent, held := rig.event(t), rig.event(t)
-	rig.exec(t, `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, held.ID)
+	rig.exec(t, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, held.ID)
 	sender := rig.outbox.deps.RoleSender
 	var during recordedTry
 	rig.outbox.deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
@@ -453,8 +452,9 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 				rig.broker.RecordRecipients()
 			}
 			event := rig.event(t)
-			storetest.ForgetRecipients(t, rig.database, event.ID)
-			rig.exec(t, `update events set attempt_count = 1 where id = $1`, event.ID)
+			rig.exec(t, `delete from event_recipients where event_id = $1`, event.ID)
+			rig.exec(t, `delete from event_recipients_written where event_id = $1`, event.ID)
+			rig.exec(t, `update event_delivery_state set attempt_count = 1 where id = $1`, event.ID)
 			rig.fail(t)
 			rig.pass(t)
 			rig.age(t, 73*time.Hour)
@@ -470,7 +470,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		var changed atomic.Bool
 		rig.claims.read = func() {
 			if changed.CompareAndSwap(false, true) {
-				rig.exec(t, `update events set attempt_count = 1 where id = $1`, event.ID)
+				rig.exec(t, `update event_delivery_state set attempt_count = 1 where id = $1`, event.ID)
 			}
 		}
 		rig.fail(t)
@@ -623,7 +623,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		}},
 		{"only read behind an earlier event, then the limit", func(t *testing.T, rig *triedRig, later model.Event) {
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.Unavailable})
-			rig.exec(t, `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, later.ID)
+			rig.exec(t, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, later.ID)
 			rig.outbox.scan(t.Context(), unfenced{})
 			if owed, _, _, _ := eventRecord(t, rig.database, later.ID); len(owed) == 0 || slices.Contains(owed, "<null>") {
 				t.Fatalf("the batch that only read the later event recorded that it owes %q, want its keys", owed)
@@ -703,21 +703,19 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		})
 	})
 
-	for name, change := range map[string]func(t *testing.T, rig *triedRig, event int64){
-		"an event with no row": func(t *testing.T, rig *triedRig, event int64) {
-			storetest.ForgetRecipients(t, rig.database, event)
-			rig.exec(t, `update events set attempt_count = 1 where id = $1`, event)
-		},
-		"an older build's row": func(t *testing.T, rig *triedRig, event int64) {
-			rig.exec(t, `update event_recipients set first_try_unknown = true where event_id = $1`, event)
-		},
+	for name, change := range map[string][]string{
+		"an event with no row": {`delete from event_recipients where event_id = $1`, `delete from event_recipients_written where event_id = $1`,
+			`update event_delivery_state set attempt_count = 1 where id = $1`},
+		"an older build's row": {`update event_recipients set first_try_unknown = true where event_id = $1`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
 			rig.broker.RecordRecipients()
 			event := rig.event(t)
-			change(t, rig, event.ID)
+			for _, statement := range change {
+				rig.exec(t, statement, event.ID)
+			}
 			rig.fail(t)
 			first := rig.now()
 			rig.pass(t)
