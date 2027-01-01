@@ -720,7 +720,7 @@ function AgentRow({
           >
             {(name) => (
               <h2
-                className={`grid min-h-11 min-w-0 max-w-64 shrink grid-cols-1 items-center text-sm font-semibold md:min-h-8 any-pointer-coarse:min-w-11 ${textPrimaryOnCanvas}`}
+                className={`grid min-h-11 min-w-0 max-w-64 shrink grid-cols-1 items-center text-sm font-semibold md:min-h-8 ${textPrimaryOnCanvas}`}
               >
                 <DisclosureButton
                   aria-controls={detailsId}

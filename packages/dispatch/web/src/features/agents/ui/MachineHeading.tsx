@@ -38,7 +38,7 @@ export function MachineHeading({
         >
           <TruncatedText title={machine.machine}>{machine.machine}</TruncatedText>
         </Link>
-        <div className="flex min-h-11 items-center">
+        <div className="flex items-center">
           <DisclosureButton
             aria-labelledby={`${nameId} ${countsId}`}
             dense
