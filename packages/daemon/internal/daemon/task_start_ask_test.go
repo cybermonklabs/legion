@@ -1048,17 +1048,23 @@ func runStartRow(t *testing.T, rig *readyWorkerRig, row record.OutboxRow) {
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 }
 
-// startRowState names the attempts and the last error of outbox row id, or is empty when the row is gone.
+// startRowState names the attempts and the last error of start row id, or is empty when the start row is gone. A row
+// that the start row's finish queued under its id (queueStartWords: the words of a by-command start) is another row,
+// so the start row is gone then too.
 func startRowState(t *testing.T, rig *readyWorkerRig, id int64) string {
 	t.Helper()
+	var kind string
 	var attempts int
 	var lastError string
-	err := rig.pool.QueryRow(context.Background(), `select attempts, last_error from outbox where id = $1`, id).Scan(&attempts, &lastError)
+	err := rig.pool.QueryRow(context.Background(), `select kind, attempts, last_error from outbox where id = $1`, id).Scan(&kind, &attempts, &lastError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ""
 	}
 	if err != nil {
 		t.Fatalf("read outbox row %d: %v", id, err)
+	}
+	if kind != string(record.OutboxKindSupervise) {
+		return ""
 	}
 	return fmt.Sprintf("queued after %d attempts, last error %q", attempts, lastError)
 }
