@@ -3,6 +3,7 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { onlineManager, type Query, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the mouse and pointer presses that drive dnd-kit, the key inside one of those drags, and the clicks whose boolean return it reads
   fireEvent,
   render,
   renderHook,

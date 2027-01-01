@@ -62,7 +62,6 @@ import { loadDocumentTransport } from "./features/doc/connection";
 import { createEditor } from "./features/doc/editor";
 import type { DocumentRuntimeValue } from "./features/doc/runtime";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
-import { DRAFT_KEPT_UNITS } from "./features/inbox/draft-store";
 import { mockAskReads, mockCommentThreadReads } from "./features/inbox/inbox-fixture";
 import {
   handOnFromMenu,
@@ -98,6 +97,7 @@ import {
 } from "./features/shell/sign-in-channel";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./features/shell/typing-hold";
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
+import { DRAFT_KEPT_UNITS } from "./features/writes/draft-store";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
