@@ -888,9 +888,7 @@ function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
     if (!answer.complete || answer.status !== 200) continue;
     try {
       bodies.set(answer.exchange, readFileSync(join(cellDir, answer.body_file), "utf8"));
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   const stdout = readFileSync(join(cellDir, record.stdout_file), "utf8");
   return {

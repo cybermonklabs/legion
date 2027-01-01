@@ -42,11 +42,11 @@ export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string 
 
 export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
 export { openPendingEdits } from "./pending-edits";
-export {
-  type PendingEdits,
-  type PendingKey,
-  type RestoredEdit,
-  type RowWriter,
+export type {
+  PendingEdits,
+  PendingKey,
+  RestoredEdit,
+  RowWriter,
 } from "./pending-rows";
 export {
   type PendingState,

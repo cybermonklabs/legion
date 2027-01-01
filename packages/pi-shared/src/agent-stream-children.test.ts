@@ -73,11 +73,8 @@ const DESCRIBED: Readonly<Record<string, true>> = {
 function withoutDescriptions(frames: readonly AgentStreamFrame[]): unknown {
   return JSON.parse(
     JSON.stringify(frames, function (key, value: unknown) {
-      const holder: unknown = this;
       const inPart =
-        typeof holder === "object" &&
-        holder !== null &&
-        ("toolCallId" in holder || "output" in holder);
+        typeof this === "object" && this !== null && ("toolCallId" in this || "output" in this);
       return inPart && Object.hasOwn(DESCRIBED, key) ? undefined : value;
     })
   );

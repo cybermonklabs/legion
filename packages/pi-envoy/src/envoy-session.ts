@@ -5,8 +5,8 @@ import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
 import {
-  ChildRefusedError,
   type ChildRefusal,
+  ChildRefusedError,
   childRefusalOf,
   isChildRefusal,
 } from "./ended-subagent-mail";

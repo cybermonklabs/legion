@@ -37,8 +37,8 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-bunx biome check .                                          # lint and format the workspaces
-bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
+bunx biome check . --skip=plugin                             # run the lint, format, and assist checks of CI's five Biome parts together
+bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # print warnings and errors for one package
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
