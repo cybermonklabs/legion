@@ -67,6 +67,10 @@ func wayBack(all []Migration, version int) (string, error) {
 	return "", fmt.Errorf("no migration has version %d", version)
 }
 
+func WayBackOf(migration Migration) (string, error) {
+	return wayBackOf(migration)
+}
+
 func wayBackOf(migration Migration) (string, error) {
 	var paragraph []string
 	for line := range strings.SplitSeq(migration.SQL, "\n") {

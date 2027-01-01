@@ -221,6 +221,9 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err := extractTree(previous, previousTree); err != nil {
 		return err
 	}
+	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, migrationPath)); err != nil {
+		return err
+	}
 	overlay, err := prepareReplayOverlay(base, previousTree)
 	if err != nil {
 		return err
@@ -247,6 +250,64 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
 	migrated, migratedErr := runReplayTests(out, tree, base, binary, migrationsDir, pending)
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
+}
+
+// writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
+// release lacks, newest first: the ways back an operator runs before the previous release's own. The
+// template's applier reads the whole candidate set through migrations.Load; this reads only its new
+// files.
+func writeReplayWaysBack(candidateDir, previousDir string) error {
+	previous, err := filepath.Glob(filepath.Join(previousDir, "*.up.sql"))
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, path := range previous {
+		known[filepath.Base(path)] = true
+	}
+	candidate, err := filepath.Glob(filepath.Join(candidateDir, "*.up.sql"))
+	if err != nil {
+		return err
+	}
+	var added []migrations.Migration
+	for _, path := range candidate {
+		name := filepath.Base(path)
+		if known[name] {
+			continue
+		}
+		digits, _, _ := strings.Cut(name, "_")
+		version, err := strconv.Atoi(digits)
+		if err != nil {
+			return fmt.Errorf("read the version of the candidate migration %s: %w", name, err)
+		}
+		sql, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		added = append(added, migrations.Migration{Version: version, Name: name, SQL: string(sql)})
+	}
+	slices.SortFunc(added, func(a, b migrations.Migration) int { return cmp.Compare(b.Version, a.Version) })
+	type wayBack struct {
+		Version int    `json:"version"`
+		Name    string `json:"name"`
+		Block   string `json:"block"`
+	}
+	newer := []wayBack{}
+	for _, migration := range added {
+		block, err := migrations.WayBackOf(migration)
+		if errors.Is(err, migrations.ErrNoWayBack) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read the candidate's way back of %s: %w", migration.Name, err)
+		}
+		newer = append(newer, wayBack{migration.Version, migration.Name, block})
+	}
+	data, err := json.Marshal(newer)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(candidateDir, replayWaysBack), data, 0o600)
 }
 
 func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int) (replaySuite, error) {
@@ -426,6 +487,26 @@ func prepareReplayOverlay(base, previousTree string) (string, error) {
 			return "", err
 		}
 	}
+	chain := filepath.Join(previousTree, daemon, "internal/testrollback/rollback.go")
+	source, err = os.ReadFile(chain)
+	if err != nil {
+		return "", fmt.Errorf("read the previous daemon's way-back chain: %w", err)
+	}
+	if body, err = injectReplayWaysBack(string(source)); err != nil {
+		return "", err
+	}
+	replacements[chain] = filepath.Join(base, "testrollback.go")
+	if err := os.WriteFile(replacements[chain], []byte(body), 0o600); err != nil {
+		return "", err
+	}
+	hook := filepath.Join(filepath.Dir(chain), replayWaysBackHook)
+	if _, err := os.Lstat(hook); !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("the previous daemon's way-back chain package already has %s: %v", replayWaysBackHook, err)
+	}
+	replacements[hook] = filepath.Join(base, replayWaysBackHook)
+	if err := os.WriteFile(replacements[hook], []byte(replayWaysBackSource), 0o600); err != nil {
+		return "", err
+	}
 	historical := filepath.Join(previousTree, daemon, "internal/store/migration_20261225235305_test.go")
 	switch fixture, err := os.ReadFile(historical); {
 	case err == nil:
@@ -515,6 +596,79 @@ func injectReplayDatabases(source string) (string, error) {
 	return name, nil
 `, 1), nil
 }
+
+// injectReplayWaysBack starts the previous release's chain of ways back with the candidate's own, as
+// an operator rolls back a database the candidate migrated.
+func injectReplayWaysBack(source string) (string, error) {
+	const run = "func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {\n\tt.Helper()\n"
+	if strings.Count(source, run) != 1 {
+		return "", errors.New("the previous daemon's way-back chain has no recognized testrollback.Run")
+	}
+	return strings.Replace(source, run, run+"\trollbackReplayWaysBack(t, projects, exec)\n", 1), nil
+}
+
+const replayWaysBackHook = "rollback_replay_ways_back.go"
+
+// replayWaysBackSource runs, on the candidate-migrated run, the way back of each candidate migration
+// the database records, newest first, before the chain of the previous release's ways back. It asks
+// the database through exec, so a database that the candidate never migrated runs none of them.
+const replayWaysBackSource = `package testrollback
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) error) {
+	t.Helper()
+	dir := os.Getenv("LEGION_ROLLBACK_MIGRATIONS")
+	if dir == "" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "` + replayWaysBack + `"))
+	if err != nil {
+		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
+	}
+	var newer []struct {
+		Version int
+		Name    string
+		Block   string
+	}
+	if err := json.Unmarshal(data, &newer); err != nil {
+		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
+	}
+	for _, wayBack := range newer {
+		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
+		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
+			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
+		if err := exec(probe); err != nil {
+			if strings.Contains(err.Error(), unrecorded) {
+				continue
+			}
+			t.Fatalf("rollback replay: ask whether the database records %s: %v", wayBack.Name, err)
+		}
+		blocks := []string{wayBack.Block}
+		if strings.Contains(wayBack.Block, "<PROJECT>") {
+			if len(projects) == 0 {
+				t.Fatalf("rollback replay: the candidate's way back of %s names <PROJECT>, but the test supplied no project", wayBack.Name)
+			}
+			blocks = nil
+			for _, project := range projects {
+				blocks = append(blocks, strings.ReplaceAll(wayBack.Block, "<PROJECT>", project))
+			}
+		}
+		for _, block := range blocks {
+			if err := exec(block); err != nil {
+				t.Fatalf("rollback replay: run the candidate's way back of %s before the previous release's: %v", wayBack.Name, err)
+			}
+		}
+	}
+}
+`
 
 const replayDatabaseHook = "rollback_replay_databases.go"
 
@@ -1217,7 +1371,3 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 	}
 	return errors.Join(problems...)
 }
-
-func writeReplayWaysBack(candidateDir, previousDir string) error { return nil }
-
-func injectReplayWaysBack(source string) (string, error) { return source, nil }
