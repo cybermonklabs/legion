@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -30,18 +31,19 @@ type Handovers struct {
 // NewHandovers reads nothing.
 func NewHandovers() *Handovers { return &Handovers{turn: make(chan struct{}, 1)} }
 
-// leading gives, for each session, the names whose handover leads to it and that its record can lack.
+// leading gives, for each session, the names whose handover leads to it and that its record can lack. A comparison whose
+// record cannot be read counts as one that is not done.
 func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string, error) {
 	store, err := r.cfg.Records()
 	if err != nil {
 		return nil, err
 	}
 	at, duty, err := store.ReadDuty(ctx, stores.DutyLists)
-	if err != nil {
-		return nil, fmt.Errorf("records: the comparison of the lists: %w", err)
+	var done *stores.Compared
+	if err == nil {
+		done, err = stores.DecodeCompared(duty.DoneFor)
 	}
-	done, err := stores.DecodeCompared(duty.DoneFor)
-	if err != nil {
+	if err != nil && !unreadable(at, err) {
 		return nil, fmt.Errorf("records: the comparison of the lists: %w", err)
 	}
 	isDone := done != nil && done.RecordsID == at.StoreID
@@ -49,7 +51,10 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 		return nil, nil
 	}
 	of := at.StoreID
-	if isDone {
+	switch {
+	case err != nil:
+		of = "unreadable"
+	case isDone:
 		of += " " + strings.Join(duty.Open, " ")
 	}
 	select {
@@ -126,13 +131,14 @@ func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []
 	return to, err
 }
 
-// lowestPlace is 0 where a slice has no place, since it can then start at the log's first message.
+// lowestPlace is 0 where a slice has no place or one that cannot be read, since it can then start at the log's first
+// message.
 func (r *Reader) lowestPlace(ctx context.Context) (uint64, error) {
 	lowest := uint64(math.MaxUint64)
 	for slice := range native.FanoutSlices {
-		place, _, err := r.cfg.State.ReadPlace(ctx, slice)
+		place, revision, err := r.cfg.State.ReadPlace(ctx, slice)
 		switch {
-		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, nats.ErrKeyNotFound), err != nil && revision != 0, errors.Is(err, bus.ErrUnreadableSubject):
 			return 0, nil
 		case err != nil:
 			return 0, err

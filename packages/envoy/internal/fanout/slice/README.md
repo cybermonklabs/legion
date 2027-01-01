@@ -15,9 +15,12 @@ The package needs inputs of the session records.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
 It also has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
 A handover that the loop itself reads can lead to a name whose list lies below the start, or bring a session of the slice names that led elsewhere at the start.
-The loop then asks `History.At` for that name or session before it routes the next message, and waits at that message while a store gives no answer.
+The loop then asks `History.At` for the session that handed over before it routes the next message, and waits at that message while a store gives no answer.
+It does not ask for the successor, whose record already names every session that hands over to it next: with a thousand of them each handover would read all thousand.
 A handover that is written again leads nobody anew, so the loop asks nothing.
 Where a list, a row or a record stands and cannot be read, the loop goes on, and the session at the end of the chain gets one `chain_not_readable`.
+Where that end is not known, the session that handed over gets it.
+A record that the server lists and does not return counts as one that cannot be read, since a slice that asked again would wait for good.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
@@ -48,6 +51,7 @@ It does the same for a session whose record is gone, as after a loss of the sess
 Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
 Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice.
 After that it reads only the sessions that the duty names in `open`.
+A duty whose record cannot be read counts as one that has not compared them.
 A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
