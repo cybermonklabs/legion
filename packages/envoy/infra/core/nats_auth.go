@@ -109,7 +109,8 @@ type Rules struct {
 // StaticPublishDeny adds denies after the held grants, so they apply in either render.
 //
 // LoginLevel is written in the login user's subscribe queue, server metadata and auth_users.
-// A server takes a new level when it starts. Nil omits the level. Set 0 to lower a hub's level.
+// A server takes a new level when it starts. Nil omits the level. Set 0 to lower a hub's level, and nil
+// only to take its first raise back (infra/docs/nats-hub.md, "The login level").
 //
 // PrivateProjectsDaemon names the optional static daemon login alongside the callout service.
 // It retains its daemon permissions and reads all projects, including private projects.
