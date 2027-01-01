@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/infra/topology/list.go b/packages/envoy/infra/topology/list.go
+--- a/packages/envoy/infra/topology/list.go
++++ b/packages/envoy/infra/topology/list.go
+@@ -95,7 +95,7 @@
+ 			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...),
+ 		})
+ 	}
+-	for _, reader := range topology.FixedReaders() {
++	for _, reader := range topology.FixedReaders()[:0] {
+ 		if slices.ContainsFunc(rows, func(row topology.Store) bool { return row.Name() == reader.Stream }) {
+ 			continue
+ 		}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -60,6 +62,63 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		t.Fatalf("after the next tick the queue holds %v, want the scope settled", owed)
 	}
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestABatchAnInstallOvertakesIsNotCommittedAndTheNextPassRespellsTheOneBefore(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	ctx := context.Background()
+	database, service := batchService(t)
+	d := newBatchedDocument(t, database, service, "batches-across-an-install", calloutsDocument)
+	service.blockBatchSize = 1
+	byBlockID := func(a, b indexedBlock) int { return strings.Compare(a.id, b.id) }
+	var before []indexedBlock
+	indexed := func() []indexedBlock {
+		blocks, err := indexedBlocks(ctx, database.Pool, d.id)
+		if err != nil {
+			t.Fatalf("read the indexed blocks: %v", err)
+		}
+		slices.SortFunc(blocks, byBlockID)
+		return blocks
+	}
+	d.between = func() error {
+		before = indexed()
+		if len(before) == 0 {
+			t.Fatal("the first batch wrote no block: this test proves nothing")
+		}
+		installRespellingSchema(t)
+		return nil
+	}
+	if ended, err := d.run(ctx, time.Minute); err != nil || ended || d.batches != 1 {
+		t.Fatalf("the pass an install overtook answered indexed=%t (%v) after %d batches, want it to end after the first with no failure", ended, err, d.batches)
+	}
+	if after := indexed(); !slices.Equal(after, before) {
+		t.Fatalf("the batch an install overtook left the blocks %v, want those of the batch before it, %v", after, before)
+	}
+	if at := blockIndexAt(t, database, d.id); at != nil {
+		t.Fatalf("the pass an install overtook left the index at version %d, want the document still owed", *at)
+	}
+
+	d.between = nil
+	if ended, err := d.run(ctx, time.Minute); err != nil || !ended {
+		t.Fatalf("the next pass answered indexed=%t (%v), want the document indexed", ended, err)
+	}
+	d.requireIndexed(t, "after the next pass")
+	markdown, blocks, err := service.TextWithBlocks(ctx, d.id)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	if !strings.Contains(markdown, calloutKindDefault) {
+		t.Fatalf("the install respells nothing in %q: this test proves nothing", markdown)
+	}
+	var want []indexedBlock
+	for _, block := range blocks {
+		want = append(want, indexedBlock{id: block.ID, typ: block.Type, sum: refs.BlockTextSum(markdown[block.From:block.To])})
+	}
+	slices.SortFunc(want, byBlockID)
+	if after := indexed(); !slices.Equal(after, want) {
+		t.Errorf("the index holds the blocks %v, want those of the installed schema, %v", after, want)
+	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
