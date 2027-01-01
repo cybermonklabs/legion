@@ -937,6 +937,7 @@ interface PersonEntry {
   readonly delivery: DispatchDelivery
   readonly recipient: string
   readonly open: () => boolean
+  readonly isOnNative: () => boolean
   readonly holds: Set<Promise<void>>
   readonly stopped: PromiseWithResolvers<"withdrawn" | "not-known">
   readonly withdrawnInputs: PromiseWithResolvers<readonly string[]>
@@ -1096,6 +1097,7 @@ export function createClaudeRecordDelivery(
               delivery: candidate,
               recipient,
               open: lifetime.isOpen,
+              isOnNative: () => input.endsOnNative?.(identity) !== undefined,
               holds: new Set(),
               stopped: Promise.withResolvers(),
               withdrawnInputs: Promise.withResolvers(),
@@ -1761,7 +1763,7 @@ export function createClaudeRecordDelivery(
       madeSinceStop.clear()
       const hold = Promise.withResolvers<void>()
       const captured = [...people].filter(
-        (entry) => entry.recipient === input.identity.id && entry.open(),
+        (entry) => entry.recipient === input.identity.id && entry.open() && !entry.isOnNative(),
       )
       const waiting = captured.filter((entry) => entry.state === "waiting")
       for (const entry of waiting) entry.holds.add(hold.promise)

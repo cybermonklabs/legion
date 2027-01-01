@@ -279,6 +279,7 @@ export interface OpenSessionMail {
 export interface Unfinished {
   readonly ended: Promise<void>;
   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  stop(): Promise<readonly StoppedMessage[]>;
   close(): Promise<void>;
 }
 
@@ -2201,6 +2202,68 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     });
   }
 
+  const stop = (): Promise<readonly StoppedMessage[]> => {
+    const all = [...open].flatMap((entry) =>
+      entry.person === undefined ||
+      entry.rendered.dispatchActor?.kind !== "user" ||
+      entry.mail.givenAt !== undefined
+        ? []
+        : [{ entry, person: entry.person }]
+    );
+    const isPlaced = ({ end, stopping }: OpenMail): boolean =>
+      end !== undefined && stopping === undefined;
+    const placed = all.filter(({ entry }) => isPlaced(entry));
+    const waiting = all.filter(
+      ({ entry }) =>
+        !isPlaced(entry) &&
+        !placed.some((other) => isSameMessage(other.entry.identity, entry.identity))
+    );
+    const learns = after(STOP_LEARNS_WITHIN_MS);
+    const saves = after(STOP_SAVES_WITHIN_MS);
+    const stopping = (
+      entry: OpenMail,
+      withdrawn: Promise<readonly StoppedMessage[]>
+    ): Promise<readonly StoppedMessage[]> => {
+      const end = withdrawn.finally(() => {
+        if (entry.stopping === end && entry.stopped === undefined) delete entry.stopping;
+      });
+      entry.stopping = end;
+      return end;
+    };
+    const ends = placed.map(({ entry, person }) => ({
+      entry,
+      person,
+      end: stopping(entry, withdraw(entry, person)),
+    }));
+    let before: Promise<unknown> = Promise.all(ends.map(({ end }) => end));
+    before.catch(() => undefined);
+    for (const { entry, person } of waiting) {
+      const end =
+        entry.stopping ??
+        stopping(
+          entry,
+          before.then(() => withdrawWaiting(entry, person, learns.passed))
+        );
+      entry.asking.abort(new Error(STOPPED));
+      ends.push({ entry, person, end });
+      before = end;
+    }
+    return Promise.all(
+      ends.map(async ({ entry, person, end }) => {
+        const stopped = await Promise.race([
+          end,
+          saves.passed.then(() => [{ delivery: person, end: "not-known" as const }]),
+        ]);
+        return isOfReplaced(entry) ? [] : stopped;
+      })
+    )
+      .then((each) => each.flat())
+      .finally(() => {
+        learns.cancel();
+        saves.cancel();
+      });
+  };
+
   return {
     host,
     options,
@@ -2222,67 +2285,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       putOff(() => true);
       await Promise.allSettled(unanswered);
     },
-    stop() {
-      const all = [...open].flatMap((entry) =>
-        entry.person === undefined ||
-        entry.rendered.dispatchActor?.kind !== "user" ||
-        entry.mail.givenAt !== undefined
-          ? []
-          : [{ entry, person: entry.person }]
-      );
-      const isPlaced = ({ end, stopping }: OpenMail): boolean =>
-        end !== undefined && stopping === undefined;
-      const placed = all.filter(({ entry }) => isPlaced(entry));
-      const waiting = all.filter(
-        ({ entry }) =>
-          !isPlaced(entry) &&
-          !placed.some((other) => isSameMessage(other.entry.identity, entry.identity))
-      );
-      const learns = after(STOP_LEARNS_WITHIN_MS);
-      const saves = after(STOP_SAVES_WITHIN_MS);
-      const stopping = (
-        entry: OpenMail,
-        withdrawn: Promise<readonly StoppedMessage[]>
-      ): Promise<readonly StoppedMessage[]> => {
-        const end = withdrawn.finally(() => {
-          if (entry.stopping === end && entry.stopped === undefined) delete entry.stopping;
-        });
-        entry.stopping = end;
-        return end;
-      };
-      const ends = placed.map(({ entry, person }) => ({
-        entry,
-        person,
-        end: stopping(entry, withdraw(entry, person)),
-      }));
-      let before: Promise<unknown> = Promise.all(ends.map(({ end }) => end));
-      before.catch(() => undefined);
-      for (const { entry, person } of waiting) {
-        const end =
-          entry.stopping ??
-          stopping(
-            entry,
-            before.then(() => withdrawWaiting(entry, person, learns.passed))
-          );
-        entry.asking.abort(new Error(STOPPED));
-        ends.push({ entry, person, end });
-        before = end;
-      }
-      return Promise.all(
-        ends.map(async ({ entry, person, end }) => {
-          const stopped = await Promise.race([
-            end,
-            saves.passed.then(() => [{ delivery: person, end: "not-known" as const }]),
-          ]);
-          return isOfReplaced(entry) ? [] : stopped;
-        })
-      )
-        .then((each) => each.flat())
-        .finally(() => {
-          learns.cancel();
-          saves.cancel();
-        });
-    },
+    stop,
     async handBack() {
       hasLeft = true;
       leaving.abort(new DOMException(CLOSED, "AbortError"));
@@ -2302,7 +2305,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       if (begun.length > 0) {
         const untilEnded = (identity: HandledIdentity): Promise<void> | undefined =>
           [...unended].find(([held]) => isSameMessage(held.identity, identity))?.[1];
-        return { ended, untilEnded, close: finish };
+        return { ended, untilEnded, stop, close: finish };
       }
       await ended;
       return undefined;
