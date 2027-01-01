@@ -190,8 +190,9 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 	return block.Text != nil || block.Image != nil || block.Resource != nil && block.Resource.Resource.TextResourceContents != nil
 }
 
-// Keeps is true: after a stop, Oh My Pi 18 still has the message, and puts it before the next prompt. After a
-// command of its own, it asks the model with it at once, and sends no client the answer.
+// Keeps is true: after a stop, Oh My Pi 18 still has the message, and puts it before the next prompt. Oh My Pi 19 puts
+// it right behind that prompt. After a command of its own, it asks the model with it at once, and sends no client the
+// answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
 // Asks is false: Oh My Pi 19 says nothing over ACP when it begins a request to the model, so each of its turns
