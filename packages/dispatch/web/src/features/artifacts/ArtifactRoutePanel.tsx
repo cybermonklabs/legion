@@ -85,6 +85,7 @@ export function ArtifactRoutePanel({
             <div className="space-y-4">
               <ArtifactHeader
                 artifact={artifact}
+                artifactsList={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
                 highlight
                 isClosed={isClosed}
                 nameTiming={

@@ -10,7 +10,6 @@ export function IssueTabs({
   artifactCount,
   issueKey,
   onBeforeTabChange,
-  onOpenTabPress,
   onSelect,
   threads = false,
 }: {
@@ -18,7 +17,6 @@ export function IssueTabs({
   artifactCount: number;
   issueKey: string;
   onBeforeTabChange: () => void;
-  onOpenTabPress?: (tab: IssueTab) => void;
   onSelect: (tab: IssueTab) => void;
   threads?: boolean;
 }): ReactNode {
@@ -32,7 +30,6 @@ export function IssueTabs({
         compact
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
-        onOpenTabPress={onOpenTabPress}
         onSelect={onSelect}
         oneLine
         subject={issueKey}
