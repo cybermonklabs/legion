@@ -375,9 +375,9 @@ func TestCopySearchFillQueueFailureRollsBackRowsAndCursor(t *testing.T) {
 	if rows := fillRowVersions(t, db); len(rows) != 0 {
 		t.Fatalf("queue failure left %d committed rows", len(rows))
 	}
-	var kind, id string
-	if err := db.Pool.QueryRow(t.Context(), `select kind,id from loadtest_fills.search_items_fill`).Scan(&kind, &id); err != nil || kind != "" || id != "" {
-		t.Fatalf("queue failure advanced cursor: %q %q, %v", kind, id, err)
+	var advanced int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from loadtest_fills.search_items_kinds where id <> '' or taken > 0 or done`).Scan(&advanced); err != nil || advanced != 0 {
+		t.Fatalf("queue failure advanced the cursors of %d kinds, %v", advanced, err)
 	}
 	if err := requireCopySearchFill(t.Context(), db.Pool, "fixture"); err == nil {
 		t.Fatal("queue failure recorded success")
@@ -395,6 +395,20 @@ func TestCopySearchFillRefusesAForeignCursor(t *testing.T) {
 	}
 	if rows := fillRowVersions(t, db); len(rows) != 0 {
 		t.Fatalf("foreign cursor took %d rows", len(rows))
+	}
+}
+
+func TestCopySearchFillRefusesAFillOfOneKindAfterTheOther(t *testing.T) {
+	t.Parallel()
+	db := openFillCompatibilityDatabase(t, "f860341")
+	prepareFillFixture(t, db)
+	fillFixtureExec(t, db, copySearchFillDDL, pgx.QueryExecModeSimpleProtocol)
+	fillFixtureExec(t, db, `alter table loadtest_fills.search_items_fill add column kind text not null default 'comment', add column id text not null default ''`)
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "create a fresh copy") {
+		t.Fatalf("a fill that an older loadgen began went on: %v", err)
+	}
+	if rows := fillRowVersions(t, db); len(rows) != 0 {
+		t.Fatalf("the refused fill wrote %d rows", len(rows))
 	}
 }
 
