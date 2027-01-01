@@ -53,6 +53,9 @@ _DISPATCH_CONTRACT = [
 _PUBLISH_ORDER_DELIVERY_MODEL = ["TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain"]
 
 # keep
+_EVENT_LINES = ["TestTheListenerWritesOneLineForEachEvent"]
+
+# keep
 _FANOUT_SIZE = [
     "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody",
     "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn",
@@ -1912,7 +1915,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + _EVENT_LINES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1921,7 +1924,7 @@ go_test(
     env = _LISTENER_TEST_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 21,  # keep
+    shards = 20,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -2744,6 +2747,22 @@ go_test_part(
         "-test.parallel=4",
         "-test.run",
         anchored(_EXPIRY_RUNS),
+    ],
+    services = [],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:5000",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "listener_event_lines_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_EVENT_LINES),
     ],
     services = [],
     shared = True,
