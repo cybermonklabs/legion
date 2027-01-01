@@ -1,39 +1,27 @@
 import { Button, Kbd } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, type RefObject, useId, useRef } from "react";
 
-import { Chip } from "../../components/Chip";
 import { CONTROL } from "../../components/control-names";
 import { type FilterChip, filterChips } from "../../components/filter-chips";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import type { FilterTriggerProps } from "../../components/list/ControlRow";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useFitTextarea } from "../../hooks/useFitTextarea";
-import {
-  bgTransparent,
-  focusWithinBorder,
-  surfaceMutedHoverBg,
-  tableFilterActive,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { surfaceMutedHoverBg, tableFilterActive } from "../../theme/classes";
 import {
   borderDefault,
-  borderStrong,
   borderTransparent,
   focusVisibleRing,
-  surfaceBg,
   textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { BarHint } from "../going/plan-card/usePlanBar";
 import { RunControls, type RunControlsModel } from "../going/RunControls";
-import { scopeWords } from "./bar-scope";
+import { BOX_FIELD, BOX_FRAME, BOX_SIDE, ScopeChip } from "./ScopeChip";
 import type { BarScopeChip } from "./useBarScope";
 
 const FILTER_WORD = "Filters";
 
 const NO_CHIPS: readonly FilterChip[] = [];
-
-const SIDE = "flex min-h-[30px] shrink-0 items-center gap-1 self-start touch-floor:min-h-11";
 
 const FILTER_LOOK = `inline-flex shrink-0 items-center rounded-md border px-2 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
@@ -53,48 +41,6 @@ function PanelChips({ chips }: { readonly chips: readonly FilterChip[] }): React
     >
       {filterChips(chips, "compact")}
     </div>
-  );
-}
-
-function ScopeChip({
-  chip,
-  describes,
-  onWiden,
-}: {
-  readonly chip: BarScopeChip;
-  readonly describes: string;
-  readonly onWiden: () => void;
-}): ReactNode {
-  const words = (
-    <span data-testid="search-scope" id={describes}>
-      <span className="sr-only">Acting on </span>
-      {scopeWords(chip.scope)}
-    </span>
-  );
-  if (chip.widen === undefined) {
-    return (
-      <span
-        className={`inline-flex h-7 max-w-60 min-w-0 items-center rounded-md border px-2 text-xs font-medium ${borderDefault} ${textSecondaryOnSurface}`}
-        title={scopeWords(chip.scope)}
-      >
-        <span className="truncate">{words}</span>
-      </span>
-    );
-  }
-  const widen = chip.widen;
-  return (
-    <Chip
-      aria-label={`Act on the whole project, not ${scopeWords(chip.scope)}`}
-      onClick={() => {
-        widen();
-        onWiden();
-      }}
-      removable
-      size="compact"
-      title={scopeWords(chip.scope)}
-    >
-      {words}
-    </Chip>
   );
 }
 
@@ -135,7 +81,7 @@ export function BarBox({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the frame only hands a press on its padding to the box; the box and the chips take the keys.
     <div
-      className={`flex min-w-0 items-start gap-1 rounded-lg border p-1 ${borderStrong} ${surfaceBg} ${focusWithinBorder}`}
+      className={BOX_FRAME}
       data-control={CONTROL.controlRow}
       onMouseDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -144,7 +90,7 @@ export function BarBox({
       }}
     >
       {scope === undefined && chips.length === 0 ? null : (
-        <div className={`${SIDE} min-w-0 flex-wrap`}>
+        <div className={`${BOX_SIDE} min-w-0 flex-wrap`}>
           {scope === undefined ? null : (
             <ScopeChip chip={scope} describes={scopeId} onWiden={toBox} />
           )}
@@ -173,7 +119,7 @@ export function BarBox({
             })}
         aria-describedby={scope === undefined ? undefined : scopeId}
         aria-label={label}
-        className={`max-h-[calc(6lh+8px)] min-h-[30px] min-w-0 flex-1 resize-none overflow-y-auto px-2 py-1 text-sm leading-prose outline-none field-sizing-content touch-floor:py-3 ${bgTransparent} ${textPrimaryOnSurface}`}
+        className={BOX_FIELD}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
         placeholder={placeholder}
@@ -184,7 +130,7 @@ export function BarBox({
       />
       {filter === undefined ? null : <FilterButton chips={chips} filter={filter} />}
       {onStop === undefined ? null : (
-        <div className={SIDE}>
+        <div className={BOX_SIDE}>
           <Button
             onClick={() => {
               onStop();
@@ -239,7 +185,7 @@ function FilterButton({
   const count = filter.count ?? 0;
   const fields = filter.children;
   return (
-    <div className={SIDE}>
+    <div className={BOX_SIDE}>
       <PanelTrigger
         {...filter}
         appearance={{

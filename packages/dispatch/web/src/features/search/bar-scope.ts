@@ -13,6 +13,8 @@ import { buildDispatchReference } from "../refs/routes";
 
 const BLOCK_TEXT_MAX = 60;
 
+const NAMED_SELECTION_MAX = 3;
+
 export const SELECTED_BLOCKS_MAX = 20;
 
 export const SELECTION_MAX = 4000;
@@ -36,6 +38,13 @@ export interface BarScopeName {
 
 export function scopeWords(scope: BarScopeName): string {
   return `${scope.lead}${scope.name}`;
+}
+
+function joinKeys(keys: readonly string[]): string {
+  const named = keys.slice(0, NAMED_SELECTION_MAX);
+  const rest = keys.length - named.length;
+  const last = rest === 0 ? named.pop() : `${rest} more`;
+  return named.length === 0 ? (last ?? "") : `${named.join(", ")} and ${last}`;
 }
 
 function blockText(text: string): string {
@@ -245,6 +254,7 @@ export function scopeOfPage(
   pathname: string,
   search: string,
   documentName: string | undefined,
+  selected: readonly string[],
   unknownToShell: boolean
 ): BarScopeName | undefined {
   if (unknownToShell) return undefined;
@@ -259,7 +269,9 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return { lead: "", name: documentName ?? project.slug };
   }
-  return scopeOfProject(pathname, false);
+  return selected.length === 0
+    ? scopeOfProject(pathname, false)
+    : { lead: "", name: joinKeys(selected) };
 }
 
 export function issueOfPage(

@@ -25,7 +25,7 @@ export function useEarlyWords(): [EarlyWords, SayEarly] {
 
 export function useLeaveCaret(
   { caret }: EarlyWords,
-  field: RefObject<HTMLInputElement | null>
+  field: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
 ): void {
   useLayoutEffect(() => {
     const input = field.current;

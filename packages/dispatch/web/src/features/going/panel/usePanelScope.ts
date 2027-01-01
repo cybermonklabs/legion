@@ -45,7 +45,14 @@ export function usePanelScope(): PanelScope {
   if (dropped === page) return { drop, place: NO_PLACE };
   const selected = held?.at === page ? held.scope : undefined;
   const carried = selectionContext(selected, address.pathname, address.search);
-  const pageScope = scopeOfPage(address.pathname, address.search, documentName, unknownToShell);
+  const issues = readSelectedIssues();
+  const pageScope = scopeOfPage(
+    address.pathname,
+    address.search,
+    documentName,
+    issues,
+    unknownToShell
+  );
   const scope = selected !== undefined && carried.blocks.length > 0 ? selected.name : pageScope;
   const issue = issueOfPage(address.pathname, address.search, unknownToShell);
   const project = projectOfPage(address.pathname, unknownToShell);
@@ -55,7 +62,7 @@ export function usePanelScope(): PanelScope {
       context: {
         ...carried,
         issue: issue ?? "",
-        issues: readSelectedIssues(),
+        issues,
         path: address.pathname,
         project: project ?? "",
         session: parseAgentLivePath(address.pathname, address.search)?.left ?? "",

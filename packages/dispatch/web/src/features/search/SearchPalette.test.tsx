@@ -3232,17 +3232,24 @@ test("a run's context carries the text the person selected, as the reference of 
   }
 });
 
-test("issues selected on a list are not named in the words the bar acts on", () => {
-  setSelectedIssues(["LEGION-1", "LEGION-2"]);
-  const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
-  try {
-    const scope = screen.getByTestId("search-scope").textContent;
-    expect(scope).toContain("Acting on the project LEGION");
-    expect(scope).not.toContain("LEGION-1");
-  } finally {
-    setSelectedIssues([]);
-    view.unmount();
-    view.queryClient.clear();
+test("issues selected on a list are what the bar's chip names, and four or more end in a count", () => {
+  for (const [selected, words] of [
+    [[], "Acting on the project LEGION"],
+    [["LEGION-1", "LEGION-2"], "Acting on LEGION-1 and LEGION-2"],
+    [
+      ["LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"],
+      "Acting on LEGION-1, LEGION-2, LEGION-3 and 1 more",
+    ],
+  ] as const) {
+    setSelectedIssues(selected);
+    const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
+    try {
+      expect(screen.getByTestId("search-scope").textContent).toBe(words);
+    } finally {
+      setSelectedIssues([]);
+      view.unmount();
+      view.queryClient.clear();
+    }
   }
 });
 
