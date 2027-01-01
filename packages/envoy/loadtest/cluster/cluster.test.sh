@@ -2849,7 +2849,8 @@ case $verb in
       # clone name the instance as the tool does, the test's prefix, PART and a suffix of their own.
       # Its disk is FAKE_SCRATCH_DISK_GB or 7000 GiB, and its data cache is on where the call gives
       # --data-cache or FAKE_SCRATCH_DATA_CACHE is set. Its flags are those of FAKE_SCRATCH_FLAGS, a JSON
-      # object, which a clone has from its source beside CLOSED_FLAGS, then each --flag of the call, but
+      # object, which a clone has from its source beside CLOSED_FLAGS and a set beside the flags of the
+      # instance's last answer, then each --flag of the call, but
       # for the flag that FAKE_LOG_FLAG_GONE names for the call's verb, as VERB:NAME. Query Insights is
       # off until a call gives --insights, but as FAKE_INSIGHTS, a JSON object, says. Its track_io_timing flag
       # is on, but where FAKE_SCRATCH_TRACK_IO is off (every answer but a set's, which turns it on as the
@@ -2906,7 +2907,9 @@ case $verb in
         tier=db-custom-32-212992 edition=ENTERPRISE zone=us-west1-b disk=PD_SSD prev="" cache=${FAKE_SCRATCH_DATA_CACHE:+true} tio=on available=${FAKE_SCRATCH_AVAILABILITY:-ZONAL}
         held=${FAKE_SCRATCH_FLAGS:-} set_flags=()
         [ -n "$held" ] || held='{}'
-        [ "${sq[0]}" = create ] || held=$(jq -cn --argjson c "$CLOSED_FLAGS" --argjson h "$held" '$c + $h')
+        was=$CLOSED_FLAGS
+        [[ ${sq[0]} != set || ! -e $FAKE_DIR/answer.$inst ]] || was=$(jq -c .databaseFlags "$FAKE_DIR/answer.$inst")
+        [ "${sq[0]}" = create ] || held=$(jq -cn --argjson c "$was" --argjson h "$held" '$c + $h')
         gone=${FAKE_LOG_FLAG_GONE:-}
         if [ "${gone%%:*}" = "${sq[0]}" ]; then gone=${gone#*:}; else gone=""; fi
         case ${FAKE_SCRATCH_TRACK_IO:-}:${sq[0]} in
