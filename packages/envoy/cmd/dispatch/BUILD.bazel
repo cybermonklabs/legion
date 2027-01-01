@@ -1639,7 +1639,10 @@ dispatch_build_inner(
     of = "dispatch_test",
     data = _TWOBUILD_DATA,
     gotags = _TWOBUILD_GOTAGS,
-    local_test_tags = ["twobuild"],
+    local_test_tags = [
+        "twobuild",
+        "upkeepbuild",
+    ],
 )
 
 # keep
@@ -1841,7 +1844,7 @@ dispatch_build_test(
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 24,
     tag = "twobuild",
     tags = [
@@ -1939,7 +1942,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 20,
     tag = "twobuild",
     tags = [
@@ -1999,7 +2002,7 @@ _UPKEEP_RESERVATIONS = [
         deadline = 60,
         env = _UPKEEP_CURRENT_ENV,
         inner = ":dispatch_twobuild_inner",
-        services = ["postgres"],
+        services = ["postgres_dispatch_cold_start"],
         tags = _UPKEEP_RESERVATIONS,
         test = test,
         tools = ["jq"],
