@@ -1,4 +1,4 @@
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
 import { useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -648,10 +648,10 @@ test("a second accepted run keeps its draft while the first stream finishes on t
   }
 });
 
-function ReadCard({ ask }: { ask: Ask }) {
+function ReadCard({ ask, readList }: { ask: Ask; readList: () => Promise<AskRead> }) {
   const read = useQuery({
     initialData: thread(ask),
-    queryFn: () => api.getAsk(ask.id),
+    queryFn: readList,
     queryKey: inboxKey,
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -662,6 +662,7 @@ async function onABrokenRewrite(
   body: (held: {
     ask: Ask;
     getAsk: Mock<typeof api.getAsk>;
+    readList: Mock<() => Promise<AskRead>>;
     rewriteAsk: Mock<typeof api.rewriteAsk>;
     streams: ReturnType<typeof holdStreams>;
     unmount: () => void;
@@ -681,11 +682,12 @@ async function onABrokenRewrite(
     rewrite: running,
     started: true,
   });
+  const readList = mock(() => api.getAsk(ask.id));
   const streams = holdStreams();
   try {
     await onFakeClock(async () => {
       const user = userOnFakeClock();
-      const { view } = renderCard(<ReadCard ask={ask} />);
+      const { view } = renderCard(<ReadCard ask={ask} readList={readList} />);
       try {
         await card().findByRole("radio", { name: /^Ship/ });
         await user.click(screen.getByRole("button", { name: "More actions" }));
@@ -693,7 +695,7 @@ async function onABrokenRewrite(
         await waitFor(() => expect(streams.reads).toHaveLength(1));
         act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
         expect(await card().findByText("Ship the rel")).toBeTruthy();
-        await body({ ask, getAsk, rewriteAsk, streams, unmount: view.unmount, user });
+        await body({ ask, getAsk, readList, rewriteAsk, streams, unmount: view.unmount, user });
       } finally {
         view.unmount();
       }
@@ -751,6 +753,23 @@ test('a rewrite whose stream opens again and then says nothing leaves "Rewriting
     );
     await tick(15_000);
     expect(card().getByRole("button", { name: "Rewrite failed" })).toBeTruthy();
+  });
+});
+
+test("a broken or silent stream reads the question alone while its run goes on, and the card's list once the question has changed", async () => {
+  await onABrokenRewrite(async ({ ask, getAsk, readList, streams }) => {
+    const [asked, listed] = [getAsk.mock.calls.length, readList.mock.calls.length];
+    act(() => streams.reads[0]?.drop());
+    await tick(5_000);
+    expect(streams.reads).toHaveLength(2);
+    expect(getAsk).toHaveBeenCalledTimes(asked + 1);
+    await tick(15_000);
+    expect(getAsk).toHaveBeenCalledTimes(asked + 2);
+    expect(readList).toHaveBeenCalledTimes(listed);
+
+    getAsk.mockResolvedValue(thread({ ...ask, state: "answered" }));
+    await tick(15_000);
+    expect(readList).toHaveBeenCalledTimes(listed + 1);
   });
 });
 
