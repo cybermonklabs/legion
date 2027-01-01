@@ -448,10 +448,7 @@ func (t *BuildTester) forgetEarlierPushes(s Staging) {
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
 	for _, push := range s.Pushes[:len(s.Pushes)-1] {
-		key := buildRunKey(s.Repo, s.ID, push.N)
-		if _, read := w.reads[key]; read || w.runs[key] != nil {
-			w.forgetLocked(key)
-		}
+		w.forgetLocked(buildRunKey(s.Repo, s.ID, push.N))
 	}
 }
 

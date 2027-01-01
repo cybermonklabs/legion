@@ -71,33 +71,45 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 
 // ObserveUnendedTest stores work as the lost work of push n of staging id with run, the newest push,
 // with reason, the reason of the push after it, for a started test that has no result at its test
-// limit, as ObserveCancels does with no named pull requests, and answers whether it stored it. It
-// stores nothing where the push's run completed (completed_at): a pod that read the push before
-// another stamped the completion would lose a run that has its result. For a build, build names the
-// result of none to append to the push's journal in the same transaction: where the journal's first
-// result that a decision replays (mergebot.BuildEvent.ReplayableResult) was written at or after
-// build.KeepAfter, the store appends nothing and stores no lost work, and where it was written
-// before, the store keeps that result in place of the result of none. A result of a staging in
-// flight takes the staging's row (AppendBuildEvent), which this transaction holds, so a result
-// written at once is read here, or is written after the lost work, and the store then refuses the
-// push's verdict (EndStaging).
+// limit, as ObserveCancels does with no named pull requests, and answers whether it stored it.
+// Another bot can write after the caller judged the test due, so the store judges again from what
+// it holds under the staging's row: it stores nothing where the push's run completed
+// (completed_at), where the staging has a verdict, as a staging that lands keeps its row in flight,
+// or where a bot read the push's build within mergebot.StagingStallAfter (build_read_at). For a
+// build, it reads the push's journal and stores nothing where build.Due answers that the build is
+// not due; it appends build.Result where the journal holds no result. A
+// start of a Job, a read stamp and a result of a staging in flight each take the staging's row
+// first (AppendBuildEvent, RecordBuildRead), so each is read here or comes after the lost work, and
+// the store then refuses the push's verdict (EndStaging).
 func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *mergebot.UnendedBuild) (bool, error) {
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		var completed bool
-		err := tx.QueryRow(ctx, `select completed_at is not null from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=$3 and sent_at is not null`,
-			repo, id, n).Scan(&completed)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && completed {
+		var refused bool
+		var now time.Time
+		err := tx.QueryRow(ctx, `select p.completed_at is not null or s.verdict is not null
+				or coalesce(p.build_read_at > now()-$4::bigint*interval '1 microsecond', false), now()
+			from merge_bot_staging_pushes p join merge_bot_stagings s on (s.repo,s.id)=(p.repo,p.staging)
+			where p.repo=$1 and p.staging=$2 and p.n=$3 and p.sent_at is not null`,
+			repo, id, n, mergebot.StagingStallAfter.Microseconds()).Scan(&refused, &now)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && refused {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
 		if build != nil {
-			held, err := firstReplayableBuildResult(ctx, tx, repo, id, n)
-			if err != nil || held != nil && !held.At.Before(build.KeepAfter) {
+			rows, err := tx.Query(ctx, `select payload, recorded_at from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3 order by id`, repo, id, n)
+			if err != nil {
 				return false, err
 			}
-			if held == nil {
+			events, err := pgx.CollectRows(rows, scanBuildEvent)
+			if err != nil {
+				return false, err
+			}
+			due, held := build.Due(events, now)
+			if !due {
+				return false, nil
+			}
+			if !held {
 				e := build.Result
 				e.Repo, e.Staging, e.Push, e.Kind = repo, id, n, mergebot.BuildResult
 				payload, err := json.Marshal(e)
@@ -112,29 +124,6 @@ func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUI
 		_, ok, err := observeCancels(ctx, tx, repo, id, n, run, []string{work}, []int{}, reason)
 		return ok, err
 	})
-}
-
-func firstReplayableBuildResult(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int) (*mergebot.BuildEvent, error) {
-	rows, err := tx.Query(ctx, `select payload from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3 and kind=$4 order by id`,
-		repo, id, n, mergebot.BuildResult)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			return nil, err
-		}
-		var e mergebot.BuildEvent
-		if err := json.Unmarshal(payload, &e); err != nil {
-			return nil, err
-		}
-		if e.Kind == mergebot.BuildResult {
-			return &e, nil
-		}
-	}
-	return nil, rows.Err()
 }
 
 // BuildEvents is every event of one run, in the order of their writes, each at its recorded time.

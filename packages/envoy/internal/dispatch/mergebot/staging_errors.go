@@ -105,19 +105,28 @@ func (b *Bot) buildSettings() BuildSettings {
 	return BuildSettings{}.WithDefaults()
 }
 
-// jobsTestLimit is the time from which no Job of run can still run by its own limits: its admission,
-// or where the journal holds none its creation (or its intent) and its admission limit, then its
-// deadline and its end grace, and StagingStallAfter more for the verdict. A Job counts with the
-// limits its intent recorded (BuildJobLimits), and with fallback where it recorded none. A deleted
-// Job does not count.
-func jobsTestLimit(run buildRunState, fallback BuildSettings) time.Time {
+func (s BuildSettings) jobLimits() BuildJobLimits {
+	return BuildJobLimits{AdmitLimit: s.AdmitLimit, Deadline: s.Deadline, EndGrace: s.EndGrace}
+}
+
+func (b *Bot) unrecordedJobLimits() BuildJobLimits {
+	limits := BuildSettings{}.WithDefaults().jobLimits()
+	if b.BuildTester == nil {
+		return limits
+	}
+	own := b.BuildTester.Settings.WithDefaults().jobLimits()
+	return BuildJobLimits{AdmitLimit: max(limits.AdmitLimit, own.AdmitLimit), Deadline: max(limits.Deadline, own.Deadline),
+		EndGrace: max(limits.EndGrace, own.EndGrace)}
+}
+
+func jobsTestLimit(run buildRunState, unrecorded BuildJobLimits) time.Time {
 	var limit time.Time
 	for _, name := range run.order {
 		j := run.jobs[name]
 		if j.deleted {
 			continue
 		}
-		limits := BuildJobLimits{AdmitLimit: fallback.AdmitLimit, Deadline: fallback.Deadline, EndGrace: fallback.EndGrace}
+		limits := unrecorded
 		if j.limits != nil {
 			limits = *j.limits
 		}
@@ -137,24 +146,35 @@ func jobsTestLimit(run buildRunState, fallback BuildSettings) time.Time {
 	return limit
 }
 
-// UnendedBuild is what the store writes for a build that has no result at its test limit
-// (StagingStore.ObserveUnendedTest): Result, the result of none appended to the push's journal where
-// it holds no result, and KeepAfter, from which a result the journal holds keeps the run, as a bot
-// with a build tester acts on it at its next pass.
+// UnendedBuild is what a bot gives the store to lose a build that has no result at its test limit
+// (StagingStore.ObserveUnendedTest): Result, the result of none that the store appends to the push's
+// journal where the journal holds no result, and Unrecorded, the limits of a Job whose intent
+// recorded none (BuildJobLimits), from a release before the intents recorded them.
 type UnendedBuild struct {
-	Result    BuildEvent
-	KeepAfter time.Time
+	Result     BuildEvent
+	Unrecorded BuildJobLimits
 }
 
-// loseUnendedTest ends the started test of s's last push, which has no result at its test limit, as
-// lost work with no result, and the push runs again, up to CancelLimit runs. The bot then reads the
-// lost run no more. A build first waits for each Job of its journal to reach its own end
-// (jobsTestLimit). The store refuses the loss where the push's run completed, or where the push's
-// journal holds a result written within StagingStallAfter: a bot with a build tester acts on it. It
-// loses a run whose result no bot acted on within StagingStallAfter, and keeps that result as the
-// push's. A bot with no build tester deletes no Job: each stops at its own deadline
-// (activeDeadlineSeconds) once it runs. A bot whose journal read fails counts the limit from the send
-// and the reads alone, and deletes no Job.
+// Due answers whether a build whose push's journal holds events is lost at now. Each Job of the
+// journal has reached its own end, 30 minutes (StagingStallAfter) after its admission and its
+// deadline and end grace, or after its creation, or its intent, and its admission limit, deadline and
+// end grace, by the limits its intent recorded or Unrecorded; a deleted Job does not count. And
+// the journal's first result, where it holds one, was written, by the database's clock
+// (BuildEvent.RecordedAt), StagingStallAfter or more before now: a bot with a build tester acts on
+// such a result at its next pass. held answers
+// whether the journal holds that result, which then stays the push's result in place of Result.
+func (u UnendedBuild) Due(events []BuildEvent, now time.Time) (due, held bool) {
+	if now.Before(jobsTestLimit(foldBuildEvents(events), u.Unrecorded)) {
+		return false, false
+	}
+	for _, e := range events {
+		if e.Kind == BuildResult {
+			return !now.Before(e.RecordedAt.Add(StagingStallAfter)), true
+		}
+	}
+	return true, false
+}
+
 func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (bool, error) {
 	push := s.Pushes[len(s.Pushes)-1]
 	work, reason := UnendedRunWork, PushOutsideCancel
@@ -163,19 +183,19 @@ func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (
 	jobsRead := false
 	if s.Tester == TesterBuild {
 		work, reason = BuildServiceWork, PushRunsAgain
+		build = &UnendedBuild{
+			Result:     BuildEvent{Kind: BuildResult, Result: "none", Reason: unendedBuildReason, At: dbNow},
+			Unrecorded: b.unrecordedJobLimits(),
+		}
 		events, err := b.buildEvents(ctx, s, push.N)
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: could not read the build journal of a started test at its limit",
 				"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
 		} else {
-			run, jobsRead = foldBuildEvents(events), true
-			if dbNow.Before(jobsTestLimit(run, b.buildSettings())) {
+			if due, _ := build.Due(events, dbNow); !due {
 				return false, nil
 			}
-		}
-		build = &UnendedBuild{
-			Result:    BuildEvent{Kind: BuildResult, Result: "none", Reason: unendedBuildReason, At: dbNow},
-			KeepAfter: dbNow.Add(-StagingStallAfter),
+			run, jobsRead = foldBuildEvents(events), true
 		}
 	}
 	ok, err := b.Stagings.ObserveUnendedTest(ctx, s.Repo, s.ID, push.N, push.Run, work, reason, build)

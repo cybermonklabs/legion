@@ -376,9 +376,8 @@ func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob) 
 
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
-	settings := t.Settings.WithDefaults()
-	limits := &BuildJobLimits{AdmitLimit: settings.AdmitLimit, Deadline: settings.Deadline, EndGrace: settings.EndGrace}
-	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now, Limits: limits}); err != nil {
+	limits := t.Settings.WithDefaults().jobLimits()
+	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now, Limits: &limits}); err != nil {
 		if errors.Is(err, ErrBuildJobIntentExists) {
 			return nil
 		}

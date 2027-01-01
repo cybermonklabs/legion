@@ -96,7 +96,7 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 			tc.write(t, s, p, g)
 			var build *mergebot.UnendedBuild
 			if !tc.github {
-				build = unendedBuild(t, p)
+				build = &mergebot.UnendedBuild{Result: mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"}}
 			}
 			lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, build)
 			if err != nil || lost != tc.lost {
@@ -124,12 +124,6 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 			}
 		})
 	}
-}
-
-func unendedBuild(t *testing.T, p *store.Pool) *mergebot.UnendedBuild {
-	t.Helper()
-	return &mergebot.UnendedBuild{Result: mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"},
-		KeepAfter: dbTimeAgo(t, p, "30 minutes")}
 }
 
 func appendAged(t *testing.T, p *store.Pool, e mergebot.BuildEvent, age string) {
