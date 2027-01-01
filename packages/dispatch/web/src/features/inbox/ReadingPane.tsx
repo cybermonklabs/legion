@@ -18,7 +18,7 @@ import {
   isText,
   versionsNewestFirst,
 } from "../../api/artifact-version";
-import { isReadRefusal } from "../../api/client";
+import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -205,7 +205,12 @@ type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version:
 type ApprovedMark =
   | { readonly approved: MarkedAgainst | undefined; readonly read: "settled" }
   | { readonly read: "reading" }
-  | { readonly read: "failed"; readonly retry: () => void; readonly retrying: boolean };
+  | {
+      readonly error: unknown;
+      readonly read: "failed";
+      readonly retry: () => void;
+      readonly retrying: boolean;
+    };
 
 function markedWords(
   name: string,
@@ -258,6 +263,7 @@ function MarkingLine({
     return (
       <div className="mb-2" data-approval-marking="">
         <QueryError
+          error={mark.error}
           message={markedWords(name, version, mark, counted)}
           onRetry={mark.retry}
           retrying={mark.retrying}
@@ -338,6 +344,7 @@ function useApprovedMark(
   if (read !== undefined) return { approved: latestApproval(read), read: "settled" };
   if (!reviews.isError) return { read: "reading" };
   return {
+    error: reviews.error,
     read: "failed",
     retry: () => void reviews.refetch(),
     retrying: reviews.isFetching,
@@ -418,6 +425,10 @@ function ApprovalBody({
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
   const pickFailed =
     documentUnread || versionUnread || (picked !== undefined && latestVersion === undefined);
+  const pickUnread = [
+    ...(documentUnread || latestVersion === undefined ? [pickedQuery] : []),
+    ...(versionUnread ? [pickedVersionQuery] : []),
+  ];
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -601,15 +612,9 @@ function ApprovalBody({
               )}
               {pickFailed ? (
                 <QueryError
+                  error={errorWorthRetry(pickUnread.map((read) => read.error))}
                   message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
-                  onRetry={() =>
-                    Promise.all([
-                      documentUnread || latestVersion === undefined
-                        ? pickedQuery.refetch()
-                        : undefined,
-                      versionUnread ? pickedVersionQuery.refetch() : undefined,
-                    ])
-                  }
+                  onRetry={() => Promise.all(pickUnread.map((read) => read.refetch()))}
                   retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
               ) : null}

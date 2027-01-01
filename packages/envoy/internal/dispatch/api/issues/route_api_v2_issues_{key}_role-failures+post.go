@@ -43,10 +43,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
 		NoCommand: "program-only:role-failures",
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleFailureNotTheDaemon, Code: apicode.StepWriter},
 			{Condition: apicode.RoleFailureInvalid, Code: apicode.InvalidBody},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

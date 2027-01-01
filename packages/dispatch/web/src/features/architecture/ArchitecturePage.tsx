@@ -175,6 +175,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   if (tree.isError) {
     return (
       <QueryError
+        error={tree.error}
         message="Could not load the architecture."
         onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
